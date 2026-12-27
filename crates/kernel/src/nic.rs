@@ -155,7 +155,7 @@ impl Network {
         self.carrier.keep(&mut self.net, now, wanted);
     }
 
-    pub fn finished(&mut self) -> Vec<(u64, EffectResult)> {
-        self.carrier.finished(&mut self.net)
+    pub fn finished(&mut self, now: u64) -> Vec<(u64, EffectResult)> {
+        self.carrier.finished(&mut self.net, now)
     }
 }

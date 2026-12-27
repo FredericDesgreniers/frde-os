@@ -4,6 +4,7 @@
 //! Never: copies logic from the system, or is used by it.
 //! Instead: logic worth testing goes in the library it belongs to, so that the kernel runs it too.
 pub mod disk;
+pub mod google;
 pub mod model;
 pub mod net;
 pub mod world;

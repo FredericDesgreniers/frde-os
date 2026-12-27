@@ -137,6 +137,17 @@ fn texts_numbers_and_time() {
 }
 
 #[test]
+fn texts_for_the_web() {
+    is("encodeURIComponent('a b&c=é/~')", json!("a%20b%26c%3D%C3%A9%2F~"));
+    is("decodeURIComponent('a%20b%26c%3D%C3%A9%2F~')", json!("a b&c=é/~"));
+    fails("decodeURIComponent('%zz')", "isn't encoded");
+    fails("decodeURIComponent('%e')", "isn't encoded");
+    is("['', 'f', 'fo', 'foo', 'né?>'].map(btoa)", json!(["", "Zg==", "Zm8=", "Zm9v", "bsOpPz4="]));
+    is("['', 'Zg==', 'Zm8', 'Zm9v', 'bsOpPz4=', 'bsOp Pz4', '_-8='].map(atob)", json!(["", "f", "fo", "foo", "né?>", "né?>", "\u{fffd}\u{fffd}"]));
+    fails("atob('a*b')", "isn't base64");
+}
+
+#[test]
 fn mistakes_are_explained_with_their_line() {
     fails("let a = 1;\nlet b = ;", "line 5: unexpected ;");
     fails("const a = 1;\na = 2", "line 5: a is const");
@@ -231,8 +242,41 @@ fn trying_out_finds_what_would_break_later() {
     broken(&format!("{view}let n = 0; function tick() {{ if (++n > 15) boom() }}"), "in tick(): line 2: boom isn't defined");
     broken(&format!("{view}function key(k) {{ if (k == 'ArrowLeft') boom() }}"), "in key()");
     broken("function view() { return {type: 'button', label: 'x', action: () => boom()} }", "button's action");
+    // What it asks of the web fails in the trial, as it will some day.
+    let web = |then: &str| format!("{view}os({{do: 'web.request', url: 'https://a.test', tag: 'x'}}); function event(e) {{ if (e.type == 'web') {{ {then} }} }}");
+    broken(&web("JSON.parse(e.body)"), "in event()");
+    try_out(&web("if (e.status == 200) JSON.parse(e.body)"), &Value::Null, &Nothing, &ok).unwrap();
     let e = try_out(COUNTER, &Value::Null, &Nothing, &|_| Err("no".into())).unwrap_err();
     assert!(e.contains("no"));
+}
+
+/// An app can be of use to others without a screen.
+#[test]
+fn actions_answer_whoever_asks() {
+    let code = "let state = {sum: 0};
+const actions = {
+  add: {about: 'add n to the sum. with: {n}', run(w) { state.sum += w.n; return {sum: state.sum} }},
+  reset: {about: 'start again', run: () => { state.sum = 0 }}
+};";
+    let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let names: Vec<&str> = app.program.actions.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["add", "reset"]);
+    let mut run = |action: &str, with: Value| app.input(&Nothing, Input::Run { action: action.into(), with }).map(|d| d.answer);
+    assert_eq!(run("add", json!({"n": 2})), Ok(Some(json!({"sum": 2}))));
+    assert_eq!(run("add", json!({"n": 3})), Ok(Some(json!({"sum": 5}))));
+    assert_eq!(run("reset", Value::Null), Ok(None));
+    assert!(run("fly", Value::Null).unwrap_err().contains("only: add, reset"));
+    // Asking for nonsense says so, and the app goes on.
+    let wrong = app.program.run(&app.vars, &Input::Run { action: "add".into(), with: Value::Null }, &Nothing);
+    assert!(matches!(wrong, Err(fos_app::Fault::Refused(why)) if why.contains("in an action: line 3")));
+    assert!(serde_json::to_string(&app.view(&Nothing).unwrap()).unwrap().contains("add n to the sum"));
+    try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap();
+
+    let e = App::start("const actions = {add: {run() {}}}", &Value::Null, &Nothing).err().unwrap();
+    assert!(e.contains("the action add needs a text `about`"), "{e}");
+    // An app may use the name for something else.
+    let (app, _) = App::start("let actions = {left: 3}; function view() { return [] }", &Value::Null, &Nothing).unwrap();
+    assert!(app.program.actions.is_empty());
 }
 
 /// Drive an app, and check at every step that what was kept says it all.

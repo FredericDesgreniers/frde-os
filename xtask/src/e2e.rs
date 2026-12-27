@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{migrate::Image, vm::{self, Machine}};
+use crate::{connect::Google, migrate::Image, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::Rng;
 use std::{
@@ -19,6 +19,7 @@ const CASES: &[Case] = &[
     ("freedom", agent_acts_without_asking),
     ("web", fetches_pages),
     ("internet", real_https),
+    ("account", signs_in),
     ("powercut-a", |m| power_cuts(m, 1)),
     ("powercut-b", |m| power_cuts(m, 2)),
     ("uncertain", interrupted_message_is_never_resent),
@@ -150,6 +151,30 @@ fn real_https(m: &mut Machine) {
     m.expect("certificate has expired");
     m.type_line("/get https://wrong.host.badssl.com/");
     m.expect("belongs to a different site");
+}
+
+/// The machine gets a token for each request, and it never reaches the disk.
+fn signs_in(m: &mut Machine) {
+    const TOKEN: &str = "ya29.only-in-this-test";
+    boot_online(m);
+    m.type_line("/install Calendar");
+    m.expect("Calendar: heard web, changed state");
+    m.type_line("/open Calendar");
+    m.expect("view Calendar opened");
+    thread::sleep(Duration::from_millis(300));
+    m.screenshot("16-no-account");
+    let from = m.seen.len();
+    assert!(m.outside.google.set(Google::pretend(TOKEN)).is_ok());
+    m.type_line("/install Calendar");
+    m.expect_after(from, "Calendar: heard web, changed state");
+    m.kill();
+    let path = m.dir.join("disk.img");
+    let disk = fs::read(&path).unwrap();
+    assert!(!disk.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "the token is on the disk");
+    let rt = Runtime::open(Image(fs::OpenOptions::new().read(true).write(true).open(&path).unwrap()), 0).ok().unwrap().0;
+    // Signed in this time, and then there was no internet to go to.
+    let error = rt.state().views["Calendar"].vars["state"]["error"].as_str().unwrap().to_string();
+    assert!(error.contains("www.googleapis.com"), "{error}");
 }
 
 fn agent_acts_without_asking(m: &mut Machine) {

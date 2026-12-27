@@ -397,6 +397,7 @@ impl Shell {
                 turn.map(|turn| Command::CancelTurn { turn })
             }
             "timer" => pair().and_then(|(s, label)| Some(Command::TimerSet { secs: s.parse().ok()?, label })),
+            "install" if !rest.is_empty() => Some(Command::AppInstall { name: rest.into() }),
             "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into() }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
@@ -717,6 +718,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("/get address [name]", "Download a web page into a file and show it"),
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
+                        cmd("/install Calendar or /install Mail", "Add an app that comes with the system"),
                         cmd("/send person text", "Send a message"),
                         cmd("/theme dark or /theme light", "Change the theme"),
                         cmd("/stop", "Stop what the agent is doing"),

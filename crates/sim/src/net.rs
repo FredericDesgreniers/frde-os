@@ -402,6 +402,9 @@ pub fn pattern(n: usize) -> String {
     (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
 }
 
+/// What proves who asks, for the one account there is.
+pub const TOKEN: &str = "ya29.very-secret";
+
 fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
@@ -416,7 +419,12 @@ fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> O
         format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     };
     let number = |s: &str| path.strip_prefix(s).and_then(|n| n.parse::<usize>().ok());
-    let r = if method == "POST" {
+    let r = if path == "/sign-in" {
+        // Our own service, which knows one account.
+        let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);
+        let known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
+        if known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
+    } else if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;
         plain("200 OK", "posted")

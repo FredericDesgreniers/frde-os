@@ -1,8 +1,9 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
+    library::LIBRARY,
     model::{model_request, parse_command, parse_reply},
     past::{self, Hit, Loaded, Past},
-    state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
+    state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     types::*,
 };
 use alloc::{
@@ -60,8 +61,12 @@ pub struct Runtime<D> {
     budget: usize,
     /// Compiled apps, by name, with the code and start they are for.
     programs: BTreeMap<String, (String, u64, Rc<Program>)>,
-    /// The app on screen, and when it ticks next.
-    next_tick: Option<(String, u64, u64)>,
+    /// Milliseconds between the ticks of each app, as far as we know them.
+    rhythm: BTreeMap<String, u64>,
+    /// The app on screen, and when it last ticked.
+    last_tick: Option<(String, u64)>,
+    /// The turn on whose behalf commands are running.
+    asker: Option<u64>,
     /// Goes up when a tick may have changed the picture without changing anything kept.
     beat: u64,
     /// Inputs that apps took during this step, so that they can't go round in circles.
@@ -86,6 +91,8 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// Requests that apps may make for one turn without being held back.
+const MAX_ASKED: u32 = 40;
 
 impl<D: BlockDevice> Runtime<D> {
     /// Set up an empty system on a blank device.
@@ -108,7 +115,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None,
         };
         rt.tick(now);
@@ -151,6 +158,9 @@ impl<D: BlockDevice> Runtime<D> {
     fn emit(&mut self, by: &Actor, body: Body) {
         let ev = Event { at: self.now, by: by.clone(), body };
         self.state.apply(&ev);
+        if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
+            self.rhythm.remove(name);
+        }
         if self.batch.is_empty() {
             self.since = self.now;
         }
@@ -450,7 +460,14 @@ impl<D: BlockDevice> Runtime<D> {
         if let Err(reason) = self.check(&command) {
             return self.reject(actor, &command.describe(), reason);
         }
-        self.perform(actor, command)
+        // Whatever this makes apps ask for is for the same turn.
+        let before = self.asker;
+        if let Actor::Agent { turn } = actor {
+            self.asker = Some(*turn);
+        }
+        let out = self.perform(actor, command);
+        self.asker = before;
+        out
     }
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
@@ -482,14 +499,57 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    /// Give an app one input. This is the only way an app ever runs.
+    /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
+    fn every(&mut self, name: &str) -> u64 {
+        if let Some(every) = self.rhythm.get(name) {
+            return *every;
+        }
+        let program = self.program(name).ok();
+        let every = program.and_then(|p| p.every(&self.state.views[name].vars, &Live(&self.state, self.now))).unwrap_or(u64::MAX);
+        self.rhythm.insert(name.into(), every);
+        every
+    }
+
+    /// Tell an app how a request of its own ended. A turn that waited for it
+    /// gets what the app makes of the answer.
+    fn tell(&mut self, name: &str, tag: &str, result: EffectResult, turn: Option<u64>) {
+        let mut event = serde_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
+        match result {
+            EffectResult::Answer { status, body, truncated } => {
+                (event["status"], event["body"], event["truncated"]) = (status.into(), body.into(), truncated.into());
+            }
+            EffectResult::Failed(why) => event["error"] = why.into(),
+            _ => event["error"] = "it was interrupted, and may or may not have gone through".into(),
+        }
+        self.asker = turn.filter(|t| self.state.turns.contains_key(t));
+        let app = Actor::View { name: name.into() };
+        let (out, answer) = self.give(&app, name, Input::Event(event), None);
+        let text = match (out, answer) {
+            (Outcome::Rejected(why), _) => Some(why),
+            (_, Some(answer)) => Some(format!("{name} answered: {answer}")),
+            _ => None,
+        };
+        // Something the app did may have ended the turn.
+        if let (Some(turn), Some(text)) = (self.asker.take().filter(|t| self.state.turns.contains_key(t)), text) {
+            self.emit(&app, Body::TurnFeedback { turn, text });
+        }
+    }
+
     fn drive(&mut self, by: &Actor, name: &str, input: Input, heard: Option<u64>) -> Outcome {
+        self.give(by, name, input, heard).0
+    }
+
+    /// Give an app one input. This is the only way an app ever runs. Also
+    /// returns what it answered, if it did.
+    fn give(&mut self, by: &Actor, name: &str, input: Input, heard: Option<u64>) -> (Outcome, Option<Value>) {
         let what = format!("{name}: {}", input.describe());
         self.runs += 1;
         if self.runs > MAX_RUNS {
-            return self.reject(by, &what, "apps are setting each other off in circles".into());
+            return (self.reject(by, &what, "apps are setting each other off in circles".into()), None);
         }
-        let alone = matches!(input, Input::Tick | Input::Event(_));
+        let waited_for = self.asker.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.asked < MAX_ASKED);
+        let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
+        let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
         let program = self.program(name);
         let v = &self.state.views[name];
         let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&v.vars, &input, &Live(&self.state, self.now)));
@@ -506,27 +566,26 @@ impl<D: BlockDevice> Runtime<D> {
         });
         match ran {
             Ok(did) => {
-                if let Some((n, every, _)) = &mut self.next_tick {
-                    if n == name {
-                        *every = did.every.unwrap_or(u64::MAX);
-                    }
-                }
+                self.rhythm.insert(name.into(), did.every.unwrap_or(u64::MAX));
                 let changes = did.vars.as_ref().map(|new| fos_app::diff(&v.vars, new)).unwrap_or_default();
-                if input == Input::Tick && changes.is_empty() && did.commands.is_empty() {
+                if input == Input::Tick && !background && changes.is_empty() && did.commands.is_empty() {
                     // Nothing happened, but a clock may show another time.
                     self.beat += 1;
-                    return Outcome::Done(what);
+                    return (Outcome::Done(what), None);
                 }
-                let done = format!("{what}. {}", crate::apps::explain(&changes));
+                let done = match (&did.answer, &input) {
+                    (Some(answer), Input::Run { action, .. }) => format!("{name} answered to {action}: {answer}"),
+                    _ => format!("{what}. {}", crate::apps::explain(&changes)),
+                };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.obey(name, did.commands);
-                Outcome::Done(done)
+                (Outcome::Done(done), did.answer)
             }
-            Err(Fault::Refused(why)) => self.reject(by, &what, why),
+            Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error)) => {
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: error.clone() });
-                Outcome::Rejected(format!("{name} stopped: {error}"))
+                (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }
         }
     }
@@ -564,7 +623,7 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(fos_app::diff(old, &new))
     }
 
-    /// Let apps hear what happened, and the one on screen tick.
+    /// Let apps hear what happened, and tick: slow ones always, fast ones on screen.
     fn run_apps(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
@@ -583,21 +642,31 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
 
-        let open = self.state.open_view.clone().filter(|n| self.state.views[n].is_app() && self.state.views[n].error.is_none());
-        let Some(name) = open else {
-            self.next_tick = None;
-            return;
-        };
-        if !matches!(&self.next_tick, Some((n, _, _)) if *n == name) {
-            let every = self.program(&name).ok().and_then(|p| p.every(&self.state.views[&name].vars, &Live(&self.state, self.now)));
-            self.next_tick = Some((name.clone(), every.unwrap_or(u64::MAX), self.now));
-        }
-        if let Some((_, every, last)) = &mut self.next_tick {
-            if self.now >= last.saturating_add(*every) {
-                // Don't try to catch up on ticks that were missed.
-                *last = self.now;
+        let runs = |v: &crate::View| v.is_app() && v.error.is_none();
+        let slow: Vec<String> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + BACKGROUND_MS).map(|(n, _)| n.clone()).collect();
+        for name in slow {
+            let every = self.every(&name);
+            // An earlier one may have stopped or deleted it.
+            let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every));
+            if every >= BACKGROUND_MS && due && self.runs < MAX_RUNS {
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
             }
+        }
+        let open = self.state.open_view.clone().filter(|n| runs(&self.state.views[n]));
+        let Some(name) = open else {
+            self.last_tick = None;
+            return;
+        };
+        let last = match &self.last_tick {
+            Some((n, last)) if *n == name => *last,
+            _ => self.now,
+        };
+        let every = self.every(&name);
+        let due = every < BACKGROUND_MS && self.now >= last + every;
+        // Don't try to catch up on ticks that were missed.
+        self.last_tick = Some((name.clone(), if due { self.now } else { last }));
+        if due {
+            self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
         }
     }
 
@@ -670,6 +739,18 @@ impl<D: BlockDevice> Runtime<D> {
                 let app = app.ok_or_else(|| format!("there's no app called {}", clip(name)))?;
                 need(app.error.is_none(), "that app has stopped: fix its code, or restart it")
             }
+            Command::AppRun { name, action, with } => {
+                let app = s.views.get(name).filter(|v| v.is_app());
+                let app = app.ok_or_else(|| format!("there's no app called {}", clip(name)))?;
+                need(app.error.is_none(), "that app has stopped: fix its code, or restart it")?;
+                need(action.len() <= MAX_PATH && with.to_string().len() <= MAX_PROMPT, "that's too much to ask at once")
+            }
+            Command::AppInstall { name } => {
+                let known: Vec<&str> = LIBRARY.iter().map(|a| a.name).collect();
+                let app = LIBRARY.iter().find(|a| a.name == name);
+                let app = app.ok_or_else(|| format!("only these come with the system: {}", known.join(", ")))?;
+                self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()) })
+            }
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
@@ -694,6 +775,12 @@ impl<D: BlockDevice> Runtime<D> {
                 need(w.headers.iter().all(|(n, v)| token(n) && v.len() <= 8000 && !v.chars().any(char::is_control)), "those headers can't be sent")?;
                 need(w.body.len() <= MAX_FILE, "that's too much to send at once")?;
                 w.save.as_deref().map_or(Ok(()), check_name)?;
+                need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
+                need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
+                if let Some(account) = &w.sign_in {
+                    need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
+                    need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
+                }
                 need(s.effects.len() < MAX_EFFECTS, "too much is in progress")
             }
             Command::Power { .. } => {
@@ -714,7 +801,7 @@ impl<D: BlockDevice> Runtime<D> {
         match command {
             Command::Prompt { text } => self.emit(by, Body::TurnStarted { id, prompt: text }),
             Command::CancelTurn { turn } => {
-                let mine = |e: &Effect| e.by == Actor::Agent { turn } && matches!(e.state, EffectState::Waiting { .. });
+                let mine = |e: &Effect| (e.by == Actor::Agent { turn } || e.turn == Some(turn)) && matches!(e.state, EffectState::Waiting { .. });
                 let waiting: Vec<u64> = self.state.effects.iter().filter(|(_, e)| mine(e)).map(|(id, _)| *id).collect();
                 for id in waiting {
                     self.emit(by, Body::EffectResolved { id, again: false });
@@ -786,6 +873,13 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ViewClose {} => self.emit(by, Body::ViewClosed),
             Command::AppKey { name, key } => return self.drive(by, &name, Input::Key(key), None),
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
+            Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
+            Command::AppInstall { name } => {
+                let code = LIBRARY.iter().find(|a| a.name == name).map(|a| a.code.into());
+                if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name, tree: None, code }) {
+                    return Outcome::Rejected(why);
+                }
+            }
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
                     done = format!("{done}. {}", crate::apps::explain(&changes));
@@ -810,7 +904,15 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
-            Command::Web(w) => self.request(by, EffectKind::Web(w)),
+            Command::Web(w) => {
+                let kind = EffectKind::Web(w.clone());
+                // An app that keeps asking while there's no network gets one answer when it's back.
+                let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
+                if w.tag.is_some() && w.repeatable() && self.state.effects.values().any(same) {
+                    return Outcome::Done(format!("{done}, which is on its way already"));
+                }
+                self.request(by, kind)
+            }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
         }
         Outcome::Done(done)
@@ -818,7 +920,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
-        self.emit(by, Body::EffectRequested { id, effect });
+        let turn = self.asker.filter(|_| matches!(by, Actor::View { .. }));
+        self.emit(by, Body::EffectRequested { id, effect, turn });
     }
 
     /// The machine finished an effect it was given. Late or repeated reports are harmless.
@@ -838,19 +941,24 @@ impl<D: BlockDevice> Runtime<D> {
             (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
             _ => None,
         };
+        let mut result = result;
         if let Some(reason) = retry {
             if effect.attempts < MAX_ATTEMPTS {
                 let not_before = self.now + (1000 << effect.attempts.min(5));
                 self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason });
                 return;
             }
-            self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Failed(reason.clone()) });
             if let EffectKind::Model { turn } = effect.kind {
+                self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Failed(reason.clone()) });
                 let error = Some(format!("The model couldn't be reached: {reason}"));
                 self.emit(&Actor::System, Body::TurnEnded { turn, error });
+                return;
             }
-            return;
+            result = EffectResult::Failed(reason);
         }
+        let listener = self.state.listener(id).map(String::from);
+        // It was told already.
+        let known = effect.state == EffectState::Unknown && result == EffectResult::Unknown;
         match (effect.kind, result) {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
@@ -862,7 +970,11 @@ impl<D: BlockDevice> Runtime<D> {
                 let whole = body.len();
                 body.truncate(body.floor_char_boundary(MAX_FILE));
                 let truncated = truncated || body.len() < whole;
-                if let (Some(path), 200..=299) = (w.save, status) {
+                if let (Some(app), Some(tag)) = (&listener, &w.tag) {
+                    // The answer lives on in what the app is given, so don't store it twice.
+                    self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
+                    self.tell(app, tag, EffectResult::Answer { status, body, truncated }, effect.turn);
+                } else if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
@@ -879,7 +991,12 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(&Actor::System, Body::EffectFinished { id, result });
                 }
             }
-            (_, result) => self.emit(&Actor::System, Body::EffectFinished { id, result }),
+            (kind, result) => {
+                self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
+                if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
+                    self.tell(&app, &tag, result, effect.turn);
+                }
+            }
         }
     }
 

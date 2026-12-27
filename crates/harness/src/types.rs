@@ -46,6 +46,12 @@ pub struct Web {
     /// Keep a web page's HTML instead of turning it into text.
     #[serde(default)]
     pub raw: bool,
+    /// For an app: hand it the answer as an event that carries this word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// Sign in with this account. Only its name is ever here, never what proves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
 }
 fn get() -> String {
     "GET".into()
@@ -149,6 +155,17 @@ pub enum Command {
         #[serde(default)]
         fresh: bool,
     },
+    /// Ask an app to do one of its actions.
+    #[serde(rename = "app.run")]
+    AppRun {
+        name: String,
+        action: String,
+        #[serde(default)]
+        with: Value,
+    },
+    /// Add an app that comes with the system, or put its own code back.
+    #[serde(rename = "app.install")]
+    AppInstall { name: String },
     #[serde(rename = "theme.set")]
     ThemeSet { name: String },
     /// Hand a message to the outside world. Can't be undone or safely repeated.
@@ -221,6 +238,8 @@ impl Command {
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),
             AppSet { name, values } => format!("{name}: set {}", values.keys().cloned().collect::<Vec<_>>().join(", ")),
             AppRestart { name, .. } => format!("Start {name} again"),
+            AppRun { name, action, .. } => format!("Ask {name} to {action}"),
+            AppInstall { name } => format!("Install {name}"),
             ViewOpen { name } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
             ThemeSet { name } => format!("Use the {name} theme"),
@@ -350,7 +369,13 @@ pub enum Body {
     NetworkChanged { address: Option<String> },
     /// The command may have been malformed, so it is kept as raw data.
     CommandRejected { command: Value, reason: String },
-    EffectRequested { id: u64, effect: EffectKind },
+    EffectRequested {
+        id: u64,
+        effect: EffectKind,
+        /// The turn that waits for it, if an app asked for it on behalf of an agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
     /// Logged before the machine is told to act.
     EffectStarted { id: u64 },
     EffectRetry { id: u64, not_before: u64, reason: String },

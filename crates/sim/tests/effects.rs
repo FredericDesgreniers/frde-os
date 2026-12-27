@@ -17,7 +17,8 @@ fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
     assert!(c.start(&mut i.net, now, &start(1, kind)));
     for _ in 0..50_000 {
         i.step(4);
-        if let Some((1, r)) = c.finished(&mut i.net).pop() {
+        let now = i.now();
+        if let Some((1, r)) = c.finished(&mut i.net, now).pop() {
             return r;
         }
     }
@@ -41,6 +42,30 @@ fn every_effect_becomes_a_request() {
     assert!(matches!(carry(&mut i, web("POST", "http://missing.test/")), EffectResult::Failed(_)));
     let now = i.now();
     assert!(!Carrier::new(SERVICES).start(&mut i.net, now, &start(1, EffectKind::Power { reboot: true })));
+}
+
+/// Signing in works, only where it should, and what proves it is never seen.
+#[test]
+fn signing_in() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    i.online();
+    let mut get = |account: &str, url: &str| {
+        let headers = [("authorization".to_string(), "Bearer mine".to_string())].into();
+        let r = carry(&mut i, EffectKind::Web(Web { method: "GET".into(), url: url.into(), headers, sign_in: Some(account.into()), ..Default::default() }));
+        assert!(!format!("{r:?}").contains(TOKEN), "{r:?}");
+        r
+    };
+    // This page shows what it was sent.
+    let EffectResult::Answer { status: 200, body, .. } = get("google", "https://good.test/headers") else { panic!() };
+    assert!(body.contains("Authorization: Bearer (secret)") && !body.contains("mine"), "{body}");
+    // The page this leads to does too, but is on another site.
+    let EffectResult::Answer { status: 200, body, .. } = get("google", "https://good.test/away") else { panic!() };
+    assert!(!body.contains("uthorization"), "{body}");
+    for url in ["https://second.test/headers", "http://good.test/headers", "https://good.test:444/headers", "https://good.test@second.test/", "https://good.test.second.test/"] {
+        let EffectResult::Failed(why) = get("google", url) else { panic!("{url}") };
+        assert!(why.contains("can't be used") || why.contains("isn't a web address"), "{url}: {why}");
+    }
+    assert_eq!(get("bank", "https://good.test/headers"), EffectResult::Failed("nobody signed in to that".into()));
 }
 
 /// Messages and posts go out at most once, and what we say about them is true,
@@ -79,7 +104,8 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
         c.keep(&mut i.net, now, |id| rt.state().effects.contains_key(&id));
         i.plugged = !(pulled..pulled + 100).contains(&now);
         i.step(4);
-        for (id, r) in c.finished(&mut i.net) {
+        let now = i.now();
+        for (id, r) in c.finished(&mut i.net, now) {
             results.insert(id, r.clone());
             rt.effect_done(WALL + i.now(), id, r).unwrap();
         }

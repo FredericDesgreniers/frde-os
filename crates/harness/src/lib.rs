@@ -13,7 +13,8 @@
 //! caused it, so a later layer can judge commands before they are performed.
 //!
 //! Apps are reductions too. Each input an app takes, from anyone, is an event
-//! that holds what it changed. Nothing of an app lives anywhere else.
+//! that holds what it changed. Nothing of an app lives anywhere else. Those that
+//! come with the system are only code to start from, which an agent may change.
 //!
 //! Events are kept after the state has moved on, so the past can be looked at,
 //! searched and brought back. Old ticks are merged to save space.
@@ -28,6 +29,7 @@ extern crate alloc;
 mod apps;
 mod archive;
 mod convert;
+mod library;
 mod model;
 mod past;
 mod runtime;
@@ -35,6 +37,7 @@ mod state;
 mod types;
 
 pub use convert::convert;
+pub use library::LIBRARY;
 pub use model::{model_request, Reply, INSTRUCTIONS};
 pub use past::{Hit, Past};
 pub use fos_log::history::Moment;
