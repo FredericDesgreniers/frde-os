@@ -1,6 +1,6 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
-    library::LIBRARY,
+    library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{clip, date, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
@@ -87,6 +87,8 @@ pub struct Runtime<D> {
     /// What an unfinished answer says so far, and to which effect. It's only for
     /// the screen: the log gets the answer once it's whole.
     saying: Option<(u64, String)>,
+    /// What this build offers to install.
+    library: &'static [Extension],
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -104,8 +106,8 @@ impl<D: BlockDevice> Runtime<D> {
         Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
     }
 
-    /// Replay the log and record this boot.
-    pub fn open(dev: D, now: u64) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
+    /// Replay the log and record this boot. `library` is what can be installed.
+    pub fn open(dev: D, now: u64, library: &'static [Extension]) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         let opened = Log::open(dev).map_err(|(e, d)| (Fatal::Open(e), Some(d)))?;
         let first = opened.log.next_seq() - opened.events.len() as u64;
         let unreadable = |seq| (Fatal::Unreadable { seq }, None);
@@ -120,7 +122,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
@@ -744,9 +746,9 @@ impl<D: BlockDevice> Runtime<D> {
                 need(action.len() <= MAX_PATH && with.to_string().len() <= MAX_PROMPT, "that's too much to ask at once")
             }
             Command::AppInstall { name } => {
-                let known: Vec<&str> = LIBRARY.iter().map(|a| a.name).collect();
-                let app = LIBRARY.iter().find(|a| a.name == name);
-                let app = app.ok_or_else(|| format!("only these come with the system: {}", known.join(", ")))?;
+                let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
+                let app = self.library.iter().find(|a| a.name == name);
+                let app = app.ok_or_else(|| format!("only these can be installed: {}", known.join(", ")))?;
                 self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()) })
             }
             Command::AppRestart { name, .. } => {
@@ -873,7 +875,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
             Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
             Command::AppInstall { name } => {
-                let code = LIBRARY.iter().find(|a| a.name == name).map(|a| a.code.into());
+                let code = self.library.iter().find(|a| a.name == name).map(|a| a.code.into());
                 if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name, tree: None, code }) {
                     return Outcome::Rejected(why);
                 }
@@ -1119,7 +1121,7 @@ impl<D: BlockDevice> Runtime<D> {
             .filter_map(|id| {
                 let kind = self.state.effects.get(&id)?.kind.clone();
                 let request = match kind {
-                    EffectKind::Model { turn } => model_request(&self.state, turn),
+                    EffectKind::Model { turn } => model_request(&self.state, self.library, turn),
                     _ => Value::Null,
                 };
                 Some(Start { id, kind, request })

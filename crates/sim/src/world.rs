@@ -182,7 +182,7 @@ impl World {
             if self.faults && self.rng.below(5) == 0 {
                 disk.crash_in = Some(self.rng.below(6));
             }
-            match Runtime::open(disk, clock) {
+            match Runtime::open(disk, clock, crate::EXTENSIONS) {
                 Ok((mut rt, _)) => {
                     self.now = clock;
                     let got = rt.state().clone();

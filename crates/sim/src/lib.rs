@@ -10,6 +10,9 @@ pub mod model;
 pub mod net;
 pub mod world;
 
+/// What a computer offers to install.
+pub const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/computer.rs");
+
 /// SplitMix64: tiny, seedable and good enough for tests.
 #[derive(Clone, Debug)]
 pub struct Rng(u64);

@@ -267,6 +267,23 @@ const actions = {
 - An app that asks for the same page again before it has the answer gets one answer.
 - Before new code is saved, its web requests are tried too, with failures as the answers.
 
+### Extensions, and which build has them
+
+An extension is such an app in a file, for `/install` or the agent to install. Its
+first line says what it is, as in `// Lamp: the light on the desk`. Those for
+everyone are in `extensions/`. An edition is a list of the ones that a build offers:
+
+- `extensions/computer.rs` is for `./os run`.
+- `extensions/web.rs` is for the website. A new extension isn't there until it's
+  added to that list, and a test refuses anything that isn't in this repo.
+- `./os run --edition=<file>` takes a list from anywhere, with paths from where that
+  file is. That is how to keep extensions of your own in a repo of your own. If one
+  needs something that the system can't do, add that here in a general form.
+
+Installing copies the code into the log. From then on it's the machine's own: it
+stays, also under a build that doesn't offer it, and a newer version of the file
+changes nothing until you install it again, which replaces the code there.
+
 ## Your calendar and mail
 
 ```sh

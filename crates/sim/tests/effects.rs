@@ -98,7 +98,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), delay: rng.below(120) };
     let mut i = Internet::new(seed, trouble);
     let disk = Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap();
-    let mut rt = Runtime::open(disk, WALL).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut c = Carrier::new(SERVICES);
     let texts: Vec<String> = (0..6).map(|n| format!("<{n}>{}", pattern(rng.below(20_000) as usize))).collect();
     for body in &texts {
@@ -146,7 +146,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
             c = Carrier::new(SERVICES);
             let mut disk = rt.into_device();
             disk.power_cycle();
-            rt = Runtime::open(disk, WALL + now).ok().unwrap().0;
+            rt = Runtime::open(disk, WALL + now, fos_sim::EXTENSIONS).ok().unwrap().0;
         }
         if rt.state().effects.values().all(|e| e.state == EffectState::Unknown) {
             break;
@@ -201,7 +201,7 @@ fn hostile(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
         i.online();
-        let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL).ok().unwrap().0;
+        let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
         let mut c = Carrier::new("http://evil.test");
         let ask = |method: &str, body: &str, raw| Command::Web(Web { method: method.into(), url: "http://evil.test/".into(), body: body.into(), raw, ..Default::default() });
         let signed = |method: &str, body: &str| Command::Web(Web { method: method.into(), url: "https://good.test/headers".into(), body: body.into(), sign_in: Some("google".into()), ..Default::default() });

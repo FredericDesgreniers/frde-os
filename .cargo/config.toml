@@ -1,6 +1,10 @@
 [alias]
 xtask = "run --quiet --release -p xtask --"
 
+# Which extensions the kernel offers. `./os run --edition=<file>` names another list.
+[env]
+FRDE_OS_EDITION = { value = "extensions/computer.rs", relative = true }
+
 # The kernel doesn't save vector registers, so cryptography must not use them.
 # `./os e2e` looks for them in the result, because a name that changed is ignored.
 [target.x86_64-unknown-uefi]

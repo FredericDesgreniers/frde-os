@@ -165,7 +165,7 @@ pub enum Command {
         #[serde(default)]
         with: Value,
     },
-    /// Add an app that comes with the system, or put its own code back.
+    /// Add an extension that this build offers, or put its own code back.
     #[serde(rename = "app.install")]
     AppInstall { name: String },
     #[serde(rename = "theme.set")]
