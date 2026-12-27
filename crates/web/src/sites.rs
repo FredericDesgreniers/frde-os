@@ -123,6 +123,11 @@ impl Fetches {
         std::mem::take(&mut self.new)
     }
 
+    /// Whether there is proof of who the visitor is at Google, that still counts.
+    pub fn signed_in(&self) -> bool {
+        self.google.as_ref().is_some_and(|(_, until)| self.now < *until)
+    }
+
     /// The visitor signed in to Google in the page, for this many seconds.
     pub fn signed_in(&mut self, token: String, seconds: u64) {
         // A little less, so that it doesn't expire on its way.

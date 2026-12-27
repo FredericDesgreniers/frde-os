@@ -186,10 +186,18 @@ fn google_is_offered_only_where_the_page_can() {
     p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
     p.run(2);
     assert_eq!(press(&mut p), [Outside::Connect]);
-    for all in [true, false] {
-        p.event(serde_json::from_value(json!({"connected": all})).unwrap(), b"").unwrap();
-        p.run(2);
-    }
+    // Without proof, the page's word that it worked shows the same as that it didn't.
+    let [no, unproven, proven] = [(false, false), (true, false), (true, true)].map(|(says, proof)| {
+        if proof {
+            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+        }
+        p.event(serde_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
+        for _ in 0..60 {
+            p.step().unwrap();
+        }
+        above_the_pill(&mut p)
+    });
+    assert!(no == unproven && no != proven);
 }
 
 /// What is copied goes to the page once, and only if there was something.
@@ -300,10 +308,30 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
 }
 
+/// By name, so that a new event doesn't compile until it has a number here.
+/// After that, the test below fails until it sends it.
+fn number(e: &Event) -> usize {
+    match e {
+        Event::Key(_) => 0,
+        Event::Click(..) => 1,
+        Event::Drag(..) => 2,
+        Event::Wheel(_) => 3,
+        Event::Size(..) => 4,
+        Event::Online(_) => 5,
+        Event::Answer { .. } => 6,
+        Event::Part { .. } => 7,
+        Event::Failed { .. } => 8,
+        Event::Google { .. } => 9,
+        Event::CanConnect => 10,
+        Event::Connected(_) => 11,
+    }
+}
+
 /// Whatever the page passes on, the machine goes on, and only answers to what it
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
+    let mut sent = [0; 12];
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -316,7 +344,10 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(10) {
+            let e = match rng.below(13) {
+                12 => Event::Online(n % 4 != 0),
+                10 => Event::CanConnect,
+                11 => Event::Connected(rng.below(2) == 0),
                 9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
@@ -349,11 +380,12 @@ fn a_hostile_page_changes_nothing() {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let part = matches!(e, Event::Part { .. });
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_));
+            sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
-            if part {
-                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer did something");
+            if quiet {
+                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer, or word of a sign-in, did something");
             }
             if answer && known {
                 p.waiting.retain(|(w, _)| *w != id);
@@ -367,6 +399,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
+    assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
 }
 
 /// Once the visitor signs in, the calendar comes straight from Google, for as

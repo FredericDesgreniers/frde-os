@@ -220,7 +220,8 @@ impl<D: BlockDevice> Machine<D> {
                 None
             }
             Event::Connected(all) => {
-                self.shell.notify(if all { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
+                // The page may say so, but only the proof counts.
+                self.shell.notify(if all && self.fetches.signed_in() { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
                 None
             }
             Event::Google { token, seconds } => {
