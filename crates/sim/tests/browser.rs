@@ -516,7 +516,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
         assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
     // Nobody asked for this one, so it isn't taken.
-    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), beat: 0, saying: None, durable: true };
+    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None, durable: true };
     p.hears(&serde_json::to_string(&welcome).unwrap());
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 

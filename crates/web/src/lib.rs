@@ -298,7 +298,7 @@ impl<D: BlockDevice> Machine<D> {
                 }
                 self.guests.insert(tab.clone(), Guest { screen, seen });
                 let state = Box::new(self.rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, beat: self.rt.beat(), saying: self.rt.saying().map(String::from), durable: self.durable });
+                self.out.push(Note::Welcome { tab, screen, state, saying: self.rt.saying().map(String::from), durable: self.durable });
             }
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {

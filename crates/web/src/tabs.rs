@@ -26,7 +26,7 @@ pub enum Note {
     Here { tab: Option<String> },
     /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, beat: u64, saying: Option<String>, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
     /// There are too many already.
     Full { tab: String },
     /// What happened after the state had `after` events.
@@ -119,7 +119,7 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, beat, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
+            Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 self.past.forget();
                 self.saying = saying;
@@ -128,7 +128,7 @@ impl Follower {
                 } else {
                     self.surface.move_to(screen);
                 }
-                (self.screen, self.state, self.beat, self.durable) = (Some(screen), Some(*state), beat, durable);
+                (self.screen, self.state, self.durable) = (Some(screen), Some(*state), durable);
                 (self.joined, self.full) = (true, false);
                 for wanted in std::mem::take(&mut self.queue) {
                     self.want(wanted, me, out);
@@ -273,7 +273,6 @@ impl<D: BlockDevice> Tab<D> {
                 // What the others want from now on has to wait for the next machine.
                 self.out.push(Note::Here { tab: None });
                 f.surface = m.surface;
-                f.beat = m.rt.beat();
                 Some(m.rt.into_device())
             }
             role => {

@@ -55,6 +55,15 @@ impl Browser {
         self.tabs.insert(name.into(), (t, VecDeque::new()));
         self.host();
     }
+    /// The machine stops where it is, and goes on in this tab.
+    fn move_to(&mut self, name: &str) {
+        let from = self.host.take().unwrap();
+        let mut disk = self.tabs.get_mut(&from).unwrap().0.give().unwrap().into_device();
+        disk.power_cycle();
+        self.disk = Some(disk);
+        self.watched.clear();
+        self.host_in(name);
+    }
     /// Give the disk to a tab, if nobody has it.
     fn host(&mut self) {
         let Some(name) = self.tabs.keys().next().cloned() else { return };
@@ -402,7 +411,7 @@ fn every_tab_can_look_back() {
     b.tabs.get_mut("a").unwrap().1.clear();
     b.open("c", None);
     b.run(3);
-    b.close("a");
+    b.move_to("c");
     b.run(300);
     assert!(b.trouble.is_empty());
     assert!(picture(&b) != before, "nothing new to see");
@@ -410,6 +419,55 @@ fn every_tab_can_look_back() {
     b.run(3);
     assert!(b.state("c").files.is_empty());
     b.agree();
+}
+
+/// A new tab looks back at what was open before it was there, the same as an old one.
+#[test]
+fn a_new_tab_sees_the_past_as_it_was() {
+    let mut b = two();
+    b.ask("a", "make a game");
+    b.run(20);
+    b.open("c", None);
+    b.run(5);
+    for tab in ["a", "c"] {
+        // What was open then is at the bottom.
+        b.event(tab, Event::Size(800, 900));
+        b.ask(tab, "history");
+        b.keys(tab, &["Escape"]);
+    }
+    b.run(300);
+    // While the new screen was there, it was empty, so only before that they are the same.
+    let mut same = vec![];
+    for _ in 0..12 {
+        for tab in ["a", "c"] {
+            b.keys(tab, &["ArrowLeft"]);
+        }
+        b.run(5);
+        same.push(b.picture("a") == b.picture("c"));
+    }
+    assert!(!same[0] && same[2..].iter().all(|s| *s), "{same:?}");
+}
+
+/// What was said before a tab opened isn't news there, wherever the machine is.
+#[test]
+fn a_new_tab_shows_no_old_words() {
+    let new = |alone: bool| {
+        let mut b = Browser::new(1);
+        b.open("a", None);
+        b.ask("a", "hello");
+        b.run(20);
+        b.open("c", Some(0));
+        b.run(1);
+        if alone {
+            b.close("c");
+            b.close("a");
+            b.open("c", Some(0));
+        }
+        b.keys("c", &["Escape"]);
+        b.run(100);
+        b.picture("c")
+    };
+    assert!(new(true) == new(false));
 }
 
 /// A search from there finds the same as one in the tab with the disk.
@@ -776,36 +834,39 @@ fn a_clock_moves_in_every_tab() {
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
     b.command("b", serde_json::json!({"do": "view.save", "name": "clock", "code": code}));
     b.ask("b", "/open clock");
-    b.run(100);
+    b.keys("b", &["Escape"]);
+    b.run(500);
     // Within one second, because everything is drawn anew after it.
     while !(NOW + b.up).is_multiple_of(1000) {
         b.up += 8;
     }
     b.run(5);
-    let (events, before) = (b.state("a").events, b.picture("b"));
+    // Only the page, because the pill may move by itself.
+    let page = |b: &Browser| b.picture("b")[..320 * 160].to_vec();
+    let (events, before) = (b.state("a").events, page(&b));
     b.run(30);
     assert_eq!(b.state("a").events, events);
-    assert!(b.picture("b") != before);
+    assert!(page(&b) != before);
 }
 
 /// What a tab says while its machine is lost is said again, also that a view was left.
 #[test]
 fn leaving_a_view_outlasts_the_machine() {
-    let mut b = two();
-    b.ask("b", "make a game");
-    b.run(20);
-    b.event("b", Event::Key("F2".into()));
-    b.up += 16;
-    b.step("b");
-    b.tabs.get_mut("a").unwrap().1.clear();
-    b.open("0", None);
-    let mut disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
-    disk.power_cycle();
-    (b.disk, b.host) = (Some(disk), None);
-    b.watched.clear();
-    b.host_in("a");
-    b.run(20);
-    assert_eq!(b.shown("b"), None);
+    // Whether it goes to that tab or stays elsewhere.
+    for to in ["a", "b"] {
+        let mut b = two();
+        b.ask("b", "make a game");
+        b.run(20);
+        b.event("b", Event::Key("F2".into()));
+        b.up += 16;
+        b.step("b");
+        assert!(b.tabs["a"].1.iter().any(|n| n.contains("view.close")));
+        b.tabs.get_mut("a").unwrap().1.clear();
+        assert_eq!(b.shown("b"), Some("Ring"));
+        b.move_to(to);
+        b.run(20);
+        assert_eq!(b.shown("b"), None);
+    }
 }
 
 /// Someone who did something in a new tab isn't moved to another screen.
@@ -843,15 +904,23 @@ fn every_tab_reaches_its_own_page() {
             b.run(2);
         }
     }
+    // A page says so at once, before its tab knows the state.
+    b.open("c", None);
+    b.event("c", Event::CanConnect);
+    b.run(5);
+    b.keys("c", &["Escape", "BackTab", "Enter"]);
+    b.run(2);
+    assert_eq!(b.outside, [("c".to_string(), Outside::Connect)]);
+    b.close("c");
     // It knows where to type, also after a change.
     b.run(100);
-    let before = b.texts["b"].clone();
-    assert_eq!((before.len(), &b.texts["a"]), (1, &before));
+    assert!(!b.texts["b"].is_empty() && b.texts["a"] == b.texts["b"]);
     let tree = serde_json::json!({"type": "input", "name": "who", "label": "Who"});
     b.command("b", serde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
     b.ask("b", "/open Form");
     b.run(200);
-    assert_eq!((b.texts["a"].len(), b.texts["b"].len()), (1, 2));
+    let field = |tab: &str| b.texts[tab].iter().any(|r| r.w > 250);
+    assert!(!field("a") && field("b"), "{:?}", b.texts);
 }
 
 /// A tab without the machine has the proof as well, and says no more than that allows.
@@ -893,7 +962,10 @@ fn the_tour_ends_once() {
             b.step("b");
         }
         assert_eq!(b.said.iter().filter(|n| n.contains("\"tour\"") && n.starts_with("{\"do\"")).count(), 1);
-        b.run(3);
+        // The machine stops before it hears that, so it's said again.
+        b.tabs.get_mut("a").unwrap().1.clear();
+        b.move_to("a");
+        b.run(20);
         assert_eq!(b.state("b").tour, None);
         b.keys("b", &["Meta"]);
         b.command("b", serde_json::json!({"do": "view.delete", "name": "Groceries"}));
@@ -1087,7 +1159,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = serde_json::to_string(b.state("a")).unwrap();
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), beat: 0, saying: None, durable: true };
+    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, durable: true };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
