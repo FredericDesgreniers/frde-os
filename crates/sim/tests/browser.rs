@@ -4,8 +4,8 @@ use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
-use fos_web::{Event, Machine, SERVICES};
-use serde_json::json;
+use fos_web::{Event, Machine, Note, Tab, SERVICES};
+use serde_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -323,6 +323,146 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
+    for seed in 0..20 {
+        hostile_notes_to_a_follower(seed);
+    }
+}
+
+/// Do `f` to everything that a note holds, in any depth.
+fn each(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    match v {
+        Value::Array(a) if !a.is_empty() => a.iter_mut().for_each(|v| each(v, f)),
+        Value::Object(o) if !o.is_empty() => o.values_mut().for_each(|v| each(v, f)),
+        v => f(v),
+    }
+}
+
+/// Two tabs: `host` has the machine, and `b` follows it.
+struct Pair {
+    host: Tab<Sparse<SimDisk>>,
+    b: Tab<Sparse<SimDisk>>,
+    up: u64,
+    /// What the machine said.
+    said: Vec<Value>,
+}
+
+impl Pair {
+    fn new(seed: u64) -> Self {
+        let m = Page::new(seed).m.unwrap();
+        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None));
+        host.event(NOW, Event::Size(0, 0), b"").unwrap();
+        b.event(NOW, Event::Size(0, 0), b"").unwrap();
+        host.take(NOW, m).unwrap();
+        Pair { host, b, up: 0, said: vec![] }
+    }
+    fn hears(&mut self, note: &str) {
+        self.b.event(NOW + self.up, Event::Note, note.as_bytes()).unwrap();
+    }
+    /// Both go around, and hear each other.
+    fn run(&mut self, ms: u64) {
+        self.up += ms;
+        let (now, up) = (NOW + self.up, self.up);
+        self.b.step(now, up).unwrap();
+        for n in self.b.notes() {
+            self.host.event(now, Event::Note, &serde_json::to_vec(&n).unwrap()).unwrap();
+        }
+        for (id, r) in self.host.step(now, up).unwrap().requests {
+            let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        }
+        for n in self.host.notes() {
+            let note = serde_json::to_value(&n).unwrap();
+            self.hears(&note.to_string());
+            self.said.push(note);
+        }
+    }
+    fn agree(&self) -> bool {
+        let [a, b] = [&self.host, &self.b].map(|t| serde_json::to_value(t.state()).unwrap());
+        a == b
+    }
+}
+
+/// A tab without the machine believes what the machine says. So something false
+/// can show there, but it never stops the tab, and all is right again once the
+/// machine is heard.
+fn hostile_notes_to_a_follower(seed: u64) {
+    const HERE: &str = r#"{"here":{"tab":null}}"#;
+    let mut rng = Rng::new(seed);
+    let mut p = Pair::new(seed);
+    for (i, ask) in ["/write one 1", "make a game", "plan my day", "/timer 5 tea"].iter().enumerate() {
+        p.run(16);
+        p.host.event(NOW + p.up, Event::Ask(ask.to_string()), b"").unwrap();
+        (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
+        if i > 1 {
+            // It also asks about the past.
+            for key in ["F3", "ArrowLeft"] {
+                p.b.event(NOW + p.up, Event::Key(key.into()), b"").unwrap();
+                (0..4).for_each(|_| p.run(16));
+            }
+        }
+    }
+    assert!(p.agree(), "seed {seed}: it never followed");
+    for kind in ["welcome", "events", "told"] {
+        assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
+    }
+    // Nobody asked for this one, so it isn't taken.
+    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), beat: 0, saying: None, durable: true };
+    p.hears(&serde_json::to_string(&welcome).unwrap());
+    assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
+
+    let (mut drawn, mut believed) = (0, 0);
+    for _ in 0..80 {
+        let kind = *rng.pick(&["welcome", "events", "events", "told", "did"]);
+        if kind == "welcome" {
+            // It asks to join, and the false one is the first to arrive.
+            p.hears(HERE);
+            p.up += 1000;
+            p.b.step(NOW + p.up, p.up).unwrap();
+        }
+        let some: Vec<&Value> = p.said.iter().filter(|n| n.get(kind).is_some()).collect();
+        if some.is_empty() {
+            continue;
+        }
+        let mut note = (*rng.pick(&some)).clone();
+        if kind == "events" {
+            note[kind]["after"] = p.b.state().unwrap().events.into();
+        }
+        let mut count = 0;
+        each(&mut note, &mut |_| count += 1);
+        let changes = rng.below(8);
+        each(&mut note, &mut |v| {
+            if rng.below(count) >= changes {
+                return;
+            }
+            // Mostly a number for a number and so on, because anything else isn't even read.
+            *v = match v {
+                Value::Number(_) => json!(*rng.pick(&[0, 1, u64::MAX, u64::MAX - 1, 1 << 53, i32::MAX as u64])),
+                Value::String(_) => json!(*rng.pick(&["", "\0", "\u{202e}", "Ring", "one", "b"])),
+                Value::Bool(b) => json!(!*b),
+                _ => rng.pick(&[Value::Null, json!([]), json!({}), json!(u64::MAX)]).clone(),
+            };
+        });
+        let note = note.to_string();
+        let end = if rng.below(8) == 0 { note.floor_char_boundary(rng.below(note.len() as u64) as usize) } else { note.len() };
+        p.hears(&note[..end]);
+        believed += !p.agree() as u32;
+        for _ in 0..2 {
+            let key = *rng.pick(&["F1", "F2", "F3", "F4", "Tab", "Enter", "ArrowLeft", "ArrowRight", " ", "Escape", "PageDown"]);
+            let (now, x, y) = (NOW + p.up, rng.below(400) as i32, rng.below(400) as i32);
+            p.b.event(now, Event::Key(key.into()), b"").unwrap();
+            p.b.event(now, Event::Click(x, y), b"").unwrap();
+            p.up += 16;
+            drawn += p.b.step(now, p.up).unwrap().drawn.is_some() as u32;
+        }
+        // Sometimes the machine hears what came of it, and answers.
+        if rng.below(3) == 0 {
+            p.run(16);
+        }
+    }
+    assert!(drawn > 0 && believed > 0, "seed {seed}: nothing false was believed or drawn");
+    p.hears(HERE);
+    (0..4).for_each(|_| p.run(1000));
+    assert!(p.agree(), "seed {seed}: it stayed wrong");
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the

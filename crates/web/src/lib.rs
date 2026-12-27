@@ -272,7 +272,7 @@ impl<D: BlockDevice> Machine<D> {
             }
             Note::Do { tab, n, wanted } => {
                 let Some(screen) = self.guests.get(&tab).map(|g| g.screen) else {
-                    self.out.push(Note::Did { tab: tab.clone(), n, refused: Some("That didn't reach the machine. Try it again.".into()) });
+                    // It may have asked the machine in the tab before this one, which may have done it. It says so itself.
                     self.out.push(Note::Here { tab: Some(tab) });
                     return Ok(());
                 };

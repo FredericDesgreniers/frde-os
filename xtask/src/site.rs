@@ -117,6 +117,17 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
     git(copy, &["push", "--quiet", "origin", "main"]).map(drop)
 }
 
+/// The version can start with a digit, so it only fits at the end of a text, and never in the name of something.
+#[cfg(test)]
+#[test]
+fn any_version_fits_the_page() {
+    for name in ["index.html", "worker.js"] {
+        let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
+        let after: Vec<&str> = text.split("VERSION").skip(1).collect();
+        assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}");
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn only_main_goes_online() {

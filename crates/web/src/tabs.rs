@@ -119,7 +119,7 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, beat, saying, durable } if tab == me => {
+            Note::Welcome { tab, screen, mut state, beat, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 self.past.forget();
                 self.saying = saying;
@@ -148,8 +148,7 @@ impl Follower {
             }
             Note::Told { tab, about, answer } if tab == me => self.past.hear(about, answer),
             Note::Did { tab, n, refused } if tab == me => {
-                self.sent.remove(&n);
-                if let Some(why) = refused {
+                if let (Some(_), Some(why)) = (self.sent.remove(&n), refused) {
                     self.surface.notify(why);
                 }
             }

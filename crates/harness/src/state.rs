@@ -316,16 +316,18 @@ impl State {
         if let Some(name) = self.open_view.take() {
             self.screens.insert(0, Screen { open: Some(name), opened_at: self.events });
         }
-        for v in self.views.values_mut().filter(|v| !v.data.is_null()) {
+        for v in self.views.values_mut() {
             let v = Rc::make_mut(v);
-            v.vars = old_data(&core::mem::take(&mut v.data));
+            if !v.data.is_null() {
+                v.vars = old_data(&core::mem::take(&mut v.data));
+            }
             v.measure();
         }
         let files: usize = self.files.iter().map(|(p, f)| p.len() + f.content.len()).sum();
         self.bytes = files + self.views.values().map(|v| v.size).sum::<usize>();
-        let first = self.events + 1 - (self.recent.len() as u64).min(self.events);
+        let first = self.events.saturating_add(1) - (self.recent.len() as u64).min(self.events);
         if self.recent_at.len() != self.recent.len() {
-            self.recent_at = (0..self.recent.len() as u64).map(|i| first + i).collect();
+            self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
     }
 
@@ -366,7 +368,7 @@ impl State {
             let apps = self.ticks.len();
             let count = self.ticks.entry(name.clone()).or_default();
             let again = *count > 0;
-            *count += times;
+            *count = count.saturating_add(*times);
             // Of several apps at once, each has its own line.
             let old = self.recent.iter_mut().rev().take(apps).find(|l| again && l.starts_with(&line));
             if *count > 1 {
@@ -490,20 +492,21 @@ impl State {
         }
     }
 
-    /// Fold one event in. Never fails: whatever is in the log already happened.
+    /// Fold one event in. Never fails: whatever is in the log already happened,
+    /// and a copy of the machine hears of events from elsewhere, with any number in them.
     pub fn apply(&mut self, ev: &Event) {
         self.now = self.now.max(ev.at);
-        let first = self.events + 1;
-        self.events += ev.count();
+        let first = self.events.saturating_add(1);
+        self.events = self.events.saturating_add(ev.count());
         self.note(ev, first);
         self.witness(ev);
         if matches!(ev.by, Actor::User | Actor::Press { .. }) {
             self.last_screen = ev.screen;
         }
-        let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
+        let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
         match &ev.body {
             Body::Booted => {
-                self.boots += 1;
+                self.boots = self.boots.saturating_add(1);
                 self.network = None;
                 self.recover_effects();
             }
@@ -588,7 +591,7 @@ impl State {
                     }
                     v.heard = heard.unwrap_or(v.heard);
                     if *gave > 0 {
-                        v.busy_until = v.busy_until.max(ev.at) + APP_REGAIN_MS * gave;
+                        v.busy_until = v.busy_until.max(ev.at).saturating_add(APP_REGAIN_MS.saturating_mul(*gave));
                     }
                 });
             }
@@ -644,7 +647,7 @@ impl State {
                 used(*id);
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
-                        t.steps += 1;
+                        t.steps = t.steps.saturating_add(1);
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
@@ -653,7 +656,7 @@ impl State {
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
                     e.state = EffectState::Running { since: ev.at };
-                    e.attempts += 1;
+                    e.attempts = e.attempts.saturating_add(1);
                 }
             }
             Body::EffectRetry { id, not_before, .. } => {
@@ -819,7 +822,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
         Body::FileEdited { path, start, end, text } => {
             match before.and_then(|s| s.files.get(path)) {
-                Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len() + start).saturating_sub(*end)),
+                Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len()).saturating_add(*start).saturating_sub(*end)),
                 None => format!("wrote {path}"),
             }
         }

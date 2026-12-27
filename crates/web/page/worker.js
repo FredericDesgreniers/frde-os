@@ -11,7 +11,8 @@ let wasm, context, file, timer, image, name, began, stepped = 0, shown = false;
 /** Whether this tab has the machine's lock, and what lets go of it or stops waiting for it. */
 let held = false, release = () => {}, quit = () => {};
 // Tabs with another version of this program may not understand each other, so those can't meet here.
-const others = new BroadcastChannel("frde_os VERSION");
+// Without locks nobody knows who has the machine, so then every tab is on its own. There is no disk then either.
+const others = navigator.locks ? new BroadcastChannel("frde_os VERSION") : { postMessage() {} };
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
@@ -30,7 +31,7 @@ function close() {
 
 /**
  * Holds one of the browser's locks while `f` runs. The browser takes it back when this tab is gone,
- * whatever the reason. Without locks there is also no disk, so then every tab is on its own.
+ * whatever the reason.
  */
 const lock = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
 

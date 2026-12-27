@@ -73,7 +73,7 @@ let worker, canvas, crashes = [], here = false, isOff = false;
 
 // One machine, in every tab that is open. This is for the buttons above it and for the pages
 // themselves. What the machines say to each other goes between the workers.
-const NAME = crypto.randomUUID?.() ?? String(Math.random()), VERSION = "VERSION", LOADED = Date.now();
+const NAME = crypto.randomUUID?.() ?? String(Math.random()), BUILD = "VERSION", LOADED = Date.now();
 const tabs = new BroadcastChannel("frde_os pages");
 
 const size = () => {
@@ -123,7 +123,7 @@ async function start(after = "") {
       off.hidden = !data.trouble;
       sign.textContent = data.trouble;
       on.hidden = true;
-      if (data.trouble) tabs.postMessage({ version: VERSION });
+      if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.power === false) {
       stop("The machine is off.", true);
@@ -204,7 +204,7 @@ tabs.onmessage = ({ data }) => {
     clearTimeout(next);
     stop("Another tab is erasing the machine…", true);
     isOff = true;
-  } else if (data.version && data.version !== VERSION) {
+  } else if (data.version && data.version !== BUILD) {
     // A tab with another version can't join us, so get the version that is online now. Not in circles, if that's still another.
     setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
   }

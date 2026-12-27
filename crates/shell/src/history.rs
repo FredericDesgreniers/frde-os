@@ -100,7 +100,7 @@ impl History {
                 ("line", Some((x, _))) => {
                     let width = action["width"].as_i64().unwrap_or(1).max(1);
                     let part = (x as i64).clamp(0, width) as u64;
-                    Look::At(Moment::Event(self.oldest + (now - self.oldest.min(now)) * part / width as u64))
+                    Look::At(Moment::Event(self.oldest.saturating_add(now.saturating_sub(self.oldest).saturating_mul(part) / width as u64)))
                 }
                 _ => Look::Now,
             },
@@ -120,7 +120,7 @@ impl History {
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
-        let x = ((shown.events.saturating_sub(self.oldest)) * (width as u64 - 12) / whole) as i32 + 6;
+        let x = (shown.events.saturating_sub(self.oldest).saturating_mul(width as u64 - 12) / whole) as i32 + 6;
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 3, w, 6]), color: color.into(), radius: 3, ..Default::default() };
         let knob = Shape { circle: Some([x, BAR / 2, 8]), color: "accent".into(), ..Default::default() };
         children.push(Node::Canvas {
