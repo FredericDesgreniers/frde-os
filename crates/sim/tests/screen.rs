@@ -347,41 +347,43 @@ fn little_is_drawn_again() {
     assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
 }
 
-/// The agent's mark is a dot while it rests, and grows into a ring while it works.
+/// The agent's mark is an f in a ring while it rests. The f is pulled out into
+/// the ring while it works, and comes back after.
 #[test]
-fn the_dot_opens_into_a_ring() {
+fn the_f_opens_into_a_ring() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Esc);
     d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
-    // The middle of the mark, and how far out it differs from the glass around it.
+    // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
     let look = |d: &mut Desk| {
         let px = d.draw();
-        let (x, y) = (W / 2 - 220 + 27, H - 20 - 27);
-        let at = |dx: i32| px[(y * W + x + dx) as usize];
+        let at = |dx: i32, dy: i32| px[((H - 47 + dy) * W + W / 2 - 193 + dx) as usize];
         let apart = |a: u32, b: u32| (0..3).map(|i| (a >> (8 * i) & 0xff).abs_diff(b >> (8 * i) & 0xff)).max().unwrap();
-        let size = (0..14).rev().find(|dx| apart(at(*dx), at(16)).max(apart(at(-dx), at(-16))) > 24);
-        (at(0), size.unwrap_or(0))
+        let inside = (-6..6).flat_map(|y: i32| (-6..6).map(move |x: i32| (x, y))).filter(|(x, y)| (2 * x + 1).pow(2) + (2 * y + 1).pow(2) < 144);
+        (inside.filter(|(x, y)| apart(at(*x, *y), at(16, *y)) > 24).count(), at(-7, -6))
     };
-    let settle = |d: &mut Desk| (0..100).for_each(|_| _ = d.shell.glide(20));
-    look(&mut d);
-    settle(&mut d);
-    let (middle, dot) = look(&mut d);
-    assert_eq!(middle, Theme::DARK.text);
-    assert!((3..6).contains(&dot), "{dot}");
+    let follow = |d: &mut Desk| {
+        look(d);
+        (0..60).map(|_| (d.shell.glide(16), look(d)).1).collect::<Vec<_>>()
+    };
+    // The soft edge of its end can add a pixel or two on the way.
+    let sizes = |seen: &[(usize, u32)]| seen.iter().map(|s| s.0).collect::<Vec<_>>();
+    let rest = follow(&mut d)[59];
+    assert!(rest.0 > 20 && rest.1 == Theme::DARK.text, "{rest:x?}");
 
     "hello".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
-    let follow = |d: &mut Desk| {
-        look(d);
-        (0..60).map(|_| (d.shell.glide(16), look(d).1).1).collect::<Vec<_>>()
-    };
-    let grows = follow(&mut d);
-    assert!(grows.is_sorted() && grows[0] < 7 && grows[59] >= 8, "{grows:?}");
-    assert!(grows.iter().any(|s| (6..8).contains(s)), "it jumped: {grows:?}");
+    let opens = follow(&mut d);
+    let left = sizes(&opens);
+    assert!(left.is_sorted_by(|a, b| a + 2 >= *b) && left[59] == 0, "{left:?}");
+    let between = |sizes: &[usize]| sizes.iter().filter(|n| (1..rest.0).contains(n)).count();
+    assert!(between(&left) > 5, "it jumped: {left:?}");
+    let (red, blue) = (opens[59].1 >> 16, opens[59].1 & 0xff);
+    assert!(red > blue + 20, "not amber: {:x}", opens[59].1);
     d.rt.submit(d.now, Actor::User, Command::CancelTurn { turn: *d.rt.state().turns.keys().next().unwrap() }).unwrap();
-    let shrinks = follow(&mut d);
-    assert!(shrinks.iter().rev().is_sorted() && shrinks[59] == dot, "{shrinks:?}");
-    assert!(shrinks.iter().any(|s| (6..8).contains(s)), "it jumped: {shrinks:?}");
+    let closes = follow(&mut d);
+    assert!(sizes(&closes).is_sorted_by(|a, b| *a <= b + 2) && closes[59] == rest, "{closes:x?}");
+    assert!(between(&sizes(&closes)) > 5, "it jumped: {closes:x?}");
 }
 
 /// The caret blinks where typing goes, stays in sight while you type, and

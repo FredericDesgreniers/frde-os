@@ -235,18 +235,22 @@ impl Canvas<'_> {
         }
     }
 
-    /// The agent's mark: a small dot that opens into a thin ring, lit from the
-    /// direction `angle` and amber once it's open. `open` goes up to 256.
+    /// The agent's mark: an f that runs on into a ring as one line. While it
+    /// opens, the f is pulled out into the ring, which turns amber and is lit
+    /// from the direction `angle`. `open` goes up to 256.
     pub fn mark(&mut self, (x, y): (i32, i32), angle: i32, open: i32, t: &Theme) {
+        // In sixteenths of a pixel, like F.
+        const RADIUS: i32 = 136;
+        const HALF: i32 = 15;
         let color = mix(t.text, t.accent, open as u32);
-        // Where it ends and where its hole does, in sixteenths of a pixel. A dot has no hole.
-        let (outer, inner) = (72 + 79 * open / 256, -16 + 137 * open / 256);
         let light = (wave(angle + 0x4000), wave(angle));
+        let letter = letter(open);
         for py in -11..11 {
             for px in -11..11 {
                 let (dx, dy) = (px * 16 + 8, py * 16 + 8);
-                let d = ((dx * dx + dy * dy) as u32).isqrt() as i32;
-                let covered = (((outer - d).min(d - inner) + 8) * 16).clamp(0, 256);
+                let d = length(dx, dy);
+                let near = letter.iter().map(|(a, b)| from_line((dx, dy), *a, *b)).fold((d - RADIUS).abs(), i32::min);
+                let covered = ((HALF + 8 - near) * 16).clamp(0, 256);
                 if covered > 0 {
                     let facing = ((dx * light.0 + dy * light.1) / d).clamp(-256, 256);
                     let lit = 40 + (facing + 256) * 216 / 512;
@@ -256,6 +260,41 @@ impl Canvas<'_> {
             }
         }
     }
+}
+
+type Spot = (i32, i32);
+
+/// The f of the mark, from its foot to where it meets the ring.
+const F: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
+
+/// The lines that are left of the f when the mark is this far open.
+fn letter(open: i32) -> Vec<(Spot, Spot)> {
+    let part = |a: i32, b: i32, done: i32, all: i32| a + (b - a) * done / all.max(1);
+    let lines = || F.iter().zip(&F[1..]).map(|(a, b)| (*a, *b, length(b.0 - a.0, b.1 - a.1)));
+    let mut gone = lines().map(|l| l.2).sum::<i32>() * open / 256;
+    let mut left = Vec::new();
+    for (a, b, long) in lines() {
+        if gone < long {
+            left.push(((part(a.0, b.0, gone, long), part(a.1, b.1, gone, long)), b));
+        }
+        gone = (gone - long).max(0);
+    }
+    if open < 256 {
+        // The bar draws back into the stem.
+        left.push(((part(-74, F[0].0, open, 256), 0), (part(20, F[0].0, open, 256), 0)));
+    }
+    left
+}
+
+fn length(x: i32, y: i32) -> i32 {
+    ((x * x + y * y) as u32).isqrt() as i32
+}
+
+/// How far `p` is from the line between `a` and `b`.
+fn from_line(p: Spot, a: Spot, b: Spot) -> i32 {
+    let (to, off) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
+    let along = ((to.0 * off.0 + to.1 * off.1) * 256 / (to.0 * to.0 + to.1 * to.1).max(1)).clamp(0, 256);
+    length(off.0 - to.0 * along / 256, off.1 - to.1 * along / 256)
 }
 
 /// Hold back a colour that text would be hard to read on.
