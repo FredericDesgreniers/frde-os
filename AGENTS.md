@@ -1,7 +1,8 @@
 # Working on frde_os
 
 An operating system in Rust with an agent harness at its core. Read `README.md`
-first: it has the layers, the commands and the rules that the tests enforce.
+first for the principles and layers, then `docs/reference.md` for the commands,
+the limits and the rules that the tests enforce.
 
 ## Decisions that stand
 
@@ -51,4 +52,5 @@ cargo clippy --workspace --exclude fos-kernel --all-targets
 - The simplest thing that works. Little code, few dependencies, no unused options.
 - Comments say why, in plain words. Text on the screen is for people, not developers.
 - `log`, `harness`, `net`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.
-- Update `README.md` when behaviour or limits change.
+- Update `docs/reference.md` when behaviour or limits change, and `README.md` when
+  the principles or layers do. Keep the README short.

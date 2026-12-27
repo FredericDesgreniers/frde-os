@@ -281,8 +281,8 @@ fn instructions_match_the_system() {
     // The example app works too.
     let app = INSTRUCTIONS.split("```").nth(1).unwrap();
     fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
-    let readme = include_str!("../../../README.md");
-    let app = readme.split("```js\n").nth(1).unwrap().split("```").next().unwrap();
+    let reference = include_str!("../../../docs/reference.md");
+    let app = reference.split("```js\n").nth(1).unwrap().split("```").next().unwrap();
     fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
     // Serde lists every name it knows when it meets one it doesn't.
     let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
