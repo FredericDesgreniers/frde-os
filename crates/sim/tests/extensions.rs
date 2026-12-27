@@ -1,7 +1,7 @@
 //! Apps that work for others: in the background, with outside services, and
 //! when an agent asks them to.
 use fos_harness::*;
-use fos_sim::{disk::SimDisk, google::Google, Rng};
+use fos_sim::{disk::SimDisk, google::Google, Rng, EXTENSIONS};
 use serde_json::{json, Value};
 
 /// 27 December 2026, 14:00 UTC.
@@ -10,6 +10,7 @@ const NOW: u64 = 1_798_380_000_000;
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut rt = Runtime::open(disk, NOW).ok().unwrap().0;
+    rt.offer(EXTENSIONS);
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -91,7 +92,8 @@ fn the_calendar() {
     let chat: Vec<&str> = rt.state().chat.iter().map(|c| c.text.as_str()).collect();
     assert!(!chat.iter().any(|c| c.contains("googleapis")), "{chat:?}");
 
-    // It keeps itself up to date without being on screen, also after a restart.
+    // It keeps itself up to date without being on screen, also after a restart,
+    // and in a build that doesn't offer it.
     let before = asked.len();
     let mut disk = rt.into_device();
     disk.power_cycle();
@@ -301,7 +303,7 @@ fn an_agent_makes_its_own_tools() {
     ask(&mut rt);
     let mut agent = Agent { steps: vec![vec![json!({"do": "view.save", "name": "Sums", "code": COUNTER})]], seen: vec![] };
     live(&mut rt, &mut now, 200, &mut agent, &mut |_| panic!());
-    let request = model_request(rt.state(), 0);
+    let request = model_request(rt.state(), EXTENSIONS, 0);
     assert_eq!(request["actions"]["Sums"]["double"], "double n. with: {n}");
     assert!(request["can_install"].to_string().contains("Google Calendar"));
 
@@ -404,4 +406,34 @@ const actions = {post: {about: 'post', run() { os({do: 'web.request', method: 'P
     rt.effect_done(now, id, EffectResult::Answer { status: 201, body: String::new(), truncated: false }).unwrap();
     assert_eq!(heard(&rt)[1], 201);
     assert!(rt.state().effects.is_empty());
+}
+
+/// Each build has its own list, so that nobody is offered what isn't for them.
+#[test]
+fn only_what_a_build_offers_can_be_installed() {
+    const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
+    let (mut rt, now) = (runtime(), NOW);
+    let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0)["can_install"].clone();
+    rt.offer(&[LAMP]);
+    assert_eq!(offered(&rt, &[LAMP]), json!([{"name": "Lamp", "about": "the light on the desk"}]));
+    let mail = json!({"do": "app.install", "name": "Mail"});
+    assert!(matches!(user(&mut rt, now, mail.clone()), Outcome::Rejected(w) if w.contains("Lamp") && !w.contains("Calendar")));
+    assert!(matches!(user(&mut rt, now, json!({"do": "app.install", "name": "Lamp"})), Outcome::Done(_)));
+    assert_eq!(offered(&rt, &[LAMP]), json!([]));
+
+    // Another build keeps what was installed, but doesn't offer it.
+    let mut rt = Runtime::open(rt.into_device(), now).ok().unwrap().0;
+    assert_eq!(rt.state().views["Lamp"].vars["state"]["on"], false);
+    assert!(matches!(user(&mut rt, now, json!({"do": "app.install", "name": "Lamp"})), Outcome::Rejected(_)));
+    rt.offer(EXTENSIONS);
+    assert!(matches!(user(&mut rt, now, mail), Outcome::Done(_)));
+}
+
+#[test]
+fn the_first_line_of_an_extension_says_what_it_is() {
+    let e = Extension::new("// Été: it's: warm\nlet a = 1;\n");
+    assert_eq!((e.name, e.about, e.code), ("Été", "it's: warm", "// Été: it's: warm\nlet a = 1;\n"));
+    for bad in ["", "// ", "let a = 1;", "// Name\n// b: c", "// : about", "// Name: ", "// Name:\nabout", "// Name: \nabout"] {
+        assert!(std::panic::catch_unwind(|| Extension::new(bad)).is_err(), "{bad:?}");
+    }
 }

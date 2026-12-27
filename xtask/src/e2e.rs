@@ -41,7 +41,7 @@ const PARALLEL: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
 pub fn run(only: &[String]) {
-    let efi = vm::build();
+    let efi = vm::build(None);
     no_vector_registers(&efi);
     let cases: Vec<Case> =
         CASES.iter().filter(|c| only.is_empty() || only.iter().any(|o| c.0.starts_with(o.as_str()))).copied().collect();

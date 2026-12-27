@@ -19,6 +19,8 @@ use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
+/// Always this list: a computer can be built with another one, which may be private.
+const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
@@ -126,7 +128,7 @@ impl<D: BlockDevice> Machine<D> {
     /// is false for a disk that is gone when the page closes.
     pub fn open(mut dev: D, now: u64, salt: u64, durable: bool) -> Result<Self, Fatal> {
         let mut formatted = false;
-        let rt = loop {
+        let mut rt = loop {
             match Runtime::open(dev, now) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
@@ -137,6 +139,7 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
+        rt.offer(EXTENSIONS);
         let shell = Shell::new(rt.state());
         Ok(Machine {
             rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,

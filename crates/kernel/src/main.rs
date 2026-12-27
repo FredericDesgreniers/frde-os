@@ -45,6 +45,8 @@ use fos_ui::Fonts;
 use ps2::Input;
 use nic::Network;
 
+/// The list that `./os run --edition` names, or else `extensions/computer.rs`.
+const EXTENSIONS: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
 const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.
 const WHEEL: i32 = 40;
@@ -136,6 +138,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
     let (mut rt, durable, notice) = open(clock());
+    rt.offer(EXTENSIONS);
     let mut network = Network::start();
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();

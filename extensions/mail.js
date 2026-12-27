@@ -1,4 +1,5 @@
-// The person's Gmail, read only. It keeps the start of the latest mails in the
+// Mail: the person's Gmail: the inbox, search and reading, read only
+// It keeps the start of the latest mails in the
 // inbox here. Searching and reading a whole mail ask Google each time.
 const API = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 
