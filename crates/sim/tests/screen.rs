@@ -1293,6 +1293,54 @@ fn going_back_is_for_every_screen() {
     let done = rt.submit_on(0, 2000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
     assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     assert_eq!([0, 1, 2].map(|s| rt.state().open_on(s)), [Some("a"), Some("b"), Some("c")]);
+    // From a screen that is newer than that, it shows what the person had on the one before.
+    let done = rt.submit_on(2, 2000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+    assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    assert_eq!(rt.state().open_on(2), Some("b"));
+}
+
+/// What happens on one screen stays there, and what has no place goes where the person was last.
+#[test]
+fn everything_has_its_screen() {
+    let mut rt = runtime();
+    let text = || Some("let n = 0; let every = 200; function tick() { n++ } function view() { return {type: 'text', text: 'x'} }".to_string());
+    for name in ["a", "b"] {
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: text() }).unwrap();
+    }
+    rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
+    let turn = *rt.state().turns.keys().next().unwrap();
+    assert!(model_request(rt.state(), &[], turn).get("screens").is_none(), "one screen needs no list");
+    for screen in 1..4 {
+        assert!(rt.screen(1000, screen, true).unwrap());
+    }
+    // A button opens things where it was pressed.
+    let open = serde_json::json!({"do": "view.open", "name": "a"});
+    rt.submit_raw(2, 1000, "b", &open).unwrap();
+    assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("a"), None]);
+    // So that was the last one used, and an app that nobody sees opens things there.
+    let code = "let every = 60000; function tick() { os({do: 'view.open', name: 'b'}) } function view() { return {type: 'text', text: 'x'} }";
+    rt.submit_on(2, 1000, Actor::User, Command::ViewSave { name: "slow".into(), tree: None, code: Some(code.into()) }).unwrap();
+    rt.pump(1000).unwrap();
+    rt.pump(70_000).unwrap();
+    assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("b"), None]);
+    // Someone whose screen is gone is taken to be there too.
+    rt.submit_on(9, 70_000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("a"), None]);
+    // An app that comes back after a while waits for its turn.
+    rt.pump(70_000).unwrap();
+    rt.submit_on(2, 70_000, Actor::User, Command::ViewClose { screen: None }).unwrap();
+    rt.pump(70_100).unwrap();
+    rt.submit_on(2, 75_000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    let ticks = |rt: &Runtime<SimDisk>| rt.state().views["a"].vars["n"].as_u64().unwrap();
+    let before = ticks(&rt);
+    rt.pump(75_000).unwrap();
+    assert_eq!(ticks(&rt), before);
+    rt.pump(75_200).unwrap();
+    assert_eq!(ticks(&rt), before + 1);
+    // What is deleted is gone everywhere.
+    rt.submit_on(3, 76_000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    rt.submit_on(0, 76_000, Actor::User, Command::ViewDelete { name: "a".into() }).unwrap();
+    assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None; 4]);
 }
 
 /// An agent finds what was deleted and brings it back, and its work can be undone.

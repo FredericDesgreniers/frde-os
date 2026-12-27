@@ -129,7 +129,7 @@ impl Follower {
                     self.surface.move_to(screen);
                 }
                 (self.screen, self.state, self.beat, self.durable) = (Some(screen), Some(*state), beat, durable);
-                (self.joined, self.full, self.waiting) = (true, false, None);
+                (self.joined, self.full) = (true, false);
                 for wanted in std::mem::take(&mut self.queue) {
                     self.want(wanted, me, out);
                 }

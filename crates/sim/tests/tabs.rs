@@ -1,8 +1,10 @@
 //! One machine in many tabs of a browser. The tabs share a disk that only one of
 //! them can have, hear each other's notes, and are closed at the worst moments.
-use fos_harness::{Command, State};
+use fos_harness::{Command, State, Tour};
 use fos_log::Sparse;
 use fos_net::Request;
+use fos_shell::Outside;
+use fos_ui::Rect;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_web::{Event, Machine, Note, Tab, Wanted};
 use std::collections::{BTreeMap, VecDeque};
@@ -30,6 +32,12 @@ struct Browser {
     late: Vec<(String, u64, String)>,
     /// What went out to the internet.
     sent: Vec<Request>,
+    /// Every note there was.
+    said: Vec<String>,
+    /// What tabs wanted from their page.
+    copied: Vec<(String, String)>,
+    outside: Vec<(String, Outside)>,
+    texts: BTreeMap<String, Vec<Rect>>,
 }
 
 impl Browser {
@@ -37,6 +45,7 @@ impl Browser {
         Browser {
             tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true,
             trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
+            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(),
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
@@ -85,6 +94,7 @@ impl Browser {
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
             }
+            self.said.push(note);
         }
         for name in joined {
             if self.tabs.contains_key(&name) {
@@ -117,6 +127,11 @@ impl Browser {
             Some(t) => drop(self.trouble.insert(name.into(), t)),
             None => drop(self.trouble.remove(name)),
         }
+        self.copied.extend(out.copied.map(|c| (name.into(), c)));
+        self.outside.extend(out.outside.map(|o| (name.into(), o)));
+        if let Some(texts) = out.texts {
+            self.texts.insert(name.into(), texts);
+        }
         for (id, r) in out.requests {
             let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.late.push((name.into(), id, reply));
@@ -147,6 +162,19 @@ impl Browser {
             }
         }
     }
+    fn keys(&mut self, name: &str, keys: &[&str]) {
+        keys.iter().for_each(|k| self.event(name, Event::Key((*k).into())));
+    }
+    /// A note from no tab in particular, for one.
+    fn slip(&mut self, name: &str, note: Note) {
+        self.tabs.get_mut(name).unwrap().1.push_back(serde_json::to_string(&note).unwrap());
+    }
+    fn command(&mut self, tab: &str, c: serde_json::Value) {
+        let wanted = Wanted::User(serde_json::from_value(c).unwrap());
+        let host = self.host.clone().unwrap();
+        self.slip(&host, Note::Do { tab: tab.into(), n: 1000, wanted });
+        self.run(2);
+    }
     /// How many requests went out with the sign-in since the last time.
     fn signed(&mut self) -> usize {
         std::mem::take(&mut self.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
@@ -164,7 +192,7 @@ impl Browser {
     fn ask(&mut self, name: &str, text: &str) {
         // An app on screen would get the letters, but not with the conversation open.
         if self.tabs[name].0.state().is_some() && self.shown(name).is_some() {
-            ["Escape", "Meta"].map(|k| self.event(name, Event::Key(k.into())));
+            self.keys(name, &["Escape", "Meta"]);
         }
         text.chars().for_each(|c| self.event(name, Event::Key(c.into())));
         self.event(name, Event::Key("Enter".into()));
@@ -371,11 +399,13 @@ fn every_tab_can_look_back() {
     b.event("b", Event::Key("ArrowLeft".into()));
     b.up += 16;
     b.step("b");
+    b.tabs.get_mut("a").unwrap().1.clear();
     b.open("c", None);
     b.run(3);
     b.close("a");
-    b.run(10);
+    b.run(300);
     assert!(b.trouble.is_empty());
+    assert!(picture(&b) != before, "nothing new to see");
     b.ask("b", "/back 100000");
     b.run(3);
     assert!(b.state("c").files.is_empty());
@@ -403,6 +433,16 @@ fn every_tab_can_search_the_past() {
         b.run(100);
     }
     assert!(b.picture("a") != before, "the search showed nothing");
+    assert!(b.picture("b") == b.picture("a"));
+    // The same search later finds more.
+    b.command("b", serde_json::json!({"do": "file.write", "path": "more", "content": "x"}));
+    b.run(100);
+    before = b.picture("a");
+    for tab in ["a", "b"] {
+        b.keys(tab, &["Enter"]);
+    }
+    b.run(100);
+    assert!(b.picture("a") != before, "nothing more was found");
     assert!(b.picture("b") == b.picture("a"));
 }
 
@@ -627,11 +667,7 @@ fn two_games_keep_two_lines() {
     let mut b = two();
     let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
     for (tab, name) in [("a", "one"), ("b", "two")] {
-        let save = serde_json::json!({"do": "view.save", "name": name, "code": code});
-        let wanted = Wanted::User(serde_json::from_value(save).unwrap());
-        let note = Note::Do { tab: "b".into(), n: 1000, wanted };
-        b.tabs.get_mut("a").unwrap().1.push_back(serde_json::to_string(&note).unwrap());
-        b.run(2);
+        b.command("b", serde_json::json!({"do": "view.save", "name": name, "code": code}));
         b.ask(tab, &format!("/open {name}"));
     }
     b.run(3);
@@ -640,6 +676,244 @@ fn two_games_keep_two_lines() {
     assert!(b.state("a").recent.len() <= lines + 2, "{:?}", b.state("a").recent);
     assert!(b.state("b").views.values().all(|v| v.vars["n"].as_u64() > Some(100)));
     b.agree();
+}
+
+/// What was half typed stays when the machine goes to another tab.
+#[test]
+fn half_a_request_stays_where_it_was_typed() {
+    let mut b = two();
+    b.keys("a", &["/", "w", "r", "i", "t", "e", " ", "n"]);
+    b.event("a", Event::Seen(false));
+    while b.host.as_deref() == Some("a") {
+        b.up += 16;
+        b.step("a");
+        assert!(b.up < 5000, "it never moved");
+    }
+    b.keys("a", &["o", "w", " ", "x", "Enter"]);
+    b.run(5);
+    assert_eq!((b.host.as_deref(), b.state("b").files["now"].content.as_ref()), (Some("b"), "x"));
+}
+
+/// A tab whose screen went to another one shows its new screen, not the old one.
+#[test]
+fn a_new_screen_shows_what_is_on_it() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    let was = b.tabs["b"].0.screen();
+    b.event("a", Event::Gone("b".into()));
+    b.open("c", None);
+    b.run(3);
+    assert_eq!((b.tabs["c"].0.screen(), b.shown("c")), (was, Some("Ring")));
+    // Only when it does something does it hear that it was forgotten.
+    b.event("b", Event::Key("F1".into()));
+    b.ask("b", "/write x x");
+    b.run(100);
+    assert_eq!((b.tabs["b"].0.screen() == was, b.shown("b")), (false, None));
+    // Both are on a screen of their own with the same view.
+    b.ask("b", "/open Ring");
+    b.run(5);
+    assert_eq!((b.shown("b"), b.shown("c")), (Some("Ring"), Some("Ring")));
+    b.keys("b", &["Escape", "F2"]);
+    b.run(5);
+    assert_eq!((b.shown("b"), b.shown("c")), (None, Some("Ring")));
+}
+
+/// Of several screens that nobody has, a tab that is loaded again gets its own.
+#[test]
+fn a_tab_finds_its_own_screen() {
+    let mut b = two();
+    b.open("c", None);
+    b.run(3);
+    b.ask("b", "make a game");
+    b.ask("c", "plan my day");
+    b.run(20);
+    let [game, day] = ["b", "c"].map(|n| b.tabs[n].0.screen());
+    b.close("b");
+    b.close("c");
+    b.open("c2", day);
+    b.run(3);
+    b.open("b2", game);
+    b.run(3);
+    assert_eq!((b.shown("b2"), b.shown("c2")), (Some("Ring"), Some("Today")));
+}
+
+/// A screen that was used again stays as long as one that was left for the first time.
+#[test]
+fn a_screen_waits_from_when_it_was_last_left() {
+    let mut b = two();
+    let screen = b.tabs["b"].0.screen();
+    b.close("b");
+    b.run(300);
+    b.open("b2", screen);
+    b.run(100);
+    b.close("b2");
+    b.run(300);
+    assert!(b.state("a").screens.contains_key(&screen.unwrap()));
+    b.run(400);
+    assert!(!b.state("a").screens.contains_key(&screen.unwrap()));
+}
+
+/// Joining takes one question, and asking twice changes nothing.
+#[test]
+fn a_tab_joins_once() {
+    let mut b = two();
+    b.open("c", None);
+    b.run(100);
+    let hello = Note::Hello { tab: "c".into(), screen: None, seen: true };
+    let hellos = |b: &Browser, tab: &str| b.said.iter().filter(|n| n.starts_with("{\"hello\"") && n.contains(&format!("\"{tab}\""))).count();
+    assert_eq!((hellos(&b, "b"), hellos(&b, "c")), (1, 1));
+    b.slip("a", hello);
+    b.run(3);
+    assert_eq!(b.watched, ["b", "c"]);
+    assert_eq!(b.state("a").screens.len(), 3);
+}
+
+/// A clock on the page moves in every tab, though nothing happens that the log would know.
+#[test]
+fn a_clock_moves_in_every_tab() {
+    let mut b = two();
+    let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
+    b.command("b", serde_json::json!({"do": "view.save", "name": "clock", "code": code}));
+    b.ask("b", "/open clock");
+    b.run(100);
+    // Within one second, because everything is drawn anew after it.
+    while !(NOW + b.up).is_multiple_of(1000) {
+        b.up += 8;
+    }
+    b.run(5);
+    let (events, before) = (b.state("a").events, b.picture("b"));
+    b.run(30);
+    assert_eq!(b.state("a").events, events);
+    assert!(b.picture("b") != before);
+}
+
+/// What a tab says while its machine is lost is said again, also that a view was left.
+#[test]
+fn leaving_a_view_outlasts_the_machine() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    b.event("b", Event::Key("F2".into()));
+    b.up += 16;
+    b.step("b");
+    b.tabs.get_mut("a").unwrap().1.clear();
+    b.open("0", None);
+    let mut disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
+    disk.power_cycle();
+    (b.disk, b.host) = (Some(disk), None);
+    b.watched.clear();
+    b.host_in("a");
+    b.run(20);
+    assert_eq!(b.shown("b"), None);
+}
+
+/// Someone who did something in a new tab isn't moved to another screen.
+#[test]
+fn a_new_tab_keeps_the_screen_it_used() {
+    let mut b = two();
+    b.ask("a", "make a game");
+    b.run(20);
+    b.open("0", None);
+    let disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
+    (b.disk, b.host) = (Some(disk), None);
+    b.watched.clear();
+    b.host_in("0");
+    b.ask("0", "/write mine x");
+    b.run(20);
+    assert_eq!((b.shown("0"), b.shown("a")), (Some("Ring"), None));
+    assert_ne!(b.tabs["0"].0.screen(), b.tabs["a"].0.screen());
+}
+
+/// What only the page can do is asked of the page in which someone wants it.
+#[test]
+fn every_tab_reaches_its_own_page() {
+    let mut b = two();
+    for tab in ["a", "b"] {
+        b.keys(tab, &["h", "e", "y", "All", "Cut"]);
+        b.run(1);
+        assert_eq!(std::mem::take(&mut b.copied), [(tab.to_string(), "hey".to_string())]);
+        // The last button of Home connects Google, if the page can.
+        for expected in [vec![], vec![(tab.to_string(), Outside::Connect)]] {
+            b.keys(tab, &["Escape", "BackTab", "Enter"]);
+            b.run(2);
+            assert_eq!(std::mem::take(&mut b.outside), expected);
+            b.keys(tab, &["F1", "Escape"]);
+            b.event(tab, Event::CanConnect);
+            b.run(2);
+        }
+    }
+    // It knows where to type, also after a change.
+    b.run(100);
+    let before = b.texts["b"].clone();
+    assert_eq!((before.len(), &b.texts["a"]), (1, &before));
+    let tree = serde_json::json!({"type": "input", "name": "who", "label": "Who"});
+    b.command("b", serde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
+    b.ask("b", "/open Form");
+    b.run(200);
+    assert_eq!((b.texts["a"].len(), b.texts["b"].len()), (1, 2));
+}
+
+/// A tab without the machine has the proof as well, and says no more than that allows.
+#[test]
+fn every_tab_says_whether_it_connected() {
+    let shows = |proof: bool, says: bool| {
+        let mut b = two();
+        if proof {
+            b.event("b", google());
+        }
+        b.event("b", Event::Connected(says));
+        b.run(100);
+        b.picture("b")
+    };
+    let [no, unproven, proven] = [(false, false), (false, true), (true, true)].map(|(p, s)| shows(p, s));
+    assert!(no == unproven && no != proven);
+}
+
+/// The tour ends once, however long the machine takes to hear it, and again the next time.
+#[test]
+fn the_tour_ends_once() {
+    let mut b = two();
+    for _ in 0..2 {
+        b.command("b", serde_json::json!({"do": "tour", "on": true}));
+        for what in ["Make a grocery list I can tick off, with milk, eggs and bread", "", "Add what's missing for pancakes", "Take that back"] {
+            if what.is_empty() {
+                b.keys("b", &["Tab", "Enter", "Escape"]);
+            } else {
+                what.chars().for_each(|c| b.event("b", Event::Key(c.into())));
+                b.keys("b", &["Enter"]);
+            }
+            b.run(20);
+        }
+        assert_eq!(b.state("b").tour, Some(Tour::Look));
+        b.said.clear();
+        b.keys("b", &["Meta"]);
+        for _ in 0..5 {
+            b.up += 16;
+            b.step("b");
+        }
+        assert_eq!(b.said.iter().filter(|n| n.contains("\"tour\"") && n.starts_with("{\"do\"")).count(), 1);
+        b.run(3);
+        assert_eq!(b.state("b").tour, None);
+        b.keys("b", &["Meta"]);
+        b.command("b", serde_json::json!({"do": "view.delete", "name": "Groceries"}));
+    }
+}
+
+/// However much another tab asks for at once, it gets little.
+#[test]
+fn a_search_from_a_tab_is_limited() {
+    let mut b = two();
+    for n in 0..130 {
+        let write = serde_json::json!({"do": "file.write", "path": format!("f{}", n % 9), "content": n.to_string()});
+        b.slip("a", Note::Do { tab: "b".into(), n: 1000 + n, wanted: Wanted::User(serde_json::from_value(write).unwrap()) });
+    }
+    b.run(3);
+    b.said.clear();
+    b.slip("a", serde_json::from_value(serde_json::json!({"ask": {"tab": "b", "about": {"find": {"text": "wrote", "before": null, "most": 1_000_000}}}})).unwrap());
+    b.run(3);
+    let told: serde_json::Value = b.said.iter().find(|n| n.starts_with("{\"told\"")).map(|n| serde_json::from_str(n).unwrap()).unwrap();
+    assert_eq!(told["told"]["answer"]["found"][0].as_array().unwrap().len(), 100);
 }
 
 #[test]
@@ -651,6 +925,7 @@ fn there_is_a_limit_to_tabs() {
     b.run(300);
     let (host, full) = (b.host.clone().unwrap(), b.trouble.len());
     assert_eq!((b.state(&host).screens.len(), full), (16, 4));
+    assert!(b.trouble.values().all(|t| t.contains("too many places")));
     // Closing some makes room.
     for n in 1..5 {
         b.close(&format!("{n:02}"));
@@ -658,6 +933,13 @@ fn there_is_a_limit_to_tabs() {
     b.run(1000);
     assert!(b.trouble.is_empty());
     b.agree();
+    // One that had to wait knows that it no longer does.
+    b.ask("19", "/write x x");
+    for _ in 0..200 {
+        b.up += 16;
+        b.step("19");
+    }
+    assert!(b.trouble["19"].contains("doesn't answer"));
 }
 
 /// Tabs come and go, also the one with the machine and also halfway through its

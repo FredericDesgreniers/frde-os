@@ -381,7 +381,7 @@ impl Thin {
                 _ => None,
             };
             if let (Some(name), Some(run)) = (tick, &mut self.run) {
-                if run.name == *name && run.by == ev.by && run.screen == ev.screen && (self.tier > 0 || run.at / 1000 == ev.at / 1000) {
+                if run.name == *name && run.by == ev.by && (self.tier > 0 || run.at / 1000 == ev.at / 1000) {
                     run.at = ev.at;
                     run.times += ev.count();
                     state.apply(&ev);
