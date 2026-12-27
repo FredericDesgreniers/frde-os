@@ -26,11 +26,11 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use agent::{nearest, Agent, Talk, Touch, FOOT};
+use agent::{nearest, Agent, Offer, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Web, When, FILES_LISTED};
+use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Tour, Web, When, FILES_LISTED};
 use fos_ui::{fill_action, layout, wallpaper, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
 use history::{History, Look};
 use serde_json::{json, Value};
@@ -260,9 +260,13 @@ impl Shell {
         None
     }
 
-    /// Tell the system when the view it thinks is open has left the screen.
+    /// Tell the system when the view it thinks is open has left the screen, or
+    /// when the conversation has come up that the tour ends with.
     pub fn left(&mut self, state: &State) -> Option<Command> {
         self.sync(state);
+        if state.tour == Some(Tour::Look) && self.agent.is_open() {
+            return Some(Command::Tour { on: false });
+        }
         let away = state.open_view.is_some() && !matches!(self.page, Page::View(_));
         away.then_some(Command::ViewClose {})
     }
@@ -402,12 +406,31 @@ impl Shell {
         })
     }
 
+    /// Put this in the prompt, to be sent or changed.
+    fn suggest(&mut self, text: &str) {
+        self.agent.set_open(false);
+        self.agent.hush();
+        self.prompt = text.into();
+        self.marked = Selection::at(text.len());
+        (self.focus, self.playing, self.notice, self.caret_ms) = (None, false, None, 0);
+    }
+
+    /// Show someone around, starting at Home.
+    fn tour(&mut self) -> Option<Intent> {
+        self.agent.set_open(false);
+        self.show(Page::Home);
+        Some(Intent::User(Command::Tour { on: true }))
+    }
+
     /// The name of a page goes there. Lines starting with `/` run commands
     /// directly, so everything still works without a model.
     fn typed(&mut self, text: &str, state: &State) -> Option<Intent> {
         let Some(line) = text.strip_prefix('/') else {
             if let Some(page) = self.named(text, state) {
                 return self.go(page);
+            }
+            if text.eq_ignore_ascii_case("tour") {
+                return self.tour();
             }
             return (!text.is_empty()).then(|| Intent::User(Command::Prompt { text: text.into() }));
         };
@@ -424,6 +447,7 @@ impl Shell {
                 };
                 return self.go(page);
             }
+            "tour" => return self.tour(),
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),
@@ -483,6 +507,9 @@ impl Shell {
                 None
             }
             Target::Button { action } | Target::Canvas { action, .. } => {
+                if state.tour.is_some() {
+                    self.agent.read();
+                }
                 if let (Some(app), Page::View(name)) = (&self.app, &self.scene_page) {
                     if let Some(c) = app.press(&self.tree, action, &self.fields, place).filter(|_| app.name == *name) {
                         self.playing = app.wants_keys();
@@ -498,6 +525,12 @@ impl Shell {
                     }
                     // After bringing something back, show how things are.
                     self.history.see(Look::Now);
+                }
+                // On Home, a suggestion goes to the prompt first, where everything is asked.
+                if let (Page::Home, Some(text)) = (&self.scene_page, action["suggest"].as_str()) {
+                    let text = text.to_string();
+                    self.suggest(&text);
+                    return None;
                 }
                 let action = fill_action(action, &self.fields);
                 self.fields.clear();
@@ -515,6 +548,11 @@ impl Shell {
         let before = self.clicked.take();
         match self.agent.click(x, y) {
             Touch::Page(page) => return self.go(page),
+            Touch::Offer(Offer::Try(text)) => {
+                self.suggest(&text);
+                return None;
+            }
+            Touch::Offer(Offer::EndTour) => return Some(Intent::User(Command::Tour { on: false })),
             touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
@@ -687,7 +725,15 @@ impl Shell {
         drawn.resize(self.wall.2.len(), 0);
         Canvas::new(&mut drawn, c.size.w, c.size.h, c.size.w as usize).clipped(stale, |c| self.paint(stale, c, fonts, &t));
         self.drawn = drawn;
+        let hint = state.tour.map(|t| match self.prompt.is_empty() {
+            true => t.says(state, match &self.page {
+                Page::View(name) => Some(name),
+                _ => None,
+            }),
+            false => ("Press Enter to ask me this, or change it first.", None),
+        });
         let talk = Talk {
+            hint,
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
@@ -857,6 +903,13 @@ fn stat(label: &str, value: String, detail: &str) -> Node {
     Node::Stat { label: label.into(), value, detail: detail.into(), tone: Tone::Normal }
 }
 
+/// What a new machine suggests to make: a title, what it is, and how to ask for it.
+const IDEAS: [(&str, &str, &str); 3] = [
+    ("Grocery list", "Tick things off as you shop.", "Make a grocery list I can tick off, with milk, eggs and bread"),
+    ("Habits", "Small things to do every day.", "Make a habit tracker I can tick off, with reading and a walk"),
+    ("Your day", "A plan, and a timer to focus.", "Plan my day"),
+];
+
 /// Our own pages use the same components as generated ones.
 fn built_in_page(page: &Page, s: &State) -> Node {
     let mut children = Vec::new();
@@ -892,6 +945,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
                         cmd("/send person text", "Send a message"),
+                        cmd("/tour", "Be shown around again"),
                         cmd("/theme dark or /theme light", "Change the theme"),
                         cmd("/stop", "Stop what the agent is doing"),
                         cmd("/reboot and /off", "Restart or shut down"),
@@ -950,23 +1004,29 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                     ],
                 ));
             }
-            children.push(Node::Heading { text: "Home".into() });
-            children.push(Node::Row {
-                children: vec![
-                    stat("Events recorded", s.events.to_string(), "Since this system was created"),
-                    stat("Starts", s.boots.to_string(), "Everything here survived them"),
-                    stat("Files", s.files.len().to_string(), "Kept in the event log"),
-                ],
-            });
-            children.push(card("Timers", vec![Node::Timers]));
             let views: Vec<Node> =
                 s.views.keys().map(|v| button(v.clone(), json!({"do": "view.open", "name": v}))).collect();
-            let views = if views.is_empty() {
-                text("None yet. Ask for one, for example \"plan my day\".", Tone::Muted)
-            } else {
-                Node::Row { children: views }
-            };
-            children.push(card("Saved views", vec![views]));
+            let new = views.is_empty();
+            children.push(Node::Heading { text: if new { "What should we make first?" } else { "Home" }.into() });
+            if !new {
+                children.push(card("Your screens", vec![Node::Row { children: views }]));
+            }
+            if new || s.tour == Some(Tour::Ask) {
+                let idea = |(title, what, ask): (&str, &str, &str)| card(title, vec![text(what, Tone::Muted), button("Try this", json!({"suggest": ask}))]);
+                children.push(Node::Row { children: IDEAS.map(idea).into() });
+            }
+            if !s.timers.is_empty() {
+                children.push(card("Timers", vec![Node::Timers]));
+            }
+            if !new {
+                children.push(Node::Row {
+                    children: vec![
+                        stat("Events recorded", s.events.to_string(), "Since this system was created"),
+                        stat("Starts", s.boots.to_string(), "Everything here survived them"),
+                        stat("Files", s.files.len().to_string(), "Kept in the event log"),
+                    ],
+                });
+            }
         }
     }
     Node::Column { children }

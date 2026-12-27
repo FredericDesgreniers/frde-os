@@ -149,6 +149,11 @@ The page fills the screen, and the agent is a layer on top of it.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
+- A new machine shows its person around: a line above the pill says what to try
+  next, and goes on once that has happened, in whatever way (`harness/src/tour.rs`). Ask for
+  something, use it by hand, let the agent go on from there, take that back, and open the
+  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- What Home and the tour suggest goes to the prompt first, and Enter sends it.
 - During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that

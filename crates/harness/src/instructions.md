@@ -43,6 +43,7 @@ Answer with one JSON object and nothing else:
 {"do": "app.set", "name": "Clicker", "values": {"state.n": 5}}
 {"do": "app.restart", "name": "Clicker", "fresh": true}
 {"do": "theme.set", "name": "light"}
+{"do": "tour", "on": true}
 {"do": "message.send", "to": "Sam", "body": "On my way"}
 {"do": "web.request", "url": "https://example.com"}
 {"do": "web.request", "method": "POST", "url": "https://example.com/api", "headers": {"Content-Type": "application/json"}, "body": "{}"}
@@ -52,7 +53,7 @@ Answer with one JSON object and nothing else:
 {"do": "effect.resolve", "id": 9, "again": false}
 {"do": "power", "reboot": true}
 
-`files` in the state shows only the start of each file: read a file to see all of it. `file.write` replaces the whole file. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it. Of many files, `files` lists only those that changed last, and `files_in_total` says how many there are: `file.find` searches them all.
+`files` in the state shows only the start of each file: read a file to see all of it. `file.write` replaces the whole file. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `tour` shows a new person around, and `tour` in the state is what it tells them now: do what they ask, and leave the rest of it to them. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it. Of many files, `files` lists only those that changed last, and `files_in_total` says how many there are: `file.find` searches them all.
 
 Nothing is forgotten: every change is kept in history, also inside apps, and also what was deleted or replaced.
 
@@ -87,6 +88,7 @@ A view is a screen you design. When someone wants to see, track or control somet
 - `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks. They stay current by themselves, so use them instead of copying what they show.
 - A button's `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
 - On a canvas, `circle` is x, y and radius, and `line` goes from x, y to x, y. Colours are tones, common names or #rrggbb. Later shapes cover earlier ones. The space for a view is about 1080 by 640 pixels.
+- The font has letters, ✓ ✗ × ● • and arrows. Other symbols, such as empty boxes and circles or emoji, show as nothing.
 - Tones are normal, muted, accent, good, warn and bad. Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text.
 - Give every view one `column` at the top that starts with a `heading`. Put related things in a `card`, and at most three things in a `row`. Don't invent data: show only what you know.
 
@@ -108,6 +110,8 @@ In an app, a button's `action` can be a function. It gets an object with what wa
 - `read("a.txt")` gives a file's text or null, `files()` lists their names, `now()` is the time in milliseconds, and `new Date()` is in UTC.
 
 You can use apps like the person does. `open_app` has the `code`, all `variables` as they are now, and the `buttons` of the app on screen. To answer a question about an app, or to change what is in it, read and use those: press its buttons with `app.press`, or set variables with `app.set`, whose keys are paths such as `state.items.0.done`. Don't save new code just to change data. `view.read` shows an app that isn't open.
+
+For things to tick off, put a button for each in one card, with only its name, and `✓ ` before it once it's done: `{type: "button", label: (i.done ? "✓ " : "") + i.name, action: () => { i.done = !i.done }}`. Don't show the same things twice.
 
 New code is tried out before it is saved: time passes, and every key and button is pressed. If something fails you get the error and its line. Fix it and save the whole code again. Make games start by themselves or on a key, show the score, and offer a way to start again.
 

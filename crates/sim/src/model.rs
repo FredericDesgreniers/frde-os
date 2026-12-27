@@ -34,6 +34,34 @@ pub fn scripted(req: &Value) -> String {
             }),
             _ => json!({"say": results()}),
         }
+    } else if has(&["pancake"]) {
+        // Only what isn't on the list yet, also when the person put it there by hand.
+        let mut items = req["open_app"]["variables"]["state"]["items"].as_array().cloned().unwrap_or_default();
+        let on = |n: &&&str| items.iter().any(|i| i["name"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(n)));
+        let (there, missing): (Vec<&str>, Vec<&str>) = ["Milk", "Eggs", "Flour", "Butter", "Maple syrup"].iter().partition(on);
+        let got: Vec<&str> = items.iter().filter(|i| i["done"] == true).filter_map(|i| i["name"].as_str()).collect();
+        let say = format!(
+            "I added {}. {} were on your list already, and you ticked off {}.",
+            missing.join(", ").to_lowercase(), there.join(" and "), if got.is_empty() { "nothing yet".into() } else { got.join(" and ").to_lowercase() }
+        );
+        items.extend(missing.iter().map(|n| json!({"name": n, "done": false})));
+        json!({
+            "say": say,
+            "commands": [{"do": "app.set", "name": req["open_view"], "values": {"state.items": items}}],
+            "done": true
+        })
+    } else if has(&["take that back", "undo"]) {
+        json!({"say": "It's back as it was.", "commands": [{"do": "undo"}], "done": true})
+    } else if has(&["grocer", "habit"]) {
+        let (name, items) = if has(&["grocer"]) { ("Groceries", r#"["Milk", "Eggs", "Bread"]"#) } else { ("Habits", r#"["Reading", "A walk"]"#) };
+        json!({
+            "say": "Here's your list. Tick things off, or add your own.",
+            "commands": [
+                {"do": "view.save", "name": name, "code": LIST.replace("NAME", name).replace("ITEMS", items)},
+                {"do": "view.open", "name": name}
+            ],
+            "done": true
+        })
     } else if has(&["game"]) {
         json!({
             "say": "Here's a small game. Press space each time the ball is in the ring.",
@@ -104,6 +132,29 @@ pub fn scripted(req: &Value) -> String {
     };
     reply.to_string()
 }
+
+/// Things to tick off.
+const LIST: &str = r#"
+let state = {items: ITEMS.map(name => ({name, done: false}))};
+function add(form) {
+  if (form.what && form.what.trim()) state.items.push({name: form.what.trim(), done: false});
+}
+function view() {
+  const left = state.items.filter(i => !i.done).length;
+  return [
+    {type: "heading", text: "NAME"},
+    {type: "text", text: left ? `${left} of ${state.items.length} to go` : "All done", tone: "muted"},
+    {type: "card", children: state.items.map(i => ({type: "row", children: [
+      {type: "text", text: i.name, tone: i.done ? "muted" : "normal"},
+      {type: "button", label: i.done ? "Put back" : "Got it", primary: !i.done, action: () => { i.done = !i.done }}
+    ]}))},
+    {type: "row", children: [
+      {type: "input", name: "what", placeholder: "Something else"},
+      {type: "button", label: "Add", action: add}
+    ]}
+  ];
+}
+"#;
 
 /// Runs by itself, takes keys, keeps its data and gives a command.
 const GAME: &str = r#"
@@ -210,7 +261,8 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(43) {
+    match rng.below(44) {
+        43 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})

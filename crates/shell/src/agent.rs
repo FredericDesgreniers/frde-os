@@ -42,6 +42,10 @@ pub struct Agent {
     orbit: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
+    /// What the bubble shows, or last showed while it fades.
+    words: Words,
+    /// What can be pressed in the bubble.
+    offers: Vec<(Rect, Offer)>,
     /// Each line of the prompt on screen: its y, the places where the caret can
     /// go with their x, and which part of the prompt it is.
     lines: Vec<Line>,
@@ -73,8 +77,40 @@ struct Glass {
 struct Bubble {
     at: Rect,
     visible: u32,
+    words: Words,
+    offers: Vec<(Rect, Offer)>,
+}
+
+/// What it said, and below that what the tour says.
+#[derive(Clone, Default, PartialEq)]
+struct Words {
+    said: Vec<String>,
     color: u32,
-    words: Vec<String>,
+    hint: Vec<String>,
+}
+
+impl Words {
+    fn height(&self) -> i32 {
+        let gap = if self.said.is_empty() || self.hint.is_empty() { 0 } else { 10 };
+        (self.said.len() + self.hint.len()) as i32 * Style::BODY.line_height() + gap
+    }
+}
+
+/// Something to press in the bubble.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Offer {
+    /// Put this in the prompt.
+    Try(String),
+    EndTour,
+}
+
+impl Offer {
+    fn label(&self) -> &str {
+        match self {
+            Offer::Try(text) => text,
+            Offer::EndTour => "Skip the tour",
+        }
+    }
 }
 
 struct Told {
@@ -109,6 +145,7 @@ pub enum Touch {
     /// The conversation itself.
     Talk,
     Page(Page),
+    Offer(Offer),
 }
 
 /// What the pill shows.
@@ -121,6 +158,8 @@ pub struct Talk<'a> {
     pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
+    /// What the tour says, and what it suggests to ask.
+    pub hint: Option<(&'a str, Option<&'a str>)>,
 }
 
 impl Agent {
@@ -140,6 +179,8 @@ impl Agent {
             working: false,
             orbit: Ease::default(),
             playing_ms: 0,
+            words: Words::default(),
+            offers: Vec::new(),
             lines: Vec::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
@@ -166,6 +207,13 @@ impl Agent {
 
     pub fn hush(&mut self) {
         self.said_ms = 0;
+    }
+
+    /// The person went on, so only a problem still has to be read.
+    pub fn read(&mut self) {
+        if self.said_ms != u64::MAX {
+            self.said_ms = 0;
+        }
     }
 
     /// Notice what was just said.
@@ -209,6 +257,11 @@ impl Agent {
                 return Touch::Page(page.clone());
             }
         }
+        if self.bubble.target() > 0 {
+            if let Some((_, offer)) = self.offers.iter().find(|(r, _)| r.contains(x, y)) {
+                return Touch::Offer(offer.clone());
+            }
+        }
         if self.bubble.target() > 0 && self.bubble_at.contains(x, y) {
             return Touch::Switch;
         }
@@ -237,7 +290,9 @@ impl Agent {
 
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
-        let small = talk.playing && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
+        // The hint, unless there is something more important to say.
+        let hint = talk.hint.filter(|_| !self.open && state.turns.is_empty() && talk.notice.is_none());
+        let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
         let mut lines = breaks(fonts, body, talk.prompt, w - 2 * PILL - 4);
@@ -279,27 +334,48 @@ impl Agent {
         self.lines = lines.into_iter().enumerate().map(line).collect();
 
         // What it said, just above the pill.
-        let mut words = Vec::new();
-        let mut color = t.text;
-        if let Some(n) = talk.notice {
-            words = wrap(fonts, body, n, 480.min(full.w - 72));
-            color = t.warn;
-        } else if let Some(item) = &self.said {
-            words = wrap(fonts, body, &item.text, 480.min(full.w - 72));
-            color = if item.from == Chat::Error { t.bad } else { t.text };
-        }
-        if words.len() > 5 {
-            words.truncate(5);
-            words[4].push('…');
-        }
-        let shown = !self.open && (talk.notice.is_some() || self.said_ms > 0);
+        let most = 480.min(full.w - 72);
+        let said = self.said.as_ref().filter(|_| self.said_ms > 0);
+        let (text, color) = match (talk.notice, said) {
+            (Some(n), _) => (Some(n), t.warn),
+            (_, Some(item)) => (Some(item.text.as_str()), if item.from == Chat::Error { t.bad } else { t.text }),
+            _ => (None, t.text),
+        };
+        let shown = !self.open && (text.is_some() || hint.is_some());
         self.bubble.aim(if shown { 256 } else { 0 });
-        let bubble_w = words.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0) + 36;
-        let bubble_h = words.len() as i32 * body.line_height() + 20;
+        // While it fades, it keeps what it had.
+        if shown {
+            let mut said = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most));
+            if said.len() > 5 {
+                said.truncate(5);
+                said[4].push('…');
+            }
+            self.words = Words { said, color, hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
+            self.offers.clear();
+            let tries = hint.and_then(|(_, ask)| ask).map(|ask| Offer::Try(ask.into()));
+            self.offers.extend(tries.into_iter().chain(hint.map(|_| Offer::EndTour)).map(|o| (Rect::default(), o)));
+        }
+        let words = self.words.clone();
+        // Side by side, or below each other where that doesn't fit.
+        let (mut wide, mut x, mut y) = (0, 0, words.height() + if words.hint.is_empty() { 0 } else { 10 });
+        for (r, offer) in &mut self.offers {
+            let w = (fonts.width(body, offer.label()) + 26).min(most);
+            if x > 0 && x + w > most {
+                (x, y) = (0, y + CHIP + 6);
+            }
+            *r = Rect::new(x, y, w, CHIP);
+            x += w + 6;
+            wide = wide.max(x - 6);
+        }
+        let bubble_w = words.said.iter().chain(&words.hint).map(|l| fonts.width(body, l)).max().unwrap_or(0).max(wide) + 36;
+        let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, full.h - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
         let visible = self.bubble.get() as u32;
-        let bubble = (visible > 0 && !words.is_empty()).then_some(Bubble { at: self.bubble_at, visible, color, words });
+        for (r, _) in &mut self.offers {
+            (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
+        }
+        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone() });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, full.h - BOTTOM - foot - chat_h - head);
@@ -540,8 +616,23 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let area = reach(b.at).intersect(&c.size);
     let before = if b.visible < 256 { c.read(area) } else { Vec::new() };
     c.glass(b.at, 20, t);
-    for (i, l) in b.words.iter().enumerate() {
-        c.text(fonts, Style::BODY, b.at.x + 18, b.at.y + 10 + i as i32 * Style::BODY.line_height(), b.color, l);
+    let line_h = Style::BODY.line_height();
+    let Words { said, color, hint } = &b.words;
+    for (i, l) in said.iter().enumerate() {
+        c.text(fonts, Style::BODY, b.at.x + 18, b.at.y + 10 + i as i32 * line_h, *color, l);
+    }
+    let below = b.at.y + 10 + b.words.height() - hint.len() as i32 * line_h;
+    for (i, l) in hint.iter().enumerate() {
+        c.text(fonts, Style::BODY, b.at.x + 18, below + i as i32 * line_h, t.text, l);
+    }
+    for (r, offer) in &b.offers {
+        let ask = matches!(offer, Offer::Try(_));
+        if ask {
+            c.panel(*r, CHIP / 2, t.edge, t.control);
+        }
+        // On its own, what isn't in a shape lines up with the words.
+        let x = if ask || r.x > b.at.x + 18 { r.x + 13 } else { r.x };
+        c.text(fonts, Style::BODY, x, r.y + 4, if ask { t.text } else { t.muted }, offer.label());
     }
     if b.visible < 256 {
         let after = c.read(area);

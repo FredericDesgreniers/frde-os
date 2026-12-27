@@ -65,6 +65,7 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "open_app": app,
         "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
         "theme": state.theme,
+        "tour": state.tour.map(|t| t.says(state, state.open_view.as_deref()).0),
         "online": state.network.is_some(),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)

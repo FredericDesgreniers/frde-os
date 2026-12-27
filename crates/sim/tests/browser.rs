@@ -1,6 +1,6 @@
 //! The machine in a web page: the code that takes the kernel's place there,
 //! with a simulated disk, page and model.
-use fos_harness::{EffectKind, Fatal};
+use fos_harness::{EffectKind, Fatal, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
@@ -378,4 +378,52 @@ fn little_is_read_to_start() {
     let (disk, third) = start(disk, false);
     let (_, fourth) = start(disk, false);
     assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
+}
+
+/// Someone new does each step of the tour, and the power fails after every one.
+#[test]
+fn the_tour_teaches_by_doing_and_survives_power_cuts() {
+    let mut p = Page::new(7);
+    p.run(2);
+    let ask = |p: &mut Page, text: &str| {
+        text.chars().for_each(|c| p.event(Event::Key(c.into()), b"").unwrap());
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(20);
+    };
+    let at = |p: &mut Page, step: Tour| {
+        assert_eq!(p.m().state().tour, Some(step));
+        p.restart();
+        p.run(2);
+        assert_eq!(p.m().state().tour, Some(step), "a power cut lost the place");
+    };
+    let items = |p: &mut Page| p.m().state().views["Groceries"].vars["state"]["items"].clone();
+    at(&mut p, Tour::Ask);
+    // A question doesn't make anything, so it isn't the first step.
+    ask(&mut p, "who are you?");
+    at(&mut p, Tour::Ask);
+    ask(&mut p, "Make a grocery list I can tick off, with milk, eggs and bread");
+    at(&mut p, Tour::Use);
+    // The first button on the page.
+    p.event(Event::Key("Tab".into()), b"").unwrap();
+    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.run(2);
+    assert_eq!(items(&mut p)[0], json!({"name": "Milk", "done": true}));
+    at(&mut p, Tour::Share);
+    ask(&mut p, "Add what's missing for pancakes");
+    assert_eq!(items(&mut p).as_array().unwrap().len(), 6, "it added what was there already, or nothing");
+    let said = p.m().state().chat.back().unwrap().text.clone();
+    assert!(said.contains("ticked off milk"), "{said}");
+    at(&mut p, Tour::Undo);
+    // Only what the agent added goes, not the list, and not what was ticked off.
+    ask(&mut p, "Take that back");
+    assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
+    assert_eq!(items(&mut p)[0]["done"], true);
+    at(&mut p, Tour::Look);
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.run(2);
+    assert_eq!(p.m().state().tour, None);
+    p.restart();
+    assert_eq!(p.m().state().tour, None, "it only comes by itself once");
+    ask(&mut p, "tour");
+    assert_eq!(p.m().state().tour, Some(Tour::Ask));
 }
