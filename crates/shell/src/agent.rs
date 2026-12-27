@@ -289,7 +289,7 @@ impl Agent {
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, full.h - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
         let visible = self.bubble.get() as u32;
-        let bubble = (visible > 0 && !words.is_empty()).then(|| Bubble { at: self.bubble_at, visible, color, words });
+        let bubble = (visible > 0 && !words.is_empty()).then_some(Bubble { at: self.bubble_at, visible, color, words });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, full.h - BOTTOM - foot - chat_h - head);
@@ -302,7 +302,7 @@ impl Agent {
         let mut dirty = fresh;
         if !talking {
             self.far.clear();
-        } else if self.far.is_empty() {
+        } else if self.far.len() != page.len() {
             self.far.resize(page.len(), 0);
             self.unfocus(page, full, full, t);
         } else if !fresh.is_empty() {

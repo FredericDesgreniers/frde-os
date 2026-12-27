@@ -74,6 +74,7 @@ fn random_input(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let mut partial = 0;
+    let (mut w, mut h) = (W, H);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut rt = runtime();
@@ -115,8 +116,12 @@ fn random_input(seeds: std::ops::Range<u64>) {
             }
             // Drawing only what is new must look like drawing everything.
             for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
+                if moving == 0 && rng.below(4) == 0 {
+                    (w, h) = (W - rng.below(300) as i32, H - rng.below(300) as i32);
+                    px = vec![0; (w * h) as usize];
+                }
                 let before = px.clone();
-                let mut c = Canvas::new(&mut px, W, H, W as usize);
+                let mut c = Canvas::new(&mut px, w, h, w as usize);
                 let r = if moving == 0 {
                     shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
                 } else if shell.glide(rng.below(60)) {
@@ -124,12 +129,12 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 } else {
                     break;
                 };
-                partial += (r.w * r.h < W * H / 2) as u32;
-                let same = |i: usize| r.contains(i as i32 % W, i as i32 / W) || px[i] == before[i];
+                partial += (r.w * r.h < w * h / 2) as u32;
+                let same = |i: usize| r.contains(i as i32 % w, i as i32 / w) || px[i] == before[i];
                 assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
                 shell.forget();
-                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, W, H, W as usize), &mut fonts);
+                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, w, h, w as usize), &mut fonts);
                 assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
             }
         }
