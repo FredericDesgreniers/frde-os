@@ -72,6 +72,8 @@ fn a_long_file_is_read_in_parts() {
     let part = d.give(json!({"do": "file.read", "path": "short", "from": 2, "lines": 1}));
     assert_eq!(part, "short (lines 2 to 2 of 3, go on with \"from\": 3) contains:\nb\n");
     assert!(d.give(json!({"do": "file.read", "path": "short", "from": 9})).contains("only 3 lines"));
+    // Asking for nothing still gets on.
+    assert!(d.give(json!({"do": "file.read", "path": "short", "lines": 0})).contains("go on with \"from\": 2) contains:\na\n"));
 }
 
 #[test]
@@ -203,8 +205,8 @@ fn a_script_does_many_things_at_once() {
     assert!(said.contains("can't start another") && said.contains("2 of them were rejected"), "{said}");
     assert_eq!(d.rt.state().theme, "light");
     // Nor do many of them keep everything else waiting.
-    let many = d.step(json!(vec![json!({"do": "run", "code": "print(1)"}); 20]));
-    assert!(many[0]["result"].as_str().unwrap().contains("It printed:\n1") && many[19]["result"].as_str().unwrap().contains("too much at once"));
+    let many = d.step(json!(vec![json!({"do": "run", "code": "print(1); while (true) {}"}); 32]));
+    assert!(many[0]["result"].as_str().unwrap().contains("It printed:\n1") && many[31]["result"].as_str().unwrap().contains("too much at once"));
 }
 
 /// Whatever quoted a file goes when the file is erased.
@@ -232,11 +234,27 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "view.save", "name": "A", "code": "throw read('diary')"}],
         [{"do": "view.save", "name": "A", "file": "diary"}],
         [{"do": "history.read", "ago": 0, "file": "diary"}],
+        // Looking for its words.
+        [{"do": "file.find", "text": "xyzzy"}, {"do": "result.read", "n": 1, "text": "xyzzy"}],
+        // The script erases it itself.
+        [{"do": "run", "code": "print(read('diary')); os({do: 'file.erase', path: 'diary'})"}],
+        // Refused commands that were made from it.
+        [{"do": "run", "code": "for (const w of read('diary').split(' ')) os({do: 'file.delete', path: w})"}],
+        [{"do": "run", "code": "os({do: read('diary')}); os({do: 'theme.set', name: read('diary')}); os({do: 'timer.set', secs: read('diary')})"}],
+        [{"do": "view.save", "name": "S", "code": "const s = 1; function view() { return [{type: 'button', label: read('diary') || '', action: () => os({do: 'file.delete', path: read('diary')})}] }"},
+         {"do": "view.read", "name": "S"}, {"do": "app.press", "name": "S", "button": "nope"}, {"do": "app.press", "name": "S", "n": 0}],
+        [{"do": "view.save", "name": "T", "code": "let state = {n: 0}; function view() { if (state.n) throw read('diary'); return ['x'] }"}, {"do": "app.set", "name": "T", "values": {"state.n": 1}}],
     ]);
-    for way in ways.as_array().unwrap() {
-        let mut d = Desk::new(&[("diary", "dear xyzzy\nmore"), ("code", "export const a = 'xyzzy'")]);
+    // A file may also look as if it was erased already.
+    let diaries = ["dear xyzzy\nmore", "(this quoted a file that was erased)\ndear xyzzy"];
+    for (way, diary) in ways.as_array().unwrap().iter().flat_map(|w| diaries.map(|d| (w, d))) {
+        let mut d = Desk::new(&[("diary", diary), ("code", "export const a = 'xyzzy'")]);
         d.step(way.clone());
-        d.step(json!([{"do": "file.erase", "path": "diary"}, {"do": "file.erase", "path": "code"}]));
+        if !way.to_string().contains("file.erase") {
+            d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        }
+        d.step(json!([{"do": "file.erase", "path": "code"}]));
+        assert!(!d.call.request.to_string().contains("xyzzy"), "{way}");
         let left = serde_json::to_string(d.rt.state()).unwrap();
         assert!(!left.contains("xyzzy"), "{way}: {left}");
         for n in 0..4000 {
@@ -254,7 +272,18 @@ fn no_step_takes_forever() {
     let functions: String = (0..12_000).map(|n| format!("function f{n}() {{}}\n")).collect();
     let app = format!("{functions}function tick() {{}}\nfunction view() {{ return [] }}");
     let edit = |new: &str, all: bool| json!({"do": "file.edit", "path": "a", "old": "a", "new": new, "all": all});
+    // Slow in every way that an app can be, but never more than one input may take.
+    let slow = "let state = {n: 0}; function slow() { for (let i = 0; i < 150000; i++) {} }\nslow(); function key() { state.n++; slow() } function view() { slow(); return ['x'] }";
+    let script = |command: &str| json!({"do": "run", "code": format!("for (let i = 0; i < 200; i++) os({command})")});
     let steps = [
+        ("slow saves", vec![json!({"do": "view.save", "name": "Slow", "file": "slow.js"}); 32]),
+        ("restarts", vec![script("{do: 'app.restart', name: 'Slow'}"); 32]),
+        ("keys", vec![json!({"do": "app.key", "name": "Slow", "key": "a"}); 32]),
+        ("values", vec![script("{do: 'app.set', name: 'Slow', values: {'state.n': i}}"); 32]),
+        ("looks", vec![script("{do: 'view.read', name: 'Slow'}"); 32]),
+        ("broken code", vec![script("{do: 'view.save', name: 'x', file: 'broken.js'}"); 32]),
+        ("small edits", vec![script("{do: 'file.edit', path: 'a', old: i % 2 ? 'b' : 'aa', new: i % 2 ? 'aa' : 'b', all: true}"); 32]),
+        ("the past", vec![script("{do: 'history.read', event: 1 + i % 9, file: 'a'}"); 32]),
         ("edits that are refused", vec![edit("b", false); 32]),
         // This would be 64 GB.
         ("edits that grow", vec![edit(&a, true); 32]),
@@ -265,13 +294,37 @@ fn no_step_takes_forever() {
         ("searches", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'zz'})"}); 32]),
     ];
     for (what, commands) in steps {
-        let mut d = Desk::new(&[("a", &a), ("app.js", &app)]);
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("broken.js", &format!("{functions}("))]);
+        d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
+        assert!(d.rt.state().views.contains_key("Slow"));
         let start = std::time::Instant::now();
         d.step(json!(commands));
         println!("{what}: {:?}", start.elapsed());
         // Without optimization, and next to other tests. The kernel gives up after 15 seconds.
         assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", start.elapsed());
     }
+}
+
+/// Nor does it write more than the log can hold, or a small disk's memory.
+#[test]
+fn no_step_writes_too_much() {
+    let mut d = Desk::new(&[]);
+    let code = "const a = 'a'.repeat(250000), b = 'b'.repeat(250000); for (let i = 0; i < 190; i++) os({do: 'file.write', path: 'f', content: i % 2 ? a : b})";
+    let said = d.give(json!({"do": "run", "code": code}));
+    assert!(said.contains("too much at once") && d.file("f").len() == 250_000, "{said}");
+    let seen = d.step(json!([{"do": "file.write", "path": "g", "content": "g"}]));
+    assert!(!seen[0]["result"].as_str().unwrap().contains("rejected"), "{seen:?}");
+    assert_eq!(&*d.restart().state().files["g"].content, "g");
+}
+
+/// Code that was put together from files can't quietly miss one.
+#[test]
+fn a_copy_of_put_together_code_takes_no_new_imports() {
+    let mut d = Desk::new(&[("m.js", "import {a} from './l.js'; function view() { return [a] }"), ("l.js", "export const a = 1"), ("n.js", "export const b = 2")]);
+    d.step(json!([{"do": "view.save", "name": "X", "file": "m.js"}, {"do": "view.read", "name": "X", "save": "copy.js"}]));
+    assert!(!d.give(json!({"do": "view.save", "name": "X", "file": "copy.js"})).contains("rejected"));
+    d.give(json!({"do": "file.edit", "path": "copy.js", "old": "import {a}", "new": "import {b} from './n.js'; import {a}"}));
+    assert!(d.give(json!({"do": "view.save", "name": "X", "file": "copy.js"})).contains("can't import another"));
 }
 
 /// Files may be larger than one record of the log's history, and still come back.

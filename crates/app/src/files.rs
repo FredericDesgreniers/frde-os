@@ -6,6 +6,8 @@ use alloc::{collections::BTreeMap, format, rc::Rc, string::{String, ToString}, v
 /// Comes before each file in the whole, so that errors can say where they are.
 const MARK: &str = "//# file ";
 const MAX_FILES: usize = 64;
+/// What reading a byte of code costs, in steps.
+pub const PARSING: u64 = 4;
 
 /// The code with everything it imports. Without imports it's returned as it is.
 /// `path` is the file it's from, which decides what `./` means. For code that
@@ -13,8 +15,9 @@ const MAX_FILES: usize = 64;
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
-        return Ok(code.into());
+        return again(code);
     }
+    host.spent(PARSING * code.len() as u64);
     let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), out: String::new() };
     b.add(path, code)?;
     if b.done.len() < 2 {
@@ -27,6 +30,19 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
         return Err("a /* comment is missing its */ in one of the files".into());
     }
     Ok(b.out)
+}
+
+/// All that such code imports is in it already, and what else it needs can't be
+/// added: a file's name there no longer says where it is.
+fn again(code: &str) -> Result<String, String> {
+    let stem = |p: &str| p.rsplit('/').next().unwrap_or("").trim_end_matches(".js").to_string();
+    let marks = marks(code);
+    let mut names = Names::default();
+    parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
+    match names.imports.iter().find(|i| !marks.iter().any(|(_, f)| stem(f) == stem(&i.from))) {
+        Some(i) => Err(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line))),
+        None => Ok(code.into()),
+    }
 }
 
 struct Bundle<'a> {
@@ -61,6 +77,7 @@ impl Bundle<'_> {
             let place = format!("{called} line {}", i.line);
             let (from, code) = self.find(path, &i.from).map_err(|why| format!("{place}: {why}"))?;
             if !self.done.contains_key(&from) {
+                self.host.spent(PARSING * code.len() as u64);
                 self.add(&from, &code)?;
             }
             for name in &i.names {

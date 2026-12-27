@@ -804,6 +804,11 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Booted => "booted".to_string(),
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
         Body::AgentSaid { .. } => "agent said something".to_string(),
+        // This list stays when a file is erased, so it can't have what a result quotes.
+        Body::TurnFeedback { of, .. } if !of.is_empty() => {
+            let names = of.iter().take(3).map(|p| if p == ANY { "many files" } else { p }).collect::<Vec<_>>().join(", ");
+            format!("result: about {names}{}", if of.len() > 3 { " and more" } else { "" })
+        }
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
         Body::TurnPlanned { text, .. } => format!("plan: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
@@ -891,16 +896,15 @@ impl Feedback {
     }
 }
 
+/// What is left of a result that quoted a file.
+const GONE: &str = "(this quoted a file that was erased)";
+
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
     if of.iter().any(|p| p == path || p == ANY) {
-        // The first line never quotes a file, and history shows it.
-        let first = text.lines().next().unwrap_or("");
-        if text[first.len()..].starts_with("\n(this quoted ") {
-            return false;
-        }
+        let found = text != GONE || !did.is_empty();
         did.clear();
-        *text = format!("{first}\n(this quoted {path}, which was erased)");
-        return true;
+        *text = GONE.into();
+        return found;
     }
     // Old results don't say what they quote, and code may name a file that it never got to.
     forget_command(did, path) | forget(text, path)

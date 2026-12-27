@@ -3,8 +3,7 @@
 //! anything; `runtime` does that with what it returns.
 //!
 //! Whatever quotes a file adds it to `Quoted`, so that erasing the file takes
-//! the quote along. The first line of a result never quotes one, because it also
-//! goes in the list of what happened.
+//! the quote along.
 use crate::{
     apps::{describe, explain},
     state::{clip, cut, Live, State},
@@ -16,7 +15,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use fos_app::{App, Did, Host, Input};
 use serde_json::{json, Value};
 
@@ -28,7 +27,7 @@ const LISTED: usize = 200;
 const TRIALS: usize = 60;
 const MAX_TICKS: u32 = 2000;
 /// Steps that trying an app out may take in all.
-const TRIAL_COST: u64 = 12_000_000;
+const TRIAL_COST: u64 = 40_000_000;
 
 /// Part of a text, and where it's from if it isn't all of it.
 pub fn page(text: &str, part: &Part) -> Result<(String, String), String> {
@@ -122,10 +121,10 @@ pub fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str) -> Strin
         if count > 0 && hits.len() < FOUND {
             quoted.borrow_mut().insert(name.clone());
         }
-        if named {
-            hits.push(format!("{name} ({} bytes)", content.len()));
-        }
-        hits.extend(found.into_iter().map(|l| format!("{name}:{l}")));
+        let line = named.then(|| format!("{name} ({} bytes)", content.len()));
+        let lines = found.into_iter().map(|l| format!("{name}:{l}"));
+        // One more than are shown says that there are more.
+        hits.extend(line.into_iter().chain(lines).take((FOUND + 1).saturating_sub(hits.len())));
     };
     for (path, f) in s.files.iter().filter(|(p, _)| inside(p, within)) {
         look(path.clone(), path.to_lowercase().contains(&low), &f.content);
@@ -177,7 +176,7 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
         }
     }
     // Before it's made, because many small places can make a very large text.
-    if (count == 1 || all) && content.len() - count * old.len() + count * new.len() > MAX_FILE {
+    if (count == 1 || all) && (content.len() - count * old.len()) as u64 + count as u64 * new.len() as u64 > MAX_FILE as u64 {
         return Err(TOO_LARGE.into());
     }
     match places[..] {
@@ -222,10 +221,11 @@ pub fn brief(command: &Value) -> String {
 /// Files that what is being done now may quote.
 pub type Quoted = RefCell<BTreeSet<String>>;
 
-/// Runs code, and remembers which files it reads.
+/// Runs code, and remembers which files it reads and how many steps it takes.
 pub struct Noting<'a> {
     pub live: Live<'a>,
     pub quoted: &'a Quoted,
+    pub steps: &'a Cell<u64>,
 }
 impl Host for Noting<'_> {
     fn now(&self) -> u64 {
@@ -240,6 +240,9 @@ impl Host for Noting<'_> {
     }
     fn files(&self) -> Vec<String> {
         Host::files(&self.live)
+    }
+    fn spent(&self, steps: u64) {
+        self.steps.set(self.steps.get() + steps);
     }
 }
 
@@ -267,7 +270,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
     let (mut app, did) = App::start(code, saved, host)?;
     *out += "- it starts.";
     tell(&did.commands, &did.printed, out);
-    let mut cost = 0;
+    let start = host.steps.get();
     for trial in inputs.iter().take(TRIALS) {
         let (input, times) = trial.input()?;
         let before = app.vars.clone();
@@ -276,10 +279,9 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         *out += &format!("\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() });
         for _ in 0..times {
             let did: Did = app.input(host, input.clone())?;
-            cost += did.cost;
             commands.extend(did.commands.into_iter().take(20usize.saturating_sub(commands.len())));
             printed += cut(&did.printed, 2000usize.saturating_sub(printed.len())).as_str();
-            if cost > TRIAL_COST {
+            if host.steps.get() - start > TRIAL_COST {
                 return Err("trying this out takes too long: give fewer inputs".into());
             }
         }
@@ -308,7 +310,7 @@ fn tell(commands: &[Value], printed: &str, out: &mut String) {
 pub fn source(s: &State, name: &str) -> String {
     match s.views.get(name) {
         Some(v) if v.is_app() => v.code.clone(),
-        _ => describe(s, name, s.now, usize::MAX)["tree"].to_string(),
+        _ => describe(s, name, &Live(s, s.now), usize::MAX)["tree"].to_string(),
     }
 }
 

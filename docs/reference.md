@@ -222,11 +222,11 @@ gets everything at once, but it can always get at the rest:
   `file.list` lists a folder, and `file.edit` replaces one piece of text.
 - It sees what it did in this request: each command in short, and its result. The
   newest results are whole, up to 48 KB together. Older ones are shortened, and
-  `result.read` has all of them. The last 128 KB are kept until the request ends.
+  `result.read` has the first 64 KB of each. The last 128 KB are kept until the request ends.
 - `plan` keeps a text of its own in sight.
 - `run` runs a script once, in the language of the apps. The commands that it gives run after
-  it ends, and none do if it fails. A step can run five scripts, or save ten apps, at most, so that
-  nothing else waits long.
+  it ends, and none do if it fails. A step can only do so much work, and write 4 MB
+  at most, so that nothing else waits long. The rest is refused, and goes in the next step.
 - `app.try` uses an app without anything happening, and tells what each input does.
 - Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
 
@@ -246,7 +246,7 @@ any moment in it can be looked at and brought back:
 - Going back is a new event, so it can be undone too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
-  files, in an app that was built from it, in the agent's plan, under a name it had before, and in what was sent to a model.
+  files, in an app that was built from it, kept some of it or stopped with it in an error, in the agent's plan, under a name it had before, and in what was sent to a model.
 
 How it works: history is three rings on each copy of the disk. Records are
 compressed, and a whole state is kept now and then, so any moment is a few dozen

@@ -40,6 +40,7 @@ use fos_ui::Node;
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use run::Host;
+use core::cell::Cell;
 use run::{Error, Machine, Res, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
@@ -51,8 +52,10 @@ pub const MAX_CODE: usize = 256 * 1024;
 pub const MAX_DATA: usize = 128 * 1024;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
+/// What each statement at the top adds to that whenever the code starts.
+const STATEMENT: u64 = 200;
 /// Steps for trying an app out before it's saved.
-const TRIAL_STEPS: u64 = 6_000_000;
+const TRIAL_STEPS: u64 = 10_000_000;
 
 /// Steps for a script, which runs once.
 const SCRIPT_STEPS: u64 = 5_000_000;
@@ -114,8 +117,6 @@ pub struct Did {
     pub commands: Vec<Json>,
     /// Milliseconds until the next tick, if the app has any.
     pub every: Option<u64>,
-    /// Steps it took.
-    pub cost: u64,
     pub printed: String,
 }
 
@@ -147,6 +148,9 @@ impl Host for AtBirth<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files()
     }
+    fn spent(&self, steps: u64) {
+        self.0.spent(steps);
+    }
 }
 
 impl Program {
@@ -154,8 +158,9 @@ impl Program {
         if code.len() > MAX_CODE {
             return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
         }
-        let start = code.len() as u64;
+        host.spent(files::PARSING * code.len() as u64);
         let (names, code) = read(code)?;
+        let start = STATEMENT * code.len() as u64;
         let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
@@ -173,6 +178,7 @@ impl Program {
 
     /// Run the code from the top.
     fn top<'h>(&self, host: &'h dyn Host) -> Result<(Machine<'h>, Vec<Value>), String> {
+        host.spent(self.start);
         let mut m = Machine::new(self.names.clone(), host, self.born);
         m.refill(STEPS);
         m.program(&self.code).map_err(|e| explain(&mut m, e))?;
@@ -204,7 +210,7 @@ impl Program {
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
         fitting(&vars)?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { vars: None, commands, every, cost: 0, printed }))
+        Ok((vars, Did { vars: None, commands, every, printed }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -241,7 +247,7 @@ impl Program {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let commands = vec![fos_ui::fill_action(&action, &fields)];
-                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent + self.start, printed: String::new() });
+                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
@@ -262,7 +268,7 @@ impl Program {
         }
         m.refill(STEPS);
         let printed = core::mem::take(&mut m.printed);
-        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent + self.start, printed })
+        Ok(Did { vars: new, commands, every: self.every_in(&mut m), printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -295,6 +301,7 @@ pub struct Ran {
 
 /// Run code from the top, once.
 pub fn script(code: &str, host: &dyn Host) -> Ran {
+    host.spent(files::PARSING * code.len() as u64);
     let (names, code) = match read(code) {
         Ok(it) => it,
         Err(e) => return Ran { error: Some(e), ..Default::default() },
@@ -303,8 +310,8 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
     m.most_commands = SCRIPT_COMMANDS;
     m.refill(SCRIPT_STEPS);
     let error = m.program(&code).err().map(|e| explain(&mut m, e));
-    let commands = if error.is_none() { m.commands } else { vec![] };
-    Ran { printed: m.printed, commands, error }
+    let commands = if error.is_none() { core::mem::take(&mut m.commands) } else { vec![] };
+    Ran { printed: core::mem::take(&mut m.printed), commands, error }
 }
 
 fn fitting(vars: &Json) -> Result<(), String> {
@@ -506,20 +513,39 @@ fn whole(n: &serde_json::Number) -> Json {
     Json::from(libm::round(n.clamp(-1e15, 1e15)) as i64)
 }
 
+/// Counts the steps of what runs with it.
+struct Counting<'a> {
+    host: &'a dyn Host,
+    steps: Cell<u64>,
+}
+impl Host for Counting<'_> {
+    fn now(&self) -> u64 {
+        self.host.now()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.host.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.host.files()
+    }
+    fn spent(&self, steps: u64) {
+        self.steps.set(self.steps.get() + steps);
+        self.host.spent(steps);
+    }
+}
+
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.
 pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
-    let mut cost = 0;
+    let host = &Counting { host, steps: Cell::new(0) };
     // False when it has been tried enough.
-    let mut check = |did: Did, app: &App| -> Result<bool, String> {
+    let check = |did: Did, app: &App| -> Result<bool, String> {
         for c in &did.commands {
             valid(c).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
         }
         let node = app.view(host)?;
         node.validate(&mut |a| if a["do"] == CALL { Ok(()) } else { valid(a) }).map_err(|e| e.0)?;
-        // Showing it starts it once more.
-        cost += did.cost + app.program.start;
-        Ok(cost < TRIAL_STEPS)
+        Ok(host.steps.get() < TRIAL_STEPS)
     };
     let (mut app, did) = App::start(code, saved, host)?;
     check(did, &app)?;

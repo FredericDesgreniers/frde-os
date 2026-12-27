@@ -1,17 +1,17 @@
 //! Apps as an agent sees them.
-use crate::state::{cut, Live, State};
+use crate::state::{cut, State};
 use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
     vec::Vec,
 };
-use fos_app::{buttons, Program};
+use fos_app::{buttons, Host, Program};
 use serde_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
 /// Variables beyond `most` bytes in total are left out by size.
-pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
+pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
     if !v.is_app() {
         return json!({"tree": v.tree});
@@ -34,8 +34,7 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     if let Some(path) = v.source.as_ref().filter(|p| state.files.contains_key(*p)) {
         out["source"] = path.as_str().into();
     }
-    let host = Live(state, now);
-    match Program::new(&v.code, v.born, &host).and_then(|p| p.view(&v.vars, &host)) {
+    match Program::new(&v.code, v.born, host).and_then(|p| p.view(&v.vars, host)) {
         Ok(tree) => out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect(),
         Err(e) => out["error"] = e.into(),
     }

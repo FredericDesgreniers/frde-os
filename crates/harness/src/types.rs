@@ -287,11 +287,11 @@ impl When {
 }
 
 impl Command {
-    /// The files it names.
+    /// The files that it names and may say something about.
     pub fn files(&self) -> Vec<&String> {
         use Command::*;
         match self {
-            FileWrite { path, .. } | FileRead { path, .. } | FileEdit { path, .. } | FileDelete { path } | FileErase { path } => vec![path],
+            FileWrite { path, .. } | FileRead { path, .. } | FileEdit { path, .. } | FileDelete { path } => vec![path],
             FileMove { path, to } => vec![path, to],
             HistoryRead { file, .. } | Rewind { file, .. } | Run { file, .. } | ViewSave { file, .. } | AppTry { file, .. } => file.iter().collect(),
             ViewRead { save, .. } => save.iter().collect(),

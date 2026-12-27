@@ -83,6 +83,8 @@ pub trait Host {
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
     fn files(&self) -> Vec<String>;
+    /// Hears how many steps code took, also when it failed.
+    fn spent(&self, _steps: u64) {}
 }
 
 pub struct Machine<'h> {
@@ -93,7 +95,7 @@ pub struct Machine<'h> {
     pub steps: u64,
     granted: u64,
     /// Steps taken before the last refill.
-    pub spent: u64,
+    spent: u64,
     allocated: usize,
     depth: u32,
     pub line: u32,
@@ -137,6 +139,12 @@ pub fn int32(n: f64) -> i32 {
     }
     let m = libm::fmod(libm::trunc(n), 4294967296.0);
     (if m < 0.0 { m + 4294967296.0 } else { m }) as u32 as i32
+}
+
+impl Drop for Machine<'_> {
+    fn drop(&mut self) {
+        self.host.spent(self.spent + self.granted - self.steps);
+    }
 }
 
 impl<'h> Machine<'h> {

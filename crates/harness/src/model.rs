@@ -86,7 +86,7 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
     let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
     let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
-    let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
+    let app = app.map(|name| crate::apps::describe(state, name, &crate::Live(state, state.now), MAX_TREE));
     json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
