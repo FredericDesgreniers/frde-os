@@ -19,7 +19,8 @@ on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks 
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the start of each file, whole
 files and pages that it reads, the open app or view with its variables, timers,
-and messages and web requests that aren't settled. With your Google account
+and messages and web requests that aren't settled. We only use services there with
+zero data retention. Some of those still keep what looks like abuse. With your Google account
 connected, that includes the events and mails that it looks up, or that are on screen.
 
 Without a key, or with `--model=simulated`, a free script answers instead. It knows

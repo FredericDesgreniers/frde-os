@@ -55,8 +55,9 @@ impl Model {
                 {"role": "user", "content": request.to_string()},
             ],
             "response_format": {"type": "json_object"},
-            // Only services that take the options above, and that don't keep what we send.
-            "provider": {"require_parameters": true, "data_collection": "deny"},
+            // Only services that take the options above, and that promise to keep nothing:
+            // what we send can hold someone's mail.
+            "provider": {"require_parameters": true, "data_collection": "deny", "zdr": true},
             "max_tokens": 8000,
         });
         if !effort.is_empty() {
