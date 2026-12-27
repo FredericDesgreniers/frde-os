@@ -16,8 +16,9 @@ fos-ui = { path = "crates/ui" }
 fos-app = { path = "crates/app" }
 fos-shell = { path = "crates/shell" }
 fos-sim = { path = "crates/sim" }
-serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc", "rc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip", "preserve_order"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
 
 [profile.release]

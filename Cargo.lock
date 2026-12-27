@@ -557,6 +557,7 @@ dependencies = [
  "fos-app",
  "fos-log",
  "fos-ui",
+ "miniz_oxide",
  "serde",
  "serde_json",
 ]
@@ -595,6 +596,7 @@ version = "0.1.0"
 dependencies = [
  "fos-app",
  "fos-harness",
+ "fos-log",
  "fos-ui",
  "serde_json",
 ]
@@ -609,6 +611,7 @@ dependencies = [
  "fos-net",
  "fos-shell",
  "fos-ui",
+ "miniz_oxide",
  "rcgen",
  "rustls",
  "serde_json",
@@ -1724,6 +1727,7 @@ version = "0.1.0"
 dependencies = [
  "fos-app",
  "fos-harness",
+ "fos-log",
  "fos-sim",
  "fos-ui",
  "lz4_flex",

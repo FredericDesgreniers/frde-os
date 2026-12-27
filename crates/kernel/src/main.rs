@@ -29,7 +29,7 @@ use fos_ui::Fonts;
 use ps2::Input;
 use nic::Network;
 
-const MEMORY_DISK: usize = 16 << 20;
+const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.
 const WHEEL: i32 = 40;
 const FRAME_MS: u64 = 8;
@@ -92,6 +92,9 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
                     notice = Some(match e {
                         Fatal::Open(OpenError::Foreign) => {
                             "The disk belongs to another system, so I left it alone. Nothing will be saved.".to_string()
+                        }
+                        Fatal::Open(OpenError::Old) => {
+                            "The disk is from an older version. `./os run` on your computer converts it. Nothing will be saved.".to_string()
                         }
                         e => format!("The disk's data is damaged, so I left it alone. Nothing will be saved. ({e:?})"),
                     });
@@ -187,6 +190,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             busy = true;
         }
 
+        dirty |= shell.recall(&mut rt);
         let events = rt.state().events;
         if (events, rt.beat()) != seen {
             seen = (events, rt.beat());

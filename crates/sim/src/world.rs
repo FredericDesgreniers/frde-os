@@ -4,7 +4,10 @@ use crate::{disk::SimDisk, model, Rng};
 use fos_harness::*;
 use std::collections::BTreeMap;
 
-const BLOCKS: u64 = 1024;
+/// Small, so that history fills up. The smaller ones have to thin it out and drop some.
+fn blocks(seed: u64) -> u64 {
+    if seed.is_multiple_of(3) { 640 } else { 1024 }
+}
 
 struct Work {
     due: u64,
@@ -23,6 +26,10 @@ pub struct Stats {
     pub compactions: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
+    pub looks_back: u64,
+    pub rewinds: u64,
+    pub thinned: u64,
+    pub erased: u64,
 }
 
 pub struct World {
@@ -38,12 +45,29 @@ pub struct World {
     /// Extra deliveries that the user or an agent explicitly asked for.
     repeats: BTreeMap<u64, u64>,
     faults: bool,
+    /// States that were certainly durable, by the number of their last event.
+    seen: BTreeMap<u64, String>,
+    /// Files that were erased, by a word that only their content had.
+    secrets: Vec<String>,
     pub stats: Stats,
+}
+
+fn print(s: &State) -> String {
+    // What erased files held is the one thing that may go from the past.
+    let mut s = s.clone();
+    s.files.iter_mut().filter(|(p, _)| p.starts_with("secret")).for_each(|(_, f)| f.content = "".into());
+    let sizeless = |l: &mut String| {
+        if l.contains("wrote secret") {
+            l.truncate(l.find(" (").unwrap_or(l.len()));
+        }
+    };
+    s.recent.iter_mut().for_each(sizeless);
+    serde_json::to_string(&s).expect("a state is JSON")
 }
 
 impl World {
     pub fn new(seed: u64) -> Self {
-        let disk = Runtime::format(SimDisk::new(BLOCKS, seed), seed | 1).expect("format");
+        let disk = Runtime::format(SimDisk::new(blocks(seed), seed), seed | 1).expect("format");
         let mut w = World {
             seed,
             rng: Rng::new(seed ^ 0x77),
@@ -54,6 +78,8 @@ impl World {
             outbox: BTreeMap::new(),
             repeats: BTreeMap::new(),
             faults: true,
+            seen: BTreeMap::new(),
+            secrets: vec![],
             stats: Stats::default(),
         };
         w.boot(disk, State::default());
@@ -127,7 +153,27 @@ impl World {
                 *self.repeats.entry(*id).or_default() += 1;
             }
         }
+        self.seen.insert(new.events, print(&new));
         self.acked = new;
+    }
+
+    /// What we can still see of the past is what happened then.
+    fn look_back(&mut self, times: u64) {
+        let seen = std::mem::take(&mut self.seen);
+        let numbers: Vec<u64> = seen.keys().copied().collect();
+        for _ in 0..times {
+            let n = *self.rng.pick(&numbers);
+            let Some(past) = self.rt().past(Moment::Event(n)) else { continue };
+            assert!(past.events <= n, "seed {}: asked for event {n}, got {}", self.seed, past.events);
+            if let Some(was) = seen.get(&past.events) {
+                let is = print(&past);
+                let at = is.bytes().zip(was.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(100);
+                let near = |s: &str| s.chars().skip(at).take(300).collect::<String>();
+                assert!(is == *was, "seed {}: event {} isn't as it was:\n{}\n{}", self.seed, past.events, near(&is), near(was));
+                self.stats.looks_back += 1;
+            }
+        }
+        self.seen = seen;
     }
 
     /// Unwrap a harness call; a disk failure means a restart.
@@ -168,7 +214,7 @@ impl World {
 
     fn user_action(&mut self) {
         let path = format!("f{}", self.rng.below(6));
-        match self.rng.below(16) {
+        match self.rng.below(19) {
             0..=2 => {
                 self.stats.turns += 1;
                 self.submit(Command::Prompt { text: "do things".into() });
@@ -201,6 +247,47 @@ impl World {
                 let turn = self.rt().state().turns.keys().next().copied();
                 if let Some(turn) = turn {
                     self.submit(Command::CancelTurn { turn });
+                }
+            }
+            16 => {
+                let now = self.rt().state().events;
+                let event = now.saturating_sub(self.rng.below(400));
+                let point = When { event: Some(event), ..Default::default() };
+                let (file, view) = match self.rng.below(3) {
+                    0 => (Some(path), None),
+                    1 => (None, Some("app".to_string())),
+                    _ => (None, None),
+                };
+                let was = self.rt().past(Moment::Event(event));
+                let all = file.is_none() && view.is_none();
+                if let Some(Outcome::Done(_)) = self.submit(Command::Rewind { point, file, view }) {
+                    self.stats.rewinds += 1;
+                    let (was, is) = (was.expect("it was there"), &self.acked);
+                    if all {
+                        // What is being erased doesn't come back.
+                        let files = |s: &State| -> Vec<_> {
+                            let kept = s.files.iter().filter(|(p, _)| !p.starts_with("secret"));
+                            kept.map(|(p, f)| (p.clone(), f.content.clone())).collect()
+                        };
+                        assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
+                        assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
+                        assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
+                    }
+                }
+            }
+            17 => drop(self.submit(Command::Undo { turn: None })),
+            18 => {
+                if self.rng.below(4) == 0 {
+                    // Written, changed, and then erased for good.
+                    let secret = format!("s{:x}s", self.rng.next());
+                    let path = format!("secret {}", self.secrets.len());
+                    let content = format!("{secret} {}", "x".repeat(self.rng.below(3000) as usize));
+                    self.submit(Command::FileWrite { path: path.clone(), content: content.clone() });
+                    self.submit(Command::FileWrite { path: path.clone(), content: content + &secret });
+                    if let Some(Outcome::Done(_)) = self.submit(Command::FileErase { path }) {
+                        self.stats.erased += 1;
+                        self.secrets.push(secret);
+                    }
                 }
             }
             11..=14 => {
@@ -325,9 +412,12 @@ impl World {
             if self.rng.below(40) == 0 {
                 self.crash();
             }
+            if self.rng.below(50) == 0 {
+                self.look_back(3);
+            }
             if self.rng.below(60) == 0 {
                 // One mirror slowly rots.
-                let b = self.rng.below(BLOCKS / 2);
+                let b = self.rng.below(blocks(self.seed) / 2);
                 self.rt().device().rot(b);
             }
         }
@@ -342,6 +432,13 @@ impl World {
             self.now += 2000;
             self.machine();
             self.settle_unknown();
+        }
+        self.look_back(60);
+        self.stats.thinned += (self.rt().log().history().used()[1] > 0) as u64;
+        let s = self.rt.as_ref().expect("machine is on").state();
+        assert!(s.erasing.is_empty(), "seed {}: still erasing {:?}", self.seed, s.erasing);
+        for secret in self.secrets.clone() {
+            assert!(!self.rt().device().holds(&secret), "seed {}: {secret} is still on the disk", self.seed);
         }
         let s = self.rt().state();
         assert!(s.turns.is_empty(), "stuck turns: {:?}", s.turns);

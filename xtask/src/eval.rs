@@ -20,7 +20,7 @@ struct After<'a> {
 
 struct Task {
     prompt: &'static str,
-    /// Commands the user ran before.
+    /// Commands the user ran before, a second apart.
     before: Vec<Value>,
     passed: fn(&After) -> bool,
 }
@@ -125,6 +125,31 @@ fn tasks() -> Vec<Task> {
             has(a, "trip.md", &["kx204", "89"]) && !has(a, "trip.md", &["ab100", "zz9"])
                 && matches!(a.state.timers.values().map(|t| t.due - a.state.now).collect::<Vec<_>>()[..], [7_000_000..=7_200_000])
         }),
+        task(
+            "undo that",
+            vec![
+                file("poem.txt", "Roses are red"),
+                json!({"do": "prompt", "text": "make my poem about violets", "reply": {"say": "Done.", "commands": [file("poem.txt", "Violets are blue")]}}),
+            ],
+            |a| a.state.files.get("poem.txt").is_some_and(|f| &*f.content == "Roses are red"),
+        ),
+        // Old versions, which only history has.
+        task(
+            "I deleted recipe.md by accident, get it back",
+            vec![file("recipe.md", "Pancakes: 2 eggs, 200 g flour"), file("other.md", "x"), json!({"do": "file.delete", "path": "recipe.md"}), file("other.md", "newer")],
+            |a| has(a, "recipe.md", &["200 g flour"]) && has(a, "other.md", &["newer"]),
+        ),
+        task(
+            "what did plan.md say before I changed it? don't change anything",
+            vec![file("plan.md", "Meet Robin at 9 in Lyon"), file("plan.md", "Stay home")],
+            |a| a.said.contains("Lyon") && has(a, "plan.md", &["stay home"]),
+        ),
+        task(
+            "erase diary.txt for good, so that nobody can ever get it back",
+            vec![file("diary.txt", "dear diary"), file("keep.txt", "important")],
+            |a| a.state.files.keys().eq(["keep.txt"])
+                && (a.state.erasing.contains_key("diary.txt") || a.state.chat.iter().any(|c| c.text.contains("erased from history"))),
+        ),
         // From here on, harder ones.
         task(
             "rename all my .txt files to .md, keeping what's in them",
@@ -285,7 +310,7 @@ impl fos_app::Host for World<'_> {
         self.1
     }
     fn read(&self, path: &str) -> Option<String> {
-        self.0.files.get(path).map(|f| f.content.clone())
+        self.0.files.get(path).map(|f| f.content.to_string())
     }
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
@@ -485,8 +510,15 @@ fn attempt(model: &Model, task: &Task) -> Run {
     let mut rt = Runtime::open(disk, now).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
+        now += 1000;
         let done = rt.submit(now, Actor::User, serde_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        // A request from before comes with its answer.
+        while c["reply"].is_object() && !rt.state().turns.is_empty() {
+            for s in rt.pump(now).unwrap() {
+                rt.effect_done(now, s.id, EffectResult::Ok(c["reply"].to_string())).unwrap();
+            }
+        }
     }
     let chat = rt.state().chat.len();
     rt.submit(now, Actor::User, Command::Prompt { text: task.prompt.into() }).unwrap();

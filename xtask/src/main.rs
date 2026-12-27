@@ -6,11 +6,16 @@
 //!   cargo xtask build                        just build the EFI file
 mod e2e;
 mod eval;
+mod migrate;
 mod model;
+mod old_log;
 mod picture;
 mod viewer;
 mod vm;
 mod web;
+
+/// Room for years of history. The file only takes up what is used.
+const DISK_BYTES: u64 = 4 << 30;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,7 +49,11 @@ fn run(name: &str, model: Option<&str>, fresh: bool, web: bool, headless: bool) 
         let _ = std::fs::remove_file(dir.join("disk.img"));
     }
     let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    let mut m = vm::Machine::create(dir, &efi);
+    if let Err(why) = migrate::migrate(&dir.join("disk.img"), DISK_BYTES) {
+        eprintln!("{why}. Nothing was changed.");
+        std::process::exit(1);
+    }
+    let mut m = vm::Machine::create(dir, &efi, DISK_BYTES);
     m.window = display && !web && !headless;
     m.internet = true;
     m.echo = true;

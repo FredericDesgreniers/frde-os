@@ -64,6 +64,19 @@ impl SimDisk {
         self.media.entry(sector).or_insert([0; SECTOR])[byte % SECTOR] ^= 1 << bit;
     }
 
+    /// Whether some text can still be found anywhere, also inside packed history.
+    pub fn holds(&mut self, text: &str) -> bool {
+        let has = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());
+        let mut all = vec![0; self.blocks as usize * BLOCK];
+        self.read(0, &mut all).expect("a working disk");
+        has(&all) || all.chunks(BLOCK).enumerate().any(|(i, b)| {
+            // A record of history: its size, and where its content starts.
+            let len = u32::from_le_bytes(b[124..128].try_into().unwrap()) as usize;
+            let packed = all.get(i * BLOCK + 288..i * BLOCK + 288 + len).filter(|_| b.starts_with(b"FRDEHIST"));
+            packed.and_then(|p| miniz_oxide::inflate::decompress_to_vec(p).ok()).is_some_and(|raw| has(&raw))
+        })
+    }
+
     fn op(&mut self) -> Result<(), IoError> {
         if self.crashed {
             return Err(IoError);

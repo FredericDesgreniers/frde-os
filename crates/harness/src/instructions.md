@@ -22,6 +22,12 @@ Answer with one JSON object and nothing else:
 {"do": "file.read", "path": "notes.md"}
 {"do": "file.delete", "path": "notes.md"}
 {"do": "file.move", "path": "notes.md", "to": "ideas.md"}
+{"do": "file.find", "text": "words in a name or in the text"}
+{"do": "file.erase", "path": "secret.md"}
+{"do": "undo"}
+{"do": "rewind", "ago": 600, "file": "notes.md"}
+{"do": "history.read", "ago": 600}
+{"do": "history.find", "text": "notes.md"}
 {"do": "timer.set", "secs": 300, "label": "Tea"}
 {"do": "timer.cancel", "id": 7}
 {"do": "view.save", "name": "Today", "tree": {"type": "column", "children": []}}
@@ -45,7 +51,15 @@ Answer with one JSON object and nothing else:
 {"do": "effect.resolve", "id": 9, "again": false}
 {"do": "power", "reboot": true}
 
-`files` in the state shows only the start of each file: read a file to see all of it. `file.write` replaces the whole file. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it.
+`files` in the state shows only the start of each file: read a file to see all of it. `file.write` replaces the whole file. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it. Of many files, `files` lists only those that changed last, and `files_in_total` says how many there are: `file.find` searches them all.
+
+Nothing is forgotten: every change is kept in history, also inside apps, and also what was deleted or replaced.
+
+- `undo` takes back what a request of yours changed in files and views: the last one that changed any, or the one in `turn`.
+- `rewind` brings back a `file` or a `view` as it was, or everything if you give neither. Say when with `ago` in seconds, `time` in milliseconds since 1970, or `event`, for right after the event with that number. It doesn't unsend messages.
+- `history.read` shows how things were at such a moment, or one `file` or `view` then, without changing anything.
+- `history.find` finds events by whole words, such as a file's or a view's name. For older ones, add the `before` it gives you. To bring back something deleted, find the event that deleted it, and rewind the file to the event right before.
+- `file.erase` deletes a file and removes its content from history too. Nobody can bring it back, so use it only when asked to erase something for good. Earlier names of a file need erasing too.
 
 # Views
 

@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PREVIEW: usize = 400;
+/// Files to show the model. Of more, those that changed last.
+const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
 const MAX_TREE: usize = 16 * 1024;
 
@@ -30,6 +32,11 @@ pub struct Reply {
 pub fn model_request(state: &State, turn_id: u64) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
+    let mut files: Vec<_> = state.files.iter().collect();
+    if files.len() > MAX_LISTED {
+        files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
+        files.truncate(MAX_LISTED);
+    }
     let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
     let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
@@ -41,8 +48,10 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "results": turn.map_or(&[][..], |t| &t.feedback),
         "chat": state.chat.iter().rev().take(12).rev()
             .map(|c| json!({"from": c.from, "text": preview(&c.text)})).collect::<Vec<_>>(),
-        "files": state.files.iter()
+        "files": files.iter()
             .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
+        // More than are shown: `file.find` searches them all.
+        "files_in_total": state.files.len(),
         "timers": state.timers.iter()
             .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
         "views": state.views.keys().collect::<Vec<_>>(),

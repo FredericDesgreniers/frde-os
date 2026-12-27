@@ -9,3 +9,4 @@ fos-ui.workspace = true
 fos-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+miniz_oxide.workspace = true

@@ -1,6 +1,7 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::vm::{self, Machine, DISK_BYTES};
+use crate::{migrate::Copy, vm::{self, Machine}};
+use fos_harness::{Moment, Runtime};
 use fos_sim::Rng;
 use std::{
     fs,
@@ -25,11 +26,13 @@ const CASES: &[Case] = &[
     ("bad-disk", damaged_and_foreign_disks),
     ("restart", restart_and_shutdown),
     ("mouse", mouse_presses_a_button),
+    ("history", goes_back_in_time),
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
 ];
 /// Machines running at once. Each needs a core and about 700 MB.
 const PARALLEL: usize = 4;
+const DISK_BYTES: u64 = 64 << 20;
 
 pub fn run(only: &[String]) {
     let efi = vm::build();
@@ -43,7 +46,7 @@ pub fn run(only: &[String]) {
                 while let Some((name, case)) = cases.get(next.fetch_add(1, SeqCst)) {
                     let dir = vm::root().join("run/e2e").join(name);
                     let _ = fs::remove_dir_all(&dir);
-                    let mut m = Machine::create(dir, &efi);
+                    let mut m = Machine::create(dir, &efi, DISK_BYTES);
                     let t = Instant::now();
                     let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
                     println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
@@ -292,6 +295,50 @@ fn restart_and_shutdown(m: &mut Machine) {
     m.expect_after(from, "READY");
     m.type_line("/off");
     m.wait_exit();
+}
+
+/// Undo, go back, and erase for good, with the plug pulled after each.
+fn goes_back_in_time(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("/write todo first");
+    m.expect("wrote todo (5 B)");
+    m.type_line("plan my day");
+    m.expect("turn 1 ended");
+    m.type_line("/undo");
+    m.expect("went back to event");
+    m.kill();
+    boot(m);
+    m.type_line("/write secret hunter2");
+    m.expect("wrote secret");
+    thread::sleep(Duration::from_secs(4));
+    m.type_line("/write todo second try");
+    m.expect("wrote todo (10 B)");
+    m.type_line("/back 3");
+    m.expect("everything went back to event");
+    m.kill();
+    boot(m);
+    m.type_line("/erase secret");
+    m.expect("erased secret from history");
+    m.keys(&["f3"]);
+    thread::sleep(Duration::from_millis(300));
+    m.keys(&["left"]);
+    thread::sleep(Duration::from_millis(500));
+    m.screenshot("10-history");
+    m.kill();
+
+    // Look at what is really on the disk.
+    let disk = Copy(fs::read(m.dir.join("disk.img")).unwrap());
+    let mut rt = Runtime::open(disk, 0).ok().expect("the disk opens").0;
+    assert_eq!(&*rt.state().files["todo"].content, "first");
+    assert!(!rt.state().files.contains_key("secret"));
+    assert!(rt.state().views.is_empty(), "undo left the view");
+    let mut second = false;
+    for n in 1..=rt.state().events {
+        let was = rt.past(Moment::Event(n)).expect("all of it is still there");
+        assert!(!format!("{was:?}").contains("hunter2"), "event {n} still has the secret");
+        second |= was.files.get("todo").is_some_and(|f| &*f.content == "second try");
+    }
+    assert!(second, "what was undone must stay in history");
 }
 
 fn mouse_presses_a_button(m: &mut Machine) {

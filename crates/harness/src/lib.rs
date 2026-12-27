@@ -14,18 +14,26 @@
 //!
 //! Apps are reductions too. Each input an app takes, from anyone, is an event
 //! that holds what it changed. Nothing of an app lives anywhere else.
+//!
+//! Events are kept after the state has moved on, so the past can be looked at,
+//! searched and brought back. Old ticks are merged to save space.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod apps;
+mod archive;
 mod model;
+mod past;
 mod runtime;
 mod state;
 mod types;
 
+pub use archive::read_state;
 pub use model::{model_request, Reply, INSTRUCTIONS};
+pub use past::Hit;
+pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
-pub use state::{Chat, ChatItem, Effect, EffectState, File, Live, Signal, State, Timer, Turn, View};
+pub use state::{date, Chat, ChatItem, Effect, EffectState, File, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
 pub use fos_app::{Input, Press};
 pub use types::*;

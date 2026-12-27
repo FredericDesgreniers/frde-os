@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod apps;
+mod history;
 
 use alloc::{
     collections::BTreeMap,
@@ -17,8 +18,10 @@ use alloc::{
     vec::Vec,
 };
 use apps::Shown;
-use fos_harness::{Chat, Command, Effect, EffectKind, EffectState, Live, State, Web};
+use fos_harness::{Chat, Command, Effect, EffectKind, EffectState, Live, When, Runtime, State, Web, FILES_LISTED};
+use fos_log::BlockDevice;
 use fos_ui::{fill_action, layout, wrap, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
+use history::{History, Look};
 use serde_json::{json, Value};
 
 const BAR: i32 = 44;
@@ -63,7 +66,7 @@ pub struct Status {
 enum Page {
     Home,
     Files,
-    Events,
+    History,
     Help,
     /// One file's contents.
     Show(String),
@@ -92,6 +95,7 @@ pub struct Shell {
     tree: Node,
     /// Typing goes to the app instead of the prompt.
     playing: bool,
+    history: History,
 }
 
 impl Shell {
@@ -113,6 +117,7 @@ impl Shell {
             content: Rect::default(),
             app: None,
             playing: false,
+            history: History::default(),
             tree: Node::Divider,
         }
     }
@@ -121,7 +126,28 @@ impl Shell {
         self.notice = Some(text);
     }
 
+    /// What pressing Enter would do, if a button has the focus.
+    pub fn focused(&self) -> Option<&Value> {
+        match &self.scene.hits.get(self.focus?)?.target {
+            Target::Button { action } | Target::Canvas { action, .. } => Some(action),
+            Target::Input { .. } => None,
+        }
+    }
+
+    /// The event that the history page is at, if it's in the past.
+    pub fn moment(&self) -> Option<u64> {
+        self.history.state().map(|s| s.events)
+    }
+
+    /// Fetch what the history page wants to show. True if there's something new to draw.
+    pub fn recall<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) -> bool {
+        self.history.recall(rt)
+    }
+
     fn show(&mut self, page: Page) {
+        if page == Page::History || self.page == Page::History {
+            self.history.see(Look::Now);
+        }
         if self.page != page {
             self.fields.clear();
         }
@@ -224,8 +250,10 @@ impl Shell {
             Key::PageDown => self.scroll_by(400),
             Key::F(1) => return self.go(Page::Home),
             Key::F(2) => return self.go(Page::Files),
-            Key::F(3) => return self.go(Page::Events),
+            Key::F(3) => return self.go(Page::History),
             Key::F(4) => return self.go(Page::Help),
+            Key::Left if self.page == Page::History => self.history.see(Look::Earlier),
+            Key::Right if self.page == Page::History => self.history.see(Look::Later),
             Key::F(_) | Key::Left | Key::Right => {}
             Key::Char(c) => self.edit(|s| {
                 if s.len() < MAX_FIELD {
@@ -249,7 +277,7 @@ impl Shell {
 
     fn enter(&mut self, state: &State) -> Option<Intent> {
         match self.focus {
-            Some(i) => self.press(i, None),
+            Some(i) => self.press(i, None, state),
             None => {
                 let text = core::mem::take(&mut self.prompt);
                 self.notice = None;
@@ -268,11 +296,11 @@ impl Shell {
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         let command = match word {
-            "home" | "files" | "events" | "help" => {
+            "home" | "files" | "history" | "events" | "help" => {
                 let page = match word {
                     "home" => Page::Home,
                     "files" => Page::Files,
-                    "events" => Page::Events,
+                    "history" | "events" => Page::History,
                     _ => Page::Help,
                 };
                 return self.go(page);
@@ -280,6 +308,13 @@ impl Shell {
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),
+            "erase" if !rest.is_empty() => Some(Command::FileErase { path: rest.into() }),
+            "undo" => Some(Command::Undo { turn: None }),
+            "back" => rest.parse().ok().map(|secs| Command::Rewind {
+                point: When { ago: Some(secs), ..Default::default() },
+                file: None,
+                view: None,
+            }),
             "show" if !rest.is_empty() => {
                 return self.go(Page::Show(rest.into()));
             }
@@ -314,7 +349,7 @@ impl Shell {
     }
 
     /// `at` is where on the control the pointer was.
-    fn press(&mut self, i: usize, at: Option<(i32, i32)>) -> Option<Intent> {
+    fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
         let hit = self.scene.hits.get(i)?;
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
@@ -336,6 +371,14 @@ impl Shell {
                         self.fields.clear();
                         return Some(Intent::User(c));
                     }
+                }
+                if self.scene_page == Page::History {
+                    let field = |name: &str| self.fields.get(name).cloned().unwrap_or_default();
+                    if self.history.action(action, place, state.events, field) {
+                        return None;
+                    }
+                    // After bringing something back, show how things are.
+                    self.history.see(Look::Now);
                 }
                 let action = fill_action(action, &self.fields);
                 self.fields.clear();
@@ -360,7 +403,7 @@ impl Shell {
                 return None;
             };
             let r = self.scene.hits[i].rect;
-            return self.press(i, Some((px - r.x, py - r.y)));
+            return self.press(i, Some((px - r.x, py - r.y)), state);
         }
         self.focus = None;
         self.playing = false;
@@ -417,7 +460,13 @@ impl Shell {
                 (None, Some(v)) => v.tree.clone(),
                 _ => return,
             },
+            Page::History => self.history.page(state, self.content.w),
             page => built_in_page(page, state),
+        };
+        // The past shows its own files and timers.
+        let live = match self.history.state().filter(|_| self.page == Page::History) {
+            Some(then) => Live(then, then.now),
+            None => live,
         };
         self.scene = layout(&self.tree, self.content.w, fonts, &t, &live, &self.fields, self.focus);
         self.scene_page = self.page.clone();
@@ -527,7 +576,7 @@ impl Shell {
     }
 
     fn draw_tabs(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts, t: &Theme, main: Rect) {
-        let mut pages = vec![Page::Home, Page::Files, Page::Events];
+        let mut pages = vec![Page::Home, Page::Files, Page::History];
         if self.page == Page::Help {
             pages.push(Page::Help);
         }
@@ -542,7 +591,7 @@ impl Shell {
             let name: String = match &p {
                 Page::Home => "Home".into(),
                 Page::Files => "Files".into(),
-                Page::Events => "Events".into(),
+                Page::History => "History".into(),
                 Page::Help => "Help".into(),
                 Page::Show(v) | Page::View(v) => v.chars().take(24).collect(),
             };
@@ -581,13 +630,11 @@ fn built_in_page(page: &Page, s: &State) -> Node {
     match page {
         Page::Files => {
             children.push(Node::Heading { text: "Files".into() });
+            if s.files.len() > FILES_LISTED {
+                let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
+                children.push(text(note, Tone::Muted));
+            }
             children.push(card("", vec![Node::Files]));
-        }
-        Page::Events => {
-            children.push(Node::Heading { text: "Latest events".into() });
-            children.push(text("Everything the system did, newest first.", Tone::Muted));
-            let lines: Vec<&str> = s.recent.iter().rev().take(60).map(|l| l.as_str()).collect();
-            children.push(Node::Text { text: lines.join("\n"), tone: Tone::Normal, mono: true });
         }
         Page::Help => {
             children.push(Node::Heading { text: "Help".into() });
@@ -605,6 +652,9 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("/show name", "Read a file"),
                         cmd("/mv name newname", "Rename a file"),
                         cmd("/rm name", "Delete a file"),
+                        cmd("/undo", "Undo what the agent changed in its last request"),
+                        cmd("/back seconds", "Put everything back as it was that long ago"),
+                        cmd("/erase name", "Delete a file and remove its content from history too"),
                         cmd("/get address [name]", "Download a web page into a file and show it"),
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
@@ -619,7 +669,8 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                 "Keys",
                 vec![Node::List {
                     items: vec![
-                        cmd("F1 to F4", "Home, Files, Events, Help"),
+                        cmd("F1 to F4", "Home, Files, History, Help"),
+                        cmd("Left and Right, in History", "Go back and forward in time"),
                         cmd("Tab and Shift+Tab", "Move between controls. Esc returns to the prompt"),
                         cmd("Arrows, Page Up, Page Down", "Scroll"),
                     ],
@@ -637,7 +688,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                 text("There's no file with this name.", Tone::Muted)
             });
         }
-        Page::Home | Page::View(_) => {
+        Page::Home | Page::History | Page::View(_) => {
             for (id, e) in &s.effects {
                 if e.state != EffectState::Unknown {
                     continue;

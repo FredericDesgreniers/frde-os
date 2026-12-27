@@ -298,6 +298,22 @@ impl Desk {
         d.pass(0);
         d
     }
+    /// Go to a button by what it does, and press it.
+    fn press(&mut self, action: &str) {
+        self.draw();
+        for _ in 0..80 {
+            self.key(Key::Tab);
+            if self.shell.focused().is_some_and(|a| a.to_string().contains(action)) {
+                return self.key(Key::Enter);
+            }
+        }
+        panic!("nothing does {action}");
+    }
+    fn typed(&mut self, line: &str) {
+        self.key(Key::Esc);
+        line.chars().for_each(|c| self.key(Key::Char(c)));
+        self.key(Key::Enter);
+    }
     /// What the kernel does in its loop, every 10 ms.
     fn pass(&mut self, ms: u64) {
         for _ in 0..=ms / 10 {
@@ -305,6 +321,7 @@ impl Desk {
                 self.rt.submit(self.now, Actor::User, c).unwrap();
             }
             self.rt.pump(self.now).unwrap();
+            self.shell.recall(&mut self.rt);
             self.now += 10;
         }
     }
@@ -383,7 +400,7 @@ fn an_app_runs_by_itself() {
 
     d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Tea".into() }).unwrap();
     d.pass(12_000);
-    assert_eq!(d.rt.state().files["log"].content, "Tea");
+    assert_eq!(d.rt.state().files["log"].content.as_ref(), "Tea");
     assert_eq!(d.data("Walk")["seen"], serde_json::json!(["open", "timer", "file"]));
     assert!(d.rt.state().turns.is_empty() && d.rt.state().effects.is_empty());
 
@@ -401,7 +418,7 @@ fn an_app_runs_by_itself() {
     d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Egg".into() }).unwrap();
     d.pass(30_000);
     assert_eq!(d.data("Walk")["ticks"], ticks);
-    assert_eq!(d.rt.state().files["log"].content, "Egg");
+    assert_eq!(d.rt.state().files["log"].content.as_ref(), "Egg");
 }
 
 /// An app's input, what it changed and the commands it gave are one: after a
@@ -423,7 +440,7 @@ fn an_app_and_its_commands_are_one() {
         let d = d.restart();
         let paid = vars(&d)["paid"].as_u64().unwrap();
         assert!(paid == 10 || !alive && paid == 5, "{paid}");
-        assert_eq!(d.rt.state().files["paid"].content, paid.to_string());
+        assert_eq!(d.rt.state().files["paid"].content.as_ref(), paid.to_string());
         assert_eq!(d.rt.state().timers.len() as u64, paid / 5);
         let lost = before["t"].as_u64().unwrap() - vars(&d)["t"].as_u64().unwrap().min(before["t"].as_u64().unwrap());
         assert!(lost <= 13, "{lost} ticks lost");
@@ -584,4 +601,107 @@ fn an_app_changed_from_outside() {
     d.key(Key::Right);
     d.pass(1100);
     assert_eq!((&d.data("Walk")["x"], &d.data("Walk")["extra"]), (&111.into(), &true.into()));
+}
+
+/// Going back in time on the History page, and bringing things back from there.
+#[test]
+fn going_back_in_time() {
+    let mut d = Desk::new("Walker", WALKER);
+    d.typed("/write plan first idea");
+    for _ in 0..3 {
+        d.key(Key::Right);
+    }
+    let then = d.rt.state().events;
+    let was = d.data("Walker");
+    assert_eq!(was["x"], 30);
+    d.typed("/write plan second idea");
+    d.key(Key::Right);
+    d.pass(1500);
+    d = d.restart();
+    assert!(d.data("Walker")["ticks"].as_u64() > was["ticks"].as_u64());
+
+    // Looking changes nothing.
+    d.key(Key::F(3));
+    let now = d.draw();
+    for _ in 0..100 {
+        d.key(Key::Left);
+        if d.draw() == now {
+            panic!("the past looks like the present at {:?} of {}", d.shell.moment(), d.rt.state().events);
+        }
+    }
+    let files = |d: &Desk| d.rt.state().files.iter().map(|(p, f)| format!("{p}: {}", f.content)).collect::<Vec<_>>();
+    assert_eq!(files(&d), ["plan: second idea"]);
+    let events = d.rt.state().events;
+    d.key(Key::Right);
+    d.press(r#""see":"now""#);
+    d.key(Key::Esc);
+    assert!(d.draw() == now && d.rt.state().events == events);
+
+    // Step back to when the file was still the first one.
+    let back = When { event: Some(then), ..Default::default() };
+    let shown = |d: &mut Desk| {
+        d.draw();
+        let at = d.shell.moment();
+        at.map(|n| d.rt.past(Moment::Event(n)).unwrap())
+    };
+    while shown(&mut d).is_none_or(|s| s.files.get("plan").is_none_or(|f| &*f.content != "first idea")) {
+        d.key(Key::Left);
+    }
+    d.press(r#""file":"plan""#);
+    assert_eq!(files(&d), ["plan: first idea"]);
+    assert!(d.shell.moment().is_none(), "back in the present");
+
+    // The app too, from outside.
+    let done = d.rt.submit(d.now, Actor::User, Command::Rewind { point: back, file: None, view: Some("Walker".into()) }).unwrap();
+    assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    assert_eq!((&d.data("Walker")["x"], &d.data("Walker")["ticks"]), (&was["x"], &was["ticks"]));
+    // It goes on from there, and undoing the undoing works as well.
+    d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "Walker".into() }).unwrap();
+    d.key(Key::Right);
+    assert_eq!(d.data("Walker")["x"], 40);
+    // Everything, back to the very beginning, and then to before that.
+    let full = d.rt.state().events;
+    d.typed("/back 100000");
+    assert!(d.rt.state().views.is_empty() && d.rt.state().files.is_empty());
+    let point = When { event: Some(full), ..Default::default() };
+    d.rt.submit(d.now, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+    assert_eq!((files(&d), &d.data("Walker")["x"]), (vec!["plan: first idea".to_string()], &serde_json::json!(40)));
+    let last = d.rt.state().chat.back().unwrap();
+    assert!(last.text.starts_with("Everything is back as it was on"), "{last:?}");
+}
+
+/// An agent finds what was deleted and brings it back, and its work can be undone.
+#[test]
+fn an_agent_looks_back() {
+    let mut rt = runtime();
+    let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
+    let write = |path: &str, content: &str| Command::FileWrite { path: path.into(), content: content.into() };
+    user(&mut rt, write("todo", "milk"));
+    user(&mut rt, write("poem", "roses are red"));
+    user(&mut rt, Command::FileDelete { path: "poem".into() });
+    user(&mut rt, Command::Prompt { text: "find my poem".into() });
+    let step = |rt: &mut Runtime<SimDisk>, commands: serde_json::Value| -> Vec<String> {
+        let s = start(rt, 3000);
+        let n = commands.as_array().unwrap().len();
+        let reply = serde_json::json!({"commands": commands});
+        rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
+        rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].to_vec()).unwrap_or_default()
+    };
+    let found = step(&mut rt, serde_json::json!([{"do": "history.find", "text": "Poem"}, {"do": "file.find", "text": "MILK"}]));
+    let line = found[0].lines().find(|l| l.contains("deleted poem")).unwrap_or_else(|| panic!("{found:?}"));
+    let event: u64 = line.split(' ').next().unwrap().parse().unwrap();
+    assert!(found[1].contains("todo (4 bytes): milk"), "{found:?}");
+    let seen = step(&mut rt, serde_json::json!([{"do": "history.read", "event": event - 1, "file": "poem"}, {"do": "history.read", "ago": 1}]));
+    assert!(seen[0].contains("roses are red") && seen[1].contains("wrote poem"), "{seen:?}");
+    let done = step(&mut rt, serde_json::json!([{"do": "rewind", "event": event - 1, "file": "poem"}, {"do": "file.write", "path": "todo", "content": "nothing"}, {"do": "file.write", "path": "new", "content": "x"}]));
+    assert!(done[0].contains("poem is as it was"), "{done:?}");
+    step(&mut rt, serde_json::json!([]));
+    assert!(rt.state().turns.is_empty());
+    // Someone changes one of them again. The rest can be undone.
+    user(&mut rt, write("new", "mine now"));
+    user(&mut rt, Command::Undo { turn: None });
+    let files: Vec<_> = rt.state().files.iter().map(|(p, f)| (p.as_str(), &*f.content)).collect();
+    assert_eq!(files, [("new", "mine now"), ("todo", "milk")]);
+    let undone = rt.submit(2000, Actor::User, Command::Undo { turn: Some(1) }).unwrap();
+    assert!(matches!(undone, Outcome::Rejected(_)), "{undone:?}");
 }

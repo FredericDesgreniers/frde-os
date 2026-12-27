@@ -2,13 +2,21 @@
 //! Replay one failure with: SEED=123 cargo test -p fos-sim --test world_chaos replay
 use fos_sim::world::{Stats, World};
 
+const LONG: u64 = 9_000_000;
+fn steps(seed: u64) -> u64 {
+    if seed >= LONG { 6000 } else { 300 }
+}
+
 /// Runs per test; raise it for a soak: CHAOS_RUNS=2000 cargo test -p fos-sim --test world_chaos
+/// Long lives take the seeds from 9 million up: only those fill up history, so that it gets thinned.
 fn runs(first: u64) {
-    let count = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let long = first >= LONG;
+    let count: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
     for seed in first..first + count {
         let mut w = World::new(seed);
-        w.run(300);
+        w.run(steps(seed));
         let s = &w.stats;
         t.crashes += s.crashes;
         t.disk_failures += s.disk_failures;
@@ -20,21 +28,31 @@ fn runs(first: u64) {
         t.compactions += s.compactions;
         t.unwritten += s.unwritten;
         t.app_inputs += s.app_inputs;
+        t.looks_back += s.looks_back;
+        t.rewinds += s.rewinds;
+        t.thinned += s.thinned;
+        t.erased += s.erased;
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased].iter().all(|&n| n > 0));
+    assert_eq!(long, t.thinned > 0);
 }
 
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
 #[test] fn chaos_c() { runs(2_000_000) }
 #[test] fn chaos_d() { runs(3_000_000) }
+#[test] fn long_a() { runs(LONG) }
+#[test] fn long_b() { runs(LONG + 1_000_000) }
+#[test] fn long_c() { runs(LONG + 2_000_000) }
+#[test] fn long_d() { runs(LONG + 3_000_000) }
 
 #[test]
 fn replay() {
     if let Ok(seed) = std::env::var("SEED") {
-        World::new(seed.parse().unwrap()).run(300);
+        let seed = seed.parse().unwrap();
+        World::new(seed).run(steps(seed));
     }
 }
 
@@ -51,6 +69,6 @@ fn renaming_a_file() {
     assert!(!run(mv("a", "b")) && !run(mv("a", "a")) && !run(mv("missing", "c")) && !run(mv("a", "")));
     assert!(run(mv("a", "c")));
     let rt = Runtime::open(rt.into_device(), 1).ok().unwrap().0;
-    let files: Vec<_> = rt.state().files.iter().map(|(p, f)| (p.as_str(), f.content.as_str())).collect();
+    let files: Vec<_> = rt.state().files.iter().map(|(p, f)| (p.as_str(), &*f.content)).collect();
     assert_eq!(files, [("b", "b"), ("c", "a")]);
 }

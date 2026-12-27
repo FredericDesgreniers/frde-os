@@ -2,6 +2,7 @@ use crate::types::*;
 use alloc::{
     collections::{BTreeMap, VecDeque},
     format,
+    rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
@@ -13,10 +14,11 @@ use serde_json::{json, Value};
 const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
+const FINISHED_KEPT: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
-    pub content: String,
+    pub content: Rc<str>,
     pub changed: u64,
 }
 
@@ -88,6 +90,17 @@ pub struct Turn {
     pub steps: u32,
     /// Outcomes since the model last answered.
     pub feedback: Vec<String>,
+    /// The event that started it.
+    #[serde(default)]
+    pub first: u64,
+}
+
+/// A turn that is over, and the events in which it happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finished {
+    pub turn: u64,
+    pub first: u64,
+    pub last: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +151,8 @@ pub struct State {
     next_id: u64,
     pub files: BTreeMap<String, File>,
     pub timers: BTreeMap<u64, Timer>,
-    pub views: BTreeMap<String, View>,
+    /// Shared, so that a copy of the state costs little.
+    pub views: BTreeMap<String, Rc<View>>,
     pub open_view: Option<String>,
     /// Event count when a view was last opened, so the screen notices a reopen.
     pub opened_at: u64,
@@ -158,6 +172,15 @@ pub struct State {
     ticked: u64,
     #[serde(default)]
     pub signals: VecDeque<Signal>,
+    /// The latest turns that are over.
+    #[serde(default)]
+    pub finished: VecDeque<Finished>,
+    /// Files that are being erased from history, and since which event.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub erasing: BTreeMap<String, u64>,
+    /// Bytes of files and views.
+    #[serde(skip)]
+    bytes: usize,
 }
 
 impl Default for State {
@@ -181,6 +204,9 @@ impl Default for State {
             recent_at: VecDeque::new(),
             ticked: 0,
             signals: VecDeque::new(),
+            finished: VecDeque::new(),
+            erasing: BTreeMap::new(),
+            bytes: 0,
         }
     }
 }
@@ -192,15 +218,46 @@ impl State {
 
     /// Bytes of user data held, for enforcing the storage budget.
     pub fn stored_bytes(&self) -> usize {
-        self.files.iter().map(|(p, f)| p.len() + f.content.len()).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>()
+        self.bytes
+    }
+
+    fn set_file(&mut self, path: &str, file: Option<File>) {
+        let size = |f: &File| path.len() + f.content.len();
+        self.bytes += file.as_ref().map_or(0, size);
+        let old = match file {
+            Some(f) => self.files.insert(path.into(), f),
+            None => self.files.remove(path),
+        };
+        self.bytes -= old.as_ref().map_or(0, size);
+    }
+
+    fn set_view(&mut self, name: &str, view: Option<View>) {
+        self.bytes += view.as_ref().map_or(0, |v| v.size);
+        let old = match view {
+            Some(v) => self.views.insert(name.into(), Rc::new(v)),
+            None => self.views.remove(name),
+        };
+        self.bytes -= old.map_or(0, |v| v.size);
+    }
+
+    fn change_view(&mut self, name: &str, change: impl FnOnce(&mut View)) {
+        if let Some(v) = self.views.get_mut(name) {
+            let v = Rc::make_mut(v);
+            self.bytes -= v.size;
+            change(v);
+            self.bytes += v.size;
+        }
     }
 
     /// Bring a snapshot from an older version up to date.
     pub(crate) fn modernize(&mut self) {
         for v in self.views.values_mut().filter(|v| !v.data.is_null()) {
+            let v = Rc::make_mut(v);
             v.vars = old_data(&core::mem::take(&mut v.data));
             v.measure();
         }
+        let files: usize = self.files.iter().map(|(p, f)| p.len() + f.content.len()).sum();
+        self.bytes = files + self.views.values().map(|v| v.size).sum::<usize>();
         let first = self.events + 1 - (self.recent.len() as u64).min(self.events);
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first + i).collect();
@@ -212,14 +269,16 @@ impl State {
         self.recent_at.iter().copied().zip(self.recent.iter().map(String::as_str)).filter(move |(n, _)| *n > since)
     }
 
-    fn note(&mut self, ev: &Event) {
-        let mut line = summary(ev);
-        if matches!(ev.body, Body::AppRan { input: Input::Tick, .. }) {
+    /// `first` is the number of the event, or of the first tick in it.
+    fn note(&mut self, ev: &Event, first: u64) {
+        let mut line = summary(ev, Some(self));
+        if let Body::AppRan { input: Input::Tick, times, .. } = ev.body {
             let again = self.ticked > 0 && self.recent.back().is_some_and(|l| l.starts_with(&line));
-            self.ticked = if again { self.ticked + 1 } else { 1 };
+            self.ticked = if again { self.ticked + times } else { times };
+            if self.ticked > 1 {
+                line.push_str(&format!(" {} times", self.ticked));
+            }
             if again {
-                let times = format!(" {} times", self.ticked);
-                line.push_str(&times);
                 if let Some(l) = self.recent.back_mut() {
                     *l = line;
                 }
@@ -229,7 +288,7 @@ impl State {
             self.ticked = 0;
         }
         self.recent.push_back(line);
-        self.recent_at.push_back(self.events);
+        self.recent_at.push_back(first);
         while self.recent.len() > RECENT_KEPT {
             self.recent.pop_front();
             self.recent_at.pop_front();
@@ -256,8 +315,9 @@ impl State {
     /// Fold one event in. Never fails: whatever is in the log already happened.
     pub fn apply(&mut self, ev: &Event) {
         self.now = self.now.max(ev.at);
-        self.events += 1;
-        self.note(ev);
+        let first = self.events + 1;
+        self.events += ev.count();
+        self.note(ev, first);
         let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
         match &ev.body {
             Body::Booted => {
@@ -267,25 +327,38 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new() };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), first };
                 self.turns.insert(*id, turn);
                 self.say(Chat::User, prompt.clone());
             }
             Body::AgentSaid { text, .. } => self.say(Chat::Agent, text.clone()),
             Body::TurnFeedback { turn, text } => self.feed(*turn, text.clone()),
             Body::TurnEnded { turn, error } => {
-                self.turns.remove(turn);
+                if let Some(t) = self.turns.remove(turn) {
+                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first });
+                    while self.finished.len() > FINISHED_KEPT {
+                        self.finished.pop_front();
+                    }
+                }
                 self.effects.retain(|_, e| e.kind != EffectKind::Model { turn: *turn });
                 if let Some(e) = error {
                     self.say(Chat::Error, e.clone());
                 }
             }
             Body::FileWritten { path, content } => {
-                self.files.insert(path.clone(), File { content: content.clone(), changed: ev.at });
+                self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at }));
+                self.signal(json!({"type": "file", "path": path}));
+            }
+            Body::FileEdited { path, start, end, text } => {
+                let old = self.files.get(path).map_or("", |f| &*f.content);
+                if let (Some(a), Some(b)) = (old.get(..*start), old.get(*end..)) {
+                    let content = [a, text, b].concat().into();
+                    self.set_file(path, Some(File { content, changed: ev.at }));
+                }
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileDeleted { path } => {
-                self.files.remove(path);
+                self.set_file(path, None);
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::TimerSet { id, due, label } => {
@@ -315,16 +388,16 @@ impl State {
                     data: Value::Null,
                 };
                 view.measure();
-                self.views.insert(name.clone(), view);
+                self.set_view(name, Some(view));
             }
             Body::ViewDataChanged { name, data } => {
-                if let Some(v) = self.views.get_mut(name) {
+                self.change_view(name, |v| {
                     v.vars = old_data(data);
                     v.measure();
-                }
+                });
             }
             Body::AppRan { name, changes, heard, gave, .. } => {
-                if let Some(v) = self.views.get_mut(name) {
+                self.change_view(name, |v| {
                     if !changes.is_empty() {
                         fos_app::apply(&mut v.vars, changes);
                         v.measure();
@@ -333,25 +406,23 @@ impl State {
                     if *gave > 0 {
                         v.busy_until = v.busy_until.max(ev.at) + APP_REGAIN_MS * gave;
                     }
-                }
+                });
             }
             Body::AppChanged { name, changes } => {
-                if let Some(v) = self.views.get_mut(name) {
+                self.change_view(name, |v| {
                     fos_app::apply(&mut v.vars, changes);
                     v.measure();
-                }
+                });
             }
             Body::AppFailed { name, error, .. } => {
-                if let Some(v) = self.views.get_mut(name) {
-                    v.error = Some(error.clone());
-                }
+                self.change_view(name, |v| v.error = Some(error.clone()));
             }
             Body::AppRestarted { name, vars } => {
                 let events = self.events;
-                if let Some(v) = self.views.get_mut(name) {
+                self.change_view(name, |v| {
                     (v.vars, v.born, v.error, v.heard, v.busy_until) = (vars.clone(), ev.at, None, events, 0);
                     v.measure();
-                }
+                });
             }
             Body::ViewOpened { name } => {
                 self.open_view = Some(name.clone());
@@ -363,7 +434,7 @@ impl State {
                 self.opened_at = self.events;
             }
             Body::ViewDeleted { name } => {
-                self.views.remove(name);
+                self.set_view(name, None);
                 if self.open_view.as_ref() == Some(name) {
                     self.open_view = None;
                 }
@@ -403,6 +474,17 @@ impl State {
                 }
             }
             Body::EffectFinished { id, result } => self.finish(*id, result),
+            Body::Rewound { time, what, .. } => {
+                let what = what.as_deref().unwrap_or("Everything");
+                self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
+            }
+            Body::EraseStarted { path } => {
+                self.erasing.insert(path.clone(), self.events);
+            }
+            Body::Erased { path } => {
+                self.erasing.remove(path);
+                self.say(Chat::System, format!("{path} is erased from history too."));
+            }
             Body::EffectResolved { id, again } => {
                 if *again {
                     if let Some(e) = self.effects.get_mut(id) {
@@ -510,7 +592,8 @@ impl State {
     }
 }
 
-fn summary(ev: &Event) -> String {
+/// An event in a line. The state before it says how large an edited file is now.
+pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
     let by = match &ev.by {
         Actor::User => "user".to_string(),
         Actor::Agent { turn } => format!("agent#{turn}"),
@@ -525,6 +608,12 @@ fn summary(ev: &Event) -> String {
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
         Body::TurnEnded { turn, error: Some(e) } => format!("turn {turn} failed: {}", clip(e)),
         Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
+        Body::FileEdited { path, start, end, text } => {
+            match before.and_then(|s| s.files.get(path)) {
+                Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len() + start).saturating_sub(*end)),
+                None => format!("wrote {path}"),
+            }
+        }
         Body::FileDeleted { path } => format!("deleted {path}"),
         Body::TimerSet { id, label, .. } => format!("timer {id} set: {}", clip(label)),
         Body::TimerCancelled { id } => format!("timer {id} cancelled"),
@@ -563,6 +652,9 @@ fn summary(ev: &Event) -> String {
             };
             format!("effect {id} finished: {r}")
         }
+        Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
+        Body::EraseStarted { path } => format!("erasing {path} from history"),
+        Body::Erased { path } => format!("erased {path} from history"),
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })
         }
@@ -577,6 +669,21 @@ fn changed(changes: &[fos_app::Change]) -> String {
     if names.is_empty() { String::new() } else { clip(&format!(", changed {}", names.join(", "))) }
 }
 
+/// A time in words, such as "27 Dec 2026, 14:03 UTC".
+pub fn date(at: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mins = at / 60_000;
+    // Days since 1 March of the year 0, in eras of 400 years.
+    let days = mins / 1440 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let year = era * 400 + year + (month >= 10) as u64;
+    let name = MONTHS[(month as usize + 2) % 12];
+    format!("{} {name} {year}, {:02}:{:02} UTC", day - (153 * month + 2) / 5 + 1, mins / 60 % 24, mins % 60)
+}
+
 pub(crate) fn clip(s: &str) -> String {
     let line = s.lines().next().unwrap_or("");
     match line.char_indices().nth(80) {
@@ -584,6 +691,9 @@ pub(crate) fn clip(s: &str) -> String {
         None => line.to_string(),
     }
 }
+
+/// Of more files than this, a list shows the ones that changed last.
+pub const FILES_LISTED: usize = 200;
 
 /// Live data for views, as of a moment.
 pub struct Live<'a>(pub &'a State, pub u64);
@@ -600,7 +710,13 @@ impl fos_app::Host for Live<'_> {
 }
 impl Data for Live<'_> {
     fn files(&self) -> Vec<FileRow> {
-        self.0.files.iter().map(|(p, f)| FileRow { path: p.clone(), bytes: f.content.len() }).collect()
+        let mut files: Vec<_> = self.0.files.iter().collect();
+        if files.len() > FILES_LISTED {
+            files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
+            files.truncate(FILES_LISTED);
+            files.sort_by_key(|(p, _)| *p);
+        }
+        files.into_iter().map(|(p, f)| FileRow { path: p.clone(), bytes: f.content.len() }).collect()
     }
     fn timers(&self) -> Vec<TimerRow> {
         let mut rows: Vec<_> = self
@@ -617,6 +733,6 @@ impl Data for Live<'_> {
         rows
     }
     fn file(&self, path: &str) -> Option<String> {
-        self.0.files.get(path).map(|f| f.content.clone())
+        self.0.files.get(path).map(|f| f.content.to_string())
     }
 }

@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 pub const MAX_PATH: usize = 120;
 pub const MAX_FILE: usize = 64 * 1024;
-pub const MAX_FILES: usize = 256;
+pub const MAX_FILES: usize = 10_000;
 pub const MAX_VIEWS: usize = 32;
 pub const MAX_TIMERS: usize = 64;
 pub const MAX_EFFECTS: usize = 64;
@@ -66,6 +66,46 @@ pub enum Command {
     FileDelete { path: String },
     #[serde(rename = "file.move")]
     FileMove { path: String, to: String },
+    /// Search the names and contents of files.
+    #[serde(rename = "file.find")]
+    FileFind { text: String },
+    /// Delete a file, if it's still there, and everything it ever held from history.
+    #[serde(rename = "file.erase")]
+    FileErase { path: String },
+    /// See how things were.
+    #[serde(rename = "history.read")]
+    HistoryRead {
+        #[serde(flatten)]
+        point: When,
+        #[serde(default)]
+        file: Option<String>,
+        #[serde(default)]
+        view: Option<String>,
+    },
+    /// Search what happened, newest first.
+    #[serde(rename = "history.find")]
+    HistoryFind {
+        text: String,
+        /// Only look before this event.
+        #[serde(default)]
+        before: Option<u64>,
+    },
+    /// Bring a file, a view or everything back as it was. What happened since stays in history.
+    #[serde(rename = "rewind")]
+    Rewind {
+        #[serde(flatten)]
+        point: When,
+        #[serde(default)]
+        file: Option<String>,
+        #[serde(default)]
+        view: Option<String>,
+    },
+    /// Undo what an agent changed in a request, by default the last one.
+    #[serde(rename = "undo")]
+    Undo {
+        #[serde(default)]
+        turn: Option<u64>,
+    },
     #[serde(rename = "timer.set")]
     TimerSet { secs: u64, label: String },
     #[serde(rename = "timer.cancel")]
@@ -123,6 +163,31 @@ pub enum Command {
     Resolve { id: u64, again: bool },
 }
 
+/// A moment in the past, in one of these ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct When {
+    /// Right after this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<u64>,
+    /// Seconds ago.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ago: Option<u64>,
+    /// Milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<u64>,
+}
+
+impl When {
+    fn describe(&self) -> String {
+        match (self.event, self.ago, self.time) {
+            (Some(n), ..) => format!("event {n}"),
+            (_, Some(secs), _) => format!("{secs} seconds ago"),
+            (.., Some(at)) => crate::state::date(at),
+            _ => "an unknown moment".into(),
+        }
+    }
+}
+
 impl Command {
     /// What this does, in words.
     pub fn describe(&self) -> String {
@@ -134,6 +199,19 @@ impl Command {
             FileRead { path } => format!("Read {path}"),
             FileDelete { path } => format!("Delete the file {path}"),
             FileMove { path, to } => format!("Rename {path} to {to}"),
+            FileFind { text } => format!("Search the files for {text}"),
+            FileErase { path } => format!("Erase the file {path} for good"),
+            HistoryRead { point, file, view } => {
+                let what = file.as_ref().or(view.as_ref()).map_or("things", String::as_str);
+                format!("Look at how {what} was at {}", point.describe())
+            }
+            HistoryFind { text, .. } => format!("Search history for {text}"),
+            Rewind { point, file, view } => {
+                let what = file.as_ref().or(view.as_ref()).map_or("everything", String::as_str);
+                format!("Bring back {what} as of {}", point.describe())
+            }
+            Undo { turn: Some(t) } => format!("Undo what request {t} changed"),
+            Undo { turn: None } => "Undo what the last request changed".into(),
             TimerSet { secs, label } => format!("Set a {secs} second timer: {label}"),
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
@@ -222,6 +300,8 @@ pub enum Body {
     TurnFeedback { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },
     FileWritten { path: String, content: String },
+    /// Only part of a file changed: the bytes from `start` to `end` became `text`.
+    FileEdited { path: String, start: usize, end: usize, text: String },
     FileDeleted { path: String },
     TimerSet { id: u64, due: u64, label: String },
     TimerCancelled { id: u64 },
@@ -241,7 +321,7 @@ pub enum Body {
     /// Only in old logs.
     ViewDataChanged { name: String, data: Value },
     /// An app took an input, and this is what it changed. The commands it gave
-    /// follow in the same batch.
+    /// follow in the same batch. In old history, one can stand for many ticks.
     AppRan {
         name: String,
         input: Input,
@@ -253,6 +333,9 @@ pub enum Body {
         /// Commands it gave that nobody asked for.
         #[serde(default, skip_serializing_if = "is_zero")]
         gave: u64,
+        /// How many ticks this was.
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        times: u64,
     },
     /// Someone changed an app's variables from outside.
     AppChanged { name: String, changes: Vec<Change> },
@@ -273,6 +356,29 @@ pub enum Body {
     EffectRetry { id: u64, not_before: u64, reason: String },
     EffectFinished { id: u64, result: EffectResult },
     EffectResolved { id: u64, again: bool },
+    /// Everything, or what is named, went back to how it was after event `to`, at
+    /// that time. The events before this one, in the same batch, did it.
+    Rewound { to: u64, time: u64, what: Option<String> },
+    /// This file is to disappear from history too.
+    EraseStarted { path: String },
+    Erased { path: String },
+}
+
+impl Event {
+    /// How many events this stands for.
+    pub fn count(&self) -> u64 {
+        match self.body {
+            Body::AppRan { times, .. } => times,
+            _ => 1,
+        }
+    }
+}
+
+fn one() -> u64 {
+    1
+}
+fn is_one(n: &u64) -> bool {
+    *n == 1
 }
 
 fn is_zero(n: &u64) -> bool {
