@@ -18,7 +18,7 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   log. All state is a reduction of it: files, chats, timers, and the variables
   inside apps. A restart loads the last snapshot, replays the events after it, and
   continues where it was.
-- **Nothing is forgotten.** Older events move to a compressed history on the same
+- **The past is kept.** Older events move to a compressed history on the same
   disk. You and the agent can look at any past moment, search it, and bring a file,
   an app or everything back as it was. When the disk is full, the oldest goes first.
 - **Durable first.** Nothing goes out into the world before its event is flushed to
@@ -62,7 +62,7 @@ world and run the same code that boots on the machine.
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and fail if any never happened. A run without a power cut proves nothing about power cuts. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
-| **Evals** | Real models get 36 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 40 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 

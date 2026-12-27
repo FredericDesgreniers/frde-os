@@ -138,7 +138,7 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 
 ## History
 
-Nothing is forgotten when the log is compacted. Old events move to history, and
+When the log is compacted, old events move to history, and
 any moment in it can be looked at and brought back:
 
 - The **History** page (F3) has a line to press, arrow keys to step through time,
