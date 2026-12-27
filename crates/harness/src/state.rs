@@ -123,6 +123,9 @@ pub struct Turn {
     pub steps: u32,
     /// Outcomes since the model last answered.
     pub feedback: Vec<String>,
+    /// Where it was asked, so that the answer opens there.
+    #[serde(default)]
+    pub screen: u64,
     /// The event that started it.
     #[serde(default)]
     pub first: u64,
@@ -256,6 +259,14 @@ impl Act {
     }
 }
 
+/// One of the places where the machine is looked at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    pub open: Option<String>,
+    /// Event count when a view was last opened, so the screen notices a reopen.
+    pub opened_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -268,9 +279,12 @@ pub struct State {
     pub timers: BTreeMap<u64, Timer>,
     /// Shared, so that a copy of the state costs little.
     pub views: BTreeMap<String, Rc<View>>,
-    pub open_view: Option<String>,
-    /// Event count when a view was last opened, so the screen notices a reopen.
-    pub opened_at: u64,
+    pub screens: BTreeMap<u64, Screen>,
+    /// Where the person last did something.
+    pub last_screen: u64,
+    /// Only in old snapshots: what the only screen showed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_view: Option<String>,
     pub theme: String,
     /// While someone new is shown around: what comes next.
     pub tour: Option<Tour>,
@@ -284,9 +298,9 @@ pub struct State {
     /// Which event each of them was.
     #[serde(default)]
     pub recent_at: VecDeque<u64>,
-    /// How often the app in the last summary has ticked in a row.
+    /// How often each app has ticked since anything else happened.
     #[serde(default)]
-    ticked: u64,
+    ticks: BTreeMap<String, u64>,
     #[serde(default)]
     pub signals: VecDeque<Signal>,
     /// The latest turns that are over.
@@ -316,8 +330,9 @@ impl Default for State {
             files: BTreeMap::new(),
             timers: BTreeMap::new(),
             views: BTreeMap::new(),
+            screens: BTreeMap::from([(0, Screen::default())]),
+            last_screen: 0,
             open_view: None,
-            opened_at: 0,
             theme: "dark".into(),
             tour: None,
             network: None,
@@ -326,7 +341,7 @@ impl Default for State {
             chat: VecDeque::new(),
             recent: VecDeque::new(),
             recent_at: VecDeque::new(),
-            ticked: 0,
+            ticks: BTreeMap::new(),
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
@@ -375,19 +390,35 @@ impl State {
         }
     }
 
-    /// Bring a snapshot from an older version up to date.
-    pub(crate) fn modernize(&mut self) {
-        for v in self.views.values_mut().filter(|v| !v.data.is_null()) {
+    /// Bring a snapshot from an older version up to date, or a copy that came from elsewhere.
+    pub fn modernize(&mut self) {
+        if let Some(name) = self.open_view.take() {
+            self.screens.insert(0, Screen { open: Some(name), opened_at: self.events });
+        }
+        for v in self.views.values_mut() {
             let v = Rc::make_mut(v);
-            v.vars = old_data(&core::mem::take(&mut v.data));
+            if !v.data.is_null() {
+                v.vars = old_data(&core::mem::take(&mut v.data));
+            }
             v.measure();
         }
         let files: usize = self.files.iter().map(|(p, f)| p.len() + f.content.len()).sum();
         self.bytes = files + self.views.values().map(|v| v.size).sum::<usize>();
-        let first = self.events + 1 - (self.recent.len() as u64).min(self.events);
+        let first = self.events.saturating_add(1) - (self.recent.len() as u64).min(self.events);
         if self.recent_at.len() != self.recent.len() {
-            self.recent_at = (0..self.recent.len() as u64).map(|i| first + i).collect();
+            self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
+    }
+
+    /// The view that is open on a screen.
+    pub fn open_on(&self, screen: u64) -> Option<&str> {
+        self.screens.get(&screen)?.open.as_deref()
+    }
+
+    /// This screen if it's still there, or else the one that the person used last.
+    pub fn place(&self, screen: u64) -> u64 {
+        let there = |s: &u64| self.screens.contains_key(s);
+        [screen, self.last_screen].into_iter().find(there).or(self.screens.keys().next().copied()).unwrap_or(0)
     }
 
     /// The files and views that would change if everything went from how it is
@@ -412,20 +443,22 @@ impl State {
     /// `first` is the number of the event, or of the first tick in it.
     fn note(&mut self, ev: &Event, first: u64) {
         let mut line = summary(ev, Some(self));
-        if let Body::AppRan { input: Input::Tick, times, .. } = ev.body {
-            let again = self.ticked > 0 && self.recent.back().is_some_and(|l| l.starts_with(&line));
-            self.ticked = if again { self.ticked + times } else { times };
-            if self.ticked > 1 {
-                line.push_str(&format!(" {} times", self.ticked));
+        if let Body::AppRan { name, input: Input::Tick, times, .. } = &ev.body {
+            let apps = self.ticks.len();
+            let count = self.ticks.entry(name.clone()).or_default();
+            let again = *count > 0;
+            *count = count.saturating_add(*times);
+            // Of several apps at once, each has its own line.
+            let old = self.recent.iter_mut().rev().take(apps).find(|l| again && l.starts_with(&line));
+            if *count > 1 {
+                line.push_str(&format!(" {count} times"));
             }
-            if again {
-                if let Some(l) = self.recent.back_mut() {
-                    *l = line;
-                }
+            if let Some(l) = old {
+                *l = line;
                 return;
             }
         } else {
-            self.ticked = 0;
+            self.ticks.clear();
         }
         self.recent.push_back(line);
         self.recent_at.push_back(first);
@@ -542,27 +575,31 @@ impl State {
         }
     }
 
-    /// Fold one event in. Never fails: whatever is in the log already happened.
+    /// Fold one event in. Never fails: whatever is in the log already happened,
+    /// and a copy of the machine hears of events from elsewhere, with any number in them.
     pub fn apply(&mut self, ev: &Event) {
         self.now = self.now.max(ev.at);
-        let first = self.events + 1;
-        self.events += ev.count();
+        let first = self.events.saturating_add(1);
+        self.events = self.events.saturating_add(ev.count());
         self.note(ev, first);
         self.witness(ev);
         if let Some(turn) = ev.for_turn() {
             self.remember(turn, &ev.body);
         }
+        if matches!(ev.by, Actor::User | Actor::Press { .. }) {
+            self.last_screen = ev.screen;
+        }
+        let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
         self.tour = self.tour.map(|t| t.after(ev));
-        let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
         match &ev.body {
             Body::Booted => {
-                self.boots += 1;
+                self.boots = self.boots.saturating_add(1);
                 self.network = None;
                 self.recover_effects();
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), first, did: Did::default(), asked: 0 };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0 };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -669,7 +706,7 @@ impl State {
                     }
                     v.heard = heard.unwrap_or(v.heard);
                     if *gave > 0 {
-                        v.busy_until = v.busy_until.max(ev.at) + APP_REGAIN_MS * gave;
+                        v.busy_until = v.busy_until.max(ev.at).saturating_add(APP_REGAIN_MS.saturating_mul(*gave));
                     }
                 });
             }
@@ -694,18 +731,22 @@ impl State {
                 });
             }
             Body::ViewOpened { name } => {
-                self.open_view = Some(name.clone());
-                self.opened_at = self.events;
+                self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
                 self.signal(json!({"type": "open", "name": name}));
             }
             Body::ViewClosed => {
-                self.open_view = None;
-                self.opened_at = self.events;
+                self.screens.insert(ev.screen, Screen { open: None, opened_at: self.events });
+            }
+            Body::ScreenOpened => {
+                self.screens.entry(ev.screen).or_default();
+            }
+            Body::ScreenClosed => {
+                self.screens.remove(&ev.screen);
             }
             Body::ViewDeleted { name } => {
                 self.set_view(name, None);
-                if self.open_view.as_ref() == Some(name) {
-                    self.open_view = None;
+                for s in self.screens.values_mut().filter(|s| s.open.as_ref() == Some(name)) {
+                    s.open = None;
                 }
             }
             Body::ThemeChanged { name } => {
@@ -730,11 +771,11 @@ impl State {
             Body::EffectRequested { id, effect, turn } => {
                 used(*id);
                 if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
-                    t.asked += 1;
+                    t.asked = t.asked.saturating_add(1);
                 }
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
-                        t.steps += 1;
+                        t.steps = t.steps.saturating_add(1);
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
@@ -743,7 +784,7 @@ impl State {
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
                     e.state = EffectState::Running { since: ev.at };
-                    e.attempts += 1;
+                    e.attempts = e.attempts.saturating_add(1);
                 }
             }
             Body::EffectRetry { id, not_before, .. } => {
@@ -813,8 +854,9 @@ impl State {
     /// something. An answer is theirs too then, because the same request is only sent once.
     pub(crate) fn used_since(&self, name: &str, turn: u64, cause: u64) -> bool {
         let now = self.changed_in(true, name);
-        let own = self.did(turn).is_some_and(|d| d.changed.iter().any(|c| c.view && c.name == name && c.event == now));
-        now.is_some_and(|n| n > cause) && !own
+        let own = self.did(turn).and_then(|d| d.changed.iter().find(|c| c.view && c.name == name && c.event == now));
+        // Whoever had it before the turn changed it again counts too.
+        own.map_or(now, |c| c.was).is_some_and(|n| n > cause)
     }
 
     /// If all that a turn did in an app came to nothing, such as a sign that it's waiting
@@ -881,7 +923,7 @@ impl State {
         let at = self.changed_in(view, name);
         let (before, was, vars) = match known {
             Some(c) if c.event == at && c.event != c.was && !c.over => (c.before, c.was, c.vars),
-            _ => (self.events - 1, at, self.views.get(name).filter(|_| view).map(|v| fingerprint(&v.vars))),
+            _ => (self.events.saturating_sub(1), at, self.views.get(name).filter(|_| view).map(|v| fingerprint(&v.vars))),
         };
         // New code makes it something else, whatever its variables are.
         let vars = vars.filter(|_| matches!(body, Body::AppRan { .. } | Body::AppChanged { .. }));
@@ -1075,7 +1117,8 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
         Actor::View { name } => format!("view:{name}"),
         Actor::System => "system".to_string(),
     };
-    format!("{by:<9} {}", describe(&ev.body, before))
+    let place = if ev.screen > 0 { format!(" on screen {}", ev.screen) } else { String::new() };
+    format!("{by:<9} {}{place}", describe(&ev.body, before))
 }
 
 /// What an effect is for.
@@ -1099,7 +1142,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
         Body::FileEdited { path, start, end, text } => {
             match before.and_then(|s| s.files.get(path)) {
-                Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len() + start).saturating_sub(*end)),
+                Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len()).saturating_add(*start).saturating_sub(*end)),
                 None => format!("wrote {path}"),
             }
         }
@@ -1115,6 +1158,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),
         Body::AppRestarted { name, .. } => format!("{name} started again"),
         Body::ViewClosed => "view closed".to_string(),
+        Body::ScreenOpened => "screen opened".to_string(),
+        Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
         Body::Tour { on: true } => "the tour started".to_string(),

@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 #![warn(clippy::undocumented_unsafe_blocks)]
-use crate::{Event, Machine};
+use crate::{Event, Machine, Tab};
 use fos_harness::Fatal;
 use fos_shell::Outside;
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
@@ -33,6 +33,16 @@ extern "C" {
     /// Erase the disk, if the person is sure.
     fn start_over();
     fn power(reboot: i32);
+    /// Tell the other tabs, in JSON.
+    fn tell(json: *const u8, len: usize);
+    /// Send `Event::Gone` when this tab is closed.
+    fn watch(tab: *const u8, len: usize);
+    /// Let go of the disk, for this tab.
+    fn give(tab: *const u8, len: usize);
+    /// Which screen this tab has now.
+    fn screen(n: f64);
+    /// Say this over the picture, or show the picture again when it's empty.
+    fn trouble(text: *const u8, len: usize);
 }
 
 /// The page's own file, with its size in blocks.
@@ -108,7 +118,9 @@ impl BlockDevice for Disk {
 
 thread_local! {
     static INBOX: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static MACHINE: RefCell<Option<Machine<Disk>>> = const { RefCell::new(None) };
+    static TAB: RefCell<Option<Tab<Disk>>> = const { RefCell::new(None) };
+    /// What the page last heard about its screen, and what is wrong.
+    static SAID: RefCell<(Option<u64>, Option<&'static str>)> = const { RefCell::new((None, None)) };
     /// The picture as a browser wants it: red first, and opaque.
     static PIXELS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
@@ -118,11 +130,30 @@ fn say(text: &str) {
     unsafe { log(text.as_ptr(), text.len()) }
 }
 
-fn machine<T>(f: impl FnOnce(&mut Machine<Disk>) -> Result<T, Fatal>) -> T {
-    MACHINE.with_borrow_mut(|m| match f(m.as_mut().expect("the machine is on")) {
-        Ok(v) => v,
+/// Do something with this tab, and then tell the page and the other tabs what came of it.
+fn tab<T>(f: impl FnOnce(&mut Tab<Disk>) -> Result<T, Fatal>) -> T {
+    TAB.with_borrow_mut(|t| {
+        let t = t.as_mut().expect("the tab is on");
         // We no longer know what is on the disk. Starting again finds out.
-        Err(e) => panic!("{e:?}"),
+        let out = f(t).unwrap_or_else(|e| panic!("{e:?}"));
+        for name in t.joined() {
+            // SAFETY: JavaScript only reads the text during the call.
+            unsafe { watch(name.as_ptr(), name.len()) }
+        }
+        for note in t.notes() {
+            let json = serde_json::to_string(&note).expect("a note is JSON");
+            // SAFETY: JavaScript only reads the text during the call.
+            unsafe { tell(json.as_ptr(), json.len()) }
+        }
+        let now = t.screen();
+        SAID.with_borrow_mut(|(said, _)| {
+            if let (Some(n), true) = (now, *said != now) {
+                *said = now;
+                // SAFETY: it only takes a number.
+                unsafe { screen(n as f64) }
+            }
+        });
+        out
     })
 }
 
@@ -135,13 +166,22 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
     })
 }
 
-/// Turn on. Without a disk (`bytes` is 0), run from memory. `new` is 1 if the
-/// disk was never used, and `old` if it's from before `Sparse`.
+/// Turn on, without the machine. The inbox has the name of this tab, and
+/// `screen` is the one it had before, or less than 0.
 #[no_mangle]
-extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
+extern "C" fn start(name: usize, screen: f64) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
+    let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());
+    TAB.set(Some(Tab::new(name, (screen >= 0.0).then_some(screen as u64))));
+}
+
+/// The machine is for this tab now, so start it. Without a disk (`bytes` is 0),
+/// it runs from memory. `new` is 1 if the disk was never used, and `old` if
+/// it's from before `Sparse`.
+#[no_mangle]
+extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
     let blocks = bytes as u64 / BLOCK as u64;
-    let mut notice = "This browser doesn't let the page keep a disk, or it's open in another tab. Nothing will be saved.";
+    let mut notice = "This browser doesn't let the page keep a disk, or an older version of it is open in another tab. Nothing will be saved.";
     let mut opened = None;
     if blocks > 0 {
         let file = File(blocks);
@@ -163,14 +203,19 @@ extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
             }
         }
     }
+    let saved = opened.is_some();
     let m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
-        let mut m = Machine::open(disk, now as u64, salt as u64, false).expect("memory disk");
-        m.notify(notice.into());
-        m
+        Machine::open(disk, now as u64, salt as u64, false).expect("memory disk")
     });
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
-    MACHINE.set(Some(m));
+    tab(|t| {
+        t.take(now as u64, m)?;
+        if let (Some(m), false) = (t.machine(), saved) {
+            m.notify(notice.into());
+        }
+        Ok(())
+    });
 }
 
 /// Something happened. The inbox has `json` bytes that say what, and then a body.
@@ -179,7 +224,7 @@ extern "C" fn event(now: f64, json: usize) {
     INBOX.with_borrow(|inbox| {
         let (what, body) = inbox.split_at(json);
         match serde_json::from_slice::<Event>(what) {
-            Ok(e) => machine(|m| m.event(now as u64, e, body)),
+            Ok(e) => tab(|t| t.event(now as u64, e, body)),
             Err(e) => say(&format!("an event that isn't one: {e}")),
         }
     })
@@ -187,7 +232,7 @@ extern "C" fn event(now: f64, json: usize) {
 
 #[no_mangle]
 extern "C" fn step(now: f64, up: f64) {
-    let out = machine(|m| m.step(now as u64, up as u64));
+    let out = tab(|t| t.step(now as u64, up as u64));
     for (id, r) in out.requests {
         let body = String::from_utf8_lossy(&r.body);
         let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
@@ -213,8 +258,8 @@ extern "C" fn step(now: f64, up: f64) {
         None => {}
     }
     if let Some(r) = out.drawn {
-        MACHINE.with_borrow(|m| {
-            let (frame, w) = m.as_ref().expect("the machine is on").frame();
+        TAB.with_borrow(|t| {
+            let (frame, w) = t.as_ref().expect("the tab is on").frame();
             PIXELS.with_borrow_mut(|p| {
                 p.resize(frame.len(), 0);
                 for y in r.y..r.y + r.h {
@@ -231,5 +276,18 @@ extern "C" fn step(now: f64, up: f64) {
     if let Some(reboot) = out.power {
         // SAFETY: it only takes a number.
         unsafe { power(reboot as i32) }
+    }
+    if SAID.with_borrow_mut(|(_, said)| std::mem::replace(said, out.trouble) != out.trouble) {
+        let text = out.trouble.unwrap_or_default();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { trouble(text.as_ptr(), text.len()) }
+    }
+    if let Some(name) = out.give {
+        tab(|t| {
+            t.give();
+            Ok(())
+        });
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { give(name.as_ptr(), name.len()) }
     }
 }

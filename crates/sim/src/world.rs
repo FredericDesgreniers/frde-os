@@ -142,7 +142,7 @@ pub fn only_ticks_since(shown: u64, state: &str) -> bool {
     let s: serde_json::Value = serde_json::from_str(state).expect("a state");
     let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
     // Ticks in a row have the number of the first.
-    let ticks = s["ticked"].as_u64().expect("a number") > 0;
+    let ticks = !s["ticks"].as_object().expect("a map").is_empty();
     shown + ticks as u64 >= last
 }
 
@@ -197,10 +197,10 @@ impl World {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
                                 let new = s.events == 0;
-                                s.apply(&Event { at, by: Actor::System, cause: None, asker: None, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Booted });
                                 // Never one without the other.
                                 if new {
-                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, body: Body::Tour { on: true } });
+                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Tour { on: true } });
                                 }
                             }
                         }
@@ -376,7 +376,7 @@ impl World {
                         let coming = |s: &State| -> Vec<_> { s.timers.iter().filter(|(_, t)| t.due > is.now).map(|(id, t)| (*id, t.due)).collect() };
                         assert_eq!(coming(&was), coming(is), "seed {}: timers", self.seed);
                         assert!(is.timers.iter().all(|(id, t)| t.due > is.now || had.contains_key(id)), "seed {}: a timer from the past goes off again", self.seed);
-                        assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
+                        assert!((&was.theme, was.open_on(0)) == (&is.theme, is.open_on(0)), "seed {}: screen", self.seed);
                     }
                 }
             }
@@ -403,8 +403,8 @@ impl World {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
                 let command = match self.rng.below(7) {
-                    0 => Command::ViewOpen { name },
-                    5 => Command::ViewClose {},
+                    0 => Command::ViewOpen { name, screen: None },
+                    5 => Command::ViewClose { screen: None },
                     1 => Command::AppKey { name, key: "a".into() },
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
@@ -419,7 +419,7 @@ impl World {
             _ => {
                 let action = serde_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
                 let now = self.now;
-                let r = self.rt().submit_raw(now, "v", &action);
+                let r = self.rt().submit_raw(0, now, "v", &action);
                 self.settle(r);
             }
         }

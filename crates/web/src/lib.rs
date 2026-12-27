@@ -7,23 +7,28 @@
 //! Distrusts: what the page passes on: names of keys, places, sizes, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod distant;
 mod sites;
+mod surface;
+mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
+use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Demo, Edit, Intent, Key, Outside, Shell, Status, To};
-use fos_ui::{Canvas, Fonts, Rect};
+use fos_shell::{Edit, Key, Outside, Status, To};
+use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
+use std::collections::BTreeMap;
+use surface::Surface;
 
 pub use sites::SERVICES;
+pub use tabs::{Note, Tab, Wanted};
+/// How long a screen stays that nobody looks at, so that a tab can be loaded again.
+const EMPTY_MS: u64 = 10_000;
 /// Always this list: a computer can be built with another one, which may be private.
 const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
-/// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
-const WIDTHS: (i32, i32) = (320, 5120);
-const HEIGHTS: (i32, i32) = (320, 2880);
 
 /// Something that happened in the page.
 #[derive(Deserialize)]
@@ -44,6 +49,12 @@ pub enum Event {
     Part { id: u64 },
     /// A request got no answer, so nobody knows whether it arrived.
     Failed { id: u64, reason: String },
+    /// Whether anyone can see this tab.
+    Seen(bool),
+    /// Another tab says something. It comes separately, like a body.
+    Note,
+    /// A tab that had joined was closed.
+    Gone(String),
     /// The visitor signed in to Google, and this proves it for so many seconds.
     Google { token: String, seconds: u64 },
     /// The page can connect a Google account.
@@ -98,14 +109,6 @@ fn edit(name: &str) -> Option<Key> {
     }))
 }
 
-/// The model that the website's server asks.
-#[derive(Deserialize)]
-struct Model {
-    name: String,
-    maker: String,
-    id: String,
-}
-
 /// What the page has to do after a step.
 #[derive(Default)]
 pub struct Step {
@@ -120,23 +123,38 @@ pub struct Step {
     pub outside: Option<Outside>,
     /// Turn off, or on again.
     pub power: Option<bool>,
+    /// The tab that should have the machine from now on.
+    pub give: Option<String>,
+    /// Why this tab can't be used right now.
+    pub trouble: Option<&'static str>,
+}
+
+/// Another tab, which shows this machine too.
+struct Guest {
+    screen: u64,
+    seen: bool,
 }
 
 pub struct Machine<D> {
     rt: Runtime<D>,
-    shell: Shell,
-    fonts: Fonts,
+    surface: Surface,
+    /// Which of the screens this tab is.
+    screen: u64,
+    /// Since when we have it without having had it before, so another tab may still come for it.
+    borrowed: Option<u64>,
+    seen: bool,
     carrier: Carrier,
     fetches: Fetches,
     online: bool,
     durable: bool,
-    size: (i32, i32),
-    frame: Vec<u32>,
-    dirty: bool,
-    seen: (u64, u64),
-    texts: Vec<Rect>,
-    glided: u64,
-    drawn_second: u64,
+    guests: BTreeMap<String, Guest>,
+    /// Since when nobody looks at a screen.
+    empty: BTreeMap<u64, u64>,
+    beat: u64,
+    /// What the other tabs last heard that the agent is saying.
+    said: Option<String>,
+    out: Vec<Note>,
+    joined: Vec<String>,
 }
 
 impl<D: BlockDevice> Machine<D> {
@@ -155,11 +173,10 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let Model { name, maker, id } = serde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
-        let shell = Shell::new(rt.state()).demo(Demo { model: name, maker, id, credits: sites::credits(), can_connect: false });
+        let screen = rt.state().place(0);
         Ok(Machine {
-            rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
-            size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), texts: Vec::new(), glided: 0, drawn_second: 0,
+            surface: Surface::new(screen, rt.state()), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
+            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, out: vec![], joined: vec![],
         })
     }
 
@@ -171,87 +188,183 @@ impl<D: BlockDevice> Machine<D> {
     }
     /// Tell the user something, until they press a key.
     pub fn notify(&mut self, text: String) {
-        self.shell.notify(text);
-        self.dirty = true;
+        self.surface.notify(text);
     }
     /// Where the texts are that can be typed in.
     pub fn texts(&self) -> &[Rect] {
-        &self.texts
+        &self.surface.texts
     }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
-        (&self.frame, self.size.0)
+        self.surface.frame()
     }
 
-    pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
-        self.dirty = true;
-        let (w, h) = self.size;
-        let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
-        let intent = match event {
-            Event::Key(name) => key(&name).and_then(|k| self.shell.key(k, self.rt.state())),
-            Event::Click(x, y) => {
-                let (x, y) = on_screen(x, y);
-                self.shell.click(x, y, self.rt.state())
-            }
-            Event::Drag(x, y) => {
-                let (x, y) = on_screen(x, y);
-                self.shell.drag(x, y);
-                None
-            }
-            Event::Wheel(d) => {
-                self.shell.wheel(d);
-                None
-            }
-            Event::Size(w, h) => {
-                self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1));
-                None
-            }
-            Event::Online(on) => {
-                self.online = on;
-                None
-            }
-            Event::Answer { id, status, headers, truncated } => {
-                self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
-                None
-            }
-            Event::Part { id } => {
-                self.fetches.grew(id, body);
-                None
-            }
-            Event::Failed { id, reason } => {
-                self.fetches.failed(id, reason);
-                None
-            }
-            Event::CanConnect => {
-                self.shell.can_connect();
-                None
-            }
-            Event::Connected(all) => {
-                // The page may say so, but only the proof counts.
-                self.shell.notify(if all && self.fetches.knows_visitor() { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
-                None
-            }
-            Event::Google { token, seconds } => {
-                self.fetches.signed_in(token, seconds);
-                None
-            }
-        };
-        let outcome = match intent {
-            Some(Intent::User(c)) => self.rt.submit(now, Actor::User, c)?,
-            Some(Intent::View { name, action }) => self.rt.submit_raw(now, &name, &action)?,
-            None => return Ok(()),
-        };
-        if let Outcome::Rejected(why) = outcome {
-            self.shell.notify(why);
+    /// Go on as the screen that this tab had before, if it's still there.
+    fn sit(&mut self, now: u64, wanted: Option<u64>) -> Result<(), Fatal> {
+        let screen = wanted.filter(|s| self.state().screens.contains_key(s)).unwrap_or(self.screen);
+        if screen != self.screen {
+            self.screen = screen;
+            self.surface.restart(screen, self.rt.state());
+        }
+        self.borrowed = (wanted != Some(screen)).then_some(self.fetches.now);
+        self.rt.screen(now, screen, true).map(drop)
+    }
+
+    /// A screen for a tab that joins: the one it had, or one that nobody looks at, or a new one.
+    fn seat(&self, wanted: Option<u64>) -> u64 {
+        let free = |s: &u64| *s != self.screen && self.guests.values().all(|g| g.screen != *s);
+        let screens = &self.state().screens;
+        let had = wanted.filter(|s| screens.contains_key(s) && free(s));
+        had.or_else(|| screens.keys().copied().find(free)).or_else(|| (0..).find(|n| !screens.contains_key(n) && free(n))).unwrap_or(0)
+    }
+
+    /// This tab is new, and the one whose screen it got is still there. So take another.
+    fn make_room(&mut self, now: u64) -> Result<(), Fatal> {
+        self.borrowed = None;
+        let screen = self.seat(None);
+        if self.rt.screen(now, screen, true)? {
+            self.screen = screen;
+            self.surface.restart(screen, self.rt.state());
         }
         Ok(())
     }
 
+    /// Do what the person at this tab wants.
+    fn want(&mut self, now: u64, wanted: Wanted) -> Result<(), Fatal> {
+        self.borrowed = None;
+        if let Some(why) = self.carry_out(self.screen, now, wanted)? {
+            self.surface.notify(why);
+        }
+        Ok(())
+    }
+
+    /// Do what someone wants, or say why not.
+    fn carry_out(&mut self, screen: u64, now: u64, wanted: Wanted) -> Result<Option<String>, Fatal> {
+        let outcome = match wanted {
+            Wanted::User(c) => self.rt.submit_on(screen, now, Actor::User, c)?,
+            Wanted::View { name, action } => self.rt.submit_raw(screen, now, &name, &action)?,
+        };
+        Ok(match outcome {
+            Outcome::Rejected(why) => Some(why),
+            Outcome::Done(_) => None,
+        })
+    }
+
+    pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
+        match event {
+            Event::Online(on) => self.online = on,
+            Event::Seen(seen) => self.seen = seen,
+            Event::Answer { id, status, headers, truncated } => {
+                self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
+            }
+            Event::Part { id } => self.fetches.grew(id, body),
+            Event::Failed { id, reason } => self.fetches.failed(id, reason),
+            Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
+            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor()),
+            Event::Note => {
+                if let Ok(note) = serde_json::from_slice(body) {
+                    self.hear(now, note)?;
+                }
+            }
+            Event::Gone(tab) => drop(self.guests.remove(&tab)),
+            event => {
+                if let Some(intent) = self.surface.input(event, self.rt.state()) {
+                    self.want(now, intent.into())?;
+                }
+            }
+        }
+        self.tell();
+        Ok(())
+    }
+
+    /// Another tab says something.
+    fn hear(&mut self, now: u64, note: Note) -> Result<(), Fatal> {
+        match note {
+            Note::Hello { tab, screen, seen } => {
+                if self.borrowed.is_some() && screen == Some(self.screen) {
+                    self.make_room(now)?;
+                }
+                let known = self.guests.get(&tab).map(|g| g.screen);
+                let screen = known.unwrap_or_else(|| self.seat(screen));
+                if !self.rt.screen(now, screen, true)? {
+                    self.out.push(Note::Full { tab });
+                    return Ok(());
+                }
+                // The others hear what is new first, because the state already has it.
+                self.tell();
+                self.rt.follow();
+                if known.is_none() {
+                    self.joined.push(tab.clone());
+                }
+                self.guests.insert(tab.clone(), Guest { screen, seen });
+                let state = Box::new(self.rt.state().clone());
+                self.out.push(Note::Welcome { tab, screen, state, saying: self.rt.saying().map(String::from), durable: self.durable });
+            }
+            Note::Seen { tab, seen } => {
+                if let Some(g) = self.guests.get_mut(&tab) {
+                    g.seen = seen;
+                }
+            }
+            Note::Do { tab, n, wanted } => {
+                let Some(screen) = self.guests.get(&tab).map(|g| g.screen) else {
+                    // It may have asked the machine in the tab before this one, which may have done it. It says so itself.
+                    self.out.push(Note::Here { tab: Some(tab) });
+                    return Ok(());
+                };
+                let refused = self.carry_out(screen, now, wanted)?;
+                self.out.push(Note::Did { tab, n, refused });
+            }
+            Note::Ask { tab, about } => {
+                let answer = about.answer(&mut self.rt);
+                self.out.push(Note::Told { tab, about, answer });
+            }
+            // Only the tab with the machine says these.
+            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Tell the other tabs what happened.
+    fn tell(&mut self) {
+        let (events, beat) = (self.rt.news(), self.rt.beat());
+        let new = !events.is_empty() || beat != self.beat || self.rt.saying() != self.said.as_deref();
+        if new {
+            (self.beat, self.said) = (beat, self.rt.saying().map(String::from));
+        }
+        if new && !self.guests.is_empty() {
+            let after = self.rt.state().events - events.len() as u64;
+            self.out.push(Note::Events { after, events, beat, saying: self.said.clone() });
+        }
+    }
+
+    /// Close screens that nobody has looked at for a while.
+    fn tidy(&mut self, now: u64, up: u64) -> Result<(), Fatal> {
+        let screens = self.rt.state().screens.keys().copied();
+        let empty: Vec<u64> = screens.filter(|s| *s != self.screen && self.guests.values().all(|g| g.screen != *s)).collect();
+        self.empty.retain(|s, _| empty.contains(s));
+        for s in empty {
+            if up >= *self.empty.entry(s).or_insert(up) + EMPTY_MS {
+                self.rt.screen(now, s, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Who should have the machine instead. A browser slows down a tab that
+    /// nobody sees, and may put it to sleep. Work in progress would be cut off, so that goes first.
+    fn heir(&self) -> Option<String> {
+        let busy = self.rt.state().effects.values().any(|e| matches!(e.state, EffectState::Running { .. }));
+        if self.seen || busy || !self.durable || !self.rt.settled() {
+            return None;
+        }
+        self.guests.iter().find(|(_, g)| g.seen).map(|(tab, _)| tab.clone())
+    }
+
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step { copied: self.shell.take_copied(), outside: self.shell.take_outside(), ..Step::default() };
-        if let Some(c) = self.shell.left(self.rt.state()) {
-            self.rt.submit(now, Actor::User, c)?;
+        let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
+        if let Some(c) = self.surface.shell.left(self.rt.state()) {
+            self.rt.submit_on(self.screen, now, Actor::User, c)?;
         }
         self.rt.network(now, self.online.then(|| "through your browser".into()))?;
         for (id, text) in self.carrier.growing(&mut self.fetches) {
@@ -270,35 +383,16 @@ impl<D: BlockDevice> Machine<D> {
             }
         }
         out.requests = self.fetches.due(up);
-
-        let seen = (self.rt.state().events, self.rt.beat());
-        self.dirty |= self.shell.recall(&mut self.rt) || seen != self.seen;
-        self.seen = seen;
-        // The page calls this once for every picture that the display shows.
-        let moved = self.shell.glide(up.saturating_sub(self.glided));
-        self.glided = up;
-        let (w, h) = self.size;
-        self.frame.resize((w * h) as usize, 0);
-        let mut canvas = Canvas::new(&mut self.frame, w, h, w as usize);
-        let state = self.rt.state();
-        let drawn = if self.dirty || now / 1000 != self.drawn_second {
-            (self.dirty, self.drawn_second) = (false, now / 1000);
-            self.shell.draw(state, now, Status { durable: self.durable, saying: self.rt.saying() }, &mut canvas, &mut self.fonts)
-        } else if moved {
-            self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
-        } else {
-            Rect::default()
+        self.borrowed.take_if(|since| up >= *since + EMPTY_MS);
+        self.tidy(now, up)?;
+        self.tell();
+        out.give = self.heir();
+        out.drawn = {
+            let fresh = self.surface.shell.recall(&mut self.rt);
+            let status = Status { durable: self.durable, saying: self.rt.saying() };
+            self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
-        if drawn.is_empty() {
-            // Between pictures, because the first one shouldn't have to wait for this.
-            self.fonts.warm();
-        }
-        let texts = self.shell.texts();
-        if texts != self.texts {
-            out.texts = Some(texts.clone());
-            self.texts = texts;
-        }
-        out.drawn = (!drawn.is_empty()).then_some(drawn);
+        out.texts = self.surface.take_texts();
         Ok(out)
     }
 }

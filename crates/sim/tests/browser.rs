@@ -5,8 +5,8 @@ use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::Outside;
-use fos_web::{Event, Machine, SERVICES};
-use serde_json::json;
+use fos_web::{Event, Machine, Note, Tab, SERVICES};
+use serde_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -86,14 +86,14 @@ fn typing_a_request_opens_what_the_model_made() {
     }
     p.event(Event::Key("Enter".into()), b"").unwrap();
     p.run(20);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
     // It goes to the app now, and survives a restart.
     p.event(Event::Key(" ".into()), b"").unwrap();
     p.run(2);
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
     p.restart();
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     let (id, _) = p.waiting.remove(0);
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Trap"));
+    assert_eq!(p.m().state().open_on(0), Some("Trap"));
     assert_eq!(press_all(&mut p), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
 }
@@ -305,7 +305,7 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert!(p.waiting.is_empty());
     p.event(Event::Online(true), b"").unwrap();
     p.run(20);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
 /// By name, so that a new event doesn't compile until it has a number here.
@@ -324,6 +324,9 @@ fn number(e: &Event) -> usize {
         Event::Google { .. } => 9,
         Event::CanConnect => 10,
         Event::Connected(_) => 11,
+        Event::Seen(_) => 12,
+        Event::Note => 13,
+        Event::Gone(_) => 14,
     }
 }
 
@@ -331,20 +334,21 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 12];
+    let mut sent = [0; 15];
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.event(Event::Size(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
+        let mut noted = 0;
         for _ in 0..150 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(13) {
+            let e = match rng.below(15) {
                 12 => Event::Online(n % 4 != 0),
                 10 => Event::CanConnect,
                 11 => Event::Connected(rng.below(2) == 0),
@@ -374,6 +378,28 @@ fn a_hostile_page_changes_nothing() {
                     Event::Part { id }
                 }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
+                13 => {
+                    // What another tab says, which may be anything, also cut short.
+                    let notes = [
+                        r#"{"hello":{"tab":"x","screen":18446744073709551615,"seen":true}}"#,
+                        r#"{"do":{"tab":"y","n":0,"wanted":{"user":{"do":"file.write","path":"stolen","content":"x"}}}}"#,
+                        r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
+                        r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"event":18446744073709551615}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"after":18446744073709551615}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
+                        r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
+                        r#"{"here":{"tab":null}}"#,
+                    ];
+                    let note = rng.pick(&notes).as_bytes();
+                    let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
+                    p.event(Event::Note, &note[..end]).unwrap();
+                    p.event(Event::Note, &body).unwrap();
+                    noted += 1;
+                    sent[number(&Event::Note)] += 1;
+                    Event::Seen(rng.below(2) == 0)
+                }
+                14 => Event::Gone(rng.pick(&["x", "nobody"]).to_string()),
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
                     Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
@@ -395,11 +421,158 @@ fn a_hostile_page_changes_nothing() {
             }
             p.step().unwrap();
         }
-        assert!(answered > 0, "seed {seed}: nothing was ever answered");
+        assert!(answered > 0 && noted > 0, "seed {seed}: nothing was ever answered or said");
+        // Only a tab that joined can ask for something, and only the machine says what happened.
+        assert!(!p.m().state().files.contains_key("stolen"), "seed {seed}");
+        assert!(p.m().state().screens.keys().all(|n| *n < 2), "seed {seed}");
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
     assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
+    for seed in 0..20 {
+        hostile_notes_to_a_follower(seed);
+    }
+}
+
+/// Do `f` to everything that a note holds, in any depth.
+fn each(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
+    match v {
+        Value::Array(a) if !a.is_empty() => a.iter_mut().for_each(|v| each(v, f)),
+        Value::Object(o) if !o.is_empty() => o.values_mut().for_each(|v| each(v, f)),
+        v => f(v),
+    }
+}
+
+/// Two tabs: `host` has the machine, and `b` follows it.
+struct Pair {
+    host: Tab<Sparse<SimDisk>>,
+    b: Tab<Sparse<SimDisk>>,
+    up: u64,
+    /// What the machine said.
+    said: Vec<Value>,
+}
+
+impl Pair {
+    fn new(seed: u64) -> Self {
+        let m = Page::new(seed).m.unwrap();
+        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None));
+        host.event(NOW, Event::Size(0, 0), b"").unwrap();
+        b.event(NOW, Event::Size(0, 0), b"").unwrap();
+        host.take(NOW, m).unwrap();
+        Pair { host, b, up: 0, said: vec![] }
+    }
+    fn hears(&mut self, note: &str) {
+        self.b.event(NOW + self.up, Event::Note, note.as_bytes()).unwrap();
+    }
+    /// Both go around, and hear each other.
+    fn run(&mut self, ms: u64) {
+        self.up += ms;
+        let (now, up) = (NOW + self.up, self.up);
+        self.b.step(now, up).unwrap();
+        for n in self.b.notes() {
+            self.host.event(now, Event::Note, &serde_json::to_vec(&n).unwrap()).unwrap();
+        }
+        for (id, r) in self.host.step(now, up).unwrap().requests {
+            let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        }
+        for n in self.host.notes() {
+            let note = serde_json::to_value(&n).unwrap();
+            self.hears(&note.to_string());
+            self.said.push(note);
+        }
+    }
+    fn agree(&self) -> bool {
+        let [a, b] = [&self.host, &self.b].map(|t| serde_json::to_value(t.state()).unwrap());
+        a == b
+    }
+}
+
+/// A tab without the machine believes what the machine says. So something false
+/// can show there, but it never stops the tab, and all is right again once the
+/// machine is heard.
+fn hostile_notes_to_a_follower(seed: u64) {
+    const HERE: &str = r#"{"here":{"tab":null}}"#;
+    let mut rng = Rng::new(seed);
+    let mut p = Pair::new(seed);
+    for (i, ask) in ["/write one 1", "make a game", "plan my day", "/timer 5 tea"].iter().enumerate() {
+        p.run(16);
+        // An app on screen would get the letters, but not with the conversation open.
+        let first = if i > 1 { "Meta" } else { "" };
+        for key in [first.to_string()].into_iter().chain(ask.chars().map(String::from)).chain(["Enter".into()]) {
+            p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
+        }
+        (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
+        if i > 1 {
+            // It also asks about the past.
+            for key in ["F3", "ArrowLeft"] {
+                p.b.event(NOW + p.up, Event::Key(key.into()), b"").unwrap();
+                (0..4).for_each(|_| p.run(16));
+            }
+        }
+    }
+    assert!(p.agree(), "seed {seed}: it never followed");
+    for kind in ["welcome", "events", "told"] {
+        assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
+    }
+    // Nobody asked for this one, so it isn't taken.
+    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None, durable: true };
+    p.hears(&serde_json::to_string(&welcome).unwrap());
+    assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
+
+    let (mut drawn, mut believed) = (0, 0);
+    for _ in 0..80 {
+        let kind = *rng.pick(&["welcome", "events", "events", "told", "did"]);
+        if kind == "welcome" {
+            // It asks to join, and the false one is the first to arrive.
+            p.hears(HERE);
+            p.up += 1000;
+            p.b.step(NOW + p.up, p.up).unwrap();
+        }
+        let some: Vec<&Value> = p.said.iter().filter(|n| n.get(kind).is_some()).collect();
+        if some.is_empty() {
+            continue;
+        }
+        let mut note = (*rng.pick(&some)).clone();
+        if kind == "events" {
+            note[kind]["after"] = p.b.state().unwrap().events.into();
+        }
+        let mut count = 0;
+        each(&mut note, &mut |_| count += 1);
+        let changes = rng.below(8);
+        each(&mut note, &mut |v| {
+            if rng.below(count) >= changes {
+                return;
+            }
+            // Mostly a number for a number and so on, because anything else isn't even read.
+            *v = match v {
+                Value::Number(_) => json!(*rng.pick(&[0, 1, u64::MAX, u64::MAX - 1, 1 << 53, i32::MAX as u64])),
+                Value::String(_) => json!(*rng.pick(&["", "\0", "\u{202e}", "Ring", "one", "b"])),
+                Value::Bool(b) => json!(!*b),
+                _ => rng.pick(&[Value::Null, json!([]), json!({}), json!(u64::MAX)]).clone(),
+            };
+        });
+        let note = note.to_string();
+        let end = if rng.below(8) == 0 { note.floor_char_boundary(rng.below(note.len() as u64) as usize) } else { note.len() };
+        p.hears(&note[..end]);
+        believed += !p.agree() as u32;
+        for _ in 0..2 {
+            let key = *rng.pick(&["F1", "F2", "F3", "F4", "Tab", "Enter", "ArrowLeft", "ArrowRight", " ", "Escape", "PageDown"]);
+            let (now, x, y) = (NOW + p.up, rng.below(400) as i32, rng.below(400) as i32);
+            p.b.event(now, Event::Key(key.into()), b"").unwrap();
+            p.b.event(now, Event::Click(x, y), b"").unwrap();
+            p.up += 16;
+            drawn += p.b.step(now, p.up).unwrap().drawn.is_some() as u32;
+        }
+        // Sometimes the machine hears what came of it, and answers.
+        if rng.below(3) == 0 {
+            p.run(16);
+        }
+    }
+    assert!(drawn > 0 && believed > 0, "seed {seed}: nothing false was believed or drawn");
+    p.hears(HERE);
+    (0..4).for_each(|_| p.run(1000));
+    assert!(p.agree(), "seed {seed}: it stayed wrong");
 }
 
 /// Once the visitor signs in, the calendar comes straight from Google, for as
@@ -476,7 +649,7 @@ fn chaos() {
             }
         }
         let s = p.m().state();
-        assert!(!asked || (s.open_view.as_deref() == Some("Today") && s.turns.is_empty()), "seed {seed}");
+        assert!(!asked || (s.open_on(0) == Some("Today") && s.turns.is_empty()), "seed {seed}");
     }
     assert!(cuts > 20, "only {cuts} power cuts");
 }
@@ -627,7 +800,7 @@ fn words_show_while_the_answer_is_coming() {
         }
         assert!(above_the_pill(&mut p) == seen[0], "open: {open}");
         p.run(400);
-        assert!(p.m().state().turns.is_empty() && p.m().state().open_view.is_some());
+        assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
     }
 }
 
@@ -702,7 +875,7 @@ fn the_round_button_sends_or_opens_the_conversation() {
     p.run(100);
     let s = p.m().state();
     assert_eq!(s.chat.front().map(|c| c.text.as_str()), Some("make a game"));
-    assert_eq!(s.open_view.as_deref(), Some("Ring"));
+    assert_eq!(s.open_on(0), Some("Ring"));
 }
 
 /// A tap on a suggestion fills the prompt, so the page has to know that a phone

@@ -48,7 +48,12 @@ const [sign, on, over] = off.children;
 const LARGEST = [5120, 2880];
 
 const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
-let worker, canvas, crashes = [];
+let worker, canvas, crashes = [], isOff = false;
+
+// One machine, in every tab that is open. This is for the buttons above it and for the pages
+// themselves. What the machines say to each other goes between the workers.
+const NAME = crypto.randomUUID?.() ?? String(Math.random()), BUILD = "VERSION", LOADED = Date.now();
+const tabs = new BroadcastChannel("frde_os pages");
 let asked, google; // The question that Google's window is about, and what it answered.
 
 const size = () => {
@@ -78,6 +83,7 @@ function stop(why, canStart) {
 }
 
 async function start() {
+  isOff = false;
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
@@ -88,28 +94,38 @@ async function start() {
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
-      off.hidden = true;
       if (canConnect) send({ can_connect: null });
-      if (google) send({ google: { token: google.token, seconds: Math.floor((google.until - Date.now()) / 1000) } });
+      signIn();
+    } else if (data.shown) off.hidden = true;
+    else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
+    else if (data.trouble !== undefined) {
+      off.hidden = !data.trouble;
+      sign.textContent = data.trouble;
+      on.hidden = over.hidden = true;
+      if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.texts) texts = data.texts;
     else if (data.open) open(data.open, "_blank", "noopener");
     else if (data.startOver) startOver();
     else if (data.connect) warn();
-    else if (data.power === false) stop("The machine is off.", true);
+    else if (data.power === false) {
+      stop("The machine is off.", true);
+      isOff = true;
+    }
     else if (data.power) again("Restarting…");
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
   // It has things to do before the program is here.
-  worker.postMessage({ canvas: drawing }, [drawing]);
+  // A page that is loaded again goes on with the screen it had.
+  worker.postMessage({ canvas: drawing, name: NAME, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled;
   try {
     compiled = await code;
   } catch {
     return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
   }
-  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine } });
+  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden } });
 }
 
 function crashed() {
@@ -125,12 +141,24 @@ function again(why) {
   next = setTimeout(start, 700);
 }
 
-on.onclick = () => start();
+on.onclick = () => {
+  tabs.postMessage({ on: true });
+  start();
+};
 over.onclick = startOver;
 async function startOver() {
   if (!confirm("Erase this machine and everything on it?")) return;
   clearTimeout(next);
+  // Again and again, because a tab that opens just now has to hear it too.
+  const say = () => tabs.postMessage({ erase: true });
+  say();
+  const saying = setInterval(say, 300);
   stop("Erasing…", false);
+  // Until this is done, no tab can start the machine. The lock is free once the others have stopped.
+  await (navigator.locks ? navigator.locks.request("frde_os", () => (clearInterval(saying), erase())) : erase());
+  clearInterval(saying);
+}
+async function erase() {
   // The file is busy until the browser has cleaned up after the worker.
   for (let tries = 0; tries < 20; tries++) {
     try {
@@ -148,8 +176,33 @@ async function startOver() {
   }
   crashes = [];
   google = asked = undefined;
-  start();
+  tabs.postMessage({ on: true });
+  // After this, because the lock is still ours until we return.
+  setTimeout(start);
 }
+// The machine needs this wherever it runs, and it may move to any tab. So all of them keep it, only in memory.
+function signIn() {
+  const seconds = google ? Math.floor((google.until - Date.now()) / 1000) : 0;
+  if (seconds > 0) send({ google: { token: google.token, seconds } });
+}
+tabs.onmessage = ({ data }) => {
+  if (data.on && isOff) start();
+  else if (data.erase) {
+    clearTimeout(next);
+    google = asked = undefined;
+    stop("Another tab is erasing the machine…", true);
+    isOff = true;
+  } else if (data.who && google) tabs.postMessage({ google });
+  else if (data.google) {
+    google = data.google;
+    signIn();
+  } else if (data.version && data.version !== BUILD) {
+    // A tab with another version can't join us, so get the version that is online now. Not in circles, if that's still another.
+    setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+  }
+};
+// Google may have been connected in a tab from before this one.
+tabs.postMessage({ who: true });
 
 // Google only lets the owner of this page sign in, so the machine doesn't offer it to others.
 const CLIENT = "GOOGLE_CLIENT";
@@ -178,10 +231,10 @@ new BroadcastChannel("signed-in").onmessage = ({ data }) => {
   if (!SCOPES.every((s) => allowed.includes(s))) {
     return send({ connected: false });
   }
-  // Kept only here, so it's gone when the page closes.
-  const seconds = Number(answer.get("expires_in"));
-  google = { token: answer.get("access_token"), until: Date.now() + seconds * 1000 };
-  send({ google: { token: google.token, seconds } });
+  // Kept only in the tabs that are open, so it's gone when the last one closes.
+  google = { token: answer.get("access_token"), until: Date.now() + Number(answer.get("expires_in")) * 1000 };
+  signIn();
+  tabs.postMessage({ google });
   send({ connected: true });
 };
 
@@ -308,6 +361,7 @@ screen.addEventListener("wheel", (e) => {
 new ResizeObserver(() => send({ size: size() })).observe(screen);
 // Safari keeps the page's height when the keyboard opens.
 visualViewport?.addEventListener("resize", () => document.body.style.setProperty("--height", `${visualViewport.height}px`));
+document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
 for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
 start();
 </script>

@@ -80,7 +80,7 @@ fn main() {
         user(Command::FileWrite { path: format!("notes/{i}.md"), content }, now, &mut rt);
     }
     user(Command::ViewSave { name: "Snake".into(), tree: None, code: Some(SNAKE.into()) }, now, &mut rt);
-    user(Command::ViewOpen { name: "Snake".into() }, now, &mut rt);
+    user(Command::ViewOpen { name: "Snake".into(), screen: None }, now, &mut rt);
 
     let (mut idle, mut commit) = (Times::default(), Times::default());
     let start = Instant::now();

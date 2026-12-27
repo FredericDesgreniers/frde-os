@@ -221,6 +221,11 @@ pub trait Past {
     /// What happened, by the words in its summary, newest first. The second part
     /// is where to go on looking, if there may be more.
     fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>);
+    /// Whether the last answers were empty because the real ones are still on
+    /// their way, from a machine that is elsewhere. Then ask the same again later.
+    fn waiting(&self) -> bool {
+        false
+    }
 }
 
 /// Something that a search found.

@@ -72,8 +72,8 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
             4 => drop(rt.submit(*now, Actor::User, Command::FileDelete { path }).unwrap()),
             5 => drop(rt.submit(*now, Actor::User, Command::TimerSet { secs: 1 + rng.below(90), label: "tea".into() }).unwrap()),
             6..=9 => drop(rt.submit(*now, Actor::User, Command::AppKey { name: "game".into(), key: "a".into() }).unwrap()),
-            10 if rng.below(8) == 0 => drop(rt.submit(*now, Actor::User, Command::ViewClose {}).unwrap()),
-            11 => drop(rt.submit(*now, Actor::User, Command::ViewOpen { name: "game".into() }).unwrap()),
+            10 if rng.below(8) == 0 => drop(rt.submit(*now, Actor::User, Command::ViewClose { screen: None }).unwrap()),
+            11 => drop(rt.submit(*now, Actor::User, Command::ViewOpen { name: "game".into(), screen: None }).unwrap()),
             _ => {}
         }
         rt.pump(*now).unwrap();
@@ -88,7 +88,7 @@ fn start(blocks: usize, now: u64) -> Runtime<Mem> {
     let mut rt = open(disk, now);
     let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()) };
     assert!(matches!(rt.submit(now, Actor::User, save).unwrap(), Outcome::Done(_)));
-    rt.submit(now, Actor::User, Command::ViewOpen { name: "game".into() }).unwrap();
+    rt.submit(now, Actor::User, Command::ViewOpen { name: "game".into(), screen: None }).unwrap();
     rt
 }
 
@@ -222,7 +222,7 @@ fn undo_never_guesses_from_a_damaged_past() {
             let clock = format!("clock {n}");
             let code = "let state = {n: 0, by: 'nobody'}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: 'x'}] }";
             rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(code.into()) }).unwrap();
-            rt.submit(now, Actor::User, Command::ViewOpen { name: clock.clone() }).unwrap();
+            rt.submit(now, Actor::User, Command::ViewOpen { name: clock.clone(), screen: None }).unwrap();
             for _ in 0..100 {
                 live(&mut rt, &mut rng, &mut now, 1, &mut Seen::new());
             }
@@ -352,7 +352,7 @@ fn slow_rot_is_repaired_in_time() {
     let mut rt = start(blocks, now);
     let mut seen = Seen::new();
     live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
-    rt.submit(now, Actor::User, Command::ViewClose {}).unwrap();
+    rt.submit(now, Actor::User, Command::ViewClose { screen: None }).unwrap();
     for copy in [0, blocks / 2] {
         let mut disk = rt.into_device();
         for b in history::blocks(blocks as u64).unwrap().step_by(3) {
@@ -404,7 +404,7 @@ fn search_goes_through_all_of_history() {
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds

@@ -81,7 +81,7 @@ pub struct Fetches {
     done: Vec<(u64, Result<Response, Failure>)>,
     /// The start of answers from our own server, and whether that is news.
     parts: BTreeMap<u64, (Vec<u8>, bool)>,
-    now: u64,
+    pub now: u64,
     /// Proof of who the visitor is at Google, and until when. Only in memory, and never in an answer that is kept.
     google: Option<(String, u64)>,
 }

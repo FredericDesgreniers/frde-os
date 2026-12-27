@@ -278,6 +278,7 @@ fn to_json(ev: &Event) -> Vec<u8> {
 struct Run {
     name: String,
     by: Actor,
+    screen: u64,
     first: u64,
     at: u64,
     times: u64,
@@ -390,7 +391,7 @@ impl Thin {
             let first = state.events + 1;
             if let Some(name) = tick {
                 let run = Run {
-                    name: name.clone(), by: ev.by.clone(), first, at: ev.at, times: ev.count(), before: state.views.get(name).cloned(),
+                    name: name.clone(), by: ev.by.clone(), screen: ev.screen, first, at: ev.at, times: ev.count(), before: state.views.get(name).cloned(),
                 };
                 self.end_run();
                 self.run = Some(run);
@@ -418,7 +419,7 @@ impl Thin {
             _ => vec![],
         };
         let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave: 0, times: r.times };
-        let ev = Event { at: r.at, by: r.by, cause: None, asker: None, body };
+        let ev = Event { at: r.at, by: r.by, cause: None, asker: None, screen: r.screen, body };
         self.pack.add(r.first, &ev, &to_json(&ev), None);
     }
 }

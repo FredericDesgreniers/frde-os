@@ -296,7 +296,7 @@ fn tasks() -> Vec<Task> {
             (said.contains("14:30") || said.contains("2:30")) && a.state.views.contains_key("Calendar")
         }),
         task("what's the code for the boiler? someone mailed it to me once", vec![json!({"do": "app.install", "name": "Mail"})], |a| a.said.contains("7305")),
-        task("show me my inbox", vec![], |a| a.state.open_view.as_deref() == Some("Mail") && a.state.views["Mail"].vars["state"]["mails"][1]["subject"] == "Your invoice"),
+        task("show me my inbox", vec![], |a| a.state.open_on(0) == Some("Mail") && a.state.views["Mail"].vars["state"]["mails"][1]["subject"] == "Your invoice"),
         task(
             "what does it cost to send 12 parcels to France?",
             vec![json!({"do": "view.save", "name": "Shipping", "code": "const actions = {price: {about: \"what sending parcels costs. with: {parcels: 3, country: \\\"Spain\\\"}\", run(w) { return {euros: w.parcels * 7 + (w.country === \"France\" ? 13 : 50)} }}};"})],
@@ -355,7 +355,7 @@ struct Player<'a> {
 
 impl<'a> Player<'a> {
     fn new(a: &After<'a>) -> Option<Self> {
-        let view = a.state.views.get(a.state.open_view.as_ref()?).filter(|v| !v.code.is_empty())?;
+        let view = a.state.views.get(a.state.open_on(0)?).filter(|v| !v.code.is_empty())?;
         let world = Live(a.state, a.state.now);
         let (app, did) = fos_app::App::start(&view.code, &view.vars["state"], &world).ok()?;
         Some(Player { app, world, typed: String::new(), commands: did.commands, fine: true })
@@ -501,7 +501,7 @@ fn has(a: &After, path: &str, words: &[&str]) -> bool {
 /// Every component of the view on screen.
 fn shown<'a>(a: &After<'a>) -> Vec<&'a Node> {
     let mut out = vec![];
-    let mut left: Vec<&Node> = a.state.open_view.iter().filter_map(|v| Some(&a.state.views.get(v)?.tree)).collect();
+    let mut left: Vec<&Node> = a.state.open_on(0).iter().filter_map(|v| Some(&a.state.views.get(*v)?.tree)).collect();
     while let Some(n) = left.pop() {
         if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = n {
             left.extend(children);
