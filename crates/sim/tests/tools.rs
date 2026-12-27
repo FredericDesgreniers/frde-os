@@ -379,6 +379,8 @@ fn no_step_takes_forever() {
         ("large answers to events", vec![json!({"do": "app.try", "code": "const k = 'x'.repeat(1000000); function event() { return Array(20).fill(k) }", "inputs": vec![json!({"event": {}}); 60]}); 32]),
         ("many actions", vec![json!({"do": "app.try", "code": "const a = 'x'.repeat(1000000), f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: a, run: f}"}); 32]),
         ("letters that JSON writes with six", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(1000000); let state = {l: 0}; function key() { state.l = Array(22).fill(k) } function view() { return ['x'] }", "inputs": [{"key": "a"}]}); 32]),
+        ("large data on buttons", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(1000000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.list', l: Array(40).fill(k)}}] }"}); 32]),
+        ("much on the screen", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(600000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.list', l: k}}] }"}); 32]),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
@@ -397,11 +399,31 @@ fn no_step_takes_forever() {
     }
 }
 
+/// With more large apps than stay in memory, there is still nothing to do when nothing
+/// happens. The kernel asks a few hundred times a second.
+#[test]
+fn large_apps_rest() {
+    let code = format!("function f() {{ {} }} function view() {{ return ['x'] }}", "f(1, 'a', 2);".repeat(8_000));
+    let mut d = Desk::new(&[("big.js", &code)]);
+    for n in 0..4 {
+        d.step(json!((0..3).map(|i| json!({"do": "view.save", "name": format!("v{n}{i}"), "file": "big.js"})).collect::<Vec<_>>()));
+    }
+    assert_eq!(d.rt.state().views.len(), 12);
+    let mut rt = d.restart();
+    rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
+    // The first time they are all read.
+    rt.pump(2000).unwrap();
+    let start = worked();
+    (0..100).for_each(|n| drop(rt.pump(2000 + n).unwrap()));
+    let each = (worked() - start) / 100_000;
+    assert!(each < 1000, "{each} µs");
+}
+
 /// Apps stay in memory once they were read, but never too many large ones.
 #[test]
 fn large_apps_leave_room() {
     // One letter of this takes more room than any other once it's read.
-    for (n, dense) in [";", "{let [,,,,,,,,,,,,,,,,,,,,a] = [];}", "0,", "a => a;", "({a});", "f(f);", "`${0}`;"].iter().enumerate() {
+    for (n, dense) in [";", "{let [,,,,,,,,,,,,,,,,,,,,a] = [];}", "0,", "a => a;", "({a});", "f(f);", "`${0}`;", "{;}", "{}"].iter().enumerate() {
         let many = dense.repeat(200_000 / dense.len());
         let many = if *dense == "0," { format!("({many}0)") } else { many };
         let code = format!("function f() {{ return\n{many} }} function event() {{}} function view() {{ return ['x'] }}");

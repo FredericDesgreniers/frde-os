@@ -1,7 +1,7 @@
 //! A disk that behaves as badly as real ones are allowed to.
 use crate::Rng;
 use fos_log::{history::content_at, BlockDevice, IoError, BLOCK};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SECTOR: usize = 512;
 
@@ -20,6 +20,8 @@ pub struct SimDisk {
     /// Chance, out of 1000, that a read fails, and works the next time.
     pub read_error_permille: u64,
     pub ops: u64,
+    /// Blocks that a power cut may have broken, until they're written again.
+    torn: BTreeSet<u64>,
     pub rng: Rng,
 }
 
@@ -34,6 +36,7 @@ impl SimDisk {
             io_error_permille: 0,
             read_error_permille: 0,
             ops: 0,
+            torn: BTreeSet::new(),
             rng: Rng::new(seed),
         }
     }
@@ -45,7 +48,10 @@ impl SimDisk {
         for (s, data) in std::mem::take(&mut self.cache) {
             if self.rng.below(100) < keep {
                 self.media.insert(s, data);
-            } else if self.rng.below(50) == 0 {
+                continue;
+            }
+            self.torn.insert(s / (BLOCK / SECTOR) as u64);
+            if self.rng.below(50) == 0 {
                 let mut junk = [0u8; SECTOR];
                 junk.iter_mut().for_each(|b| *b = self.rng.next() as u8);
                 self.media.insert(s, junk);
@@ -53,6 +59,13 @@ impl SimDisk {
         }
         self.crashed = false;
         self.crash_in = None;
+    }
+
+    /// Whether a power cut may have broken something close to a block. A record is at
+    /// most this long.
+    pub fn torn_near(&self, block: u64) -> bool {
+        const RECORD: u64 = 80;
+        self.torn.range(block.saturating_sub(RECORD)..=block + RECORD).next().is_some()
     }
 
     /// Flip one bit in a stored block, as failing media would.
@@ -142,6 +155,8 @@ impl BlockDevice for SimDisk {
     fn flush(&mut self) -> Result<(), IoError> {
         self.op()?;
         for (s, d) in std::mem::take(&mut self.cache) {
+            // Whole blocks are written.
+            self.torn.remove(&(s / (BLOCK / SECTOR) as u64));
             self.media.insert(s, d);
         }
         Ok(())

@@ -19,6 +19,8 @@ fn runs(first: u64) {
         w.run(steps(seed));
         let s = &w.stats;
         t.crashes += s.crashes;
+        t.rotted += s.rotted;
+        t.spared_rot += s.spared_rot;
         t.disk_failures += s.disk_failures;
         t.delivered += s.delivered;
         t.uncertain += s.uncertain;
@@ -48,6 +50,7 @@ fn runs(first: u64) {
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
     assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked, t.undone, t.spared].iter().all(|&n| n > 0));
+    assert!(t.rotted > 2 * t.spared_rot, "{} blocks rotted, {} didn't", t.rotted, t.spared_rot);
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.squeezed > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();

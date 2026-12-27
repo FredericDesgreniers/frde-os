@@ -300,7 +300,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         *out += &format!("\nOnly the first {TRIALS} inputs were tried.");
     }
     let shown = app.view(host)?;
-    *out += &format!("\nIts variables then: {}\nWhat it shows then: {}", app.vars, json!(shown));
+    *out += &format!("\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000));
     Ok(())
 }
 

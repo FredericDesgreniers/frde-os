@@ -57,12 +57,17 @@ pub const CALL: &str = "app.call";
 pub const MAX_CODE: usize = 256 * 1024;
 /// Most an app's variables may take, as JSON.
 pub const MAX_DATA: usize = 128 * 1024;
-/// Most an answer to others may take, as JSON.
-const MAX_ANSWER: usize = 256 * 1024;
+/// Most that something may take when an app gives it to others: in memory, and as
+/// JSON. The largest file fits in a command, whatever is in it.
+type Limit = (usize, usize);
+const COMMAND: Limit = (4 << 20, 2 << 20);
+const ANSWER: Limit = (4 << 20, 256 << 10);
+/// Everything on the screen, with what its buttons do.
+const SCREEN: Limit = (24 << 20, 4 << 20);
 /// Most that the names and descriptions of an app's actions may take together.
 const MAX_ACTIONS: usize = 64 * 1024;
 /// Bytes that a word or sign in the code may take once it's read.
-const TREE: usize = 256;
+const TREE: usize = 144;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
 /// What each statement at the top adds to that whenever the code starts.
@@ -307,7 +312,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (asked || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.leaving(&returned, MAX_ANSWER) {
+                match m.leaving(&returned, ANSWER, None) {
                     Ok(v) => answer = Some(v),
                     Err(e) if asked => return Err(broke(&mut m, e)),
                     // Most events are nobody's question, so what comes back may be anything.
@@ -414,7 +419,7 @@ fn fitting(vars: &Json) -> Result<(), String> {
 fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
     m.looking = true;
     let shown = match m.global("view") {
-        Some(f) => m.call(&f, vec![], None).and_then(|v| m.json_of(&v, 0, Some(actions))),
+        Some(f) => m.call(&f, vec![], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))),
         None => return Ok(without_a_screen(m)),
     };
     let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;

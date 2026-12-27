@@ -14,13 +14,18 @@ use alloc::{
 /// so whoever goes over them has to pay for how many there are: there is no other
 /// way to get at them. Every list in the tree below is one of these.
 #[derive(Debug)]
-pub struct Many<T>(Vec<T>);
+pub struct Many<T>(Box<[T]>);
 impl<T> Many<T> {
     pub fn paid(&self, m: &mut Machine) -> Res<&[T]> {
         // A few cost next to nothing, so that everyday code stays as cheap as it was.
         m.work(if self.0.len() > 8 { self.0.len() / 2 } else { 0 })?;
         Ok(&self.0)
     }
+}
+
+/// Without the room that a list keeps to grow, which can be most of it.
+fn many<T>(all: Vec<T>) -> Many<T> {
+    Many(all.into())
 }
 
 /// Interned variable name.
@@ -686,7 +691,7 @@ impl Parser<'_> {
             body.push(self.statement()?);
         }
         let scoped = body.iter().any(|s| matches!(s.kind, StmtKind::Declare { .. } | StmtKind::Function(..)));
-        Ok(Block { body: Many(body), scoped })
+        Ok(Block { body: many(body), scoped })
     }
 
     fn statement(&mut self) -> Result<Stmt> {
@@ -813,7 +818,7 @@ impl Parser<'_> {
             let value = if self.eat("=") { Some(self.assignment()?) } else { None };
             items.push((to, value));
             if !self.eat(",") {
-                return Ok(StmtKind::Declare { constant, items: Many(items) });
+                return Ok(StmtKind::Declare { constant, items: many(items) });
             }
             to = self.pattern()?;
         }
@@ -874,8 +879,8 @@ impl Parser<'_> {
                 }
             }
         }
-        let cases = cases.into_iter().map(|(test, body)| (test, Many(body))).collect();
-        Ok(StmtKind::Switch(value, Many(cases)))
+        let cases = cases.into_iter().map(|(test, body)| (test, many(body))).collect();
+        Ok(StmtKind::Switch(value, many(cases)))
     }
 
     /// Parameters and body, from the opening parenthesis.
@@ -903,14 +908,14 @@ impl Parser<'_> {
             if self.eat("...") {
                 let rest = self.pattern()?;
                 self.expect(")")?;
-                return Ok((Many(params), Some(rest)));
+                return Ok((many(params), Some(rest)));
             }
             params.push(self.slot()?);
             if !self.is(")") {
                 self.expect(",")?;
             }
         }
-        Ok((Many(params), None))
+        Ok((many(params), None))
     }
 
     fn slot(&mut self) -> Result<Slot> {
@@ -931,14 +936,14 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.pattern()?;
                         p.expect("]")?;
-                        return Ok(Pattern::Array(Many(slots), Some(Box::new(rest))));
+                        return Ok(Pattern::Array(many(slots), Some(Box::new(rest))));
                     }
                     slots.push(if p.is(",") { None } else { Some(p.slot()?) });
                     if !p.is("]") {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Array(Many(slots), None));
+                return Ok(Pattern::Array(many(slots), None));
             }
             if p.eat("{") {
                 let mut slots = vec![];
@@ -946,7 +951,7 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.symbol()?;
                         p.expect("}")?;
-                        return Ok(Pattern::Object(Many(slots), Some(rest)));
+                        return Ok(Pattern::Object(many(slots), Some(rest)));
                     }
                     // `{a}` is short for `{a: a}`.
                     let short = matches!(p.tok(), Tok::Word(w) if !RESERVED.contains(&&**w));
@@ -964,7 +969,7 @@ impl Parser<'_> {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Object(Many(slots), None));
+                return Ok(Pattern::Object(many(slots), None));
             }
             Ok(Pattern::Name(p.symbol()?))
         })
@@ -996,7 +1001,7 @@ impl Parser<'_> {
         while self.eat(",") {
             all.push(self.assignment()?);
         }
-        self.make(line, Kind::Sequence(Many(all)))
+        self.make(line, Kind::Sequence(many(all)))
     }
 
     fn assignment(&mut self) -> Result<Expr> {
@@ -1013,14 +1018,14 @@ impl Parser<'_> {
             let (params, rest) = if self.eat("(") {
                 self.params()?
             } else {
-                (Many(vec![Slot { to: Pattern::Name(self.symbol()?), default: None }]), None)
+                (many(vec![Slot { to: Pattern::Name(self.symbol()?), default: None }]), None)
             };
             self.expect("=>")?;
             let body = if self.is("{") {
                 self.block()?.body
             } else {
                 let line = self.line();
-                Many(vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }])
+                many(vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }])
             };
             let f = self.finish_function(outer, Function { name: None, params, rest, body, arrow: true, depth: 0 })?;
             return self.make(line, Kind::Function(f));
@@ -1064,7 +1069,7 @@ impl Parser<'_> {
                         slots.push(Some(slot(a.value)?));
                     }
                 }
-                Ok(Pattern::Array(Many(slots), rest))
+                Ok(Pattern::Array(many(slots), rest))
             }
             Kind::Object(props) if patterns => {
                 let mut slots = vec![];
@@ -1074,7 +1079,7 @@ impl Parser<'_> {
                         Prop::Spread(_) => return Err((line, "... can't be used here".into())),
                     }
                 }
-                Ok(Pattern::Object(Many(slots), None))
+                Ok(Pattern::Object(many(slots), None))
             }
             _ => Err((line, "this can't be assigned to".into())),
         }
@@ -1197,7 +1202,7 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(Many(out))
+        Ok(many(out))
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -1219,7 +1224,7 @@ impl Parser<'_> {
                     texts.push(text);
                     more = another;
                 }
-                Kind::Template(Many(texts), Many(values))
+                Kind::Template(many(texts), many(values))
             }
             Tok::Punct("(") => {
                 let e = self.expression()?;
@@ -1239,7 +1244,7 @@ impl Parser<'_> {
                 }
                 "new" => {
                     let what = self.name()?;
-                    let args = if self.eat("(") { self.args(")")? } else { Many(vec![]) };
+                    let args = if self.eat("(") { self.args(")")? } else { many(vec![]) };
                     Kind::New(what, args)
                 }
                 "class" => return Err((line, "classes aren't supported: use plain objects and functions".into())),
@@ -1289,6 +1294,6 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(Kind::Object(Many(props)))
+        Ok(Kind::Object(many(props)))
     }
 }

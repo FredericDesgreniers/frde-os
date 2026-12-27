@@ -50,10 +50,6 @@ pub fn built_in() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 const MAX_PRINTED: usize = 64 << 10;
-/// Memory that one command or answer may take.
-const MAX_LEAVING: usize = 4 << 20;
-/// And a command as text. The largest file fits, whatever is in it.
-const MAX_COMMAND: usize = 2 << 20;
 const CUT: &str = "(more was printed than fits)\n";
 
 pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
@@ -210,7 +206,7 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
-                let command = self.leaving(&arg(0), MAX_COMMAND)?;
+                let command = self.leaving(&arg(0), crate::COMMAND, None)?;
                 if self.commands.len() >= self.most_commands {
                     return self.stop("this sends too many commands at once");
                 }
@@ -983,12 +979,12 @@ impl Machine<'_> {
         })
     }
 
-    /// Data for someone outside of the code: a command or an answer. It's copied and
+    /// Data for someone outside of the code, and the only way out. It's copied and
     /// written as text a few more times there, so both sizes have a limit.
-    pub fn leaving(&mut self, v: &Value, most: usize) -> Res<Json> {
+    pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
         let before = self.held();
-        let out = self.json_of(v, 0, None)?;
-        if self.held() - before > MAX_LEAVING || crate::length(&out, most).is_none() {
+        let out = self.json_of(v, 0, actions)?;
+        if self.held() - before > room || crate::length(&out, long).is_none() {
             return self.stop("this is too large to give to the system or another app");
         }
         Ok(out)
@@ -996,7 +992,7 @@ impl Machine<'_> {
 
     /// Plain data. Functions are collected into `actions` if there is such a
     /// list, and are an error if not.
-    pub fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
+    fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
         // What will be shown is gone over a few more times, see `show`.
         self.work(if actions.is_some() { 10 } else { 1 })?;
         if depth > 40 {

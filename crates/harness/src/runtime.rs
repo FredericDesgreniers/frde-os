@@ -65,9 +65,12 @@ pub struct Runtime<D> {
     /// Most bytes of user files and apps to keep.
     budget: usize,
     /// Compiled apps, by name, with the code and start they are for.
-    programs: BTreeMap<String, (String, u64, Rc<Program>)>,
+    programs: BTreeMap<String, Known>,
+    uses: u64,
     /// Milliseconds between the ticks of each app, as far as we know them.
     rhythm: BTreeMap<String, u64>,
+    /// Whether it has an `event`. Unlike its code, this always stays.
+    hearing: BTreeMap<String, bool>,
     /// The apps on a screen, and when each last ticked.
     ticking: BTreeMap<String, u64>,
     /// The turn on whose behalf commands are running.
@@ -107,6 +110,15 @@ pub struct Runtime<D> {
     saying: Option<(u64, String)>,
     /// What this build offers to install.
     library: &'static [Extension],
+}
+
+/// An app's code that was read already.
+struct Known {
+    code: String,
+    born: u64,
+    program: Rc<Program>,
+    /// When it was last of use, counted in `uses`.
+    used: u64,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -150,7 +162,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), ticking: BTreeMap::new(), asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), hearing: BTreeMap::new(), ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -219,6 +231,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
+            self.hearing.remove(name);
         }
         if self.batch.is_empty() {
             self.since = self.now;
@@ -655,19 +668,21 @@ impl<D: BlockDevice> Runtime<D> {
     /// The compiled code of an app.
     fn program(&mut self, name: &str) -> Result<Rc<Program>, String> {
         let v = self.state.views.get(name).ok_or("that app is gone")?;
-        if let Some((code, born, p)) = self.programs.get(name) {
-            if *born == v.born && *code == v.code {
-                return Ok(p.clone());
-            }
+        self.uses += 1;
+        if let Some(known) = self.programs.get_mut(name).filter(|k| k.born == v.born && k.code == v.code) {
+            known.used = self.uses;
+            return Ok(known.program.clone());
         }
         let p = Rc::new(Program::new(&v.code, v.born, &self.host())?);
+        self.programs.insert(name.into(), Known { code: v.code.clone(), born: v.born, program: p.clone(), used: self.uses });
         // Better to read some again than to have no memory left. It's rare: this is
-        // enough for dozens of everyday apps.
-        let room = p.room() + self.programs.values().map(|(.., p)| p.room()).sum::<usize>();
-        if room > MAX_PROGRAMS {
-            self.programs.clear();
+        // enough for dozens of everyday apps. The one in use stays, whatever it takes.
+        while self.programs.len() > 1 {
+            let room: usize = self.programs.values().map(|k| k.program.room()).sum();
+            let oldest = self.programs.iter().min_by_key(|(_, k)| k.used).map(|(name, _)| name.clone());
+            let Some(oldest) = oldest.filter(|_| room > MAX_PROGRAMS) else { break };
+            self.programs.remove(&oldest);
         }
-        self.programs.insert(name.into(), (v.code.clone(), v.born, p.clone()));
         Ok(p)
     }
 
@@ -677,6 +692,16 @@ impl<D: BlockDevice> Runtime<D> {
         for c in commands {
             self.run_raw(&actor, &c);
         }
+    }
+
+    /// Whether an app wants to know what happens.
+    fn hears(&mut self, name: &str) -> bool {
+        if let Some(hears) = self.hearing.get(name) {
+            return *hears;
+        }
+        let hears = self.program(name).is_ok_and(|p| p.hears);
+        self.hearing.insert(name.into(), hears);
+        hears
     }
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
@@ -830,7 +855,7 @@ impl<D: BlockDevice> Runtime<D> {
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
         let names: Vec<String> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, _)| n.clone()).collect();
         for name in names {
-            if !self.program(&name).is_ok_and(|p| p.hears) {
+            if !self.hears(&name) {
                 continue;
             }
             let heard = self.state.views[&name].heard;

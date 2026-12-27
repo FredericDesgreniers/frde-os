@@ -16,6 +16,9 @@ struct Work {
 
 #[derive(Default, Debug, Clone)]
 pub struct Stats {
+    /// Blocks that rotted, and those that couldn't because the other copy may be broken.
+    pub rotted: u64,
+    pub spared_rot: u64,
     pub crashes: u64,
     pub disk_failures: u64,
     pub delivered: u64,
@@ -120,9 +123,6 @@ pub struct World {
     hidden: Vec<(String, String)>,
     /// The words of those that were.
     secrets: Vec<String>,
-    /// The power failed while history was being rewritten. Until that is done, one copy
-    /// of a record can be broken, and no disk survives that the other one rots as well.
-    torn: bool,
     /// Files that the user wrote, and in which event.
     mine: BTreeMap<String, u64>,
     /// Requests that brought something back themselves, maybe to what the user wrote.
@@ -179,7 +179,6 @@ impl World {
             seen: BTreeMap::new(),
             hidden: vec![],
             secrets: vec![],
-            torn: false,
             mine: BTreeMap::new(),
             went_back: BTreeSet::new(),
             stats: Stats::default(),
@@ -242,7 +241,6 @@ impl World {
     /// Pull the plug, whatever is going on.
     fn crash(&mut self) {
         self.stats.crashes += 1;
-        self.torn |= !self.acked.erasing.is_empty();
         // Messages already handed over may still go out after we die.
         for w in std::mem::take(&mut self.work) {
             if !w.start.kind.repeatable() && self.rng.below(2) == 0 {
@@ -635,11 +633,17 @@ impl World {
             if self.rng.below(50) == 0 {
                 self.look_back(3);
             }
-            self.torn &= !self.acked.erasing.is_empty();
-            if self.rng.below(60) == 0 && !self.torn {
-                // One mirror slowly rots.
-                let b = self.rng.below(blocks(self.seed) / 2);
-                self.rt().device().rot(b);
+            if self.rng.below(60) == 0 {
+                // One mirror slowly rots. No disk survives that where a power cut broke
+                // the other one, and this record hasn't been repaired or finished yet.
+                let half = blocks(self.seed) / 2;
+                let b = self.rng.below(half);
+                if self.rt().device().torn_near(b + half) {
+                    self.stats.spared_rot += 1;
+                } else {
+                    self.rt().device().rot(b);
+                    self.stats.rotted += 1;
+                }
             }
         }
         self.heal();

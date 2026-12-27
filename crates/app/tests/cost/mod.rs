@@ -47,6 +47,12 @@ pub fn worked() -> u64 {
     t.0 as u64 * 1_000_000_000 + t.1 as u64
 }
 
+/// Bytes that this thread has in use now.
+#[allow(dead_code, reason = "only one of those who include this needs it")]
+pub fn held() -> isize {
+    USED.get()
+}
+
 /// The most megabytes this needs at any moment, apart from what there was before.
 pub fn used(run: impl FnOnce()) -> isize {
     let before = USED.get();

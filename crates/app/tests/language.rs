@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::cell::Cell;
 
 mod cost;
-use cost::{used, worked};
+use cost::{held, used, worked};
 
 struct Nothing;
 impl Host for Nothing {
@@ -373,7 +373,7 @@ fn worst_calls() {
 /// What leaves an app is copied and written as text by others, so all of it has a limit.
 #[test]
 fn only_so_much_comes_out() {
-    let held = |code: &str, input: Option<Input>, with: &str| {
+    let limited = |code: &str, input: Option<Input>, with: &str| {
         let mut error = String::new();
         let most = used(|| {
             let code = format!("const k = 'x'.repeat(1000000), odd = '\\u0001'.repeat(1000000); let state = {{l: 0}}; function view() {{ return ['x'] }}\n{code}");
@@ -388,17 +388,41 @@ fn only_so_much_comes_out() {
     let run = || Some(Input::Run { action: "big".into(), with: Value::Null });
     let key = || Some(Input::Key("a".into()));
     for list in ["Array(20).fill(k)", "k", "odd", "Array(40).fill(odd)", "Array(20000).fill({a: 0})"] {
-        held(&format!("const actions = {{big: {{about: 'b', run() {{ return {list} }}}}}}"), run(), "too large to give");
-        held(&format!("function key() {{ os({{do: 'file.list', l: [k, odd, {list}]}}) }}"), key(), "too large to give");
+        limited(&format!("const actions = {{big: {{about: 'b', run() {{ return {list} }}}}}}"), run(), "too large to give");
+        limited(&format!("function key() {{ os({{do: 'file.list', l: [k, odd, {list}]}}) }}"), key(), "too large to give");
         // Nobody asked for that.
-        held(&format!("function event() {{ return {list} }}"), Some(Input::Event(json!({}))), "");
+        limited(&format!("function event() {{ return {list} }}"), Some(Input::Event(json!({}))), "");
+    }
+    // Nor does what is on a button.
+    let button = |l: &str| format!("let on = 0; function key() {{ on = 1 }} function view() {{ return on ? [{{type: 'button', label: 'b', action: {{do: 'file.list', l: {l}}}}}] : ['x'] }}");
+    for list in ["Array(20).fill(k)", "odd", "Array(40).fill(odd)"] {
+        let most = used(|| {
+            let code = format!("const k = 'x'.repeat(1000000), odd = '\\u0001'.repeat(1000000);\n{}", button(list));
+            let (mut app, _) = App::start(&code, &Value::Null, &Nothing).unwrap();
+            app.input(&Nothing, Input::Key("a".into())).unwrap();
+            assert!(app.view(&Nothing).unwrap_err().contains("too large to give"), "{list}");
+        });
+        assert!(most < 100, "{most} MB: {list}");
     }
     for n in [22, 40] {
-        held(&format!("function key() {{ state.l = Array({n}).fill(odd) }}"), key(), "more than 128 KiB");
-        held(&format!("state.l = Array({n}).fill(odd)"), None, "more than 128 KiB");
+        limited(&format!("function key() {{ state.l = Array({n}).fill(odd) }}"), key(), "more than 128 KiB");
+        limited(&format!("state.l = Array({n}).fill(odd)"), None, "more than 128 KiB");
     }
-    held("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
-    held("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
+    limited("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
+    limited("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
+}
+
+/// How much memory code takes once it's read is never more than it says.
+#[test]
+fn room_is_enough() {
+    for dense in [";", "{;}", "{}", "0;", "a;", "a => a;", "() => {};", "({a});", "f(f);", "[a];", "!a;", "a ? a : a;", "`${0}`;", "'';", "a.b;", "{let [,,,,a] = [];}", "for(;;);", "try{}catch(a){}", "switch(0){case 0:}", "[a] = [];", "if(0);else;", "function g(){}"] {
+        let code = format!("let a; function f() {{ return\n{} }} function view() {{ return [] }}", dense.repeat(100_000 / dense.len()));
+        let before = held();
+        let program = fos_app::Program::new(&code, 0, &Nothing).unwrap();
+        let took = held() - before;
+        assert!(took <= program.room() as isize, "{dense} takes {took} bytes, not {}", program.room());
+        println!("{dense} {took} of {}", program.room());
+    }
 }
 
 /// Reading one takes about as long as other steps do, but there can be two in each.

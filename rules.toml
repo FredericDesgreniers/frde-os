@@ -382,9 +382,9 @@ without = ""
 test = "crates/app/tests/language.rs nothing_runs_away"
 
 [[rule]]
-rule = "A command or an answer can only be so large"
+rule = "What an app gives to others can only be so large"
 file = "crates/app/src/lib_calls.rs"
-code = "self.held() - before > MAX_LEAVING || crate::length(&out, most).is_none()"
+code = "self.held() - before > room || crate::length(&out, long).is_none()"
 without = "false"
 test = "crates/app/tests/language.rs only_so_much_comes_out"
 
@@ -408,6 +408,13 @@ file = "crates/harness/src/runtime.rs"
 code = "room > MAX_PROGRAMS"
 without = "false"
 test = "crates/sim/tests/tools.rs large_apps_leave_room"
+
+[[rule]]
+rule = "Large apps that don't do anything take no time"
+file = "crates/harness/src/runtime.rs"
+code = "!self.hears(&name)"
+without = "!self.program(&name).is_ok_and(|p| p.hears)"
+test = "crates/sim/tests/tools.rs large_apps_rest"
 
 [[rule]]
 rule = "A draft of code that failed never replaces someone's file"
