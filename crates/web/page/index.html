@@ -9,16 +9,16 @@
 <style>
   :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; }
   * { box-sizing: border-box; }
-  body { margin: 0; height: var(--height, 100dvh); overflow: hidden; background: #000; color: #c9ccd1; }
+  body { margin: 0; height: 100dvh; overflow: hidden; background: #000; color: #c9ccd1; }
   button { font: inherit; color: inherit; background: #1a1c21; border: 1px solid #2c3037; border-radius: 6px; padding: 5px 10px; min-height: 32px; white-space: nowrap; cursor: pointer; }
   button:hover { background: #25282f; }
   button[hidden] { display: none; }
   :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
   #screen { position: relative; height: 100%; background: #000; touch-action: none; user-select: none; }
-  canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; }
+  canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; transform: translateY(var(--lift, 0)); transition: transform 0.2s ease-out; }
   #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
   #off[hidden] { display: none; }
-  #typed { position: absolute; bottom: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  #typed { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
   #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
@@ -45,7 +45,7 @@
 const $ = (q) => document.querySelector(q);
 const screen = $("#screen"), off = $("#off"), typed = $("#typed"), warning = $("#warning"), agreed = $("#agreed");
 const [sign, on, over] = off.children;
-const LARGEST = [5120, 2880];
+const LARGEST = [5120, 2880], LOWEST = 320;
 
 const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
 let worker, canvas, crashes = [], isOff = false;
@@ -94,6 +94,7 @@ async function start() {
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
+      send({ covered });
       if (canConnect) send({ can_connect: null });
       signIn();
     } else if (data.shown) off.hidden = true;
@@ -348,7 +349,10 @@ screen.addEventListener("click", (e) => {
   // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
   // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
-  if (texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) typed.focus({ preventScroll: true });
+  if (texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) {
+    typed.focus({ preventScroll: true });
+    expect(Number(localStorage.getItem(usual())) || undefined);
+  }
 });
 let turned = 0;
 screen.addEventListener("wheel", (e) => {
@@ -359,8 +363,63 @@ screen.addEventListener("wheel", (e) => {
 }, { passive: true });
 
 new ResizeObserver(() => send({ size: size() })).observe(screen);
-// Safari keeps the page's height when the keyboard opens.
-visualViewport?.addEventListener("resize", () => document.body.style.setProperty("--height", `${visualViewport.height}px`));
+
+// The keyboard of a phone. Browsers only say how high it is once it's there, or make the page
+// smaller in one step. So the screen keeps its height, and the machine moves what is on it, from the
+// moment of the tap, to where the keyboard ended the last time.
+const PHONE = matchMedia("(pointer: coarse)").matches, KEYBOARD = 120; // Less is only a bar of the browser.
+let covered = 0, measured = 0, expected, settling, room = [0, 0];
+const usual = () => `keyboard ${room[0]}`;
+function measure() {
+  const w = innerWidth, h = document.body.getBoundingClientRect().height, view = visualViewport;
+  if (w !== room[0] || h > room[1]) {
+    room = [w, h];
+    screen.style.height = `${h}px`;
+  }
+  // Who zooms in sees less too, but not because of a keyboard.
+  if (view && view.scale < 1.01) {
+    measured = Math.max(0, Math.round(screen.getBoundingClientRect().bottom - view.offsetTop - view.height));
+  }
+  settle();
+  cover();
+}
+/** Say what is covered: what we measured, or while the keyboard moves, where it goes. */
+function cover() {
+  const now = expected ? Math.max(expected, measured) : expected ?? measured;
+  if (now === covered) return;
+  covered = now;
+  // The machine draws nothing lower than this, so the rest is up to us.
+  screen.style.setProperty("--lift", `${Math.min(0, Math.max(0, room[1] - LOWEST) - covered)}px`);
+  send({ covered });
+}
+/** The keyboard starts to move to this height. Later in this turn, because it may close and open in one tap. */
+function expect(height) {
+  expected = height;
+  settle();
+  queueMicrotask(cover);
+}
+/** Once nothing has moved for a while, only what we measured counts. */
+function settle() {
+  clearTimeout(settling);
+  settling = setTimeout(() => {
+    if (document.activeElement === typed && measured > KEYBOARD) localStorage.setItem(usual(), measured);
+    // It didn't come, so there may be a real one.
+    else if (expected) localStorage.removeItem(usual());
+    expected = undefined;
+    // Nobody types, so the page itself got smaller, such as when it shares the screen.
+    if (document.activeElement === document.body && room[1] - document.body.clientHeight > KEYBOARD) {
+      room = [0, 0];
+      return measure();
+    }
+    cover();
+  }, 600);
+}
+if (PHONE) {
+  typed.addEventListener("blur", () => covered > KEYBOARD && expect(0));
+  new ResizeObserver(measure).observe(document.body);
+  for (const type of ["resize", "scroll"]) visualViewport?.addEventListener(type, measure);
+  measure();
+}
 document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
 for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
 start();

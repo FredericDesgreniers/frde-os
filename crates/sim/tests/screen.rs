@@ -99,6 +99,9 @@ fn random_input(seeds: std::ops::Range<u64>) {
             if rng.below(3) == 0 {
                 shell.wheel(rng.below(4000) as i32 - 2000);
             }
+            if rng.below(8) == 0 {
+                shell.cover(rng.below(400) as i32);
+            }
             shell.glide(rng.below(200));
             if let Some(c) = shell.left(rt.state()) {
                 rt.submit(now, Actor::User, c).unwrap();

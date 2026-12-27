@@ -22,6 +22,8 @@ pub struct Surface {
     pub shell: Shell,
     fonts: Fonts,
     pub size: (i32, i32),
+    /// What the page says that a keyboard covers.
+    covered: i32,
     frame: Vec<u32>,
     dirty: bool,
     seen: (u64, u64),
@@ -41,7 +43,7 @@ fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = shell(screen, state, false);
-        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -97,6 +99,7 @@ impl Surface {
                 self.shell.can_connect();
             }
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::Covered(h) => self.covered = h,
             _ => {}
         }
         None
@@ -110,6 +113,8 @@ impl Surface {
         if self.dirty {
             (self.seen, self.said) = ((state.events, beat), status.saying.map(String::from));
         }
+        // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
+        self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));
         // The page calls this once for every picture that the display shows.
         let moved = self.shell.glide(up.saturating_sub(self.glided));
         self.glided = up;
