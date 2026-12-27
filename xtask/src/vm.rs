@@ -303,6 +303,11 @@ impl Machine {
     }
 
     pub fn type_line(&mut self, text: &str) {
+        self.type_text(text);
+        self.keys(&["ret"]);
+    }
+
+    pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let s = c.to_string();
             match c {
@@ -316,7 +321,6 @@ impl Machine {
                 _ => panic!("can't type {c:?}"),
             }
         }
-        self.keys(&["ret"]);
     }
 
     pub fn move_mouse(&mut self, dx: i32, dy: i32) {
@@ -330,11 +334,14 @@ impl Machine {
     }
 
     pub fn click(&mut self) {
-        for down in [true, false] {
-            let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
-            self.qmp("input-send-event", json!({"events": [event]}));
-            thread::sleep(Duration::from_millis(40));
-        }
+        self.button(true);
+        self.button(false);
+    }
+
+    pub fn button(&mut self, down: bool) {
+        let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
+        self.qmp("input-send-event", json!({"events": [event]}));
+        thread::sleep(Duration::from_millis(40));
     }
 
     pub fn screenshot(&mut self, name: &str) -> PathBuf {

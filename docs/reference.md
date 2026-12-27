@@ -38,10 +38,20 @@ same code, compiled to WebAssembly. `./os site ~/Code/frde.me` builds it
 into the website, whose server has the model's key and the limits on spending.
 It needs `wasm-opt`, from the package `binaryen`.
 
+`./os land` puts every version of `main` on https://frde.me/os. It builds it into
+a new copy of the website in `run/site`, runs the website's own tests with `bun`,
+pushes, and waits until the page shows it. If that fails, `main` has still moved
+and the website keeps the version before. `./os publish` tries again. It only
+publishes `main`, and needs the right to push to the website.
+
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. A second tab can't have it too, so that one runs from memory.
   A disk from before there was history isn't converted here: it's left alone until
   the user starts over.
+- The display sets the pace: the machine goes around once for each picture it
+  shows, and ten times a second when nobody sees the page. The shell only draws
+  what changed. `little_is_drawn_again` limits how much that is, and
+  `random_input` compares it with drawing everything.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - Only the model goes through the website, because it costs money. Everything else
@@ -74,7 +84,7 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
-`./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
+`./os check` and `./os e2e`, moves `main`, and publishes it. Any edit needs a new review,
 and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
@@ -120,8 +130,14 @@ The page fills the screen, and the agent is a layer on top of it.
 - You talk to it in the pill at the bottom. Its ring turns amber and the room
   lights up while it works. What it says shows above the pill for a moment, and
   problems stay until you press Esc.
-- Click the pill, or press Super, and it grows into the whole conversation, with
-  every screen at its top. Super again, Esc or a click beside it closes it.
+- Click the pill to type in it. The button at its end, a click on what it just said,
+  or Super opens the whole conversation, with every screen at its top. The button,
+  Super, Esc or a click beside it closes it, and so does asking for something.
+- The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
+  word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
+  select, double-click for a word. There is no undo. In a web page on a Mac, the keys
+  are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
+- An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.

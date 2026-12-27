@@ -29,7 +29,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             continue;
         }
         let area = Rect { w: *rng.pick(&[1, 60, 333, 900]), ..area };
-        let focus = Some(rng.below(4) as usize);
+        let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
         for h in &scene.hits {
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
@@ -79,6 +79,7 @@ fn random_input(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let (mut partial, mut past) = (0, 0);
+    let (mut w, mut h) = (W, H);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut rt = runtime();
@@ -93,6 +94,9 @@ fn random_input(seeds: std::ops::Range<u64>) {
             if let Some(c) = shell.left(rt.state()) {
                 rt.submit(now, Actor::User, c).unwrap();
             }
+            if rng.below(3) == 0 {
+                shell.drag(rng.below(W as u64) as i32, rng.below(H as u64) as i32);
+            }
             let intent = if rng.below(3) == 0 {
                 past += shell.moment().is_some() as u32;
                 shell.click(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rt.state())
@@ -100,7 +104,9 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 let key = *rng.pick(&[
                     Key::Char('/'), Key::Char('é'), Key::Char(' '), Key::Enter, Key::Backspace, Key::Tab, Key::Tab,
                     Key::BackTab, Key::Esc, Key::Up, Key::Down, Key::PageDown, Key::F(1), Key::F(2), Key::F(3),
-                    Key::F(4), Key::Left, Key::Right, Key::Agent,
+                    Key::F(4), Key::Left, Key::Right, Key::Agent, Key::Edit(Edit::All), Key::Edit(Edit::Cut),
+                    Key::Edit(Edit::Copy), Key::Edit(Edit::Paste), Key::Edit(Edit::Select(To::WordLeft)),
+                    Key::Edit(Edit::Select(To::Right)), Key::Edit(Edit::Erase(To::WordRight)), Key::Edit(Edit::Move(To::Start)),
                 ]);
                 shell.key(key, rt.state())
             };
@@ -115,24 +121,33 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 }
             }
             shell.recall(&mut rt);
-            if rng.below(6) == 0 {
-                shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-                // Drawing only the agent again must look like drawing everything.
-                if shell.glide(30) == Moved::Agent {
-                    partial += 1;
-                    let before = px.clone();
-                    let r = shell.draw_agent(rt.state(), &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-                    let same = |i: usize| r.contains(i as i32 % W, i as i32 / W) || px[i] == before[i];
-                    assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
-                    let mut whole = px.clone();
-                    shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut whole, W, H, W as usize), &mut fonts);
-                    assert!(px == whole, "seed {seed}: the agent left something behind");
+            // Drawing only what is new must look like drawing everything.
+            for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
+                if moving == 0 && rng.below(4) == 0 {
+                    (w, h) = (W - rng.below(300) as i32, H - rng.below(300) as i32);
+                    px = vec![0; (w * h) as usize];
                 }
+                let before = px.clone();
+                let mut c = Canvas::new(&mut px, w, h, w as usize);
+                let r = if moving == 0 {
+                    shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
+                } else if shell.glide(rng.below(60)) {
+                    shell.draw_moved(rt.state(), &mut c, &mut fonts)
+                } else {
+                    break;
+                };
+                partial += (r.w * r.h < w * h / 2) as u32;
+                let same = |i: usize| r.contains(i as i32 % w, i as i32 / w) || px[i] == before[i];
+                assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
+                let mut whole = vec![0; px.len()];
+                shell.forget();
+                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, w, h, w as usize), &mut fonts);
+                assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
             }
         }
     }
-    assert!(partial > 50, "only {partial} partial frames");
-    assert!(past > 50, "only {past} clicks in the past");
+    assert!(partial > 500, "only {partial} partial frames");
+    assert!(past > 10, "only {past} clicks in the past");
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
@@ -270,24 +285,64 @@ fn scrolling_glides_to_its_place() {
         px.clone()
     };
     let start = picture(&mut shell);
-    assert_eq!(shell.glide(8), Moved::Nothing);
+    assert!(!shell.glide(8));
     shell.wheel(400);
-    assert_eq!(shell.glide(8), Moved::Everything);
+    assert!(shell.glide(8));
     let mut last = picture(&mut shell);
     assert!(last != start);
     let mut frames = 1;
-    while shell.glide(8) != Moved::Nothing {
+    while shell.glide(8) {
         last = picture(&mut shell);
         frames += 1;
     }
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
     shell.wheel(-400);
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert!(picture(&mut shell) == start);
     shell.wheel(400);
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert!(picture(&mut shell) == last);
+}
+
+/// Smooth means little work for each frame, so only what changed is drawn
+/// again. Time depends on the machine, but the size of that doesn't.
+#[test]
+fn little_is_drawn_again() {
+    let mut d = Desk::new("Walk", WALKER);
+    let mut now = 1000;
+    let mut frame = |d: &mut Desk, ms: u64, new: bool| {
+        now += ms;
+        let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+        match d.shell.glide(ms) {
+            _ if new => d.shell.draw(d.rt.state(), now, STATUS, &mut c, &mut d.fonts),
+            true => d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts),
+            false => fos_ui::Rect::default(),
+        }
+    };
+    let mut settle = |d: &mut Desk| {
+        frame(d, 0, true);
+        for _ in 0..200 {
+            frame(d, 50, false);
+        }
+        frame(d, 0, true);
+        frame(d, 0, true)
+    };
+    let pill = |r: fos_ui::Rect| r.w <= 440 && r.h <= 54 && r.y > H - 80;
+    // Nothing is new, except the light on the ring.
+    d.key(Key::Esc);
+    let r = settle(&mut d);
+    assert!(pill(r), "{r:?}");
+    d.key(Key::Char('a'));
+    let r = settle(&mut d);
+    assert!(pill(r), "{r:?}");
+
+    // The agent works, with the conversation open: only its ring turns.
+    d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    d.key(Key::Enter);
+    d.key(Key::Agent);
+    let r = settle(&mut d);
+    assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
 }
 
 /// The model is told about every command and component there is, and every
@@ -669,6 +724,12 @@ fn going_back_in_time() {
     // Looking changes nothing.
     d.key(Key::F(3));
     let now = d.draw();
+    // While something is typed, the arrows are for that.
+    d.key(Key::Char('a'));
+    d.key(Key::Left);
+    assert_eq!(d.shell.moment(), None);
+    d.key(Key::Right);
+    d.key(Key::Backspace);
     for _ in 0..100 {
         d.key(Key::Left);
         if d.draw() == now {
@@ -765,7 +826,7 @@ fn the_pill_opens_and_leads_everywhere() {
     let mut d = Desk::new("Walk", WALKER);
     let settle = |d: &mut Desk| {
         d.draw();
-        while d.shell.glide(100) != Moved::Nothing {}
+        while d.shell.glide(100) {}
         d.draw()
     };
     let closed = settle(&mut d);
@@ -781,8 +842,11 @@ fn the_pill_opens_and_leads_everywhere() {
     let click = d.shell.click(300, 200, d.rt.state());
     assert_eq!(click, None);
     settle(&mut d);
-    // A click on the pill opens it again, and its first button is Home.
+    // A click on the pill is only for typing. The button at its end opens it
+    // again, and its first button is Home.
     assert_eq!(d.shell.click(W / 2, H - 40, d.rt.state()), None);
+    assert!(settle(&mut d) != open);
+    assert_eq!(d.shell.click(W / 2 + 193, H - 40, d.rt.state()), None);
     assert!(settle(&mut d) == open);
     let mut home = None;
     for y in (0..H).step_by(10) {
@@ -791,7 +855,7 @@ fn the_pill_opens_and_leads_everywhere() {
             d.pass(0);
             home = d.rt.state().open_view.is_none().then_some(y);
             if home.is_none() && settle(&mut d) != open {
-                d.shell.click(W / 2, H - 40, d.rt.state());
+                d.shell.click(W / 2 + 193, H - 40, d.rt.state());
                 settle(&mut d);
             }
         }
@@ -802,6 +866,124 @@ fn the_pill_opens_and_leads_everywhere() {
     d.key(Key::Enter);
     assert_eq!(d.rt.state().open_view.as_deref(), Some("Walk"));
     assert!(d.rt.state().turns.is_empty());
+}
+
+/// Asking for something shows the screen again, and asking for nothing doesn't.
+#[test]
+fn asking_closes_the_conversation() {
+    let mut d = Desk::new("Walk", WALKER);
+    let look = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {}
+        d.draw()
+    };
+    d.key(Key::Esc);
+    let closed = look(&mut d);
+    d.key(Key::Agent);
+    let open = look(&mut d);
+    d.key(Key::Enter);
+    assert!(look(&mut d) == open && open != closed);
+    "/theme dark".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    assert!(look(&mut d) == closed);
+}
+
+/// The prompt and an app's input behave like text anywhere else.
+#[test]
+fn typing_is_like_anywhere_else() {
+    let mut d = Desk::new("Walk", WALKER);
+    let word = |d: &mut Desk, s: &str| s.chars().for_each(|c| d.key(Key::Char(c)));
+    let edit = |d: &mut Desk, all: &[Edit]| all.iter().for_each(|e| d.key(Key::Edit(*e)));
+    // What pressing Enter sends, from the prompt.
+    let asked = |d: &mut Desk| match d.shell.key(Key::Enter, d.rt.state()) {
+        Some(Intent::User(Command::Prompt { text })) => text,
+        other => panic!("{other:?}"),
+    };
+    d.key(Key::Esc);
+
+    word(&mut d, "buy some lémons");
+    edit(&mut d, &[Edit::Erase(To::WordLeft)]);
+    word(&mut d, "milk");
+    edit(&mut d, &[Edit::Move(To::Start), Edit::Erase(To::WordRight)]);
+    word(&mut d, "drink");
+    assert_eq!(asked(&mut d), "drink some milk");
+
+    // The arrows are for the text now, and not for the app.
+    word(&mut d, "né");
+    (0..3).for_each(|_| d.key(Key::Left));
+    word(&mut d, "o");
+    d.key(Key::Right);
+    d.key(Key::Right);
+    d.key(Key::Backspace);
+    assert_eq!(d.data("Walk")["x"], 0);
+    assert_eq!(asked(&mut d), "on");
+
+    // Typing replaces what is selected, and an arrow goes to its edge.
+    word(&mut d, "one two");
+    edit(&mut d, &[Edit::Select(To::WordLeft), Edit::Cut, Edit::Move(To::Start), Edit::Paste, Edit::Paste]);
+    edit(&mut d, &[Edit::Select(To::Left)]);
+    d.key(Key::Left);
+    word(&mut d, "-");
+    assert_eq!(asked(&mut d), "twotw-oone");
+    word(&mut d, "gone");
+    edit(&mut d, &[Edit::All, Edit::Copy]);
+    word(&mut d, "x");
+    edit(&mut d, &[Edit::Paste]);
+    assert_eq!(asked(&mut d), "xgone");
+    word(&mut d, "gone");
+    edit(&mut d, &[Edit::Select(To::Start), Edit::Erase(To::Left)]);
+    assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None);
+
+    // With the mouse: a click places the caret, a drag selects, and two clicks take a word.
+    let left = W / 2 - 220 + 52;
+    word(&mut d, "abc def");
+    d.draw();
+    d.shell.click(left - 9, H - 47, d.rt.state());
+    word(&mut d, "1");
+    d.draw();
+    d.shell.click(W / 2 + 100, H - 47, d.rt.state());
+    d.shell.drag(-50, H - 47);
+    d.shell.drag(left, 0);
+    word(&mut d, "2");
+    assert_eq!(asked(&mut d), "2");
+    word(&mut d, "abc def");
+    d.draw();
+    for wait in [0, 5000, 100] {
+        d.shell.glide(wait);
+        d.shell.click(left + 5, H - 47, d.rt.state());
+        d.shell.drag(left + 6, H - 47);
+    }
+    word(&mut d, "x");
+    assert_eq!(asked(&mut d), "x def");
+
+    // The same in an input of the app. Tab selects what is in it.
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Tab);
+    word(&mut d, "hello you");
+    d.draw();
+    edit(&mut d, &[Edit::Erase(To::WordLeft)]);
+    word(&mut d, "me");
+    d.draw();
+    d.key(Key::BackTab);
+    d.key(Key::Tab);
+    edit(&mut d, &[Edit::Copy]);
+    word(&mut d, "oh, ");
+    edit(&mut d, &[Edit::Paste]);
+    d.draw();
+    d.key(Key::Tab);
+    let sent = d.shell.key(Key::Enter, d.rt.state());
+    let Some(Intent::View { action, .. }) = sent else { panic!("{sent:?}") };
+    assert_eq!(action["body"], "oh, hello me");
+
+    // However long it is, the caret can be seen and everything keeps to its limit.
+    d.key(Key::Esc);
+    "wide words ".repeat(400).chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
+    let end = d.draw();
+    edit(&mut d, &[Edit::Move(To::Start)]);
+    assert!(d.draw() != end);
+    d.key(Key::Char('!'));
+    assert!(asked(&mut d).len() <= 2000);
 }
 
 /// A small game sits in the middle, and a wide one still fits.
@@ -858,7 +1040,7 @@ fn what_the_agent_changed_glows() {
     let reply = serde_json::json!({"commands": [{"do": "view.save", "name": "a", "tree": tree("3", "4")}], "done": true});
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, true));
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
 }
 

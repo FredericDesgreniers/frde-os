@@ -3,12 +3,13 @@
 // before the next line runs, and the machine counts on that.
 const FILE = "frde_os.img", BYTES = 64 << 20;
 
-let wasm, context, file, timer, image;
+let wasm, context, file, timer, image, stepped = 0;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
 function off(what) {
   clearInterval(timer);
+  timer = undefined;
   file?.close();
   file = undefined;
   postMessage(what);
@@ -22,6 +23,18 @@ function run(f) {
     console.error(e);
     off({ crashed: true });
   }
+}
+
+const step = () => run(() => {
+  stepped = performance.now();
+  wasm.step(Date.now(), stepped);
+});
+
+/** Goes around once for every picture that the display shows, so that everything moves evenly. */
+function pace() {
+  if (!timer) return;
+  requestAnimationFrame(pace);
+  step();
 }
 
 const works = (f) => {
@@ -51,6 +64,7 @@ const page = {
     }
     context.putImageData(image, 0, 0, x, y, partW, partH);
   },
+  copied: (at, n) => postMessage({ copied: text(at, n) }),
   power: (reboot) => off({ power: reboot === 1 }),
 };
 
@@ -107,10 +121,11 @@ onmessage = async ({ data }) => {
   const from = performance.now();
   run(() => {
     wasm.start(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0);
-    timer = setInterval(() => run(() => wasm.step(Date.now(), performance.now())), 16);
+    // A page that nobody sees gets no pictures, but its work goes on.
+    timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
     send({ size });
     send({ online });
-    run(() => wasm.step(Date.now(), performance.now()));
+    pace();
     postMessage({ ready: performance.now() - from });
   });
 };
