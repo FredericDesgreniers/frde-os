@@ -239,6 +239,9 @@ fn a_map_goes_by_what_is_on_the_disk() {
         empty.read(stale, &mut map).unwrap();
         let mut d = disk.clone();
         d.write(stale, &map).unwrap();
+        let mut stuck = d.clone();
+        stuck.crash_in = Some(0);
+        assert!(matches!(Sparse::open(stuck, false), Err((OpenError::Io, _))), "copy {stale} wasn't repaired");
         assert_eq!(saved(Log::open(Sparse::open(d, false).ok().unwrap())), Ok(vec![b"kept".to_vec()]), "copy {stale}");
     }
     // It has no map.

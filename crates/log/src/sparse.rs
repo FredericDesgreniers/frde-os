@@ -49,8 +49,9 @@ impl<D: BlockDevice> Sparse<D> {
             let both = good[1].unwrap_or(any);
             let written = core::array::from_fn(|i| any[i] | both[i]);
             let mut s = Sparse { dev, written };
-            if good != [Some(written); 2] {
-                let _ = s.save(written);
+            // Until both say this much, losing one could hide something.
+            if good != [Some(written); 2] && s.save(written).is_err() {
+                return Err((OpenError::Io, s.dev));
             }
             return Ok(s);
         }
