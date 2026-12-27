@@ -314,7 +314,9 @@ fn little_is_drawn_again() {
     };
     let mut settle = |d: &mut Desk| {
         frame(d, 0, true);
-        (0..200).for_each(|_| drop(frame(d, 50, false)));
+        for _ in 0..200 {
+            frame(d, 50, false);
+        }
         frame(d, 0, true);
         frame(d, 0, true)
     };
