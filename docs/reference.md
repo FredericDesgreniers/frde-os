@@ -17,7 +17,9 @@ Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-
 and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
-Prompts, chat and the start of each file go to OpenRouter.
+OpenRouter gets what the agent sees: prompts, chat, the start of each file, whole
+files and pages that it reads, the open app or view with its variables, timers,
+and messages and web requests that aren't settled.
 
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
