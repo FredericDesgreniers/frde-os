@@ -21,6 +21,8 @@ struct Browser {
     host: Option<String>,
     up: u64,
     new: bool,
+    /// Whether there is a disk that outlasts the tabs.
+    durable: bool,
     trouble: BTreeMap<String, &'static str>,
     moves: u32,
     /// The model takes its time.
@@ -33,7 +35,7 @@ struct Browser {
 impl Browser {
     fn new(seed: u64) -> Self {
         Browser {
-            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true,
+            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true,
             trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
         }
     }
@@ -53,7 +55,7 @@ impl Browser {
         let Some(disk) = self.disk.take() else { return };
         let disk = Sparse::open(disk, std::mem::take(&mut self.new)).ok().unwrap();
         let now = NOW + self.up;
-        let m = Machine::open(disk, now, 1, true).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
+        let m = Machine::open(disk, now, 1, self.durable).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
         self.tabs.get_mut(name).unwrap().0.take(now, m).unwrap();
         (self.host, self.moves) = (Some(name.into()), self.moves + 1);
         self.pass(name);
@@ -148,6 +150,9 @@ impl Browser {
     /// How many requests went out with the sign-in since the last time.
     fn signed(&mut self) -> usize {
         std::mem::take(&mut self.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
+    }
+    fn picture(&self, name: &str) -> Vec<u32> {
+        self.tabs[name].0.frame().0.to_vec()
     }
     fn state(&self, name: &str) -> &State {
         self.tabs[name].0.state().unwrap()
@@ -378,7 +383,6 @@ fn every_tab_can_search_the_past() {
     let mut b = two();
     b.ask("a", "/write plan first");
     b.run(3);
-    let picture = |b: &Browser, tab: &str| b.tabs[tab].0.frame().0.to_vec();
     // To the field for searching, and then to its button.
     let keys = ["Tab", "Tab", "Tab", "w", "r", "o", "t", "e", "Tab", "Enter"];
     for tab in ["a", "b"] {
@@ -387,14 +391,14 @@ fn every_tab_can_search_the_past() {
     b.run(100);
     let mut before = vec![];
     for key in keys {
-        before = picture(&b, "a");
+        before = b.picture("a");
         for tab in ["a", "b"] {
             b.event(tab, Event::Key(key.into()));
         }
         b.run(100);
     }
-    assert!(picture(&b, "a") != before, "the search showed nothing");
-    assert!(picture(&b, "b") == picture(&b, "a"));
+    assert!(b.picture("a") != before, "the search showed nothing");
+    assert!(b.picture("b") == b.picture("a"));
 }
 
 /// Leaving a view is said once, however long the machine takes to hear it.
@@ -435,12 +439,161 @@ fn nothing_asked_between_machines_is_lost() {
     b.pass("a");
     (b.disk, b.host) = (Some(disk), None);
     b.watched.clear();
-    b.hear("c");
-    b.ask("c", "/write between x");
+    for name in ["b", "c"] {
+        b.hear(name);
+        b.ask(name, &format!("/write between-{name} x"));
+    }
     b.host_in("b");
     b.run(100);
-    assert!(b.state("b").files.contains_key("between"));
+    assert!(b.state("b").files.contains_key("between-b"));
+    assert!(b.state("b").files.contains_key("between-c"));
     b.agree();
+}
+
+/// Without a disk that lasts, the machine can't go anywhere, and every tab says so.
+#[test]
+fn a_machine_without_a_disk_stays() {
+    let [kept, lost] = [true, false].map(|durable| {
+        let mut b = Browser::new(1);
+        b.durable = durable;
+        b.open("a", None);
+        b.open("b", None);
+        b.run(100);
+        let picture = b.picture("b");
+        b.event("a", Event::Seen(false));
+        b.run(10);
+        (b.host.unwrap(), picture)
+    });
+    assert_eq!((kept.0.as_str(), lost.0.as_str()), ("b", "a"));
+    assert!(kept.1 != lost.1);
+}
+
+/// The machine only moves when nothing would be lost, also not the last moves of a game.
+#[test]
+fn a_game_goes_on_where_it_was() {
+    for wait in 0..20 {
+        let mut b = two();
+        b.ask("a", "make a game");
+        b.run(20 + wait);
+        b.event("a", Event::Seen(false));
+        let mut last = 0;
+        while b.host.as_deref() == Some("a") {
+            last = b.state("a").events;
+            b.up += 16;
+            b.step("b");
+            b.step("a");
+            assert!(b.up < 5000, "it never moved");
+        }
+        assert!(b.state("b").events > last, "after {wait}: {} is less than {last}", b.state("b").events);
+    }
+}
+
+/// A tab that nobody sees passes the machine on when it gets it.
+#[test]
+fn a_hidden_heir_passes_it_on() {
+    let mut b = two();
+    b.open("c", None);
+    b.event("b", Event::Seen(false));
+    b.run(3);
+    b.close("a");
+    assert_eq!(b.host.as_deref(), Some("b"));
+    b.run(10);
+    assert_eq!(b.host.as_deref(), Some("c"));
+}
+
+/// The machine knows from its first step in another tab that there is no network.
+#[test]
+fn no_network_moves_along() {
+    let mut b = two();
+    for name in ["a", "b"] {
+        b.event(name, Event::Online(false));
+    }
+    b.run(3);
+    b.close("a");
+    b.ask("b", "hello");
+    b.run(5);
+    assert!(b.sent.is_empty());
+    b.event("b", Event::Online(true));
+    b.run(5);
+    assert!(!b.sent.is_empty());
+}
+
+/// A machine that doesn't know a tab says so, and then that joins again.
+#[test]
+fn a_forgotten_tab_comes_back() {
+    let mut b = two();
+    b.event("a", Event::Gone("b".into()));
+    b.ask("b", "/write one x");
+    b.run(300);
+    assert!(b.trouble.is_empty());
+    b.ask("b", "/write two x");
+    b.run(3);
+    assert!(b.state("a").files.contains_key("two"));
+    b.agree();
+}
+
+/// What a tab says to the person until they press a key: that something was
+/// refused, or that nobody knows whether it was done.
+#[test]
+fn a_tab_says_what_became_of_it() {
+    // Who asked shows nowhere else, because nothing is open.
+    let refused = |by: &str| {
+        let mut b = two();
+        b.ask(by, "/open nothing");
+        b.run(100);
+        b
+    };
+    let lost = |ask: bool| {
+        let mut b = two();
+        b.run(3);
+        if ask {
+            b.ask("b", "/write maybe x");
+            b.tabs.get_mut("a").unwrap().1.clear();
+        }
+        b.close("a");
+        b.run(100);
+        b
+    };
+    for (mut told, mut not) in [(refused("b"), refused("a")), (lost(true), lost(false))] {
+        assert!(told.picture("b") != not.picture("b"));
+        for b in [&mut told, &mut not] {
+            b.event("b", Event::Key("Escape".into()));
+            b.run(100);
+        }
+        assert!(told.picture("b") == not.picture("b"));
+    }
+}
+
+/// A new tab that gets the machine first leaves the others their screens.
+#[test]
+fn a_new_tab_takes_nobodys_screen() {
+    let mut b = two();
+    b.ask("a", "make a game");
+    b.run(20);
+    b.open("0", None);
+    // Not one that joined gets it, but the one that just opened.
+    let mut disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
+    disk.power_cycle();
+    (b.disk, b.host) = (Some(disk), None);
+    b.watched.clear();
+    b.host_in("0");
+    b.run(100);
+    assert_eq!((b.shown("0"), b.shown("a"), b.shown("b")), (None, Some("Ring"), None));
+    b.agree();
+    // When everyone was gone, the first one goes on with what was there, also when it's no longer new.
+    for name in ["b", "0", "a"] {
+        b.close(name);
+        if b.tabs.is_empty() {
+            break;
+        }
+        b.run(3);
+    }
+    b.open("x", None);
+    assert_eq!(b.shown("x"), Some("Ring"));
+    b.run(700);
+    b.open("y", b.tabs["x"].0.screen());
+    b.run(5);
+    assert_eq!((b.shown("x"), b.shown("y")), (Some("Ring"), None));
 }
 
 /// What the agent says shows in every tab while its answer is still coming.
@@ -571,6 +724,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
         screens.sort();
         screens.dedup();
         assert_eq!(screens.len(), b.tabs.len(), "seed {seed}: two tabs share a screen");
+        assert!(b.trouble.is_empty(), "seed {seed}: {:?}", b.trouble);
         moves += b.moves;
         // Wherever it ended up, it's still signed in.
         b.signed();
@@ -662,7 +816,9 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
     // One that missed something starts from the state again.
-    b.tabs.get_mut("b").unwrap().1.push_back(r#"{"events":{"after":3,"events":[],"beat":1,"saying":null}}"#.into());
+    b.ask("a", "/write missed x");
+    b.tabs.get_mut("b").unwrap().1.clear();
+    b.ask("a", "/write heard x");
     b.run(3);
     b.agree();
 }

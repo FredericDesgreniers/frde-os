@@ -133,6 +133,8 @@ pub struct Machine<D> {
     surface: Surface,
     /// Which of the screens this tab is.
     screen: u64,
+    /// Since when we have it without having had it before, so another tab may still come for it.
+    borrowed: Option<u64>,
     seen: bool,
     carrier: Carrier,
     fetches: Fetches,
@@ -166,7 +168,7 @@ impl<D: BlockDevice> Machine<D> {
         };
         let screen = rt.state().place(0);
         Ok(Machine {
-            surface: Surface::new(screen, rt.state()), rt, screen, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
+            surface: Surface::new(screen, rt.state()), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
             online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, out: vec![], joined: vec![],
         })
     }
@@ -193,6 +195,7 @@ impl<D: BlockDevice> Machine<D> {
             self.screen = screen;
             self.surface = Surface::new(screen, self.rt.state());
         }
+        self.borrowed = (wanted != Some(screen)).then_some(self.fetches.now);
         self.rt.screen(now, screen, true).map(drop)
     }
 
@@ -204,8 +207,22 @@ impl<D: BlockDevice> Machine<D> {
         had.or_else(|| screens.keys().copied().find(free)).or_else(|| (0..).find(|n| !screens.contains_key(n) && free(n))).unwrap_or(0)
     }
 
+    /// This tab is new, and the one whose screen it got is still there. So take another.
+    fn make_room(&mut self, now: u64) -> Result<(), Fatal> {
+        self.borrowed = None;
+        let screen = self.seat(None);
+        if self.rt.screen(now, screen, true)? {
+            self.screen = screen;
+            let size = self.surface.size;
+            self.surface = Surface::new(screen, self.rt.state());
+            self.surface.size = size;
+        }
+        Ok(())
+    }
+
     /// Do what the person at this tab wants.
     fn want(&mut self, now: u64, wanted: Wanted) -> Result<(), Fatal> {
+        self.borrowed = None;
         if let Some(why) = self.carry_out(self.screen, now, wanted)? {
             self.surface.notify(why);
         }
@@ -254,6 +271,9 @@ impl<D: BlockDevice> Machine<D> {
     fn hear(&mut self, now: u64, note: Note) -> Result<(), Fatal> {
         match note {
             Note::Hello { tab, screen, seen } => {
+                if self.borrowed.is_some() && screen == Some(self.screen) {
+                    self.make_room(now)?;
+                }
                 let known = self.guests.get(&tab).map(|g| g.screen);
                 let screen = known.unwrap_or_else(|| self.seat(screen));
                 if !self.rt.screen(now, screen, true)? {
@@ -354,6 +374,7 @@ impl<D: BlockDevice> Machine<D> {
             }
         }
         out.requests = self.fetches.due(up);
+        self.borrowed.take_if(|since| up >= *since + EMPTY_MS);
         self.tidy(now, up)?;
         self.tell();
         out.give = self.heir();

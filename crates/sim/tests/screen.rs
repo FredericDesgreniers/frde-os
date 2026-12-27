@@ -1231,6 +1231,43 @@ fn going_back_in_time() {
     assert!(last.text.starts_with("Everything is back as it was on"), "{last:?}");
 }
 
+/// What an app does by itself happens on the screen that shows it, whatever made it run.
+#[test]
+fn an_app_acts_where_it_is_seen() {
+    let open = "os({do: 'view.open', name: 'other'})";
+    let ask = "os({do: 'web.request', url: 'https://a.test/', tag: 'x'})";
+    let apps = [
+        format!("let every = 100; function tick() {{ {open} }}"),
+        format!("let every = 60000; function tick() {{ {open} }}"),
+        format!("function event(e) {{ if (e.type === 'theme') {open} }}"),
+        format!("function event(e) {{ if (e.type === 'theme') {ask}; if (e.type === 'web') {open} }}"),
+    ];
+    for code in apps {
+        let mut rt = runtime();
+        let user = |rt: &mut Runtime<SimDisk>, screen, c| assert!(matches!(rt.submit_on(screen, 1000, Actor::User, c).unwrap(), Outcome::Done(_)));
+        for (name, code) in [("app", code.as_str()), ("other", "")] {
+            let code = Some(format!("{code} function view() {{ return {{type: 'text', text: 'x'}} }}"));
+            user(&mut rt, 0, Command::ViewSave { name: name.into(), tree: None, code });
+        }
+        rt.network(1000, Some("here".into())).unwrap();
+        assert!(rt.screen(1000, 1, true).unwrap());
+        user(&mut rt, 1, Command::ViewOpen { name: "app".into(), screen: None });
+        // The person goes on somewhere else.
+        user(&mut rt, 0, Command::ThemeSet { name: "light".into() });
+        for i in 0..5 {
+            // Once it left the screen, it acts where the person is.
+            if rt.state().open_on(1) != Some("app") {
+                break;
+            }
+            let now = 1000 + i * 40_000;
+            for s in rt.pump(now).unwrap() {
+                rt.effect_done(now, s.id, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+            }
+        }
+        assert_eq!((rt.state().open_on(0), rt.state().open_on(1)), (None, Some("other")), "{code}");
+    }
+}
+
 /// Going back brings back what every screen showed, and leaves alone those that weren't there yet.
 #[test]
 fn going_back_is_for_every_screen() {

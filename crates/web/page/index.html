@@ -190,10 +190,14 @@ $("#over").onclick = async (e) => {
   e.currentTarget.blur();
   if (!confirm("Erase this machine and everything on it?")) return;
   clearTimeout(next);
-  tabs.postMessage({ erase: true });
+  // Again and again, because a tab that opens just now has to hear it too.
+  const say = () => tabs.postMessage({ erase: true });
+  say();
+  const saying = setInterval(say, 300);
   stop("Erasing…", false);
   // Until this is done, no tab can start the machine. The lock is free once the others have stopped.
-  await (navigator.locks ? navigator.locks.request("frde_os", erase) : erase());
+  await (navigator.locks ? navigator.locks.request("frde_os", () => (clearInterval(saying), erase())) : erase());
+  clearInterval(saying);
 };
 async function erase() {
   // The file is busy until the browser has cleaned up after the worker.

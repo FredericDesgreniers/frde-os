@@ -241,6 +241,8 @@ impl<D: BlockDevice> Tab<D> {
     pub fn take(&mut self, now: u64, mut m: Machine<D>) -> Result<(), Fatal> {
         let Role::Follower(f) = &mut self.role else { return Ok(()) };
         f.lose();
+        // This tab's clock goes on, and what lasts a while starts from it.
+        (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
         m.sit(now, f.screen)?;
         // What was half typed here stays.
         let mut mine = std::mem::replace(&mut f.surface, Surface::new(0, &State::default()));
@@ -250,8 +252,6 @@ impl<D: BlockDevice> Tab<D> {
         } else {
             m.surface.size = mine.size;
         }
-        // This tab's clock goes on, and what lasts a while starts from it.
-        (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
         if let Some((token, until)) = &self.google {
             m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
         }
