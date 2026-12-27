@@ -710,6 +710,18 @@ impl Shell {
         }
     }
 
+    /// Where a click puts the caret in a text, as it was last drawn: the prompt
+    /// and the inputs of the page. A phone shows its keyboard for these.
+    pub fn texts(&self) -> Vec<Rect> {
+        let mut texts = Vec::from(self.agent.prompt_at());
+        if !self.agent.is_open() {
+            let inputs = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Input { .. }));
+            texts.extend(inputs.flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
+        }
+        texts.retain(|r| !r.is_empty());
+        texts
+    }
+
     fn caret_shown(&self) -> bool {
         (self.caret_ms / BLINK_MS).is_multiple_of(2)
     }

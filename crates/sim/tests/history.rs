@@ -35,8 +35,8 @@ impl BlockDevice for Mem {
     }
 }
 
-const GAME: &str = "let state = {best: 0, seen: []}; let every = 100, x = 0, trail = [];
-function tick() { x = (x * 7 + 3) % 1000; trail.push(x); if (trail.length > 12) trail.shift(); if (x === 5) os({do: 'theme.set', name: 'light'}) }
+const GAME: &str = "let state = {best: 0, seen: []}; let every = 100, x = 0, n = 0, trail = [];
+function tick() { x = (x * 7 + 3) % 1000; trail.push(x); if (trail.length > 12) trail.shift(); if (++n % 80 === 0) os({do: 'theme.set', name: n % 160 ? 'light' : 'dark'}) }
 function key(k) { state.best++; if (state.best % 5 === 0) os({do: 'file.write', path: 'best', content: `${state.best}`}) }
 function event(e) { state.seen.push(e.type); if (state.seen.length > 5) state.seen.shift() }
 function view() { return {type: 'text', text: `${x}`} }";
@@ -378,7 +378,7 @@ impl BlockDevice for Loan<'_> {
 #[test]
 fn erasing_takes_what_an_agent_read() {
     for still_working in [false, true] {
-        let disk = Runtime::format(SimDisk::new(2048, 1), 1).unwrap();
+        let disk = Runtime::format(SimDisk::new(8192, 1), 1).unwrap();
         let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
@@ -393,6 +393,14 @@ fn erasing_takes_what_an_agent_read() {
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
         assert_eq!(rt.state().turns.is_empty(), !still_working);
         assert!(rt.device().holds("hunter2 is it"));
+        // Much happens meanwhile, so that whole states with all this in them move to history.
+        let mut rng = Rng::new(1);
+        for n in 0..3000 {
+            let text = (0..600).map(|_| format!("{} ", rng.below(100_000))).collect::<String>();
+            user(&mut rt, write("other", &format!("keep me {text}")));
+            rt.pump(3000 + n).unwrap();
+        }
+        assert!(rt.log().generation() > 5 && rt.log().history().used()[0] > 0, "{} {:?}", rt.log().generation(), rt.log().history().used());
         user(&mut rt, Command::FileErase { path: "diary".into() });
         for n in 0..20_000 {
             rt.pump(4000 + n).unwrap();

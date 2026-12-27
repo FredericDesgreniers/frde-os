@@ -212,8 +212,8 @@ fn mistakes_are_explained_with_their_line() {
 #[test]
 fn nothing_runs_away() {
     worst_calls();
-    long_code();
-    large_apps();
+    long_code_is_paid_for();
+    large_apps_are_paid_for();
     // On a stack smaller than the kernel's.
     let run = || {
         fails("while (true) {}", "too long");
@@ -408,7 +408,8 @@ fn worst_calls() {
 
 /// Every kind of code, very long, and run again and again. Lists in code can only
 /// be read by paying for them, see `Many` in parse.rs: this checks the price.
-fn long_code() {
+#[test]
+fn long_code_is_paid_for() {
     let n = 20_000;
     let many = |part: &str| part.repeat(n);
     let of = |before: &str, part: &str, after: &str| format!("{before}{}{after}", many(part));
@@ -475,8 +476,9 @@ fn long_code() {
 
 /// What an app leaves in its variables is saved and loaded around every input,
 /// and what it shows is made into components.
-fn large_apps() {
-    let own = ["state = {}; state[k] = {}; state.l = Array(400).fill(state[k])", "state = {}; state[k] = {}; state.l = Array(100000).fill(state[k])"];
+#[test]
+fn large_apps_are_paid_for() {
+    let own = ["state = {}; state[k] = {}; state.l = Array(150).fill(state[k])", "state = {}; state[k] = {}; state.l = Array(100000).fill(state[k])"];
     let apps = [
         "const x = {}; x[k] = x; state = Array(9000).fill(x)",
         "let x = {}; const top = x; for (let i = 0; i < 40; i++) { x[k + i] = {}; x = x[k + i] } state = [top, Array(9000).fill(x)]",

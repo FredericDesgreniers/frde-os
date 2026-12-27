@@ -309,13 +309,21 @@ fn no_step_takes_forever() {
     for (what, commands) in steps {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}("))]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
-        assert!(d.rt.state().views.contains_key("Slow"));
+        assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
         let start = std::time::Instant::now();
         d.step(json!(commands));
         println!("{what}: {:?}", start.elapsed());
         // Without optimization, and next to other tests. The kernel gives up after 15 seconds.
         assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", start.elapsed());
     }
+}
+
+#[test]
+fn scripts_in_one_step_are_limited() {
+    let said = Desk::new(&[]).step(json!(vec![json!({"do": "run", "code": "while (true) {}"}); 32]));
+    let said = |n: usize| said[n]["result"].as_str().unwrap().to_string();
+    assert!(said(0).contains("too long"), "{}", said(0));
+    assert!(said(31).contains("too much at once"), "{}", said(31));
 }
 
 /// Nor does it write more than the log can hold, or a small disk's memory.

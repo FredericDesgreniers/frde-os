@@ -17,7 +17,8 @@ use alloc::{
 pub struct Many<T>(Vec<T>);
 impl<T> Many<T> {
     pub fn paid(&self, m: &mut Machine) -> Res<&[T]> {
-        m.work(self.0.len() / 4)?;
+        // A few cost next to nothing, so that everyday code stays as cheap as it was.
+        m.work(if self.0.len() > 8 { self.0.len() / 2 } else { 0 })?;
         Ok(&self.0)
     }
 }

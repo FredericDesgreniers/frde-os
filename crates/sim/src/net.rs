@@ -466,7 +466,11 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     } else if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;
-        plain("200 OK", "posted")
+        if path == "/away" {
+            "HTTP/1.1 307 Moved\r\nLocation: http://second.test/\r\nContent-Length: 0\r\n\r\n".into()
+        } else {
+            plain("200 OK", "posted")
+        }
     } else if let Some(n) = number("/bytes/") {
         plain("200 OK", &pattern(n))
     } else if let Some(n) = number("/open/") {

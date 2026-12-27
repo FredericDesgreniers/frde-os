@@ -1,0 +1,323 @@
+# Rules that must always hold, each with the code that sees to it and the test
+# that guards it. `./os check` puts `without` in the place of `code`, one rule
+# at a time, and fails unless the test notices. `./os rules` does only that.
+#
+# When a review finds a rule that no test guards, add it here with its test. When
+# the code changes, change it here too. Removing a rule is the owner's decision.
+#
+# `code` has to be in the file once, and to work inside `{ ... }`: an expression, or
+# whole statements that name nothing used later.
+
+# What is saved
+
+[[rule]]
+rule = "Events are on the disk before they count as saved"
+file = "crates/log/src/lib.rs"
+code = '''
+self.flush()?;
+        self.tail += blocks;'''
+without = "self.tail += blocks;"
+test = "crates/sim/tests/log_chaos.rs crash_at_every_op_a"
+
+[[rule]]
+rule = "A snapshot is on the disk before it counts"
+file = "crates/log/src/lib.rs"
+code = '''
+// Everything it needs must be there before it counts.
+        self.flush()?;'''
+without = ""
+test = "crates/sim/tests/log_chaos.rs crash_at_every_op_a"
+
+[[rule]]
+rule = "What is written goes to both mirrors"
+file = "crates/log/src/lib.rs"
+code = "(0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count()"
+without = "(0..1).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count()"
+test = "crates/sim/tests/log_chaos.rs single_mirror_rot_is_always_repaired"
+
+[[rule]]
+rule = "A record with a wrong checksum isn't used"
+file = "crates/log/src/lib.rs"
+code = "crc32c(0, &raw[HEADER..HEADER + header.len as usize]) != header.payload_crc"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs crash_at_every_op_a"
+
+[[rule]]
+rule = "A lost snapshot is reported, instead of going on from the one before"
+file = "crates/log/src/lib.rs"
+code = "scan(dev, &layout, 1 - area, 0, |h| proof(h) && h.gen > gen)?"
+without = "None::<Header>"
+test = "crates/sim/tests/log_chaos.rs double_rot_is_never_silent"
+
+[[rule]]
+rule = "A hole in the log is reported, instead of ending there"
+file = "crates/log/src/lib.rs"
+code = "later.is_some()"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs double_rot_is_never_silent"
+
+[[rule]]
+rule = "Nothing old stays behind a record that was cut off"
+file = "crates/log/src/lib.rs"
+code = "raw[end..].iter().all(|x| *x == 0)"
+without = "true"
+test = "crates/sim/tests/log_chaos.rs nothing_old_stays_behind_a_record"
+
+[[rule]]
+rule = "The map of a disk says that a part is used before it is"
+file = "crates/log/src/sparse.rs"
+code = "self.save(written)?;"
+without = "self.written = written;"
+test = "crates/sim/tests/log_chaos.rs a_map_never_hides_what_was_saved"
+
+[[rule]]
+rule = "A log without a map isn't taken for an empty disk"
+file = "crates/log/src/sparse.rs"
+code = "[crate::LAYOUT_MAGIC, crate::old::MAGIC].iter().any(|m| copies[0].starts_with(*m))"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs a_map_goes_by_what_is_on_the_disk"
+
+# The past
+
+[[rule]]
+rule = "History is rewritten one mirror at a time"
+file = "crates/log/src/history.rs"
+code = '''
+self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();
+            self.flush()?;'''
+without = "self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();"
+test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
+
+[[rule]]
+rule = "A hole in history is never bridged when looking back"
+file = "crates/harness/src/past.rs"
+code = "e.first == next"
+without = "true"
+test = "crates/sim/tests/history.rs a_hole_is_never_bridged"
+
+[[rule]]
+rule = "A hole in history is never bridged when it's thinned"
+file = "crates/harness/src/archive.rs"
+code = "s.events + 1 != e.first"
+without = "false"
+test = "crates/sim/tests/history.rs a_hole_is_never_bridged"
+
+[[rule]]
+rule = "Where the past is damaged, the closest moment before it is shown"
+file = "crates/harness/src/past.rs"
+code = "if new.is_none() { chapter_before(log, &e) } else { None }"
+without = "None"
+test = "crates/sim/tests/history.rs damaged_history_b"
+
+[[rule]]
+rule = "Damage to one copy of history is found while the other is good"
+file = "crates/harness/src/archive.rs"
+code = "now >= last + SCRUB_MS"
+without = "false"
+test = "crates/sim/tests/history.rs slow_rot_is_repaired_in_time"
+
+[[rule]]
+rule = "A tick that gave commands is never joined with others"
+file = "crates/harness/src/archive.rs"
+code = '''
+match &ev {
+                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave: 0, .. }, .. } => Some(name),
+                _ => None,
+            }'''
+without = '''
+match &ev {
+                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, .. }, .. } => Some(name),
+                _ => None,
+            }'''
+test = "crates/sim/tests/history.rs the_past_is_what_happened_b"
+
+[[rule]]
+rule = "What an agent did earlier in its reply is part of the past"
+file = "crates/harness/src/runtime.rs"
+code = "(self.log.next_seq()..).zip(&self.batch)"
+without = "(self.log.next_seq()..).zip(&self.batch[..0])"
+test = "crates/sim/tests/screen.rs an_agent_goes_back_within_its_own_reply"
+
+[[rule]]
+rule = "Going back never sets a timer again that has gone off"
+file = "crates/harness/src/runtime.rs"
+code = "t.due > self.now && !self.state.timers.contains_key(id)"
+without = "!self.state.timers.contains_key(id)"
+test = "crates/sim/tests/screen.rs a_timer_never_goes_off_twice"
+
+[[rule]]
+rule = "Undo leaves alone what changed since"
+file = "crates/harness/src/runtime.rs"
+code = "a.code == b.code && a.tree == b.tree"
+without = "{ let _ = (a, b); true }"
+test = "crates/sim/tests/screen.rs undo_keeps_a_view_that_changed_since"
+
+[[rule]]
+rule = "Dropped history isn't overwritten before the drop is saved"
+file = "crates/log/src/history.rs"
+code = "self.history.done.rings[tier].tail + len"
+without = "self.history.now.rings[tier].tail + len"
+test = "crates/sim/tests/log_chaos.rs dropped_history_stays_until_that_is_saved"
+
+# Erasing
+
+[[rule]]
+rule = "An erased file leaves the live log before history is cleared"
+file = "crates/harness/src/archive.rs"
+code = "erasing.0.iter().any(|(_, n)| *n >= log.live_from())"
+without = "false"
+test = "crates/sim/tests/history.rs erasing_takes_what_an_agent_read"
+
+[[rule]]
+rule = "An erased file leaves what an agent read of it"
+file = "crates/harness/src/archive.rs"
+code = "found |= t.forget(path);"
+without = ""
+test = "crates/sim/tests/history.rs erasing_takes_what_an_agent_read"
+
+[[rule]]
+rule = "An erased file leaves every result in the log that quotes it"
+file = "crates/harness/src/archive.rs"
+code = "old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found)"
+without = "{ let _ = (old, did, of); false }"
+test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
+
+[[rule]]
+rule = "Clearing old data isn't called done while some of it has to wait"
+file = "crates/log/src/history.rs"
+code = '''
+match self.commit_history() {
+            Err(AppendError::Full) => return Ok(false),
+            r => r?,
+        }'''
+without = '''
+match self.commit_history() {
+            Err(AppendError::Full) => return Ok(true),
+            r => r?,
+        }'''
+test = "crates/sim/tests/log_chaos.rs dropped_history_is_cleared_too"
+
+[[rule]]
+rule = "What is being erased can't be brought back"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.erasing.contains_key(*p)"
+without = "false"
+test = "crates/sim/tests/screen.rs an_agent_looks_back"
+
+# What goes out
+
+[[rule]]
+rule = "What was interrupted isn't sent again by itself"
+file = "crates/harness/src/state.rs"
+code = "e.kind.repeatable()"
+without = "true"
+test = "crates/sim/tests/screen.rs an_interrupted_post_is_not_repeated"
+
+[[rule]]
+rule = "An answer that never came is no reason to send again"
+file = "crates/harness/src/runtime.rs"
+code = "k.repeatable()"
+without = "{ let _ = k; true }"
+test = "crates/sim/tests/world_chaos.rs chaos_a"
+
+[[rule]]
+rule = "A sign-in only goes to the sites of its account"
+file = "crates/effects/src/lib.rs"
+code = "!allowed || !url.secure || url.port != 443"
+without = "false"
+test = "crates/sim/tests/effects.rs signing_in"
+
+[[rule]]
+rule = "What an app sends can't replace the sign-in"
+file = "crates/effects/src/lib.rs"
+code = '!name.eq_ignore_ascii_case("authorization")'
+without = "true"
+test = "crates/sim/tests/effects.rs signing_in"
+
+[[rule]]
+rule = "A sign-in never comes back in an answer"
+file = "crates/effects/src/lib.rs"
+code = "secret.map_or(body.to_string(), |s| without(&body, &s))"
+without = "secret.map_or(body.to_string(), |_| body.to_string())"
+test = "crates/sim/tests/effects.rs signing_in"
+
+[[rule]]
+rule = "Headers for one site aren't sent to another"
+file = "crates/net/src/lib.rs"
+code = "Url::parse(&self.request.url).is_ok_and(|u| u.origin() == self.url.origin())"
+without = "true"
+test = "crates/sim/tests/net.rs redirects_do_not_leak_headers"
+
+[[rule]]
+rule = "Only what can be repeated follows a site that sends it elsewhere"
+file = "crates/net/src/lib.rs"
+code = "self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308)"
+without = "matches!(r.status, 301..=303 | 307 | 308)"
+test = "crates/sim/tests/net.rs what_is_sent_does_not_follow_a_redirect"
+
+[[rule]]
+rule = "Altered data from the network isn't used"
+file = "crates/net/src/wire.rs"
+code = "checksum_with(ip.src, ip.dst, TCP, b) != 0"
+without = "false"
+test = "crates/sim/tests/net.rs chaos_a"
+
+# Limits
+
+[[rule]]
+rule = "An app that gives too many commands by itself is stopped"
+file = "crates/harness/src/runtime.rs"
+code = "wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE"
+without = "false"
+test = "crates/sim/tests/screen.rs apps_that_break"
+
+[[rule]]
+rule = "Files can't grow past the storage"
+file = "crates/harness/src/runtime.rs"
+code = "after <= self.budget"
+without = "true"
+test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
+
+[[rule]]
+rule = "Going back can't grow past the storage"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.stored_bytes() - size(&self.state) + size(then) > self.budget"
+without = "false"
+test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
+
+# What code can cost
+
+[[rule]]
+rule = "Long code pays for its length each time it runs"
+file = "crates/app/src/parse.rs"
+code = "if self.0.len() > 8 { self.0.len() / 2 } else { 0 }"
+without = "0"
+test = "crates/app/tests/language.rs long_code_is_paid_for"
+
+[[rule]]
+rule = "Everything built in pays for the long texts it's given"
+file = "crates/app/src/lib_calls.rs"
+code = "if let Value::Str(s) = v { s.len() / 16 } else { 0 }"
+without = "{ let _ = v; 0 }"
+test = "crates/app/tests/language.rs nothing_runs_away"
+
+[[rule]]
+rule = "A text never grows larger than one may be"
+file = "crates/app/src/run.rs"
+code = "self.0.len() + s.len() > MAX_STR"
+without = "false"
+test = "crates/app/tests/language.rs nothing_runs_away"
+
+[[rule]]
+rule = "Saving an app pays for every path that it writes"
+file = "crates/app/src/keep.rs"
+code = "m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;"
+without = "let _ = step; m.charge(0)?;"
+test = "crates/app/tests/language.rs large_apps_are_paid_for"
+
+[[rule]]
+rule = "A step of an agent can only do so much work"
+file = "crates/harness/src/runtime.rs"
+code = "self.steps.get() > MAX_WORK"
+without = "false"
+test = "crates/sim/tests/tools.rs scripts_in_one_step_are_limited"

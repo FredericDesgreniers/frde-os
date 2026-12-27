@@ -887,7 +887,6 @@ impl<'h> Machine<'h> {
 
     /// Give `value` to a pattern: new variables if `declare` says so, else existing places.
     fn bind(&mut self, to: &Pattern, value: Value, scope: u32, declare: Option<bool>) -> Res<()> {
-        self.work(1)?;
         match to {
             Pattern::Name(s) => match declare {
                 Some(constant) => self.define(scope, *s, value, constant),

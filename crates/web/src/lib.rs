@@ -112,6 +112,8 @@ pub struct Step {
     pub requests: Vec<(u64, Request)>,
     /// The part of the picture that changed.
     pub drawn: Option<Rect>,
+    /// Where the texts are that can be typed in, if that changed.
+    pub texts: Option<Vec<Rect>>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
     /// What only the page can do for someone who asks for it.
@@ -132,6 +134,7 @@ pub struct Machine<D> {
     frame: Vec<u32>,
     dirty: bool,
     seen: (u64, u64),
+    texts: Vec<Rect>,
     glided: u64,
     drawn_second: u64,
 }
@@ -156,7 +159,7 @@ impl<D: BlockDevice> Machine<D> {
         let shell = Shell::new(rt.state()).demo(Demo { model: name, maker, id, credits: sites::credits(), can_connect: false });
         Ok(Machine {
             rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
-            size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
+            size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), texts: Vec::new(), glided: 0, drawn_second: 0,
         })
     }
 
@@ -170,6 +173,10 @@ impl<D: BlockDevice> Machine<D> {
     pub fn notify(&mut self, text: String) {
         self.shell.notify(text);
         self.dirty = true;
+    }
+    /// Where the texts are that can be typed in.
+    pub fn texts(&self) -> &[Rect] {
+        &self.texts
     }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
@@ -285,6 +292,11 @@ impl<D: BlockDevice> Machine<D> {
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
             self.fonts.warm();
+        }
+        let texts = self.shell.texts();
+        if texts != self.texts {
+            out.texts = Some(texts.clone());
+            self.texts = texts;
         }
         out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)

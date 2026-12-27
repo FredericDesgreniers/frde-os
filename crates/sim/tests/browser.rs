@@ -668,3 +668,105 @@ fn what_broke_off_fades_as_it_was() {
     looks.dedup();
     assert!(looks.len() > 3, "it doesn't fade");
 }
+
+/// A phone shows its keyboard for a tap in these places, so typing must work after it.
+#[test]
+fn the_page_knows_where_texts_are() {
+    let mut p = Page::new(9);
+    p.event(Event::Size(390, 700), b"").unwrap();
+    let texts = |p: &mut Page| {
+        let mut last = None;
+        for _ in 0..200 {
+            p.up += 16;
+            let (now, up) = (NOW + p.up, p.up);
+            last = p.m().step(now, up).unwrap().texts.or(last);
+        }
+        last
+    };
+    let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
+    // What is copied is what was typed there.
+    let typed = |p: &mut Page, text: &str| {
+        for key in text.chars().map(String::from).chain(["All".into(), "Copy".into()]) {
+            p.event(Event::Key(key), b"").unwrap();
+        }
+        let (now, up) = (NOW + p.up, p.up);
+        p.m().step(now, up).unwrap().copied
+    };
+    let prompt = texts(&mut p).unwrap();
+    assert_eq!(prompt.len(), 1);
+    assert!(texts(&mut p).is_none(), "it's told again without a change");
+
+    let ui = json!({"type": "column", "children": [{"type": "input", "name": "who", "label": "Who"}]});
+    let command = json!({"do": "view.save", "name": "Form", "tree": ui});
+    let inputs: Vec<_> = (0..9).map(|i| json!({"type": "input", "name": format!("i{i}"), "label": "Many"})).collect();
+    let many = json!({"do": "view.save", "name": "Many", "tree": {"type": "column", "children": inputs}});
+    p.ask("a form");
+    p.step().unwrap();
+    let id = p.waiting.pop().unwrap().0;
+    let reply = json!({"say": "", "commands": [command, many, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    let both = texts(&mut p).unwrap();
+    assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
+    tap(&mut p, both[1]);
+    assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
+    tap(&mut p, both[0]);
+    assert_eq!(typed(&mut p, "hi").as_deref(), Some("hi"));
+
+    // With more lines, there is also room above the round button.
+    p.event(Event::Key("Cut".into()), b"").unwrap();
+    let long = "many words ".repeat(12);
+    assert_eq!(typed(&mut p, &long).as_deref(), Some(&*long));
+    let more = texts(&mut p).unwrap();
+    assert_eq!(more.len(), 3);
+    for part in &more[..2] {
+        tap(&mut p, both[1]);
+        tap(&mut p, *part);
+        assert_eq!(typed(&mut p, "x").unwrap().len(), long.len() + 1);
+        p.event(Event::Key("Cut".into()), b"").unwrap();
+        typed(&mut p, &long);
+        texts(&mut p);
+    }
+
+    // An open conversation is in front of the page.
+    p.event(Event::Key("Cut".into()), b"").unwrap();
+    texts(&mut p);
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    let input = both[1];
+    let open = texts(&mut p).unwrap();
+    assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
+
+    // On a wide screen, inputs can be next to the pill, or partly behind it.
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.event(Event::Size(1200, 420), b"").unwrap();
+    p.ask("/open Many");
+    texts(&mut p);
+    let mut next_to = 0;
+    for scroll in 0..12 {
+        p.event(Event::Wheel(if scroll == 0 { 0 } else { 9 }), b"").unwrap();
+        texts(&mut p);
+        let places = p.m().texts().to_vec();
+        for r in places.iter().filter(|r| r.y + r.h > places[0].y && **r != places[0]) {
+            tap(&mut p, places[0]);
+            assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
+            tap(&mut p, *r);
+            typed(&mut p, "Bo");
+            tap(&mut p, places[0]);
+            assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "{r:?} is no input");
+            p.event(Event::Key("Cut".into()), b"").unwrap();
+            next_to += 1;
+        }
+    }
+    assert!(next_to > 5, "only {next_to} next to the pill");
+
+    // What the agent says is in front of inputs too.
+    let free = p.m().texts().to_vec();
+    p.m().notify("A long problem. ".repeat(20));
+    texts(&mut p);
+    let left = p.m().texts().to_vec();
+    let on = |places: &[fos_ui::Rect], x, y| places.iter().any(|r| r.contains(x, y));
+    let (x, y) = (0..420).map(|y| (600, y)).find(|(x, y)| on(&free, *x, *y) && !on(&left, *x, *y)).unwrap_or_else(|| panic!("nothing is behind it: {free:?} {left:?}"));
+    p.event(Event::Click(x, y), b"").unwrap();
+    assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
+    tap(&mut p, left[0]);
+    assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "it went to an input");
+}
