@@ -153,8 +153,11 @@ The page fills the screen, and the agent is a layer on top of it.
   are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
 - An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
-- Cards that an agent changed glow for a moment. That comes from who saved the
-  view in the log. In an app, only new code counts, not a changed variable.
+- Cards that an agent changed glow for a moment, in apps too. That comes from who
+  caused the event in the log.
+- Below each request is what it changed. Undo, there or beside what the agent
+  just said, brings its files and views back, except what has changed since.
+  Timers and sent messages stay.
 - During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that

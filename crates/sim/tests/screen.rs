@@ -1533,3 +1533,62 @@ fn long_lists_of_files_end() {
     assert_eq!(told.len(), 60);
     assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));
 }
+
+/// Each request lists what it changed, and a press puts that back. Its cards
+/// glow too, when all it did was to change what's in an app.
+#[test]
+fn a_request_is_undone_with_a_press() {
+    let code = "let state = {n: 1, m: 1}; let every = 100; let t = 0; function tick() { t++ }
+        function view() { return [{type: 'stat', label: 'n', value: String(state.n)}, {type: 'stat', label: 'm', value: String(state.m)}] }";
+    let mut d = Desk::new("Count", code);
+    d.draw();
+    let turn = |d: &mut Desk, commands: serde_json::Value| {
+        d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let model = start(&mut d.rt, d.now);
+        let reply = serde_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
+        d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
+    };
+    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.accent).count() > 500;
+    d.pass(1100);
+    assert!(!glows(&d.draw()), "it only ticked");
+    turn(&mut d, serde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
+    assert!(glows(&d.draw()));
+    let did = d.rt.state().finished.back().unwrap().did.clone();
+    assert_eq!((did.what, did.undoable, did.undone), (vec!["changed Count".to_string(), "wrote a".into()], true, false));
+
+    // Undo is beside what it said. Find it like someone would, by pressing there.
+    while d.shell.glide(100) {}
+    d.draw();
+    let undo = (W / 2..W / 2 + 300).step_by(8).find_map(|x| match d.shell.click(x, H - 106, d.rt.state()) {
+        Some(Intent::User(c @ Command::Undo { .. })) => Some(c),
+        _ => None,
+    });
+    let undo = undo.expect("nothing to press");
+    d.carry_out(Some(Intent::User(undo.clone())));
+    assert!(d.rt.state().files.is_empty());
+    assert_eq!(d.data("Count")["n"], 1);
+    assert!(d.rt.state().finished.back().unwrap().did.undone);
+
+    // It can't be undone twice, so it isn't offered in the conversation either.
+    let offered = |d: &mut Desk| {
+        d.key(Key::Agent);
+        d.draw();
+        while d.shell.glide(100) {
+            d.draw();
+        }
+        let mut found = 0;
+        for y in (H / 3..H - 80).step_by(12) {
+            for x in (W / 2 - 300..W / 2 + 300).step_by(12) {
+                found += matches!(d.shell.click(x, y, d.rt.state()), Some(Intent::User(Command::Undo { .. }))) as usize;
+            }
+        }
+        d.key(Key::Esc);
+        found
+    };
+    assert_eq!(offered(&mut d), 0);
+    turn(&mut d, serde_json::json!([{"do": "file.write", "path": "c", "content": "d"}]));
+    assert!(offered(&mut d) > 0);
+    // What it did is still known after a restart.
+    let mut d = d.restart();
+    assert!(offered(&mut d) > 0);
+}

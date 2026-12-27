@@ -440,12 +440,12 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.click();
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-conversation");
-    m.move_mouse(-463, -174);
+    m.move_mouse(-463, -206);
     m.click();
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
-    m.move_mouse(-226, -204);
+    m.move_mouse(-226, -172);
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");

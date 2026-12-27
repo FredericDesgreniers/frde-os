@@ -30,7 +30,7 @@ use agent::{nearest, Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Web, When, FILES_LISTED};
+use fos_harness::{Command, Effect, EffectKind, EffectState, Live, Past, State, Web, When, FILES_LISTED};
 use fos_ui::{fill_action, layout, wallpaper, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
 use history::{History, Look};
 use serde_json::{json, Value};
@@ -124,8 +124,8 @@ pub struct Shell {
     /// The cards an agent just changed, and how much they still glow.
     touched: Vec<usize>,
     touch: Ease,
-    /// When the code of the app that was last drawn was started.
-    born: u64,
+    /// The last change by an agent to the view on screen that we know of.
+    noticed: u64,
     /// The wallpaper with its theme and size, and the page drawn on it.
     wall: (String, Rect, Vec<u32>),
     drawn: Vec<u32>,
@@ -168,7 +168,7 @@ impl Shell {
             glow: Ease::default(),
             touched: Vec::new(),
             touch: Ease::default(),
-            born: 0,
+            noticed: 0,
             wall: Default::default(),
             drawn: Vec::new(),
             look: Default::default(),
@@ -517,6 +517,10 @@ impl Shell {
         let before = self.clicked.take();
         match self.agent.click(x, y) {
             Touch::Page(page) => return self.go(page),
+            Touch::Undo(turn) => {
+                self.agent.hush();
+                return Some(Intent::User(Command::Undo { turn: Some(turn) }));
+            }
             touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
@@ -781,10 +785,9 @@ impl Shell {
     fn notice_changes(&mut self, old: &Node, state: &State) {
         let Page::View(name) = &self.page else { return };
         let Some(view) = state.views.get(name) else { return };
-        // What an app shows changes all the time, so there only new code counts.
-        let changed = if view.is_app() { self.born != view.born } else { self.tree != *old };
-        self.born = view.born;
-        if !changed || self.scene_page != self.page || !matches!(view.by, Actor::Agent { .. }) {
+        let news = view.touched > self.noticed && self.scene_page == self.page;
+        self.noticed = view.touched;
+        if !news {
             return;
         }
         let mut before = Vec::new();
