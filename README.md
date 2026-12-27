@@ -2,9 +2,10 @@
 
 # frde_os
 
-An operating system with an AI agent at its core, written from scratch in Rust.
-No Linux underneath: one 4 MB UEFI program boots the machine and runs everything,
-including its own network stack.
+An operating system built around an AI agent. You ask for something, and it
+answers with a screen or a small app that runs on your machine. Everything that
+happens to your files, timers, screens and apps goes through one durable log,
+and you and the agent can see and change the same things.
 
 ## How it works
 
@@ -21,35 +22,32 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
 - **The past is kept.** Older events move to a compressed history on the same
   disk. You and the agent can look at any past moment, search it, and bring a file,
   an app or everything back as it was. When the disk is full, the oldest goes first.
-- **Durable first.** Nothing goes out into the world before its event is flushed to
-  disk. The log is checksummed and kept in two mirrors, and a damaged one is
+- **Durable first.** An event is flushed to disk before anything goes out into the
+  world. The log is checksummed and kept in two mirrors, and a damaged one is
   repaired from the other.
-- **One path for everyone.** You, an app and the agent all give the same commands. The
-  agent can read and change everything you can, without approvals, and every event
-  records who caused it.
+- **One path for everyone.** You, an app and the agent all give the same commands,
+  and the agent can read and change everything you can. Every event records who
+  caused it.
 - **Effects are explicit.** A model call, message or web request is logged before
   it starts and again when it ends. If a message or a POST is interrupted, the
-  system says it doesn't know what happened. It never quietly sends it twice.
+  system says so, and you or the agent decide whether to send it again.
 - **The agent answers with software.** A reply can be a screen, or a small app
-  written on the spot in a subset of JavaScript. It runs on the machine and reacts
-  to keys, clicks and events without calling the model again.
-- **Its own stack.** Kernel, drivers, TCP/IP, HTTP, UI toolkit and app interpreter
-  are written here. Encryption comes from rustls and RustCrypto.
+  written on the spot. The app runs by itself, reacts to keys, clicks and events,
+  and keeps its variables in the log like everything else.
 
 ## Agents scale with verification
 
-A model is probabilistic. A better one is wrong less often, but it is still
-wrong sometimes, and you don't know when. So the quality of what agents build
-depends on how much of everything around them can be checked by a machine.
+A model is probabilistic. A better one is wrong less often, but still sometimes,
+and at moments you can't predict. So the quality of what agents build depends on
+how much of everything around them can be checked by a machine.
 
 This repo takes that as far as it can, in two places: around the agents that
 write the OS, and around the agent that runs inside it.
 
 ### The agents that write it
 
-Everything except the kernel is a `no_std` library that does no I/O of its own.
-Disk, network, clock and model are passed in, so a test can replace the whole
-world and run the same code that boots on the machine.
+The kernel hands disk, network, clock and model to the other layers. A test hands
+them a simulated world, and runs the same code that boots on the machine.
 
 | Technique | Here |
 |---|---|
@@ -60,13 +58,13 @@ world and run the same code that boots on the machine.
 | **Property-based testing** | Tests state rules that hold for every seed: a saved event is never lost, a message is never sent twice, a view never draws outside its area. |
 | **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to one built on ring. |
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
-| **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and fail if any never happened. A run without a power cut proves nothing about power cuts. |
+| **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Evals** | Real models get 40 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 
-The model's output is treated as untrusted input, however good the model is:
+The system checks every action of the model before carrying it out:
 
 - **Validation.** Every command and screen is checked before it does anything. What
   is rejected goes back to the model with the reason, so that it can correct itself.
@@ -118,7 +116,6 @@ the agent sees: chat, the start of each file, what it reads, and the open app.
 
 ## Status
 
-An experiment. It runs in QEMU but not on real hardware yet, everything shares
-one address space, and the agent has no safeguards. Don't trust it with anything
-important. The [reference](docs/reference.md) has more on running it, apps,
-the guarantees that the tests enforce, and the main limits.
+An early experiment that runs in QEMU. The agent has full access to everything in
+it, so keep important data elsewhere. The [reference](docs/reference.md) has more
+on running it, apps, the guarantees that the tests enforce, and the main limits.
