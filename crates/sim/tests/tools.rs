@@ -303,9 +303,11 @@ fn no_step_takes_forever() {
         ("saves", vec![json!({"do": "view.save", "name": "x", "file": "app.js"}); 32]),
         ("scripts", vec![json!({"do": "run", "code": "while (true) {}"}); 32]),
         ("searches", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'zz'})"}); 32]),
+        ("searches in empty lines", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'ab'.repeat(100)})"}); 32]),
+        ("long texts", vec![json!({"do": "run", "code": "const c = 'é'.repeat(500000); for (let i = 0; i < 15000; i++) 'a'.localeCompare(c)"}); 32]),
     ];
     for (what, commands) in steps {
-        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("broken.js", &format!("{functions}("))]);
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}("))]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"));
         let start = std::time::Instant::now();

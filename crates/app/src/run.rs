@@ -119,6 +119,38 @@ pub struct Machine<'h> {
     cut_short: bool,
 }
 
+/// A text that is being put together. It's paid for before it grows, and never
+/// gets longer than a text may be, so nothing can build a huge one by mistake.
+#[derive(Default)]
+pub struct Text(String);
+impl Text {
+    pub fn add(&mut self, m: &mut Machine, s: &str) -> Res<()> {
+        if self.0.len() + s.len() > MAX_STR {
+            return m.stop("that text is too long");
+        }
+        m.charge(s.len())?;
+        self.0.push_str(s);
+        Ok(())
+    }
+    /// The same, for any value.
+    pub fn write(&mut self, m: &mut Machine, v: &Value) -> Res<()> {
+        let s = m.text(v)?;
+        self.add(m, &s)
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn done(self) -> Value {
+        Value::Str(self.0.into())
+    }
+}
+impl core::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// How the language writes a number.
 pub fn number(n: f64) -> String {
     if n.is_nan() {
@@ -287,6 +319,21 @@ impl<'h> Machine<'h> {
             _ => unreachable!(),
         }
     }
+    /// A copy of a list, for code that may change the list while it's used.
+    pub fn copy_list(&mut self, i: u32) -> Res<Vec<Value>> {
+        self.charge(self.list(i).len() * 32)?;
+        Ok(self.list(i).to_vec())
+    }
+    pub fn copy_props(&mut self, i: u32) -> Res<Vec<(Rc<str>, Value)>> {
+        self.charge(self.props(i).len() * 48)?;
+        Ok(self.props(i).to_vec())
+    }
+    pub fn copy_table(&mut self, i: u32) -> Res<(bool, Vec<(Value, Value)>)> {
+        let len = self.table(i).1.len();
+        self.charge(len * 64)?;
+        let (set, entries) = self.table(i);
+        Ok((set, entries.clone()))
+    }
     pub fn list_mut(&mut self, i: u32) -> Res<&mut Vec<Value>> {
         self.touch(i)?;
         match &mut self.cells[i as usize] {
@@ -319,22 +366,43 @@ impl<'h> Machine<'h> {
         Ok(self.table(i).1)
     }
 
-    pub fn prop(&mut self, i: u32, name: &str) -> Option<Value> {
-        self.steps = self.steps.saturating_sub(self.props(i).len() as u64 / 16);
-        self.props(i).iter().find(|(k, _)| **k == *name).map(|(_, v)| v.clone())
+    /// Where a property is.
+    fn place_of(&mut self, i: u32, name: &str) -> Res<Option<usize>> {
+        let props = self.props(i);
+        // Long names of the same length may differ only at the end.
+        let long = name.len() / 64;
+        let alike = if long > 0 { props.iter().filter(|(k, _)| k.len() == name.len()).count() } else { 0 };
+        self.work(self.props(i).len() / 16 + alike * long)?;
+        Ok(self.props(i).iter().position(|(k, _)| **k == *name))
+    }
+
+    pub fn prop(&mut self, i: u32, name: &str) -> Res<Option<Value>> {
+        let at = self.place_of(i, name)?;
+        Ok(at.map(|at| self.props(i)[at].1.clone()))
     }
 
     pub fn set_prop(&mut self, i: u32, name: Rc<str>, v: Value) -> Res<()> {
-        let props = self.props_mut(i)?;
-        let n = props.len();
-        match props.iter_mut().find(|(k, _)| *k == name) {
-            Some((_, old)) => *old = v,
-            None => {
-                props.push((name, v));
-                self.charge(48)?;
-            }
+        let at = self.place_of(i, &name)?;
+        if at.is_none() {
+            self.charge(48)?;
         }
-        self.work(n / 16)
+        let props = self.props_mut(i)?;
+        match at {
+            Some(at) => props[at].1 = v,
+            None => props.push((name, v)),
+        }
+        Ok(())
+    }
+
+    fn delete_prop(&mut self, i: u32, name: &str) -> Res<()> {
+        // Also moves the ones after it.
+        self.work(self.props(i).len() / 16)?;
+        let at = self.place_of(i, name)?;
+        let props = self.props_mut(i)?;
+        if let Some(at) = at {
+            props.remove(at);
+        }
+        Ok(())
     }
 
     pub fn truthy(v: &Value) -> bool {
@@ -374,64 +442,62 @@ impl<'h> Machine<'h> {
     }
 
     pub fn text(&mut self, v: &Value) -> Res<Rc<str>> {
-        let mut out = String::new();
         if let Value::Str(s) = v {
             return Ok(s.clone());
         }
+        let mut out = Text::default();
         self.write(v, &mut out, 0)?;
-        self.charge(out.len())?;
-        Ok(out.into())
+        Ok(out.0.into())
     }
 
-    fn write(&mut self, v: &Value, out: &mut String, depth: u32) -> Res<()> {
+    fn write(&mut self, v: &Value, out: &mut Text, depth: u32) -> Res<()> {
         self.work(1)?;
         match v {
-            Value::Undefined => out.push_str("undefined"),
-            Value::Null => out.push_str("null"),
-            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Undefined => out.add(self, "undefined")?,
+            Value::Null => out.add(self, "null")?,
+            Value::Bool(b) => out.add(self, if *b { "true" } else { "false" })?,
             Value::Num(n) => {
                 self.work(3)?;
-                out.push_str(&number(*n));
+                out.add(self, &number(*n))?;
             }
-            Value::Str(s) => out.push_str(s),
+            Value::Str(s) => out.add(self, s)?,
             Value::Array(i) => {
                 if depth > 20 {
                     return self.throw("this list contains itself");
                 }
-                for (n, v) in self.list(*i).clone().iter().enumerate() {
+                for (n, v) in self.copy_list(*i)?.iter().enumerate() {
                     if n > 0 {
-                        out.push(',');
+                        out.add(self, ",")?;
                     }
                     if !matches!(v, Value::Undefined | Value::Null) {
                         self.write(v, out, depth + 1)?;
                     }
-                    if out.len() > MAX_STR {
-                        return self.stop("that text is too long");
-                    }
                 }
             }
-            Value::Object(i) => match (self.prop(*i, "name"), self.prop(*i, "message")) {
+            Value::Object(i) => match (self.prop(*i, "name")?, self.prop(*i, "message")?) {
                 (Some(Value::Str(n)), Some(Value::Str(m))) if *n == *"Error" => {
-                    out.push_str("Error: ");
-                    out.push_str(&m)
+                    out.add(self, "Error: ")?;
+                    out.add(self, &m)?
                 }
-                _ => out.push_str("[object Object]"),
+                _ => out.add(self, "[object Object]")?,
             },
-            Value::Table(_) => out.push_str("[object]"),
-            Value::Date(t) => out.push_str(&crate::lib_calls::iso(*t)),
-            Value::Function(_) | Value::Native(_) => out.push_str("[function]"),
+            Value::Table(_) => out.add(self, "[object]")?,
+            Value::Date(t) => out.add(self, &crate::lib_calls::iso(*t))?,
+            Value::Function(_) | Value::Native(_) => out.add(self, "[function]")?,
         }
         Ok(())
     }
 
-    /// The same, counting what it takes to compare a long text, this many times.
-    pub fn equal(&mut self, a: &Value, b: &Value) -> bool {
-        self.comparing(a, 1);
-        Self::same(a, b)
+    /// The same, counting what it takes to compare a long text.
+    pub fn equal(&mut self, a: &Value, b: &Value) -> Res<bool> {
+        self.comparing(a, 1)?;
+        Ok(Self::same(a, b))
     }
-    pub fn comparing(&mut self, a: &Value, times: usize) {
-        if let Value::Str(s) = a {
-            self.steps = self.steps.saturating_sub(s.len() as u64 / 64 * times as u64);
+    /// Pays for comparing this with so many others.
+    pub fn comparing(&mut self, a: &Value, times: usize) -> Res<()> {
+        match a {
+            Value::Str(s) => self.work(s.len() / 64 * times),
+            _ => Ok(()),
         }
     }
 
@@ -457,9 +523,10 @@ impl<'h> Machine<'h> {
             (Undefined | Null, _) | (_, Undefined | Null) => false,
             (Num(_) | Bool(_), Num(_) | Bool(_) | Str(_)) | (Str(_), Num(_) | Bool(_)) => self.num(a) == self.num(b),
             (Array(_) | Object(_), Str(_) | Num(_)) | (Str(_) | Num(_), Array(_) | Object(_)) => {
-                self.text(a)? == self.text(b)?
+                let (a, b) = (Value::Str(self.text(a)?), Value::Str(self.text(b)?));
+                self.equal(&a, &b)?
             }
-            _ => self.equal(a, b),
+            _ => self.equal(a, b)?,
         })
     }
 
@@ -723,7 +790,7 @@ impl<'h> Machine<'h> {
                 for (i, (test, _)) in cases.iter().enumerate() {
                     if let Some(t) = test {
                         let test = self.eval(t, scope)?;
-                        if self.equal(&test, &value) {
+                        if self.equal(&test, &value)? {
                             start = Some(i);
                             break;
                         }
@@ -770,15 +837,19 @@ impl<'h> Machine<'h> {
 
     /// Everything `for … of` and `...` go through.
     pub fn items(&mut self, v: &Value) -> Res<Vec<Value>> {
-        let out = match v {
-            Value::Array(i) => self.list(*i).clone(),
+        Ok(match v {
+            Value::Array(i) => {
+                self.work(self.list(*i).len())?;
+                self.copy_list(*i)?
+            }
             Value::Str(s) => {
+                self.charge(s.len() * 32)?;
                 self.work(s.len())?;
                 s.chars().map(letter).collect()
             }
             Value::Table(i) => {
-                let (set, entries) = self.table(*i);
-                let entries = entries.clone();
+                let (set, entries) = self.copy_table(*i)?;
+                self.work(entries.len())?;
                 if set {
                     entries.into_iter().map(|(k, _)| k).collect()
                 } else {
@@ -789,21 +860,22 @@ impl<'h> Machine<'h> {
                 let what = Self::kind(other);
                 return self.throw(&format!("this is {what}, not a list"));
             }
-        };
-        self.charge(out.len() * 32)?;
-        self.work(out.len())?;
-        Ok(out)
+        })
     }
 
     pub fn keys(&mut self, v: &Value) -> Res<Vec<Value>> {
-        let out: Vec<Value> = match v {
-            Value::Object(i) => self.props(*i).iter().map(|(k, _)| Value::Str(k.clone())).collect(),
-            Value::Array(i) => (0..self.list(*i).len()).map(|n| Value::Str(format!("{n}").into())).collect(),
+        let len = match v {
+            Value::Object(i) => self.props(*i).len(),
+            Value::Array(i) => self.list(*i).len(),
             Value::Undefined | Value::Null => return self.throw("there is no object here"),
-            _ => vec![],
+            _ => 0,
         };
-        self.charge(out.len() * 40)?;
-        Ok(out)
+        self.charge(len * 40)?;
+        self.work(len)?;
+        Ok(match v {
+            Value::Object(i) => self.props(*i).iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+            _ => (0..len).map(|n| Value::Str(format!("{n}").into())).collect(),
+        })
     }
 
     /// Give `value` to a pattern: new variables if `declare` says so, else existing places.
@@ -842,6 +914,9 @@ impl<'h> Machine<'h> {
                     self.bind_slot(slot, v, scope, declare)?;
                 }
                 if let (Some(r), Value::Object(i)) = (rest, &value) {
+                    // Each is compared with each that was taken.
+                    let taken: usize = used.iter().map(|k| 1 + k.len() / 64).sum();
+                    self.work(self.props(*i).len() * taken / 4)?;
                     let left = self.props(*i).iter().filter(|(k, _)| !used.contains(k)).cloned().collect();
                     let left = self.object(left)?;
                     self.bind(&Pattern::Name(*r), left, scope, declare)?;
@@ -888,7 +963,7 @@ impl<'h> Machine<'h> {
         let index = || name.parse::<usize>().ok();
         Ok(match of {
             Value::Object(i) => {
-                self.prop(*i, &name).unwrap_or(Value::Undefined)
+                self.prop(*i, &name)?.unwrap_or(Value::Undefined)
             }
             Value::Array(i) if *name == *"length" => Value::Num(self.list(*i).len() as f64),
             Value::Array(i) => index().and_then(|n| self.list(*i).get(n).cloned()).unwrap_or(Value::Undefined),
@@ -1032,7 +1107,7 @@ impl<'h> Machine<'h> {
                     return Ok(Value::Undefined);
                 }
                 if let Value::Object(i) = of {
-                    return Ok(self.prop(i, name).unwrap_or(Value::Undefined));
+                    return Ok(self.prop(i, name)?.unwrap_or(Value::Undefined));
                 }
                 self.get(&of, &Value::Str(name.clone()))
             }
@@ -1074,13 +1149,14 @@ impl<'h> Machine<'h> {
     }
 
     fn template(&mut self, texts: &[Rc<str>], values: &[Expr], scope: u32) -> Res<Value> {
-        let mut out = String::from(&*texts[0]);
+        let mut out = Text::default();
+        out.add(self, &texts[0])?;
         for (v, text) in values.iter().zip(&texts[1..]) {
             let v = self.eval(v, scope)?;
-            out.push_str(&self.text(&v)?);
-            out.push_str(text);
+            out.write(self, &v)?;
+            out.add(self, text)?;
         }
-        self.string(&out)
+        Ok(out.done())
     }
 
     fn make_object(&mut self, props: &[Prop], scope: u32) -> Res<Value> {
@@ -1094,13 +1170,13 @@ impl<'h> Machine<'h> {
                 }
                 Prop::Spread(e) => match self.eval(e, scope)? {
                     Value::Object(from) => {
-                        for (k, v) in self.props(from).clone() {
+                        for (k, v) in self.copy_props(from)? {
                             self.work(1)?;
                             self.set_prop(o, k, v)?;
                         }
                     }
                     Value::Array(from) => {
-                        for (i, v) in self.list(from).clone().into_iter().enumerate() {
+                        for (i, v) in self.copy_list(from)?.into_iter().enumerate() {
                             self.set_prop(o, format!("{i}").into(), v)?;
                         }
                     }
@@ -1118,7 +1194,7 @@ impl<'h> Machine<'h> {
                     let (of, key) = self.place(a, scope)?;
                     let name = self.text(&key)?;
                     match of {
-                        Value::Object(i) => self.props_mut(i)?.retain(|(k, _)| *k != name),
+                        Value::Object(i) => self.delete_prop(i, &name)?,
                         Value::Array(i) => {
                             let list = self.list_mut(i)?;
                             if let Some(v) = name.parse::<usize>().ok().and_then(|n| list.get_mut(n)) {
@@ -1162,8 +1238,8 @@ impl<'h> Machine<'h> {
             }
         }
         Ok(match op {
-            "===" => Value::Bool(self.equal(a, b)),
-            "!==" => Value::Bool(!self.equal(a, b)),
+            "===" => Value::Bool(self.equal(a, b)?),
+            "!==" => Value::Bool(!self.equal(a, b)?),
             "==" => Value::Bool(self.loosely(a, b)?),
             "!=" => Value::Bool(!self.loosely(a, b)?),
             "+" => {
@@ -1171,17 +1247,13 @@ impl<'h> Machine<'h> {
                 if simple(a) && simple(b) {
                     return Ok(Value::Num(self.num(a) + self.num(b)));
                 }
-                let (a, b) = (self.text(a)?, self.text(b)?);
-                if a.len() + b.len() > MAX_STR {
-                    return self.stop("that text is too long");
-                }
-                let mut s = String::with_capacity(a.len() + b.len());
-                s.push_str(&a);
-                s.push_str(&b);
-                self.string(&s)?
+                let mut out = Text::default();
+                out.write(self, a)?;
+                out.write(self, b)?;
+                out.done()
             }
             "<" | ">" | "<=" | ">=" => {
-                self.comparing(a, 1);
+                self.comparing(a, 1)?;
                 let order = match (a, b) {
                     (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
                     _ => self.num(a).partial_cmp(&self.num(b)),
@@ -1196,7 +1268,7 @@ impl<'h> Machine<'h> {
             "in" => match b {
                 Value::Object(i) => {
                     let k = self.text(a)?;
-                    Value::Bool(self.prop(*i, &k).is_some())
+                    Value::Bool(self.prop(*i, &k)?.is_some())
                 }
                 Value::Array(i) => Value::Bool((self.num(a) as usize) < self.list(*i).len() && self.num(a) >= 0.0),
                 _ => return self.throw("`in` needs an object"),
@@ -1314,7 +1386,7 @@ impl<'h> Machine<'h> {
             }
         };
         let own = match &of {
-            Value::Object(i) => self.prop(*i, &name),
+            Value::Object(i) => self.prop(*i, &name)?,
             Value::Native(_) => Some(self.get(&of, &Value::Str(name.clone()))?),
             _ => None,
         };

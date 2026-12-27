@@ -142,8 +142,7 @@ impl Machine<'_> {
                 Json::String(s.to_string())
             }
             Value::Array(i) => {
-                let items = self.list(*i).clone();
-                self.charge(items.len() * 32)?;
+                let items = self.copy_list(*i)?;
                 let mut out = Vec::with_capacity(items.len());
                 for (n, v) in items.iter().enumerate() {
                     let first = match first {
@@ -158,15 +157,15 @@ impl Machine<'_> {
                 Json::Array(out)
             }
             Value::Object(i) => {
-                let props = self.props(*i).clone();
-                self.charge(props.len() * 48)?;
+                let props = self.copy_props(*i)?;
                 let mut out = Map::new();
                 for (k, v) in &props {
                     if matches!(v, Value::Undefined) {
                         continue;
                     }
+                    self.charge(k.len())?;
                     let first = match first {
-                        Some(Value::Object(f)) => self.prop(*f, k),
+                        Some(Value::Object(f)) => self.prop(*f, k)?,
                         _ => None,
                     };
                     let here = seen.add(at, Step::Key(k.clone()));
@@ -274,7 +273,7 @@ impl Machine<'_> {
         let mut v = self.global(first)?;
         while let Some(s) = steps.next() {
             v = match v {
-                Value::Object(i) => self.prop(i, s.as_str()?)?,
+                Value::Object(i) => self.prop(i, s.as_str()?).ok()??,
                 Value::Array(i) => self.list(i).get(s.as_u64()? as usize)?.clone(),
                 Value::Table(i) => {
                     let which = steps.next()?.as_u64()?;
@@ -340,7 +339,7 @@ impl Machine<'_> {
             (_, Json::Object(o)) => {
                 let i = self.alloc(Cell::Object(Vec::with_capacity(o.len())))?;
                 let old = match first {
-                    Some(Value::Object(f)) => self.props(*f).clone(),
+                    Some(Value::Object(f)) => self.copy_props(*f)?,
                     _ => vec![],
                 };
                 for (k, j) in o {
@@ -365,7 +364,7 @@ impl Machine<'_> {
         let (Some(Value::Object(state)), Some(saved)) = (self.global("state"), saved.as_object()) else { return Ok(()) };
         let mut links = vec![];
         for (k, j) in saved {
-            let old = self.prop(state, k);
+            let old = self.prop(state, k)?;
             let k: Rc<str> = k.as_str().into();
             if matches!(special(j), Some(("$same", _))) {
                 continue;

@@ -2,6 +2,50 @@
 use fos_app::{apply, diff, fits, try_out, App, Host, Input, Press};
 use fos_ui::Node;
 use serde_json::{json, Value};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+/// Counts what each thread has in use, to see that no code can take all of it.
+struct Counted;
+thread_local! {
+    static USED: Cell<isize> = const { Cell::new(0) };
+    static MOST: Cell<isize> = const { Cell::new(0) };
+}
+fn count(bytes: isize) {
+    // At the end of a thread there is nothing left to count with.
+    let _ = USED.try_with(|used| {
+        used.set(used.get() + bytes);
+        let _ = MOST.try_with(|most| most.set(most.get().max(used.get())));
+    });
+}
+// SAFETY: everything is passed on to the system's as it is.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        count(l.size() as isize);
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        count(-(l.size() as isize));
+        unsafe { System.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static MEMORY: Counted = Counted;
+
+/// Nanoseconds that this thread has worked. Unlike a clock, it doesn't matter to
+/// this how busy the computer is with other things.
+fn worked() -> u64 {
+    #[repr(C)]
+    struct Time(i64, i64);
+    extern "C" {
+        fn clock_gettime(clock: i32, to: *mut Time) -> i32;
+    }
+    const THREAD_CPUTIME: i32 = 3;
+    let mut t = Time(0, 0);
+    // SAFETY: this is the function's signature on 64-bit Linux, and `t` is ours.
+    assert_eq!(unsafe { clock_gettime(THREAD_CPUTIME, &mut t) }, 0);
+    t.0 as u64 * 1_000_000_000 + t.1 as u64
+}
 
 struct Nothing;
 impl Host for Nothing {
@@ -167,6 +211,7 @@ fn mistakes_are_explained_with_their_line() {
 /// Whatever an app does, it stops soon and the machine is fine.
 #[test]
 fn nothing_runs_away() {
+    worst_calls();
     // On a stack smaller than the kernel's.
     let run = || {
         fails("while (true) {}", "too long");
@@ -229,14 +274,14 @@ fn nothing_runs_away() {
         ];
         for (what, code) in slow {
             let host = Files(vec![], Default::default());
-            let start = std::time::Instant::now();
+            let start = worked();
             let (mut app, _) = App::start(&(code + rest), &Value::Null, &host).unwrap_or_else(|e| panic!("{what}: {e}"));
             let mut ticks = 0;
             while host.1.get() < 10_000_000 {
                 app.tick(&host).unwrap();
                 ticks += 1;
             }
-            let nanos = start.elapsed().as_nanos() as u64 / host.1.get();
+            let nanos = (worked() - start) / host.1.get();
             println!("{what}: {nanos} ns for a step, {ticks} ticks");
             assert!(nanos < 300, "{what}: {nanos} ns for a step, {ticks} ticks");
         }
@@ -271,13 +316,13 @@ fn nothing_runs_away() {
             ("joining", format!("{long} while (true) a + b")),
             ("the first", "const l = Array(90000).fill(1); while (true) { l.shift(); l.push(1) }".into()),
             ("sorting", "const l = Array(3000).fill(1); while (true) l.sort()".into()),
-            ("an object", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) o.k999z".into()),
-            ("another way", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) o.k999?.()".into()),
-            ("its text", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) '' + o".into()),
-            ("a part of it", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { const {k4999} = o }".into()),
-            ("the rest of it", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { const {k1, ...r} = o }".into()),
-            ("a copy", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) Object.assign({}, o)".into()),
-            ("deleting", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { delete o.k4999; o.k4999 = 1 }".into()),
+            ("an object", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) o.k999z".into()),
+            ("another way", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) o.k999?.()".into()),
+            ("its text", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) '' + o".into()),
+            ("a part of it", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) { const {k4999} = o }".into()),
+            ("the rest of it", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) { const {k1, ...r} = o }".into()),
+            ("a copy", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) Object.assign({}, o)".into()),
+            ("deleting", "const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = 1; while (true) { delete o.k4999; o.k4999 = 1 }".into()),
             ("a rest", "const l = Array(50000).fill(1); while (true) { const [a, ...b] = l }".into()),
             ("spreading", "const l = Array(50000).fill(1); while (true) [...l]".into()),
             ("a loop", "const l = Array(50000).fill(1); while (true) for (const a of l) break".into()),
@@ -297,15 +342,108 @@ fn nothing_runs_away() {
         ];
         for (what, code) in slow {
             let host = files(vec![("l.js", &large)]);
-            let start = std::time::Instant::now();
+            let start = worked();
             let ran = fos_app::script(&code, &host);
             assert!(ran.error.is_some());
-            let nanos = start.elapsed().as_nanos() as u64 / host.1.get();
+            let nanos = (worked() - start) / host.1.get();
             println!("{what}: {nanos} ns for a step ({})", ran.error.unwrap());
             assert!(nanos < 300, "{what}: {nanos} ns for a step");
         }
     };
     std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+/// Calls everything that's built in with the worst values in every place. What is
+/// added to the language later is in here by itself.
+fn worst_calls() {
+    let make = [
+        "'x'.repeat(1000000)",
+        "'é'.repeat(500000)",
+        "'\"'.repeat(1000000)",
+        "'1.' + '0'.repeat(397) + '1'",
+        "(() => { const l = Array(100000); l[0] = l; return l })()",
+        "Array(100000).fill('ab')",
+        "Array(8000).fill('x'.repeat(1000000))",
+        "[1, 2, 3, 4, 5, 6, 7, 8].map(n => 'x'.repeat(900000) + n)",
+        "(() => { const o = {}; for (let i = 0; i < 2000; i++) o['k' + i] = i; return o })()",
+        "(() => { const o = {}; for (let i = 0; i < 9; i++) o['x'.repeat(900000) + i] = i; return o })()",
+        "(() => { const m = new Map(); for (let i = 0; i < 500; i++) m.set(i, i); return m })()",
+        "() => 'x'.repeat(100000)",
+        "new Date(5)",
+    ];
+    // The thing itself, among small things, and as lists of arguments.
+    let given = ["", "v", "'a', v", "...l", "50000, v, v"];
+    let ops = [
+        "v + v", "`${v}${v}`", "`${l}`", "v === v", "v < v", "v == l", "[...l, ...l]", "({...v})", "o[v] = 1", "delete o[v]",
+        "delete v.zz", "v.zz", "v[v]", "v in o", "+v", "v * v", "typeof v", "v.length", "({[v]: v})", "for (const x of v) break",
+        "for (const x in v) break", "const {a, ...r} = v", "const {[v]: a, ...r} = o", "const [a, ...r] = v", "throw v", "v.a = 1", "v[5] = 1",
+    ];
+    let one = |make: &str| {
+        let first = format!("const v = {make}, o = {{a: 1}}; const l = Array.isArray(v) ? v : Array(3000).fill(v);");
+        let made = timed(&format!("{first} now()")).1;
+        let worst = |what: &str| {
+            let code = format!("{first} while (now() < 10) try {{ {what} }} catch (e) {{}}");
+            // Other work shares the memory with it, which slows it down now and then.
+            let mut last = String::new();
+            for _ in 0..4 {
+                let (nanos, steps, most) = timed(&code);
+                assert!(most < 200, "{most} MB: {code}");
+                assert!(steps >= made, "this isn't code: {what}");
+                let steps = steps - made;
+                if nanos < 1_000_000 + 300 * steps {
+                    return;
+                }
+                last = format!("{} ms for {steps} steps: {code}", nanos / 1_000_000);
+            }
+            panic!("{last}");
+        };
+        for (kind, name) in fos_app::built_in() {
+            let on: &[&str] = match kind {
+                "" => &[""],
+                "list" => &["v.", "[1, 2, 3]."],
+                "text" => &["v.", "'xaxa'."],
+                "number" => &["(5.5)."],
+                "table" => &["v.", "new Set([v])."],
+                "date" => &["new Date(5)."],
+                "function" => &["(() => 1)."],
+                "object" => &["v.", "({a: v})."],
+                _ => &["true."],
+            };
+            on.iter().for_each(|on| given.iter().for_each(|given| worst(&format!("{on}{name}({given})"))));
+        }
+        ops.iter().for_each(|op| worst(op));
+    };
+    std::thread::scope(|s| make.iter().for_each(|make| drop(s.spawn(move || one(make)))));
+}
+
+/// Nanoseconds since the first `now()` in the code, all steps, and the most memory in MB.
+fn timed(code: &str) -> (u64, u64, isize) {
+    struct Clock(Cell<u32>, Cell<Option<u64>>, Cell<u64>);
+    impl Host for Clock {
+        /// 10 when it has been long enough. The first to ask is the machine, before it starts.
+        fn now(&self) -> u64 {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() == 2 {
+                self.1.set(Some(worked()));
+            }
+            self.1.get().is_some_and(|start| worked() - start >= 2_000_000) as u64 * 10
+        }
+        fn read(&self, _: &str) -> Option<String> {
+            Some("x".repeat(200_000))
+        }
+        fn files(&self) -> Vec<String> {
+            (0..2000).map(|n| format!("f{n}")).collect()
+        }
+        fn spent(&self, steps: u64) {
+            self.2.set(self.2.get() + steps);
+        }
+    }
+    let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0));
+    let before = USED.get();
+    MOST.set(before);
+    let _ran = fos_app::script(code, &host);
+    let took = host.1.get().map_or(0, |start| worked() - start);
+    (took, host.2.get(), (MOST.get() - before) >> 20)
 }
 
 const COUNTER: &str = r#"

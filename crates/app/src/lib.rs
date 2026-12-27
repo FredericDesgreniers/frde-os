@@ -45,6 +45,7 @@ pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use run::Host;
 use core::cell::Cell;
+pub use lib_calls::built_in;
 use run::{Error, Machine, Res, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
@@ -356,8 +357,8 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
 /// The function of an action.
 fn run_of(m: &mut Machine, name: &str) -> Option<Value> {
     let Some(Value::Object(all)) = m.global("actions") else { return None };
-    let Some(Value::Object(one)) = m.prop(all, name) else { return None };
-    m.prop(one, "run").filter(|f| matches!(f, Value::Function(_)))
+    let Some(Value::Object(one)) = m.prop(all, name).ok()? else { return None };
+    m.prop(one, "run").ok()?.filter(|f| matches!(f, Value::Function(_)))
 }
 
 /// The actions of an app. A variable that only happens to have that name has no functions in it.
@@ -370,8 +371,8 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
     }
     let mut out = vec![];
     for (name, runs) in names.into_iter().zip(runs) {
-        let about = match m.prop(all, &name) {
-            Some(Value::Object(one)) => m.prop(one, "about"),
+        let about = match m.prop(all, &name).ok().flatten() {
+            Some(Value::Object(one)) => m.prop(one, "about").ok().flatten(),
             _ => None,
         };
         match about {
@@ -518,7 +519,7 @@ fn explain(m: &mut Machine, e: Error) -> String {
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
-            let message = if let Value::Object(i) = v { m.prop(i, "message") } else { None };
+            let message = if let Value::Object(i) = v { m.prop(i, "message").ok().flatten() } else { None };
             let text = m.text(&message.unwrap_or(v)).map_or("an error".to_string(), |t| t.chars().take(300).collect());
             format!("{}: {text}", files::place(&m.names.files, line))
         }

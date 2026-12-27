@@ -93,6 +93,10 @@ fn grep(content: &str, text: &str) -> (Vec<String>, usize) {
     let mut out = Vec::new();
     for (n, line) in (1..).zip(content.lines()) {
         let lower = line.to_lowercase();
+        // Getting ready to look costs as much as the text is long, also in an empty line.
+        if lower.len() < low.len() {
+            continue;
+        }
         let Some(at) = lower.find(&low) else { continue };
         count += 1;
         if out.len() < FOUND {
