@@ -431,7 +431,7 @@ pub fn pattern(n: usize) -> String {
 }
 
 /// What proves who asks, for the one account there is.
-pub const TOKEN: &str = "ya29.very-secret";
+pub const TOKEN: &str = "ya29.Very-Secret";
 
 fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
@@ -483,6 +483,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/away" {
         "HTTP/1.1 301 Moved\r\nLocation: http://second.test/headers\r\nContent-Length: 0\r\n\r\n".into()
+    } else if path == "/leak" {
+        format!("HTTP/1.1 301 Moved\r\nLocation: https://{TOKEN}/\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/headers" {
         plain("200 OK", head)
     } else if path == "/early" {

@@ -144,6 +144,8 @@ impl Carrier {
                 },
                 (Ok(r), kind) => answer(&r, kind),
                 (Err(f), _) if f.maybe => EffectResult::Unknown,
+                // A site can lead us to an address made of what it was sent.
+                (Err(f), Kind::Web { secret: Some(s), .. }) => EffectResult::Failed(without(&f.reason, &s)),
                 (Err(f), _) => EffectResult::Failed(f.reason),
             };
             out.push((id, result));
@@ -183,6 +185,20 @@ fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
     Ok((request, secret.into()))
 }
 
+/// A text without the secret, however it's capitalized: names of sites lose that.
+fn without(text: &str, secret: &str) -> String {
+    // These have the same length, and a secret is plain letters and signs.
+    let (low, secret) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, found) in low.match_indices(&secret) {
+        out += &text[from..at];
+        out += "(secret)";
+        from = at + found.len();
+    }
+    out + &text[from..]
+}
+
 fn answer(r: &Response, kind: Kind) -> EffectResult {
     match kind {
         Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
@@ -196,7 +212,7 @@ fn answer(r: &Response, kind: Kind) -> EffectResult {
                 format!("({} bytes that aren't text, {kind})", r.body.len())
             });
             // A site can send back what it was sent.
-            let body = secret.map_or(body.to_string(), |s| body.replace(&s, "(secret)"));
+            let body = secret.map_or(body.to_string(), |s| without(&body, &s));
             EffectResult::Answer { status: r.status, body, truncated: r.truncated }
         }
     }
