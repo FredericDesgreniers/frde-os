@@ -641,10 +641,8 @@ impl Keeper {
             }
             return Ok(None);
         }
-        // What is to be erased must be out of the live area first, and what was
-        // dropped must be free for good.
-        let dropped = !erasing.is_empty() && log.history().pending() && log.commit_history().is_err();
-        let waiting = dropped || erasing.0.iter().any(|(_, n)| *n >= log.base());
+        // What is to be erased must be out of the live area first.
+        let waiting = erasing.0.iter().any(|(_, n)| *n >= log.base());
         let used = log.used_percent();
         let small = (self.dumped.max(state.stored_bytes()) as u64 * 100 / log.capacity_bytes()) * 2;
         if waiting || self.stuck || used >= 50 && used > small {

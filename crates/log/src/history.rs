@@ -520,11 +520,16 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// Clear what is left of old data in unused space, a piece at a time. True
-    /// when all of it is clear. What was dropped but not committed isn't unused yet.
+    /// when all of it is clear. This commits history first, since what was dropped
+    /// isn't unused until then. If that has to wait for a checkpoint, so does this.
     pub fn wipe_unused(&mut self, wipe: &mut Wipe) -> Result<bool, AppendError> {
         const PIECE: u64 = 256;
         if self.failed {
             return Err(AppendError::Failed);
+        }
+        match self.commit_history() {
+            Err(AppendError::Full) => return Ok(false),
+            r => r?,
         }
         // First the spare area, then the end of the live one, and the free part of each ring.
         let area = self.layout.area;
