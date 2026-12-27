@@ -39,10 +39,12 @@ impl Seen {
         self.places.push((parent, step));
         self.places.len() as u32
     }
-    fn path(&self, mut at: u32) -> Json {
+    /// The same thing may be found very often, so each path is paid for before it's made.
+    fn path(&self, m: &mut Machine, mut at: u32) -> Res<Json> {
         let mut out = vec![];
         while at > 0 {
             let (parent, step) = &self.places[at as usize - 1];
+            m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;
             out.push(match step {
                 Step::Key(k) => json!(&**k),
                 Step::Index(i) => json!(i),
@@ -50,7 +52,7 @@ impl Seen {
             at = *parent;
         }
         out.reverse();
-        Json::Array(out)
+        Ok(Json::Array(out))
     }
 }
 
@@ -125,7 +127,7 @@ impl Machine<'_> {
             let known = seen.cells[i as usize];
             if known > 0 {
                 seen.links += 1;
-                return Ok(Some(json!({"$same": seen.path(known)})));
+                return Ok(Some(json!({"$same": seen.path(self, known)?})));
             }
             seen.cells[i as usize] = at;
         }
@@ -152,7 +154,10 @@ impl Machine<'_> {
                     let here = seen.add(at, Step::Index(n));
                     // The code makes the same function again in the same place.
                     let j = self.save_value(v, first.as_ref(), seen, here, depth + 1)?;
-                    out.push(j.unwrap_or_else(|| json!({"$same": seen.path(here)})));
+                    out.push(match j {
+                        Some(j) => j,
+                        None => json!({"$same": seen.path(self, here)?}),
+                    });
                 }
                 Json::Array(out)
             }
@@ -182,9 +187,7 @@ impl Machine<'_> {
                 }
             }
             Value::Table(i) => {
-                let (set, entries) = self.table(*i);
-                let entries = entries.clone();
-                self.charge(entries.len() * 64)?;
+                let (set, entries) = self.copy_table(*i)?;
                 let mut out = Vec::with_capacity(entries.len());
                 for (n, (k, v)) in entries.iter().enumerate() {
                     let entry = seen.add(at, Step::Index(n));
@@ -199,7 +202,7 @@ impl Machine<'_> {
             }
             Value::Function(i) if matches!(first, Some(Value::Function(f)) if f == i) => return Ok(None),
             Value::Function(_) | Value::Native(_) => {
-                let path = seen.path(at);
+                let path = seen.path(self, at)?;
                 let path: Vec<String> = path.as_array().into_iter().flatten().map(|p| p.as_str().map_or(p.to_string(), String::from)).collect();
                 return self.throw(&format!(
                     "{} is a function made while the app runs, and only data is kept between inputs. Write it as a function at the top level instead",
@@ -344,8 +347,11 @@ impl Machine<'_> {
                 };
                 for (k, j) in o {
                     let k: Rc<str> = k.as_str().into();
-                    let first = old.iter().find(|(name, _)| *name == k).map(|(_, v)| v);
-                    let v = self.load_value(j, first, links, &|| Link::Prop(i, k.clone()))?;
+                    let first = match first {
+                        Some(Value::Object(f)) => self.prop(*f, &k)?,
+                        _ => None,
+                    };
+                    let v = self.load_value(j, first.as_ref(), links, &|| Link::Prop(i, k.clone()))?;
                     self.props_mut(i)?.push((k, v));
                 }
                 for (k, v) in old {

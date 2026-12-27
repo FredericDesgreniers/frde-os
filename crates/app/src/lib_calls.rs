@@ -977,7 +977,8 @@ impl Machine<'_> {
     /// Plain data. Functions are collected into `actions` if there is such a
     /// list, and are an error if not.
     pub fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
-        self.work(1)?;
+        // What will be shown is gone over a few more times, see `show`.
+        self.work(if actions.is_some() { 4 } else { 1 })?;
         if depth > 40 {
             return self.throw("this is nested too deeply, or contains itself");
         }

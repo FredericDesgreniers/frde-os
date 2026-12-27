@@ -1,4 +1,5 @@
 //! Reads the app language, a subset of JavaScript, into a tree.
+use crate::run::{Machine, Res};
 use alloc::{
     boxed::Box,
     collections::BTreeMap,
@@ -8,6 +9,18 @@ use alloc::{
     vec,
     vec::Vec,
 };
+
+/// Several parts of the code. It may be very many, and this runs again and again,
+/// so whoever goes over them has to pay for how many there are: there is no other
+/// way to get at them. Every list in the tree below is one of these.
+#[derive(Debug)]
+pub struct Many<T>(Vec<T>);
+impl<T> Many<T> {
+    pub fn paid(&self, m: &mut Machine) -> Res<&[T]> {
+        m.work(self.0.len() / 4)?;
+        Ok(&self.0)
+    }
+}
 
 /// Interned variable name.
 pub type Sym = u32;
@@ -33,10 +46,10 @@ pub enum Kind {
     Num(f64),
     Str(Rc<str>),
     /// Text and the values between it, alternating, starting with text.
-    Template(Vec<Rc<str>>, Vec<Expr>),
+    Template(Many<Rc<str>>, Many<Expr>),
     Var(Sym),
-    Array(Vec<Arg>),
-    Object(Vec<Prop>),
+    Array(Many<Arg>),
+    Object(Many<Prop>),
     Function(Rc<Function>),
     Unary(&'static str, Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
@@ -48,11 +61,11 @@ pub enum Kind {
     Update { target: Box<Pattern>, add: f64, prefix: bool },
     Member(Box<Expr>, Rc<str>, bool),
     Index(Box<Expr>, Box<Expr>, bool),
-    Call(Box<Expr>, Vec<Arg>, bool),
-    New(Rc<str>, Vec<Arg>),
+    Call(Box<Expr>, Many<Arg>, bool),
+    New(Rc<str>, Many<Arg>),
     /// Where a chain with `?.` ends when it's cut short.
     Chain(Box<Expr>),
-    Sequence(Vec<Expr>),
+    Sequence(Many<Expr>),
 }
 
 #[derive(Debug)]
@@ -78,8 +91,8 @@ pub enum Pattern {
     Name(Sym),
     /// A property or element to assign to.
     Place(Expr),
-    Array(Vec<Option<Slot>>, Option<Box<Pattern>>),
-    Object(Vec<(Key, Slot)>, Option<Sym>),
+    Array(Many<Option<Slot>>, Option<Box<Pattern>>),
+    Object(Many<(Key, Slot)>, Option<Sym>),
 }
 
 impl Key {
@@ -94,11 +107,11 @@ impl Pattern {
             Pattern::Name(n) => out.push(*n),
             Pattern::Place(_) => {}
             Pattern::Array(slots, rest) => {
-                slots.iter().flatten().for_each(|s| s.to.names(out));
+                slots.0.iter().flatten().for_each(|s| s.to.names(out));
                 rest.iter().for_each(|r| r.names(out));
             }
             Pattern::Object(slots, rest) => {
-                slots.iter().for_each(|(_, s)| s.to.names(out));
+                slots.0.iter().for_each(|(_, s)| s.to.names(out));
                 out.extend(rest);
             }
         }
@@ -109,9 +122,9 @@ impl Pattern {
             Pattern::Name(_) => 0,
             Pattern::Place(e) => e.depth,
             Pattern::Array(slots, rest) => {
-                slots.iter().flatten().map(slot).max().unwrap_or(0).max(rest.as_ref().map_or(0, |r| r.depth()))
+                slots.0.iter().flatten().map(slot).max().unwrap_or(0).max(rest.as_ref().map_or(0, |r| r.depth()))
             }
-            Pattern::Object(slots, _) => slots.iter().map(|(k, s)| k.depth().max(slot(s))).max().unwrap_or(0),
+            Pattern::Object(slots, _) => slots.0.iter().map(|(k, s)| k.depth().max(slot(s))).max().unwrap_or(0),
         }
     }
 }
@@ -125,9 +138,9 @@ pub struct Slot {
 #[derive(Debug)]
 pub struct Function {
     pub name: Option<Sym>,
-    pub params: Vec<Slot>,
+    pub params: Many<Slot>,
     pub rest: Option<Pattern>,
-    pub body: Vec<Stmt>,
+    pub body: Many<Stmt>,
     pub arrow: bool,
     depth: u32,
 }
@@ -140,7 +153,7 @@ pub struct Stmt {
 
 #[derive(Debug)]
 pub struct Block {
-    pub body: Vec<Stmt>,
+    pub body: Many<Stmt>,
     /// It declares names, so it needs a scope.
     pub scoped: bool,
 }
@@ -148,7 +161,7 @@ pub struct Block {
 #[derive(Debug)]
 pub enum StmtKind {
     Expr(Expr),
-    Declare { constant: bool, items: Vec<(Pattern, Option<Expr>)> },
+    Declare { constant: bool, items: Many<(Pattern, Option<Expr>)> },
     Function(Sym, Rc<Function>),
     Return(Option<Expr>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
@@ -167,7 +180,7 @@ pub enum StmtKind {
     While { test: Expr, body: Box<Stmt>, first: bool, label: Option<Sym> },
     Break(Option<Sym>),
     Continue(Option<Sym>),
-    Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
+    Switch(Expr, Many<(Option<Expr>, Many<Stmt>)>),
     Try { body: Block, catch: Option<(Option<Pattern>, Block)>, finally: Option<Block> },
     Throw(Expr),
     Empty,
@@ -553,16 +566,16 @@ impl Parser<'_> {
     }
 
     fn make(&mut self, line: u32, kind: Kind) -> Result<Expr> {
-        let of = |a: &[Arg]| a.iter().map(|a| a.value.depth).max().unwrap_or(0);
+        let of = |a: &Many<Arg>| a.0.iter().map(|a| a.value.depth).max().unwrap_or(0);
         let depth = 1 + match &kind {
-            Kind::Template(_, e) | Kind::Sequence(e) => e.iter().map(|e| e.depth).max().unwrap_or(0),
+            Kind::Template(_, e) | Kind::Sequence(e) => e.0.iter().map(|e| e.depth).max().unwrap_or(0),
             Kind::Array(a) | Kind::New(_, a) => of(a),
             Kind::Object(p) => {
                 let deep = |p: &Prop| match p {
                     Prop::Value(k, e) => k.depth().max(e.depth),
                     Prop::Spread(e) => e.depth,
                 };
-                p.iter().map(deep).max().unwrap_or(0)
+                p.0.iter().map(deep).max().unwrap_or(0)
             }
             Kind::Function(f) => f.depth,
             Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::Chain(a) => a.depth,
@@ -621,7 +634,7 @@ impl Parser<'_> {
         let mut new = vec![];
         match &s.kind {
             StmtKind::Function(name, _) => new.push(*name),
-            StmtKind::Declare { items, .. } => items.iter().for_each(|(to, _)| to.names(&mut new)),
+            StmtKind::Declare { items, .. } => items.0.iter().for_each(|(to, _)| to.names(&mut new)),
             _ => {}
         }
         self.names.declares.extend(new.into_iter().map(|n| (self.names.list[n as usize].clone(), exported)));
@@ -645,7 +658,7 @@ impl Parser<'_> {
             body.push(self.statement()?);
         }
         let scoped = body.iter().any(|s| matches!(s.kind, StmtKind::Declare { .. } | StmtKind::Function(..)));
-        Ok(Block { body, scoped })
+        Ok(Block { body: Many(body), scoped })
     }
 
     fn statement(&mut self) -> Result<Stmt> {
@@ -767,7 +780,7 @@ impl Parser<'_> {
             let value = if self.eat("=") { Some(self.assignment()?) } else { None };
             items.push((to, value));
             if !self.eat(",") {
-                return Ok(StmtKind::Declare { constant, items });
+                return Ok(StmtKind::Declare { constant, items: Many(items) });
             }
         }
     }
@@ -829,7 +842,8 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok(StmtKind::Switch(value, cases))
+        let cases = cases.into_iter().map(|(test, body)| (test, Many(body))).collect();
+        Ok(StmtKind::Switch(value, Many(cases)))
     }
 
     /// Parameters and body, from the opening parenthesis.
@@ -851,20 +865,20 @@ impl Parser<'_> {
         Ok(Rc::new(f))
     }
 
-    fn params(&mut self) -> Result<(Vec<Slot>, Option<Pattern>)> {
+    fn params(&mut self) -> Result<(Many<Slot>, Option<Pattern>)> {
         let mut params = vec![];
         while !self.eat(")") {
             if self.eat("...") {
                 let rest = self.pattern()?;
                 self.expect(")")?;
-                return Ok((params, Some(rest)));
+                return Ok((Many(params), Some(rest)));
             }
             params.push(self.slot()?);
             if !self.is(")") {
                 self.expect(",")?;
             }
         }
-        Ok((params, None))
+        Ok((Many(params), None))
     }
 
     fn slot(&mut self) -> Result<Slot> {
@@ -881,14 +895,14 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.pattern()?;
                         p.expect("]")?;
-                        return Ok(Pattern::Array(slots, Some(Box::new(rest))));
+                        return Ok(Pattern::Array(Many(slots), Some(Box::new(rest))));
                     }
                     slots.push(if p.is(",") { None } else { Some(p.slot()?) });
                     if !p.is("]") {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Array(slots, None));
+                return Ok(Pattern::Array(Many(slots), None));
             }
             if p.eat("{") {
                 let mut slots = vec![];
@@ -896,7 +910,7 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.symbol()?;
                         p.expect("}")?;
-                        return Ok(Pattern::Object(slots, Some(rest)));
+                        return Ok(Pattern::Object(Many(slots), Some(rest)));
                     }
                     let start = p.at;
                     let key = p.key()?;
@@ -911,7 +925,7 @@ impl Parser<'_> {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Object(slots, None));
+                return Ok(Pattern::Object(Many(slots), None));
             }
             Ok(Pattern::Name(p.symbol()?))
         })
@@ -944,7 +958,7 @@ impl Parser<'_> {
         while self.eat(",") {
             all.push(self.assignment()?);
         }
-        self.make(line, Kind::Sequence(all))
+        self.make(line, Kind::Sequence(Many(all)))
     }
 
     fn assignment(&mut self) -> Result<Expr> {
@@ -961,14 +975,14 @@ impl Parser<'_> {
             let (params, rest) = if self.eat("(") {
                 self.params()?
             } else {
-                (vec![Slot { to: Pattern::Name(self.symbol()?), default: None }], None)
+                (Many(vec![Slot { to: Pattern::Name(self.symbol()?), default: None }]), None)
             };
             self.expect("=>")?;
             let body = if self.is("{") {
                 self.block()?.body
             } else {
                 let line = self.line();
-                vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }]
+                Many(vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }])
             };
             let f = self.finish_function(outer, Function { name: None, params, rest, body, arrow: true, depth: 0 })?;
             return self.make(line, Kind::Function(f));
@@ -1005,24 +1019,24 @@ impl Parser<'_> {
             Kind::Member(_, _, false) | Kind::Index(_, _, false) => Ok(Pattern::Place(e)),
             Kind::Array(items) if patterns => {
                 let (mut slots, mut rest) = (vec![], None);
-                for a in items {
+                for a in items.0 {
                     if a.spread {
                         rest = Some(Box::new(self.target(a.value, true)?));
                     } else {
                         slots.push(Some(slot(a.value)?));
                     }
                 }
-                Ok(Pattern::Array(slots, rest))
+                Ok(Pattern::Array(Many(slots), rest))
             }
             Kind::Object(props) if patterns => {
                 let mut slots = vec![];
-                for p in props {
+                for p in props.0 {
                     match p {
                         Prop::Value(k, v) => slots.push((k, slot(v)?)),
                         Prop::Spread(_) => return Err((line, "... can't be used here".into())),
                     }
                 }
-                Ok(Pattern::Object(slots, None))
+                Ok(Pattern::Object(Many(slots), None))
             }
             _ => Err((line, "this can't be assigned to".into())),
         }
@@ -1136,7 +1150,7 @@ impl Parser<'_> {
         }
     }
 
-    fn args(&mut self, end: &str) -> Result<Vec<Arg>> {
+    fn args(&mut self, end: &str) -> Result<Many<Arg>> {
         let mut out = vec![];
         while !self.eat(end) {
             let spread = self.eat("...");
@@ -1145,7 +1159,7 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(out)
+        Ok(Many(out))
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -1167,7 +1181,7 @@ impl Parser<'_> {
                         return Err((line, format!("unexpected {found} inside ${{ }}")));
                     }
                 }
-                Kind::Template(texts, values)
+                Kind::Template(Many(texts), Many(values))
             }
             Tok::Punct("(") => {
                 let e = self.expression()?;
@@ -1187,7 +1201,7 @@ impl Parser<'_> {
                 }
                 "new" => {
                     let what = self.name()?;
-                    let args = if self.eat("(") { self.args(")")? } else { vec![] };
+                    let args = if self.eat("(") { self.args(")")? } else { Many(vec![]) };
                     Kind::New(what, args)
                 }
                 "class" => return Err((line, "classes aren't supported: use plain objects and functions".into())),
@@ -1241,6 +1255,6 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(Kind::Object(props))
+        Ok(Kind::Object(Many(props)))
     }
 }

@@ -212,6 +212,8 @@ fn mistakes_are_explained_with_their_line() {
 #[test]
 fn nothing_runs_away() {
     worst_calls();
+    long_code();
+    large_apps();
     // On a stack smaller than the kernel's.
     let run = || {
         fails("while (true) {}", "too long");
@@ -383,19 +385,7 @@ fn worst_calls() {
         let made = timed(&format!("{first} now()")).1;
         let worst = |what: &str| {
             let code = format!("{first} while (now() < 10) try {{ {what} }} catch (e) {{}}");
-            // Other work shares the memory with it, which slows it down now and then.
-            let mut last = String::new();
-            for _ in 0..4 {
-                let (nanos, steps, most) = timed(&code);
-                assert!(most < 200, "{most} MB: {code}");
-                assert!(steps >= made, "this isn't code: {what}");
-                let steps = steps - made;
-                if nanos < 1_000_000 + 300 * steps {
-                    return;
-                }
-                last = format!("{} ms for {steps} steps: {code}", nanos / 1_000_000);
-            }
-            panic!("{last}");
+            within_limits(&code, made);
         };
         for (kind, name) in fos_app::built_in() {
             let on: &[&str] = match kind {
@@ -414,6 +404,153 @@ fn worst_calls() {
         ops.iter().for_each(|op| worst(op));
     };
     std::thread::scope(|s| make.iter().for_each(|make| drop(s.spawn(move || one(make)))));
+}
+
+/// Every kind of code, very long, and run again and again. Lists in code can only
+/// be read by paying for them, see `Many` in parse.rs: this checks the price.
+fn long_code() {
+    let n = 20_000;
+    let many = |part: &str| part.repeat(n);
+    let of = |before: &str, part: &str, after: &str| format!("{before}{}{after}", many(part));
+    let name = "x".repeat(200_000);
+    let nested = |inner: &str| format!("{}{inner}{}", "{ let a = 1; ".repeat(100), "}".repeat(100));
+    let code = [
+        (of("function f() { return", ";", "}"), "f()".to_string()),
+        (of("function f() { return\n", "z\n", "}"), "f()".into()),
+        (of("function f() {", ";", "}"), "f()".into()),
+        (of("function f() {", "function g() {}", "}"), "f()".into()),
+        (of("function f(", "z,", "a) {}"), "f()".into()),
+        (of("function f(", "z = 1,", "a) {}"), "f()".into()),
+        (of("function f(", "z,", "...a) {}"), "f(...l)".into()),
+        (of("const f = (", "[],", "a) => a"), "try { f(l) } catch (e) {}".into()),
+        (String::new(), of("if (0) {", ";", "}")),
+        (String::new(), of("if (1) {", ";", "}")),
+        (String::new(), of("a: {", "z;", "break a }")),
+        (String::new(), of("try {", ";", "} finally { }")),
+        (String::new(), of("try { throw 1 } catch (e) { throw 2;", ";", "}")),
+        (String::new(), of("let ", "z,", "z")),
+        (String::new(), of("let ", "z = 1,", "z")),
+        (String::new(), of("let [", ",", "a] = l")),
+        (String::new(), of("[", "z,", "z] = l")),
+        (String::new(), of("[", "z = 1,", "z] = []")),
+        (String::new(), of("[", "o.a,", "z] = l")),
+        (String::new(), of("({", "a: z,", "a: z} = o)")),
+        (String::new(), of("const {", "a: z,", "...r} = o")),
+        (String::new(), of("for (const [", ",", "a] of [l, l]) break")),
+        (String::new(), of("switch (1) { case 1:", "case 1:", "}")),
+        (String::new(), of("switch (1) {", "case 2:", "}")),
+        (String::new(), of("switch (1) {", "default:", "}")),
+        (String::new(), of("switch (1) { case 1: break; ", ";", "}")),
+        (String::new(), of("`", "${z}", "`")),
+        (String::new(), of("[", "z,", "z]")),
+        (String::new(), of("[", "...e,", "z]")),
+        (String::new(), of("({", "a: z,", "})")),
+        (String::new(), of("({", "...o,", "})")),
+        (String::new(), of("({", "[z]: z,", "})")),
+        (String::new(), of("(", "z,", "z)")),
+        (String::new(), of("Math.max(", "z,", "z)")),
+        (String::new(), of("new Set(", "z,", "z)")),
+        (String::new(), of("o.a?.(", "z,", "z)")),
+        (String::new(), of("for (let i = 0; i < 2; i++) {", ";", "}")),
+        (String::new(), of("for (const i of [1, 2]) {", ";", "}")),
+        (of("let ", "z,", "z; ") + "let fs", format!("for (let {} i = 0; i < 2; i++) {{ fs = () => i }}", (0..n).map(|n| format!("v{n},")).collect::<String>())),
+        (String::new(), format!("try {{ {name} }} catch (e) {{}}")),
+        (String::new(), format!("try {{ {name}() }} catch (e) {{}}")),
+        (String::new(), format!("try {{ {name} = 1 }} catch (e) {{}}")),
+        (String::new(), format!("try {{ z.{name}() }} catch (e) {{}}")),
+        (String::new(), format!("try {{ z.{name}.b }} catch (e) {{}}")),
+        (String::new(), format!("typeof {name}; o.{name}; o.{name} = 1; l.{name}")),
+        (String::new(), format!("{name}: for (;;) {{ break {name} }}")),
+        (String::new(), format!("try {{ new {name}() }} catch (e) {{}}")),
+        (String::new(), nested("z; z; z; z; z; z; z; z; z")),
+        (String::new(), nested("Math; Math; Math; Math; Math; Math")),
+    ];
+    let one = |(before, again): &(String, String)| {
+        let first = format!("const o = {{a: 1}}, l = Array({n}), e = []; {{ let z = 1; {before}\n");
+        let made = timed(&format!("{first} while (now() < 0) try {{ {again} }} catch (e) {{}} }}")).1;
+        within_limits(&format!("{first} while (now() < 10) try {{ {again} }} catch (e) {{}} }}"), made);
+    };
+    std::thread::scope(|s| code.chunks(8).for_each(|some| drop(s.spawn(move || some.iter().for_each(one)))));
+}
+
+/// What an app leaves in its variables is saved and loaded around every input,
+/// and what it shows is made into components.
+fn large_apps() {
+    let own = ["state = {}; state[k] = {}; state.l = Array(400).fill(state[k])", "state = {}; state[k] = {}; state.l = Array(100000).fill(state[k])"];
+    let apps = [
+        "const x = {}; x[k] = x; state = Array(9000).fill(x)",
+        "let x = {}; const top = x; for (let i = 0; i < 40; i++) { x[k + i] = {}; x = x[k + i] } state = [top, Array(9000).fill(x)]",
+        "state = Array(100000).fill('ab')",
+        "state = Array(9000).fill('x'.repeat(1000000))",
+        "const x = Array(100000); state = [x, x, x, x, x, x]",
+        "state = new Map(); for (let i = 0; i < 2000; i++) state.set({i}, k)",
+        "state = {}; for (let i = 0; i < 2000; i++) state['k' + i] = i",
+        "for (let i = 0; i < 2000; i++) state.old['k' + i] = i",
+        "state = {}; state[k] = () => 1",
+        "actions[k]()",
+        "throw {name: 'Error', message: k}",
+    ];
+    let views = [
+        "Array(100000).fill({type: 'text', text: 'a'})",
+        "Array(90000).fill('a')",
+        "[...'x'.repeat(90000)]",
+        "Array(40).fill(k)",
+        "Array(3000).fill({type: 'button', label: 'a', action: () => 1})",
+        "Array(8000).fill({type: k})",
+        "({type: 'canvas', width: 100, height: 100, shapes: Array(100000).fill({rect: [1, 2, 3, 4]})})",
+        "Array(9000).fill(Array(10).fill('a'))",
+        "Array(3000).fill([[[[['a']]]]])",
+        "({[k]: k})",
+    ];
+    let mut last = String::new();
+    // A few times, for the same reason as in `within_limits`.
+    let mut fine = |what: &str, host: &Files, run: &mut dyn FnMut()| {
+        let fine = (0..4).any(|_| {
+            host.1.set(0);
+            let (start, before) = (worked(), USED.get());
+            MOST.set(before);
+            run();
+            let (nanos, most) = (worked() - start, (MOST.get() - before) >> 20);
+            last = format!("{what}: {} ms and {most} MB for {} steps", nanos / 1_000_000, host.1.get());
+            nanos < 1_000_000 + 300 * host.1.get() && most < 200
+        });
+        assert!(fine, "{last}");
+    };
+    for what in views {
+        for size in [10, 1_000_000] {
+            let host = Files(vec![], Default::default());
+            let code = format!("const k = 'x'.repeat({size}); function view() {{ return {what} }}");
+            let (app, _) = App::start(&code, &Value::Null, &host).unwrap();
+            fine(what, &host, &mut || drop(app.view(&host)));
+        }
+    }
+    for what in own.iter().chain(&apps) {
+        for size in [10, 10_000, 1_000_000] {
+            let old: String = (0..2000).map(|n| format!("k{n}: {n},")).collect();
+            let code = format!("const k = 'x'.repeat({size}); let state = {{old: {{{old}}}}}; function key() {{ {what} }} function view() {{ return ['x'] }}");
+            let host = Files(vec![], Default::default());
+            let (mut app, _) = App::start(&code, &Value::Null, &host).unwrap();
+            // Twice, since the second starts from what the first one left.
+            for _ in 0..2 {
+                fine(&format!("{size}, {what}"), &host, &mut || drop(app.input(&host, Input::Key("a".into()))));
+            }
+        }
+    }
+}
+
+fn within_limits(code: &str, made: u64) {
+    // Other work shares the memory with it, which slows it down now and then.
+    let mut last = String::new();
+    for _ in 0..4 {
+        let (nanos, steps, most) = timed(code);
+        assert!(steps >= made, "this isn't code: {}", &code[code.len().saturating_sub(200)..]);
+        let steps = steps - made;
+        if nanos < 1_000_000 + 300 * steps && most < 200 {
+            return;
+        }
+        last = format!("{} ms and {most} MB for {steps} steps", nanos / 1_000_000);
+    }
+    panic!("{last}: {} … {}", code.chars().take(400).collect::<String>(), code.chars().rev().take(80).collect::<Vec<_>>().iter().rev().collect::<String>());
 }
 
 /// Nanoseconds since the first `now()` in the code, all steps, and the most memory in MB.
@@ -441,7 +578,9 @@ fn timed(code: &str) -> (u64, u64, isize) {
     let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0));
     let before = USED.get();
     MOST.set(before);
-    let _ran = fos_app::script(code, &host);
+    let ran = fos_app::script(code, &host);
+    // Without a word from the code there was none.
+    assert!(host.0.get() > 1 || ran.error.is_some_and(|e| e.contains("too")), "this isn't code: {}", code.chars().take(300).collect::<String>());
     let took = host.1.get().map_or(0, |start| worked() - start);
     (took, host.2.get(), (MOST.get() - before) >> 20)
 }

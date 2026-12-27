@@ -3,7 +3,7 @@
 //! nothing needs collecting.
 use crate::{
     lib_calls::is_native,
-    parse::{Arg, Block, Expr, Function, Key, Kind, Names, Pattern, Prop, Slot, Stmt, StmtKind, Sym},
+    parse::{Arg, Block, Expr, Function, Key, Kind, Many, Names, Pattern, Prop, Slot, Stmt, StmtKind, Sym},
 };
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 
@@ -257,6 +257,8 @@ impl<'h> Machine<'h> {
     }
 
     pub fn throw<T>(&mut self, why: &str) -> Res<T> {
+        // It may have a long name in it.
+        self.charge(why.len())?;
         let message = Value::Str(why.into());
         let e = self.alloc(Cell::Object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), message)]))?;
         Err(Error::Thrown(Value::Object(e), self.line))
@@ -581,7 +583,9 @@ impl<'h> Machine<'h> {
 
     /// A variable and the scope it's in.
     fn find_in(&mut self, mut scope: u32, name: Sym) -> Option<(u32, &mut Var)> {
-        loop {
+        for depth in 1u64.. {
+            // Now and then for blocks in blocks in blocks.
+            self.steps = self.steps.saturating_sub((depth % 16 == 0) as u64);
             let Cell::Scope { vars, parent } = &self.cells[scope as usize] else { return None };
             let at = if scope == self.globals {
                 (self.places.get(name as usize).copied().unwrap_or(0) as usize).checked_sub(1)
@@ -595,6 +599,7 @@ impl<'h> Machine<'h> {
             }
             scope = (*parent)?;
         }
+        None
     }
 
     pub fn global(&mut self, name: &str) -> Option<Value> {
@@ -676,7 +681,8 @@ impl<'h> Machine<'h> {
         Ok(())
     }
 
-    fn body(&mut self, code: &[Stmt], scope: u32) -> Res<Flow> {
+    fn body(&mut self, code: &Many<Stmt>, scope: u32) -> Res<Flow> {
+        let code = code.paid(self)?;
         self.hoist(code, scope)?;
         for s in code {
             match self.statement(s, scope)? {
@@ -704,7 +710,7 @@ impl<'h> Machine<'h> {
                 self.eval(e, scope)?;
             }
             StmtKind::Declare { constant, items } => {
-                for (to, value) in items {
+                for (to, value) in items.paid(self)? {
                     let v = match value {
                         Some(e) => self.eval(e, scope)?,
                         None => Value::Undefined,
@@ -785,6 +791,7 @@ impl<'h> Machine<'h> {
             StmtKind::Break(l) => return Ok(Flow::Break(*l)),
             StmtKind::Continue(l) => return Ok(Flow::Continue(*l)),
             StmtKind::Switch(value, cases) => {
+                let cases = cases.paid(self)?;
                 let value = self.eval(value, scope)?;
                 let mut start = None;
                 for (i, (test, _)) in cases.iter().enumerate() {
@@ -880,6 +887,7 @@ impl<'h> Machine<'h> {
 
     /// Give `value` to a pattern: new variables if `declare` says so, else existing places.
     fn bind(&mut self, to: &Pattern, value: Value, scope: u32, declare: Option<bool>) -> Res<()> {
+        self.work(1)?;
         match to {
             Pattern::Name(s) => match declare {
                 Some(constant) => self.define(scope, *s, value, constant),
@@ -890,6 +898,7 @@ impl<'h> Machine<'h> {
                 self.set(&of, &key, value)
             }
             Pattern::Array(slots, rest) => {
+                let slots = slots.paid(self)?;
                 let items = self.items(&value)?;
                 for (i, slot) in slots.iter().enumerate() {
                     if let Some(s) = slot {
@@ -907,7 +916,7 @@ impl<'h> Machine<'h> {
                     return self.throw("can't take properties from nothing");
                 }
                 let mut used = vec![];
-                for (key, slot) in slots {
+                for (key, slot) in slots.paid(self)? {
                     let key = self.key(key, scope)?;
                     let v = self.get(&value, &Value::Str(key.clone()))?;
                     used.push(key);
@@ -1133,7 +1142,7 @@ impl<'h> Machine<'h> {
             }
             Kind::Sequence(all) => {
                 let mut last = Value::Undefined;
-                for e in all {
+                for e in all.paid(self)? {
                     last = self.eval(e, scope)?;
                 }
                 Ok(last)
@@ -1148,7 +1157,8 @@ impl<'h> Machine<'h> {
         self.cut_short
     }
 
-    fn template(&mut self, texts: &[Rc<str>], values: &[Expr], scope: u32) -> Res<Value> {
+    fn template(&mut self, texts: &Many<Rc<str>>, values: &Many<Expr>, scope: u32) -> Res<Value> {
+        let (texts, values) = (texts.paid(self)?, values.paid(self)?);
         let mut out = Text::default();
         out.add(self, &texts[0])?;
         for (v, text) in values.iter().zip(&texts[1..]) {
@@ -1159,7 +1169,8 @@ impl<'h> Machine<'h> {
         Ok(out.done())
     }
 
-    fn make_object(&mut self, props: &[Prop], scope: u32) -> Res<Value> {
+    fn make_object(&mut self, props: &Many<Prop>, scope: u32) -> Res<Value> {
+        let props = props.paid(self)?;
         let o = self.alloc(Cell::Object(Vec::with_capacity(props.len())))?;
         for p in props {
             match p {
@@ -1344,7 +1355,8 @@ impl<'h> Machine<'h> {
         Ok(v)
     }
 
-    fn args(&mut self, args: &[Arg], scope: u32) -> Res<Vec<Value>> {
+    fn args(&mut self, args: &Many<Arg>, scope: u32) -> Res<Vec<Value>> {
+        let args = args.paid(self)?;
         let mut out = Vec::with_capacity(args.len());
         for a in args {
             let v = self.eval(&a.value, scope)?;
@@ -1357,7 +1369,7 @@ impl<'h> Machine<'h> {
         Ok(out)
     }
 
-    fn call_expr(&mut self, f: &Expr, args: &[Arg], maybe: bool, scope: u32, line: u32) -> Res<Value> {
+    fn call_expr(&mut self, f: &Expr, args: &Many<Arg>, maybe: bool, scope: u32, line: u32) -> Res<Value> {
         // `of.name(…)`: either a function kept in an object, or a built-in one.
         let (of, name) = match &f.kind {
             Kind::Member(of, name, maybe) => {
@@ -1418,13 +1430,14 @@ impl<'h> Machine<'h> {
         if let Some(this) = if code.arrow { bound } else { this } {
             self.define(scope, self.this, this, false)?;
         }
+        let params = code.params.paid(self)?;
         if let Some(rest) = &code.rest {
-            let left = args.split_off(code.params.len().min(args.len()));
+            let left = args.split_off(params.len().min(args.len()));
             let left = self.array(left)?;
             self.bind(rest, left, scope, Some(false))?;
         }
         let mut args = args.into_iter();
-        for p in &code.params {
+        for p in params {
             self.bind_slot(p, args.next().unwrap_or(Value::Undefined), scope, Some(false))?;
         }
         let outer = core::mem::take(&mut self.cut_short);
