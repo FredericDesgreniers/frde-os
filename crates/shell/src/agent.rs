@@ -313,9 +313,24 @@ impl Agent {
         match () {
             _ if !p.contains(x, y) => Touch::Elsewhere,
             _ if has_button(p) && x >= p.x + p.w - PILL && y >= p.y + p.h - PILL => Touch::Switch,
-            _ if self.lines.first().is_none_or(|l| y >= l.y - PILL / 2) => Touch::Prompt,
+            _ if self.prompt_at().iter().any(|r| r.contains(x, y)) => Touch::Prompt,
             _ => Touch::Talk,
         }
+    }
+
+    /// Where a click is for the prompt, as it was last drawn.
+    /// The second part is above the round button, next to the upper lines.
+    pub fn prompt_at(&self) -> [Rect; 2] {
+        let p = self.panel;
+        let top = self.lines.first().map_or(p.y, |l| p.y.max(l.y - PILL / 2));
+        let (h, side) = (p.y + p.h - top, if has_button(p) { PILL } else { 0 });
+        [Rect::new(p.x, top, p.w - side, h), Rect::new(p.x + p.w - side, top, side, h - PILL)]
+    }
+
+    /// The parts of `r` that neither the pill nor the bubble is in front of.
+    pub fn uncovered(&self, r: Rect) -> Vec<Rect> {
+        let bubble = if self.bubble.target() > 0 { self.bubble_at } else { Rect::default() };
+        around(r, self.panel).into_iter().flat_map(|part| around(part, bubble)).collect()
     }
 
     /// The place in the prompt that is nearest to this one on screen.
@@ -722,6 +737,23 @@ fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts
     let lines = wrap(fonts, Style::CAPTION, &words, w);
     let w = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
     Changes { did: did.clone(), undo, undone, lines, w }
+}
+
+/// What is left of `r` above, below and on both sides of `hole`.
+fn around(r: Rect, hole: Rect) -> Vec<Rect> {
+    let h = r.intersect(&hole);
+    if h.is_empty() {
+        return Vec::from([r]);
+    }
+    let (right, bottom) = (h.x + h.w, h.y + h.h);
+    let mut parts = Vec::from([
+        Rect { h: h.y - r.y, ..r },
+        Rect { y: bottom, h: r.y + r.h - bottom, ..r },
+        Rect { x: r.x, w: h.x - r.x, ..h },
+        Rect { x: right, w: r.x + r.w - right, ..h },
+    ]);
+    parts.retain(|p| !p.is_empty());
+    parts
 }
 
 /// A pill that made room for a game has no round button.

@@ -91,6 +91,8 @@ publishes `main`, and needs the right to push to the website.
   looks up does go to the model, through the website. Google must know the website: make
   a client of the type "Web application" with the redirect address
   `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
+- A phone shows its keyboard when you tap a text: the prompt, or an input in an app. The
+  machine tells the page where those are, because the page must ask for the keyboard during the tap.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 
