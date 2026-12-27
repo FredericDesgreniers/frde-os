@@ -113,6 +113,8 @@ pub struct Talk<'a> {
     pub marked: Selection,
     pub notice: Option<&'a str>,
     pub active: bool,
+    /// Whether the blinking caret is there right now.
+    pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
 }
@@ -466,7 +468,7 @@ impl Agent {
             }
             // Where a line wraps, the caret goes to the start of the next.
             let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
-            if let Some((y, x)) = caret.filter(|_| talk.active) {
+            if let Some((y, x)) = caret.filter(|_| talk.active && talk.caret) {
                 c.fill(Rect::new(x + 1, y + 1, 2, 18), t.text);
             }
         });

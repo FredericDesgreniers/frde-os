@@ -132,7 +132,8 @@ The page fills the screen, and the agent is a layer on top of it.
   Super, Esc or a click beside it closes it, and so does asking for something.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
-  select, double-click for a word. There is no undo. In a web page on a Mac, the keys
+  select, double-click for a word. The caret blinks, and stays in sight while you type.
+  There is no undo. In a web page on a Mac, the keys
   are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
 - An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.

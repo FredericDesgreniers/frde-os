@@ -337,6 +337,65 @@ fn little_is_drawn_again() {
     assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
 }
 
+/// The caret blinks where typing goes, stays in sight while you type, and
+/// costs only a little drawing.
+#[test]
+fn the_caret_blinks() {
+    let mut d = Desk::new("Walk", WALKER);
+    // Ten seconds pass: what was drawn each time that anything moved, and how that looks.
+    let watch = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {
+            d.draw();
+        }
+        d.key(Key::Edit(Edit::Move(To::End)));
+        let shown = d.draw();
+        let mut seen = Vec::new();
+        for _ in 0..1000 {
+            if d.shell.glide(10) {
+                let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+                let r = d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
+                seen.push((r, d.px == shown));
+            }
+        }
+        (shown, seen)
+    };
+    let in_turns = |seen: &[(fos_ui::Rect, bool)]| seen.len() == 18 && seen.iter().enumerate().all(|(i, s)| s.1 == (i % 2 == 1));
+
+    // The prompt, with and without text in it.
+    d.key(Key::Esc);
+    for _ in 0..2 {
+        let (_, seen) = watch(&mut d);
+        assert!(in_turns(&seen), "{seen:?}");
+        d.key(Key::Char('a'));
+    }
+    // Typing brings it back at once, and keeps it there.
+    let (shown, _) = watch(&mut d);
+    d.shell.glide(600);
+    assert!(d.draw() != shown);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(d.draw() == shown);
+    for _ in 0..10 {
+        d.shell.glide(300);
+        d.key(Key::Edit(Edit::Move(To::End)));
+        assert!(d.draw() == shown);
+    }
+
+    // An input on the page. Before it in the order is the picture, which has no caret.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
+    d.key(Key::Tab);
+    d.key(Key::Char('b'));
+    let (_, seen) = watch(&mut d);
+    assert!(in_turns(&seen), "{seen:?}");
+    // The pill is always drawn, so it's part of what changed.
+    let far = |r: &fos_ui::Rect| r.w > 640;
+    assert!(!seen.iter().any(|(r, _)| far(r)), "{seen:?}");
+    // While keys go to the game, there's nothing to blink.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
+}
+
 /// The model is told about every command and component there is, and every
 /// example it sees is one the system accepts.
 #[test]
