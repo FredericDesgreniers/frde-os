@@ -18,7 +18,7 @@ struct Page {
 
 impl Page {
     fn new(seed: u64) -> Self {
-        let m = Machine::open(Sparse::open(SimDisk::new(2049, seed), true), NOW, seed, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
         Page { m: Some(m), up: 0, waiting: vec![] }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
@@ -63,7 +63,7 @@ impl Page {
         let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
         self.waiting.clear();
-        self.m = Some(Machine::open(Sparse::open(disk, false), NOW + self.up, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
     }
 }
 
@@ -296,9 +296,9 @@ fn chaos() {
     let mut cuts = 0;
     for seed in 0..60 {
         let mut rng = Rng::new(seed);
-        let mut disk = SimDisk::new(2049, seed);
+        let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
-        let Ok(m) = Machine::open(Sparse::open(disk, true), NOW, seed, true) else {
+        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![] };
@@ -351,19 +351,15 @@ impl BlockDevice for Counted {
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let m = Machine::open(Sparse::open(Counted(disk, 0), new), NOW, 1, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
         let Counted(disk, read) = m.into_device().into_device();
         (disk, read)
     };
-    let (disk, first) = start(SimDisk::new(ALL + 1, 1), true);
+    let (disk, first) = start(SimDisk::new(ALL + 2, 1), true);
     let (mut disk, second) = start(disk, false);
     assert!(first < ALL / 50 && second < ALL / 20, "{first} and {second} blocks of {ALL}");
     // Without its map it looks at everything, but only once.
-    disk.rot(0);
-    let mut bad = [0; BLOCK];
-    disk.read(0, &mut bad).unwrap();
-    bad[..600].fill(7);
-    disk.write(0, &bad).unwrap();
+    disk.write(0, &[7; 2 * BLOCK]).unwrap();
     let (disk, third) = start(disk, false);
     let (_, fourth) = start(disk, false);
     assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");

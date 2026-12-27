@@ -136,8 +136,12 @@ extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
     let mut opened = None;
     if blocks > 0 {
         let file = File(blocks);
-        let disk = if old == 1 { Disk::Old(file) } else { Disk::File(Box::new(Sparse::open(file, new == 1))) };
-        match Machine::open(disk, now as u64, salt as u64, true) {
+        let disk = if old == 1 {
+            Ok(Disk::Old(file))
+        } else {
+            Sparse::open(file, new == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e))
+        };
+        match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, true)) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),

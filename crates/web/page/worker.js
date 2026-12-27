@@ -2,7 +2,7 @@
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
 // A map of what was written comes before the disk itself, except in the old file.
-const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 4096;
+const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
@@ -98,7 +98,11 @@ async function carry({ id, method, url, headers, body }) {
 /** The disk's file. A machine from before the map keeps the one it has. */
 async function open() {
   const folder = await navigator.storage.getDirectory();
-  const has = (name) => folder.getFileHandle(name).then(() => true, () => false);
+  const has = (name) => folder.getFileHandle(name).then(() => true, (e) => {
+    // Any other reason says nothing, and taking it for "no" could hide a machine for good.
+    if (e.name === "NotFoundError") return false;
+    throw e;
+  });
   const old = !(await has(FILE)) && (await has(OLD));
   const handle = await (await folder.getFileHandle(old ? OLD : FILE, { create: true })).createSyncAccessHandle();
   const isNew = handle.getSize() === 0;

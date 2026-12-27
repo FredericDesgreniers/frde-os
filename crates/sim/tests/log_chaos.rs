@@ -207,6 +207,49 @@ fn fuzz_open_garbage() {
         }
         let _ = Log::open(run.disk);
     }
+    // The same with a map in front, which may be damaged too.
+    for seed in 0..2000u64 {
+        let mut log = Log::format(Sparse::open(SimDisk::new(BLOCKS + 2, seed), true).ok().unwrap(), seed, b"x").unwrap();
+        log.append(&[b"y"]).unwrap();
+        let mut disk = log.into_device().into_device();
+        for _ in 0..1 + disk.rng.below(40) {
+            let b = disk.rng.below(BLOCKS + 2);
+            disk.rot(b);
+        }
+        let new = disk.rng.below(2) == 0;
+        if let Ok(disk) = Sparse::open(disk, new) {
+            assert!(!matches!(Log::open(disk), Err((OpenError::Blank, _))), "seed {seed}: something was saved here");
+        }
+    }
+}
+
+/// Whoever opens a disk may be wrong about what it is. That must not cost anything.
+#[test]
+fn a_map_goes_by_what_is_on_the_disk() {
+    let saved = |r: Result<Opened<Sparse<SimDisk>>, _>| r.map(|o| o.events).map_err(|(e, _): (OpenError, _)| e);
+    // It isn't new.
+    let mut log = Log::format(Sparse::open(SimDisk::new(BLOCKS + 2, 1), true).ok().unwrap(), 1, b"").unwrap();
+    log.append(&[b"kept"]).unwrap();
+    let disk = log.into_device().into_device();
+    assert_eq!(saved(Log::open(Sparse::open(disk.clone(), true).ok().unwrap())), Ok(vec![b"kept".to_vec()]));
+    // One copy of the map stayed as it was before this was saved, although the disk said otherwise.
+    for stale in 0..2 {
+        let mut empty = Sparse::open(SimDisk::new(BLOCKS + 2, 1), false).ok().unwrap().into_device();
+        let mut map = [0; BLOCK];
+        empty.read(stale, &mut map).unwrap();
+        let mut d = disk.clone();
+        d.write(stale, &map).unwrap();
+        assert_eq!(saved(Log::open(Sparse::open(d, false).ok().unwrap())), Ok(vec![b"kept".to_vec()]), "copy {stale}");
+    }
+    // It has no map.
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, b"").unwrap();
+    log.append(&[b"kept"]).unwrap();
+    for new in [false, true] {
+        let Err((e, disk)) = Sparse::open(log.into_device(), new) else { panic!("took a log for a map") };
+        assert_eq!(e, OpenError::Foreign);
+        log = Log::open(disk).unwrap().log;
+        assert_eq!(log.next_seq(), 2);
+    }
 }
 
 #[test]
@@ -226,9 +269,9 @@ fn a_map_never_hides_what_was_saved() {
     for seed in 0..400 {
         let mut rng = Rng::new(seed);
         // Not a whole number of parts.
-        let mut inner = SimDisk::new(1 + 64 * 5 + 7, seed);
+        let mut inner = SimDisk::new(2 + 64 * 5 + 7, seed);
         inner.io_error_permille = rng.below(2) * 30;
-        let mut disk = Sparse::open(inner, true);
+        let mut disk = Sparse::open(inner, true).ok().unwrap();
         let blocks = disk.blocks();
         // For each block, what it may hold. One value once it's saved.
         let mut may: Vec<Vec<u8>> = vec![vec![0]; blocks as usize];
@@ -251,7 +294,7 @@ fn a_map_never_hides_what_was_saved() {
             if rng.below(2) == 0 {
                 // The power goes while it finds its map, or writes.
                 inner.crash_in = Some(rng.below(4));
-                let mut d = Sparse::open(inner, false);
+                let mut d = Sparse::open(inner, false).ok().unwrap();
                 let at = rng.below(blocks);
                 if d.write(at, &vec![99; BLOCK]).and_then(|()| d.flush()).is_ok() {
                     may[at as usize] = vec![99];
@@ -264,10 +307,13 @@ fn a_map_never_hides_what_was_saved() {
             inner.power_cycle();
             cuts += 1;
             if rng.below(4) == 0 {
-                inner.rot(0);
+                inner.rot(rng.below(2));
+                if rng.below(2) == 0 {
+                    let _ = inner.write(0, &[7; 2 * BLOCK]); // It lands also when it says that it failed.
+                }
                 rotten += 1;
             }
-            disk = Sparse::open(inner, false);
+            disk = Sparse::open(inner, false).ok().unwrap();
             let mut b = vec![0; blocks as usize * BLOCK];
             while disk.read(0, &mut b).is_err() {}
             for (i, b) in b.chunks(BLOCK).enumerate() {
