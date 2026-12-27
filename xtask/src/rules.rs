@@ -217,12 +217,13 @@ fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64)
     }
 }
 
-/// Every rule that no test guards, with what to do about it.
-fn unguarded(root: &Path, target: &Path, text: &str, secs: u64) -> Result<Vec<String>, String> {
+/// Every rule that no test guards, with what to do about it. The copy is built in a
+/// folder of its own: Cargo can't tell it from the real code, and would mix the two.
+fn unguarded(root: &Path, own: &Path, text: &str, secs: u64) -> Result<Vec<String>, String> {
     let rules = parse(text)?;
-    let to = target.join("rules");
+    let to = own.join("code");
     sync(&to, &copy(root, &rules)?).map_err(|e| format!("copying the code: {e}"))?;
-    let programs = build(&to, target, &rules)?;
+    let programs = build(&to, &own.join("build"), &rules)?;
     // Each test also runs with all rules in place: if it fails then, it says nothing.
     let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|r| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
     runs.extend(rules.iter().enumerate().map(|(n, r)| (r.test.as_str(), Some(n))));
@@ -264,7 +265,7 @@ fn unguarded(root: &Path, target: &Path, text: &str, secs: u64) -> Result<Vec<St
 
 pub fn problems(root: &Path) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
-    unguarded(root, &root.join("target"), &text, TEST_SECS).unwrap_or_else(|e| vec![e])
+    unguarded(root, &root.join("target/rules"), &text, TEST_SECS).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]
@@ -321,7 +322,7 @@ mod tests {
             #[test] fn slow() { while a::even(2) { std::thread::sleep(std::time::Duration::from_millis(9)) } }
             #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
         assert!(Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
-        let look = |rules: &str| unguarded(&dir, &dir.join("target"), rules, 3);
+        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), rules, 3);
         for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             // The second rule is on during the first, or `small` would fail for another reason.
@@ -331,6 +332,10 @@ mod tests {
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
         }
         assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
+        // The real code still builds and runs without any of this.
+        let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")
+            .env("RULE_OFF", "0").args(["test", "--test", "t", "weak"]).output().unwrap();
+        assert!(real.status.success() && !String::from_utf8_lossy(&real.stderr).contains("rule_is_off"), "{real:?}");
         // A test that was deleted isn't found in the copy either.
         fs::remove_file(dir.join("a/tests/t.rs")).unwrap();
         assert!(look(&rule("small", "x < 10", "true", "small")).is_err());

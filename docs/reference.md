@@ -363,7 +363,7 @@ next to it as `disk-before-history.img`.
 ## Rules the tests enforce
 
 `rules.toml` names the most important of these, the code that sees to each and the
-test that guards it. `./os check` builds a copy of the code in `target/rules` in which every
+test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
 rule has a switch, and runs each test with its rule off. If it still passes, the
 rule could be lost without anyone noticing, so the check fails. The same goes for a test
 that fails with every rule in place, that is gone, or that takes over a minute.
