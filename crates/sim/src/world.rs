@@ -24,6 +24,8 @@ pub struct Stats {
     pub fetched: u64,
     pub outages: u64,
     pub compactions: u64,
+    /// How often a batch didn't fit while the other area still had to go to history.
+    pub squeezed: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
     pub looks_back: u64,
@@ -46,7 +48,7 @@ pub struct Stats {
     pub commands: BTreeSet<usize>,
 }
 
-/// How many commands there are.
+/// How many commands there are. Raise it with every number that you add below.
 pub const COMMANDS: usize = 28;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
@@ -120,6 +122,16 @@ fn print(s: &State) -> String {
     let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
     lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
     serde_json::to_string(&s).expect("a state is JSON")
+}
+
+/// Whether only ticks happened after event `shown`, up to the moment that this
+/// state is from. Those may be joined. If anything else did, history has lost it.
+pub fn only_ticks_since(shown: u64, state: &str) -> bool {
+    let s: serde_json::Value = serde_json::from_str(state).expect("a state");
+    let last = s["recent_at"].as_array().and_then(|r| r.last()).and_then(|n| n.as_u64()).unwrap_or(0);
+    // Ticks in a row have the number of the first.
+    let ticks = s["ticked"].as_u64().expect("a number") > 0;
+    shown + ticks as u64 >= last
 }
 
 impl World {
@@ -218,11 +230,16 @@ impl World {
     /// What we can still see of the past is what happened then.
     fn look_back(&mut self, times: u64) {
         let seen = std::mem::take(&mut self.seen);
+        // A disk that can't be read right now shows less, so look without that.
+        let disk = self.rt().device();
+        let faults = (disk.io_error_permille, disk.crash_in.take());
+        disk.io_error_permille = 0;
         let numbers: Vec<u64> = seen.keys().copied().collect();
         for _ in 0..times {
             let n = *self.rng.pick(&numbers);
             let Some(past) = self.rt().past(Moment::Event(n)) else { continue };
             assert!(past.events <= n, "seed {}: asked for event {n}, got {}", self.seed, past.events);
+            assert!(only_ticks_since(past.events, &seen[&n]), "seed {}: asked for event {n}, got {}, and something happened in between", self.seed, past.events);
             if let Some(was) = seen.get(&past.events) {
                 let is = print(&past);
                 let at = is.bytes().zip(was.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(100);
@@ -231,6 +248,8 @@ impl World {
                 self.stats.looks_back += 1;
             }
         }
+        let disk = self.rt().device();
+        (disk.io_error_permille, disk.crash_in) = faults;
         self.seen = seen;
     }
 
@@ -489,7 +508,7 @@ impl World {
                     return;
                 }
             }
-            let gen = self.rt().log().generation();
+            let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
@@ -499,6 +518,7 @@ impl World {
             }
             let new: Vec<String> = self.hidden[known..].iter().map(|(_, word)| word.clone()).collect();
             let spilled = self.rt().log().generation() > gen;
+            self.stats.squeezed += (spilled && unmoved) as u64;
             for (path, words) in erases {
                 if self.rt().state().erasing.contains_key(&path) {
                     self.stats.regretted += 1;

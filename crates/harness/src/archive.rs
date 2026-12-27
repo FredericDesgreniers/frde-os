@@ -196,7 +196,7 @@ impl Archive {
         Archive { at, pack: Pack::new(), key: None, chapter: None, ready: None, read: false }
     }
 
-    fn step<D: BlockDevice>(&mut self, log: &mut Log<D>, erasing: &Erasing) -> Result<Step, AppendError> {
+    fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
         if let Some((note, content)) = &self.ready {
             let Some(pos) = log.put_history(0, Note { chapter: self.chapter, ..*note }, content)? else { return Ok(Step::NoRoom) };
             self.chapter = self.chapter.or(Some(pos));
@@ -239,7 +239,6 @@ impl Archive {
                         let chapter = end.filter(|e| e.last == through).map(|e| e.chapter);
                         self.chapter = chapter.filter(|c| log.entry(0, *c).is_some());
                     } else if needs_key(log, 0, seq) {
-                        let bytes = if erasing.is_empty() { bytes } else { erasing.snapshot(&bytes, seq) };
                         let now = time_of(&bytes);
                         // It's how things were right after the event before `seq`.
                         let note = Note { kind: Kind::Key, first: seq - 1, last: seq - 1, from: now, to: now, ..BLANK };
@@ -252,9 +251,8 @@ impl Archive {
                 Some(Piece::Events { first, events }) => {
                     let through = log.history().through();
                     for (n, raw) in (first..).zip(events).filter(|(n, _)| *n > through) {
-                        let Ok(mut ev) = serde_json::from_slice::<Event>(&raw) else { continue };
+                        let Ok(ev) = serde_json::from_slice::<Event>(&raw) else { continue };
                         size += raw.len();
-                        let raw = if erasing.redact(n, &mut ev) { to_json(&ev) } else { raw };
                         self.pack.add(n, &ev, &raw, None);
                     }
                     if self.pack.len() >= RECORD {
@@ -473,15 +471,6 @@ impl Erasing {
         }
         found
     }
-
-    fn snapshot(&self, bytes: &[u8], seq: u64) -> Vec<u8> {
-        if let Some(mut s) = read_state(bytes) {
-            if self.state(&mut s, seq) {
-                return write_state(&s);
-            }
-        }
-        bytes.to_vec()
-    }
 }
 
 /// Takes files out of the history that is already stored.
@@ -617,12 +606,11 @@ impl Keeper {
         if self.need_room(log)? {
             return Ok(None);
         }
-        let erasing = Erasing::of(state);
         if self.archive.is_none() {
             self.archive = log.unarchived().map(Archive::new);
         }
         if let Some(a) = self.archive.as_mut().filter(|_| !self.stuck) {
-            match a.step(log, &erasing)? {
+            match a.step(log)? {
                 Step::More => {}
                 Step::Done => self.archive = None,
                 Step::NoRoom if log.history().pending() => match log.commit_history() {
@@ -642,6 +630,7 @@ impl Keeper {
             return Ok(None);
         }
         // What is to be erased must be out of the live area first.
+        let erasing = Erasing::of(state);
         let waiting = erasing.0.iter().any(|(_, n)| *n >= log.live_from());
         let used = log.used_percent();
         let small = (self.dumped.max(state.stored_bytes()) as u64 * 100 / log.capacity_bytes()) * 2;

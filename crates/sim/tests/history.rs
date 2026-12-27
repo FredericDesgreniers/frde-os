@@ -2,7 +2,7 @@
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
 use fos_log::{history, old, BlockDevice, IoError, BLOCK};
-use fos_sim::{disk::SimDisk, Rng};
+use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
 /// A disk that never fails, for long runs.
@@ -104,6 +104,7 @@ fn check(rt: &mut Runtime<Mem>, seen: &Seen, what: &str) -> (usize, usize) {
             assert!(text(&past) == *was, "{what}: event {n} isn't as it was:\n{}\n{was}", text(&past));
             exact += 1;
         } else {
+            assert!(only_ticks_since(past.events, was), "{what}: asked for event {n}, got {}, and something happened in between", past.events);
             merged += 1;
             if let Some(was) = seen.get(&past.events) {
                 assert!(text(&past) == *was, "{what}: event {} isn't as it was", past.events);
