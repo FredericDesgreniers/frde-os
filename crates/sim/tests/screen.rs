@@ -500,7 +500,7 @@ fn an_agent_drives_an_app() {
     let vars = d.rt.state().views["List"].vars.clone();
     assert_eq!(vars, serde_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
     let results = seen["results"].to_string();
-    for said in ["state.items.1 = \\\"eggs", "only: Add", "oat milk", "shown"] {
+    for said in ["state.items got [\\\"eggs", "only: Add", "oat milk", "shown"] {
         assert!(results.contains(said), "{said}: {results}");
     }
     assert_eq!(seen["open_app"]["variables"], vars);
@@ -577,6 +577,40 @@ fn the_agent_knows_what_was_done_by_hand() {
     }
     assert_eq!(rt.state().acts.len(), 30);
     assert!(serde_json::to_string(&rt.state().acts).unwrap().len() < 40_000);
+}
+
+/// In a long list the log keeps the whole new list, and the agent still learns
+/// which one went. What the press made the app do belongs to it too.
+#[test]
+fn the_agent_knows_what_a_press_led_to() {
+    let code = "let state = {items: []}; for (let i = 0; i < 12; i++) state.items.push({what: 'a thing with a long name, number ' + i, done: false});
+        let every = 1000; function tick() { os({do: 'file.write', path: 'tick.txt', content: 'x'}) }
+        function view() { return [{type: 'button', label: 'Clean up', action: () => { os({do: 'file.delete', path: 'notes.txt'}) }},
+        {type: 'button', label: 'y'.repeat(3000), action: () => {}},
+        ...state.items.map((it, i) => ({type: 'button', label: 'Remove', action: () => { state.items.splice(i, 1) }}))] }";
+    let mut d = Desk::new("Long", code);
+    let press = |button: &str, n| Command::AppPress {
+        name: "Long".into(),
+        press: serde_json::from_value(serde_json::json!({"button": button, "n": n})).unwrap(),
+    };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    let send = Command::MessageSend { to: "Sam".into(), body: "hello".into() };
+    for c in [write, press("Remove", 9), press("Clean up", 0), press(&"y".repeat(3000), 1), send] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let acts = d.rt.state().acts.clone();
+    let find = |what: &str| acts.iter().find(|a| a.what.contains(what)).unwrap_or_else(|| panic!("{what}: {acts:?}"));
+    let removed = &find("pressed Remove").changed;
+    assert!(removed.starts_with("Now state.items lost [{") && removed.contains("number 7"), "{removed}");
+    assert_eq!(removed.matches("number").count(), 1, "{removed}");
+    assert_eq!(find("pressed Clean up").changed, "It deleted notes.txt.");
+    assert!(find("pressed yyy").what.len() < 200);
+    find("send to Sam: hello");
+    // What it does later by itself is not from the press.
+    d.rt.submit(d.now, Actor::User, press("Clean up", 0)).unwrap();
+    d.pass(5000);
+    assert!(d.rt.state().files.contains_key("tick.txt"));
+    assert!(!format!("{:?}", d.rt.state().acts).contains("tick.txt"));
 }
 
 /// Disks from before apps were reductions still open, with their data.

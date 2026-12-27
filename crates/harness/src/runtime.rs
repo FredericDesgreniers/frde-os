@@ -273,7 +273,12 @@ impl<D: BlockDevice> Runtime<D> {
                     self.beat += 1;
                     return Outcome::Done(what);
                 }
-                let done = format!("{what}. {}", crate::apps::explain(&changes, &v.vars));
+                // Nobody reads what a tick or an event did.
+                let done = match &did.vars {
+                    _ if alone => what,
+                    Some(new) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
+                    None => format!("{what}. Nothing changed."),
+                };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave });
                 self.obey(name, did.commands);
@@ -511,8 +516,9 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
-                    done = format!("{done}. {}", crate::apps::explain(&changes, &self.state.views[&name].vars));
-                    self.emit(by, Body::AppChanged { name, changes })
+                    let before = self.state.views[&name].vars.clone();
+                    self.emit(by, Body::AppChanged { name: name.clone(), changes });
+                    done = format!("{done}. {}", crate::apps::explain(&before, &self.state.views[&name].vars));
                 }
                 Err(e) => return self.reject(by, &done, e),
             },

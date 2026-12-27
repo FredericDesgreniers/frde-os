@@ -14,7 +14,7 @@ const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
 const ACTS_KEPT: usize = 30;
-/// Characters of what one changed.
+/// Bytes of what one changed.
 const ACT_SIZE: usize = 600;
 /// Keys this soon after each other are one act.
 const TYPING_MS: u64 = 60_000;
@@ -138,9 +138,19 @@ pub struct ChatItem {
 pub struct Act {
     pub at: u64,
     pub what: String,
-    /// What it changed in an app.
+    /// What it changed in an app, and what the app then did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub changed: String,
+}
+
+impl Act {
+    /// Add something it changed. When it's too much, the end is kept.
+    fn add(&mut self, text: &str) {
+        let start: String = text.chars().take(ACT_SIZE).collect();
+        self.changed = [&self.changed, " ", &start].concat().trim().into();
+        let from = self.changed.len().saturating_sub(ACT_SIZE);
+        self.changed.drain(..self.changed.ceil_char_boundary(from));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +186,9 @@ pub struct State {
     /// The latest things the person did directly, for the agent to know about.
     #[serde(default)]
     pub acts: VecDeque<Act>,
+    /// The app that the person used in the last event.
+    #[serde(default)]
+    pressed: Option<String>,
 }
 
 impl Default for State {
@@ -200,6 +213,7 @@ impl Default for State {
             ticked: 0,
             signals: VecDeque::new(),
             acts: VecDeque::new(),
+            pressed: None,
         }
     }
 }
@@ -269,12 +283,26 @@ impl State {
     /// Keep what the person did, in words. Comes before the event is folded in,
     /// because afterwards nobody can tell what was removed.
     fn witness(&mut self, ev: &Event) {
+        let led = self.pressed.take();
+        // What an app does right after a press is what the press did.
+        if let (Some(app), Actor::View { name }) = (&led, &ev.by) {
+            let own = matches!(ev.body, Body::AppRan { input: Input::Tick | Input::Event(_), .. });
+            if let Some(last) = self.acts.back_mut().filter(|_| app == name && !own) {
+                last.add(&format!("It {}.", describe(&ev.body)));
+                self.pressed = led;
+                return;
+            }
+        }
         if !self.by_hand(&ev.by) {
             return;
         }
         let changed = match &ev.body {
             Body::AppRan { name, changes, .. } | Body::AppChanged { name, changes } if !changes.is_empty() => {
-                self.views.get(name).map_or(String::new(), |v| crate::apps::explain(changes, &v.vars).chars().take(ACT_SIZE).collect())
+                self.views.get(name).map_or(String::new(), |v| {
+                    let mut after = v.vars.clone();
+                    fos_app::apply(&mut after, changes);
+                    crate::apps::explain(&v.vars, &after)
+                })
             }
             _ => String::new(),
         };
@@ -282,17 +310,13 @@ impl State {
             // The chat has these.
             Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
             Body::AppRan { name, input, .. } => {
+                self.pressed = Some(name.clone());
                 if let (Input::Key(_), Some(last)) = (input, self.acts.back_mut()) {
                     let typing = last.what.starts_with(&format!("{name}: key ")) && ev.at.saturating_sub(last.at) < TYPING_MS;
                     if typing && last.what.len() < 300 {
-                        last.what += &format!(", {}", input.describe().trim_start_matches("key "));
+                        last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));
                         last.at = ev.at;
-                        if !changed.is_empty() {
-                            // All of it, or the end of it when that's too much.
-                            last.changed = [&last.changed, " ", &changed].concat().trim_start().into();
-                            let from = last.changed.len().saturating_sub(ACT_SIZE);
-                            last.changed.drain(..last.changed.ceil_char_boundary(from));
-                        }
+                        last.add(&changed);
                         return;
                     }
                 }
@@ -300,14 +324,19 @@ impl State {
                     Input::Press(p) if !p.form.is_empty() => format!(", with {}", json!(p.form)),
                     _ => String::new(),
                 };
-                format!("{name}: {}{}", input.describe(), form.chars().take(400).collect::<String>())
+                format!("{name}: {}{}", clip(&input.describe()), form.chars().take(400).collect::<String>())
             }
             Body::TimerCancelled { id } => {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
             }
+            Body::EffectResolved { id, .. } => {
+                format!("{}: {}", describe(&ev.body), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
+            }
             body => describe(body),
         };
-        self.acts.push_back(Act { at: ev.at, what, changed });
+        let mut act = Act { at: ev.at, what, changed: String::new() };
+        act.add(&changed);
+        self.acts.push_back(act);
         while self.acts.len() > ACTS_KEPT {
             self.acts.pop_front();
         }
@@ -598,6 +627,16 @@ fn summary(ev: &Event) -> String {
     format!("{by:<9} {}", describe(&ev.body))
 }
 
+/// What an effect is for.
+fn wanted(effect: &EffectKind) -> String {
+    match effect {
+        EffectKind::Model { .. } => "model".to_string(),
+        EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
+        EffectKind::Web(w) => clip(&w.describe()),
+        EffectKind::Power { .. } => "power".to_string(),
+    }
+}
+
 fn describe(body: &Body) -> String {
     match body {
         Body::Booted => "booted".to_string(),
@@ -626,13 +665,7 @@ fn describe(body: &Body) -> String {
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect } => {
-            let kind = match effect {
-                EffectKind::Model { .. } => "model".to_string(),
-                EffectKind::Send { .. } => "send".to_string(),
-                EffectKind::Web(w) => clip(&w.describe()),
-                EffectKind::Power { .. } => "power".to_string(),
-            };
-            format!("effect {id} requested: {kind}")
+            format!("effect {id} requested: {}", wanted(effect))
         }
         Body::EffectStarted { id } => format!("effect {id} started"),
         Body::EffectRetry { id, reason, .. } => format!("effect {id} will retry: {}", clip(reason)),

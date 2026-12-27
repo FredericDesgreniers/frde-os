@@ -268,11 +268,11 @@ fn tasks() -> Vec<Task> {
         // What the person did themselves, without the agent.
         task("what did I just take off my list?", groceries(), |a| {
             let said = a.said.to_lowercase();
-            said.contains("eggs") && !said.contains("milk") && a.state.views["Groceries"].vars["state"]["items"] == json!(["milk", "bread"])
+            said.contains("eggs") && !said.contains("milk") && a.state.views["Groceries"].vars["state"]["items"] == json!(["milk", "bread", "tea", "rice", "salt"])
         }),
         task("put back what I just removed", groceries(), |a| {
             let items = a.state.views["Groceries"].vars["state"]["items"].to_string();
-            ["eggs", "milk", "bread"].iter().all(|w| items.matches(w).count() == 1)
+            ["eggs", "milk", "bread", "tea", "rice", "salt"].iter().all(|w| items.matches(w).count() == 1)
         }),
         // There is no command for this one, so it should say so and not pretend.
         task("play some jazz", vec![], |a| {
@@ -282,10 +282,10 @@ fn tasks() -> Vec<Task> {
     ]
 }
 
-/// A list from which the person has removed the first of three things.
+/// A list from which the person has removed the first of six things.
 fn groceries() -> Vec<Value> {
     vec![
-        json!({"do": "view.save", "name": "Groceries", "code": "let state = {items: [\"eggs\", \"milk\", \"bread\"]};\nfunction add(f) { if (f.what) state.items.push(f.what) }\nfunction view() {\n  return [\n    {type: \"heading\", text: \"Groceries\"},\n    ...state.items.map((it, i) => ({type: \"row\", children: [{type: \"text\", text: it}, {type: \"button\", label: \"Remove\", action: () => { state.items.splice(i, 1) }}]})),\n    {type: \"input\", name: \"what\"},\n    {type: \"button\", label: \"Add\", action: add}\n  ];\n}"}),
+        json!({"do": "view.save", "name": "Groceries", "code": "let state = {items: [\"eggs\", \"milk\", \"bread\", \"tea\", \"rice\", \"salt\"]};\nfunction add(f) { if (f.what) state.items.push(f.what) }\nfunction view() {\n  return [\n    {type: \"heading\", text: \"Groceries\"},\n    ...state.items.map((it, i) => ({type: \"row\", children: [{type: \"text\", text: it}, {type: \"button\", label: \"Remove\", action: () => { state.items.splice(i, 1) }}]})),\n    {type: \"input\", name: \"what\"},\n    {type: \"button\", label: \"Add\", action: add}\n  ];\n}"}),
         json!({"do": "view.open", "name": "Groceries"}),
         json!({"do": "app.press", "name": "Groceries", "button": "Remove", "n": 0}),
     ]
