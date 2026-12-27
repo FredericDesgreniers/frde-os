@@ -423,3 +423,41 @@ fn words_show_while_the_answer_is_coming() {
         assert!(p.m().state().turns.is_empty() && p.m().state().open_view.is_some());
     }
 }
+
+/// While words that broke off fade out, nothing said before them comes back.
+#[test]
+fn what_broke_off_fades_as_it_was() {
+    let mut pages = ["one thing", "other"].map(|before| {
+        let mut p = Page::new(1);
+        for (n, ask) in ["first", "second"].into_iter().enumerate() {
+            p.event(Event::Ask(ask.into()), b"").unwrap();
+            // Long enough for what was said to go away.
+            for _ in 0..600 {
+                p.step().unwrap();
+            }
+            let (id, _) = p.waiting.remove(0);
+            if n == 0 {
+                let reply = json!({"say": before}).to_string();
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            } else {
+                p.event(Event::Part { id }, br#"{"say":"Half"#).unwrap();
+                for _ in 0..50 {
+                    p.step().unwrap();
+                }
+                p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+            }
+        }
+        p
+    });
+    let mut looks = vec![];
+    for step in 0..30 {
+        let [a, b] = pages.each_mut().map(|p| {
+            p.step().unwrap();
+            above_the_pill(p)
+        });
+        assert!(a == b, "step {step} shows what was said before");
+        looks.push(a);
+    }
+    looks.dedup();
+    assert!(looks.len() > 3, "it doesn't fade");
+}

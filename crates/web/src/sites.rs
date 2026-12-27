@@ -137,6 +137,7 @@ impl Fetches {
 impl Wire for Fetches {
     fn start(&mut self, _: u64, id: u64, to: To, mut request: Request) {
         if to == To::Service {
+            self.parts.remove(&id);
             self.busy.insert(id, (request.clone(), None));
             return self.new.push((id, request));
         }
@@ -208,6 +209,23 @@ mod tests {
             assert!(line.contains(s["credit"].as_str().unwrap_or("")), "{line}");
             assert!(s["starts"].as_array().unwrap().iter().any(|a| line.contains(a.as_str().unwrap())), "{line}");
         }
+    }
+
+    #[test]
+    fn a_second_try_starts_with_nothing() {
+        let mut f = Fetches::default();
+        let ask = |f: &mut Fetches| f.start(0, 1, To::Service, Request::get("/os/api/model"));
+        ask(&mut f);
+        f.grew(1, b"ab");
+        f.grew(2, b"nobody asked");
+        f.grew(1, b"c");
+        assert_eq!(f.growing(), [(1, b"abc".to_vec())]);
+        assert_eq!(f.growing(), []);
+        f.grew(1, &vec![0; MAX_BODY + 1]);
+        assert_eq!(f.growing()[0].1.len(), MAX_BODY);
+        ask(&mut f);
+        f.grew(1, b"d");
+        assert_eq!(f.growing(), [(1, b"d".to_vec())]);
     }
 
     #[test]

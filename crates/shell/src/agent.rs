@@ -174,7 +174,12 @@ impl Agent {
     /// What it's saying now, if it hasn't finished.
     pub fn hear(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
-            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0 });
+            let new = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0 });
+            let old = core::mem::replace(&mut self.saying, new);
+            if self.said_ms == 0 {
+                // If it broke off, this is what fades out, and not what was said before.
+                self.said = old.or(self.said.take());
+            }
         }
     }
 
