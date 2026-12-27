@@ -1,5 +1,5 @@
 //! A small internet on the other end of a bad cable. Its TCP comes from smoltcp
-//! and its TLS from ring, so our stack is tested against other people's code.
+//! and its TLS from ring and AWS-LC, so our stack is tested against other people's code.
 use crate::Rng;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -21,7 +21,7 @@ pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
 const START: u64 = 1_800_000_000_000;
 const SOCKETS: usize = 12;
 /// Sites that answer over TLS, and what is special about them.
-const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test"];
+const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test"];
 
 struct Keys {
     authority: Vec<u8>,
@@ -51,7 +51,13 @@ fn keys() -> &'static Keys {
             let key = KeyPair::generate().unwrap();
             let cert = p.signed_by(&key, if name == "untrusted.test" { &stranger } else { &trusted }).unwrap();
             let versions: &[_] = if name == "old.test" { &[&rustls::version::TLS12] } else { rustls::ALL_VERSIONS };
-            let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let mut provider = rustls::crypto::ring::default_provider();
+            if name == "quantum.test" {
+                // It takes nothing else, so an answer proves that this was used.
+                provider = rustls::crypto::aws_lc_rs::default_provider();
+                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+            }
+            let config = ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(versions)
                 .unwrap()
                 .with_no_client_auth()
@@ -141,6 +147,8 @@ struct Visitor {
     socket: SocketHandle,
     port: u16,
     tls: Option<ServerConnection>,
+    /// The start of a TLS connection, until all of it is here.
+    hello: Vec<u8>,
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
@@ -196,6 +204,7 @@ impl Internet {
                     socket: sockets.add(tcp::Socket::new(buffer(), buffer())),
                     port: if i < SOCKETS { 80 } else { 443 },
                     tls: None,
+                    hello: vec![],
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
@@ -316,7 +325,7 @@ impl Internet {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
+                *v = Visitor { tls: None, hello: vec![], request: vec![], answer: VecDeque::new(), answered: false, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
@@ -337,6 +346,13 @@ impl Visitor {
         }
         if self.port == 443 && !bytes.is_empty() {
             if self.tls.is_none() {
+                self.hello.append(&mut bytes);
+                // It takes more than one packet, so wait for the rest.
+                let whole = self.hello.get(3..5).map(|n| 5 + u16::from_be_bytes([n[0], n[1]]) as usize);
+                if whole.is_none_or(|n| self.hello.len() < n) {
+                    return;
+                }
+                bytes = std::mem::take(&mut self.hello);
                 let site = server_name(&bytes).and_then(|n| keys().sites.get(n.as_str()));
                 let Some(site) = site else { return s.abort() };
                 self.tls = ServerConnection::new(site.clone()).ok();
@@ -391,7 +407,7 @@ fn nobody_home(f: &[u8]) -> bool {
     to == [10, 0, 0, 9] || to == [10, 0, 0, 200]
 }
 
-/// The site name from a TLS hello, which must come first and in one piece here.
+/// The site name from a TLS hello, which must come first here.
 fn server_name(hello: &[u8]) -> Option<String> {
     let find = |n: &&&str| hello.windows(n.len()).any(|w| w == n.as_bytes());
     SITES.iter().find(find).map(|n| n.to_string())

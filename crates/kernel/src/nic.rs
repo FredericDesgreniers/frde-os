@@ -96,7 +96,7 @@ impl Card {
 
 fn random() -> u64 {
     let mut b = [0; 8];
-    getrandom::getrandom(&mut b).expect("the processor has no random number generator");
+    getrandom::fill(&mut b).expect("the processor has no random number generator");
     u64::from_le_bytes(b)
 }
 
@@ -108,7 +108,7 @@ pub struct Network {
 
 impl Network {
     pub fn start() -> Option<Self> {
-        if getrandom::getrandom(&mut [0; 8]).is_err() {
+        if getrandom::fill(&mut [0; 8]).is_err() {
             log!("network: this processor can't make random numbers, so it's off");
             return None;
         }

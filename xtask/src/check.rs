@@ -1,5 +1,8 @@
 //! Checks that every layer is where it belongs, and then that everything works.
-use crate::vm::{root, TARGET};
+use crate::{
+    e2e,
+    vm::{root, TARGET},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +17,9 @@ struct Layer {
     #[serde(default)]
     pure: bool,
     uses: BTreeSet<String>,
+    /// Tests that attack it: a file and a test, or "e2e" and a case.
+    #[serde(default)]
+    attacks: Vec<String>,
 }
 type Layers = BTreeMap<String, Layer>;
 
@@ -94,8 +100,21 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
         .collect()
 }
 
+/// Whether an attack is a test that really runs. `text` reads a file of the repo.
+fn runs(attack: &str, text: &impl Fn(&str) -> String) -> bool {
+    match attack.split_once(' ') {
+        Some(("e2e", case)) => e2e::CASES.iter().any(|c| c.0 == case),
+        // Anything between the two, such as `#[ignore]`, could keep it from running.
+        Some((file, test)) => {
+            let text = text(file);
+            text.split_once(&format!("fn {test}()")).is_some_and(|(before, _)| before.trim_end().ends_with("#[test]"))
+        }
+        None => false,
+    }
+}
+
 /// Everything that isn't as the layers say, each with what to do about it.
-fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
+fn problems(layers: &Layers, crates: &[Crate], text: impl Fn(&str) -> String) -> Vec<String> {
     let mut out = vec![];
     for name in layers.keys().filter(|n| !crates.iter().any(|c| c.name == **n)) {
         out.push(format!("layers.toml has {name}, which doesn't exist. Remove it there."));
@@ -103,7 +122,7 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
     for c in crates {
         let (name, file) = (&c.name, &c.file);
         let contract = c.contract();
-        for part in ["Owns: ", "Never: ", "Instead: "] {
+        for part in ["Owns: ", "Never: ", "Instead: ", "Distrusts: "] {
             if !contract.lines().any(|l| l.starts_with(part) && l.len() > part.len()) {
                 out.push(format!("{file} doesn't say what the layer is for. Add a line \"//! {part}...\" at the top, as in the other crates."));
             }
@@ -122,6 +141,12 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
         for unused in layer.uses.difference(&c.uses) {
             out.push(format!("layers.toml lets {name} use {unused}, but it doesn't. Remove that there."));
         }
+        if layer.attacks.is_empty() && !contract.contains("Distrusts: nothing") {
+            out.push(format!("Nothing attacks {name}. Write a test that feeds it the worst of what it distrusts, and name it under `attacks` in layers.toml."));
+        }
+        for attack in layer.attacks.iter().filter(|a| !runs(a, &text)) {
+            out.push(format!("layers.toml says that \"{attack}\" attacks {name}, but no such test runs. If it moved, change it there. Don't remove it."));
+        }
         let has = |line: &str| c.text.lines().any(|l| l.trim() == line);
         if layer.pure {
             for line in ["#![no_std]", "#![forbid(unsafe_code)]"] {
@@ -137,12 +162,16 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
     out
 }
 
+fn file(name: &str) -> String {
+    fs::read_to_string(root().join(name)).unwrap_or_default()
+}
+
 fn layers() -> Layers {
     toml::from_str(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
 }
 
 pub fn run() {
-    let wrong = problems(&layers(), &crates());
+    let wrong = problems(&layers(), &crates(), file);
     if !wrong.is_empty() {
         eprintln!("{}\n\n{} problems with the layers", wrong.join("\n\n"), wrong.len());
         std::process::exit(1);
@@ -152,7 +181,12 @@ pub fn run() {
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--workspace", "--exclude", "fos-kernel", "--all-targets"];
     let kernel = ["clippy", "--quiet", "-p", "fos-kernel", "--target", TARGET];
-    let steps = [("clippy", [&clippy[..], &strict].concat()), ("clippy, kernel", [&kernel[..], &strict].concat()), ("tests", vec!["test", "--quiet", "--workspace", "--exclude", "fos-kernel"])];
+    let steps = [
+        ("clippy", [&clippy[..], &strict].concat()),
+        ("clippy, kernel", [&kernel[..], &strict].concat()),
+        ("tests", vec!["test", "--quiet", "--workspace", "--exclude", "fos-kernel"]),
+        ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
+    ];
     let ok = thread::scope(|s| {
         let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
         running.map(|r| r.join().unwrap())
@@ -179,7 +213,7 @@ mod tests {
 
     #[test]
     fn the_layers_are_in_order() {
-        let wrong = problems(&layers(), &crates());
+        let wrong = problems(&layers(), &crates(), file);
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
@@ -203,12 +237,14 @@ mod tests {
 
     #[test]
     fn every_mistake_is_found() {
-        let good = "//! A layer.\n//!\n//! Owns: a\n//! Never: b\n//! Instead: c\n#![no_std]\n#![forbid(unsafe_code)]\n";
-        let layers: Layers = toml::from_str("[a]\npure = true\nuses = [\"b\"]").unwrap();
-        let found = |name: &str, uses: &[&str], text: &str| {
+        let good = "//! A layer.\n//!\n//! Owns: a\n//! Never: b\n//! Instead: c\n//! Distrusts: d\n#![no_std]\n#![forbid(unsafe_code)]\n";
+        let layers: Layers = toml::from_str("[a]\npure = true\nuses = [\"b\"]\nattacks = [\"t.rs x\"]").unwrap();
+        let attacked = |layers: &Layers, name: &str, uses: &[&str], text: &str, tests: &str| {
             let uses = uses.iter().map(|u| u.to_string()).collect();
-            problems(&layers, &[Crate { name: name.into(), folder: "a/".into(), uses, file: "a.rs".into(), text: text.into() }])
+            let c = Crate { name: name.into(), folder: "a/".into(), uses, file: "a.rs".into(), text: text.into() };
+            problems(layers, &[c], |_| tests.to_string())
         };
+        let found = |name: &str, uses: &[&str], text: &str| attacked(&layers, name, uses, text, "#[test]\nfn x() {}");
         assert_eq!(found("a", &["b"], good), [""; 0]);
         for (uses, text, what) in [
             (&["b", "c"][..], good.to_string(), "a uses c"),
@@ -216,6 +252,7 @@ mod tests {
             (&[], good.to_string(), "lets a use b"),
             (&["b"], good.replace("Never: b", "Never: "), "Never: "),
             (&["b"], good.replace("Instead", "Or"), "Instead: "),
+            (&["b"], good.replace("Distrusts", "Likes"), "Distrusts: "),
             (&["b"], good.replace("#![no_std]", "#![cfg_attr(x, no_std)]"), "needs #![no_std]"),
             (&["b"], good.replace("forbid", "deny"), "needs #![forbid"),
             (&["b"], format!("{good}extern crate std;"), "brings std back"),
@@ -224,5 +261,12 @@ mod tests {
             assert!(all.len() == 1 && all[0].contains(what), "{what}: {all:?}");
         }
         assert_eq!(found("z", &[], good).len(), 2, "one is new and one is gone");
+        for tests in ["", "fn x() {}", "#[test]\n#[ignore]\nfn x() {}", "#[test]\nfn xy() {}"] {
+            let all = attacked(&layers, "a", &["b"], good, tests);
+            assert!(all.len() == 1 && all[0].contains("no such test runs"), "{tests}: {all:?}");
+        }
+        let safe: Layers = toml::from_str("[a]\npure = true\nuses = [\"b\"]").unwrap();
+        assert!(attacked(&safe, "a", &["b"], good, "")[0].contains("Nothing attacks a"));
+        assert_eq!(attacked(&safe, "a", &["b"], &good.replace("Distrusts: d", "Distrusts: nothing"), ""), [""; 0]);
     }
 }

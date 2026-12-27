@@ -13,6 +13,8 @@ the limits and the rules that the tests enforce.
 - **Agents are unrestricted.** No approvals or permission checks. Every event
   records who caused it, so that safeguards can be added later as their own layer.
 - **Durable first.** An effect starts only after its event is flushed to disk.
+- **Secure from the start.** What comes from outside is an enemy until it's checked.
+  Encryption has to survive a quantum computer, and no dependency has a known hole.
 - **Screens are built from the components in `crates/ui`**, also the system's own pages.
   The shell itself draws only the backdrop (wallpaper, the light in the room, the
   fade at the top), the status line and the agent's layer.
@@ -22,13 +24,18 @@ the limits and the rules that the tests enforce.
 ## Layers
 
 - The top of each `lib.rs` or `main.rs` says what the layer owns, what it never
-  does, and where that goes instead. Read it before you add something there.
+  does, where that goes instead, and what it distrusts. Read it before you add something there.
 - `layers.toml` says who may use what. Changing it, or making a contract weaker,
   is the owner's decision: ask first. So is changing this file, the
   checks or the review. After a yes, land with `./os land --owner-said-yes`.
 - Put a rule where it's strongest: a type that makes the mistake impossible, then
   `./os check`, then a test, and a review only for what needs judgement. When a
   review finds the same kind of problem twice, move it up.
+- Every layer that distrusts something has a test under `attacks` in `layers.toml`
+  that plays the enemy. A new way in from outside needs one too, in the same change.
+- `deny.toml` refuses dependencies with known holes. Update or replace the
+  dependency. An exception is the owner's decision, and says why it can't hurt us.
+- Keys, tokens and passwords never go into the log, a prompt or an error message.
 - An exception to a lint needs a reason next to it. Prefer `expect` over `allow`,
   because it goes away when the problem does.
 
@@ -46,7 +53,7 @@ the limits and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-./os check     # layers, clippy (warnings fail) and everything simulated. Run it often.
+./os check     # layers, clippy (warnings fail), dependencies with known holes and everything simulated. Run it often.
 ./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
 ./os land      # merges main, runs all of the above, and moves main to your branch

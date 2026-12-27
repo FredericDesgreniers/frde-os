@@ -11,6 +11,9 @@ Look for:
 - Something a contract says the layer never does.
 - A second copy of logic that another layer owns, also in the simulator.
 - Something made public only so that another layer can reach around the owner.
+- Something from outside (network, disk, model, app, view, visitor) that is used
+  before it's checked, or a new way in that no test under `attacks` covers.
+- A secret that ends up in the log, a prompt or an error message.
 - State that matters after a restart but doesn't come from events.
 - A contract that was made weaker so that the change fits.
 - A test, an e2e case or the code that runs them, removed or made weaker without a

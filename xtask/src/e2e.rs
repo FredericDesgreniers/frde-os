@@ -6,13 +6,15 @@ use std::{
     fs,
     os::unix::fs::FileExt,
     panic::{catch_unwind, AssertUnwindSafe},
+    path::Path,
+    process::Command,
     sync::atomic::Ordering::SeqCst,
     thread,
     time::{Duration, Instant},
 };
 
-type Case = (&'static str, fn(&mut Machine));
-const CASES: &[Case] = &[
+pub type Case = (&'static str, fn(&mut Machine));
+pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
     ("freedom", agent_acts_without_asking),
@@ -33,6 +35,7 @@ const PARALLEL: usize = 4;
 
 pub fn run(only: &[String]) {
     let efi = vm::build();
+    no_vector_registers(&efi);
     let cases: Vec<Case> =
         CASES.iter().filter(|c| only.is_empty() || only.iter().any(|o| c.0.starts_with(o.as_str()))).copied().collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -57,6 +60,18 @@ pub fn run(only: &[String]) {
     let failed = failed.into_inner().unwrap();
     println!("{} passed, {} failed", cases.len() - failed.len(), failed.len());
     if !failed.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+/// The kernel doesn't save these registers. A library that uses them anyway
+/// could spoil its own results, or keys, whenever an interrupt comes.
+fn no_vector_registers(efi: &Path) {
+    let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
+    let code = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
+    if let Some(l) = code.lines().find(|l| ["%xmm", "%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
+        eprintln!("The kernel uses vector registers, which it doesn't save. A crate probably renamed its switch in .cargo/config.toml:\n{l}");
         std::process::exit(1);
     }
 }
