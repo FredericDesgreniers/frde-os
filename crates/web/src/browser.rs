@@ -86,13 +86,6 @@ fn say(text: &str) {
     unsafe { log(text.as_ptr(), text.len()) }
 }
 
-// Nothing here encrypts: that is the browser's work. So `net`, which would,
-// must never get anything that looks like a random number.
-fn no_random(_: &mut [u8]) -> Result<(), getrandom::Error> {
-    Err(getrandom::Error::UNSUPPORTED)
-}
-getrandom::register_custom_getrandom!(no_random);
-
 fn machine<T>(f: impl FnOnce(&mut Machine<Disk>) -> Result<T, Fatal>) -> T {
     MACHINE.with_borrow_mut(|m| match f(m.as_mut().expect("the machine is on")) {
         Ok(v) => v,

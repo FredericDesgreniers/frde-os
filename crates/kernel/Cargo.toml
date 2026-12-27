@@ -15,4 +15,4 @@ fos-net.workspace = true
 fos-effects.workspace = true
 fos-ui.workspace = true
 fos-shell.workspace = true
-getrandom = "0.2"
+getrandom = "0.4"

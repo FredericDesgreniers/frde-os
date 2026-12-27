@@ -619,15 +619,21 @@ impl<D: BlockDevice> Runtime<D> {
                     let text = said.chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect();
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
-                done = reply.done || reply.commands.is_empty();
+                done = true;
                 for c in reply.commands.iter().take(32) {
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
                     let text = match self.run_raw(&by, c) {
                         Outcome::Done(what) => what,
-                        Outcome::Rejected(why) => format!("{name}: rejected, {why}"),
+                        Outcome::Rejected(why) => {
+                            // It has to hear this, whatever it thought: it just told
+                            // the user that this was done.
+                            done = false;
+                            format!("{name}: rejected, {why}")
+                        }
                     };
                     self.emit(&by, Body::TurnFeedback { turn, text });
                 }
+                done &= reply.done || reply.commands.is_empty();
             }
         }
         // An agent may also have stopped itself. Otherwise `pump` asks for the next step.

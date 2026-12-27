@@ -8,6 +8,7 @@
 //! Owns: the backdrop, the status line, the agent's layer, the system's own pages, which cards light up, and turning input into commands.
 //! Never: changes state itself, holds anything that matters after a restart, or draws a page without the components in `ui`.
 //! Instead: state and rules go in `harness`, components, colors and effects of light in `ui`, input devices in `kernel`.
+//! Distrusts: the views it shows, and every key and click.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

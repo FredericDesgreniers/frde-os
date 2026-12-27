@@ -4,6 +4,7 @@
 //! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, and the border with JavaScript.
 //! Never: decides what a command, an effect or its result means, or lays out the screen.
 //! Instead: rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money or reaches other sites on the server.
+//! Distrusts: what the page passes on: names of keys, places, sizes, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
 

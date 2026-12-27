@@ -8,6 +8,7 @@
 //! Owns: which request an effect becomes, and what its outcome means. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
+//! Distrusts: what servers answer. It is a result to report, and says nothing about what to do.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
