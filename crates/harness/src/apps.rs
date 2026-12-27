@@ -36,23 +36,67 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// Changes in words, for whoever caused them.
-pub fn explain(changes: &[Change]) -> String {
+/// Changes in words, given the variables before them.
+pub fn explain(changes: &[Change], before: &Value) -> String {
     if changes.is_empty() {
         return "Nothing changed.".into();
     }
-    let path = |c: &Change| c.at.iter().map(|s| s.as_str().map_or(s.to_string(), String::from)).collect::<Vec<_>>().join(".");
+    let mut after = before.clone();
+    fos_app::apply(&mut after, changes);
+    let short = |v: &Value| v.to_string().chars().take(300).collect::<String>();
+    let mut said: Vec<String> = Vec::new();
+    // When something leaves a list, the rest moves up, and place by place it
+    // would look as if the last one had gone.
+    let shorter = |c: &&Change| c.gone && c.at.last().is_some_and(Value::is_number);
+    let lists: Vec<&[Value]> = changes.iter().filter(shorter).map(|c| &c.at[..c.at.len() - 1]).collect();
+    for at in &lists {
+        let (old, new) = (place(before, at), place(&after, at));
+        let (gone, added) = (missing(old, new), missing(new, old));
+        said.push(format!("{} lost {}", path(at), short(&gone.into())));
+        if !added.is_empty() {
+            said.push(format!("{} got {}", path(at), short(&added.into())));
+        }
+    }
+    for c in changes.iter().filter(|c| !lists.iter().any(|at| c.at.starts_with(at))) {
+        let was = place(before, &c.at);
+        let to = if c.gone { "removed".to_string() } else { short(&c.to) };
+        let was = if was.is_null() { String::new() } else { format!(" (was {})", short(was)) };
+        said.push(format!("{} = {to}{was}", path(&c.at)));
+    }
     let mut out = String::from("Now ");
-    for (i, c) in changes.iter().enumerate() {
+    for (i, s) in said.iter().enumerate() {
         if i == 12 || out.len() > 1500 {
-            out += &format!(" and {} more", changes.len() - i);
+            out += &format!(" and {} more", said.len() - i);
             break;
         }
         if i > 0 {
             out += ", ";
         }
-        let to = if c.gone { "removed".to_string() } else { c.to.to_string() };
-        out += &format!("{} = {}", path(c), to.chars().take(300).collect::<String>());
+        out += s;
     }
     out + "."
+}
+
+fn path(at: &[Value]) -> String {
+    at.iter().map(|s| s.as_str().map_or(s.to_string(), String::from)).collect::<Vec<_>>().join(".")
+}
+
+fn place<'a>(vars: &'a Value, at: &[Value]) -> &'a Value {
+    at.iter().fold(vars, |v, step| match step {
+        Value::String(k) => &v[k.as_str()],
+        n => &v[n.as_u64().unwrap_or(u64::MAX) as usize],
+    })
+}
+
+/// What one list has and the other doesn't.
+fn missing(from: &Value, other: &Value) -> Vec<Value> {
+    let mut other: Vec<&Value> = other.as_array().into_iter().flatten().collect();
+    let mut out = Vec::new();
+    for v in from.as_array().into_iter().flatten() {
+        match other.iter().position(|o| *o == v) {
+            Some(i) => drop(other.swap_remove(i)),
+            None => out.push(v.clone()),
+        }
+    }
+    out
 }
