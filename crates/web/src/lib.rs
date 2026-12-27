@@ -128,8 +128,8 @@ impl<D: BlockDevice> Machine<D> {
     /// is false for a disk that is gone when the page closes.
     pub fn open(mut dev: D, now: u64, salt: u64, durable: bool) -> Result<Self, Fatal> {
         let mut formatted = false;
-        let mut rt = loop {
-            match Runtime::open(dev, now) {
+        let rt = loop {
+            match Runtime::open(dev, now, EXTENSIONS) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
                     dev = Runtime::format(d, salt | 1)?;
@@ -139,7 +139,6 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        rt.offer(EXTENSIONS);
         let shell = Shell::new(rt.state());
         Ok(Machine {
             rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,

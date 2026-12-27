@@ -87,7 +87,7 @@ fn an_old_disk_becomes_a_new_one() {
     fs::hard_link(&path, dir.join("disk-before-history.img")).unwrap();
     migrate(&path, 64 << 20).unwrap();
     assert!(fs::read(dir.join("disk-before-history.img")).unwrap() == bytes, "the old disk was changed");
-    let mut rt = Runtime::open(Image(open()), 100_000).ok().unwrap().0;
+    let mut rt = Runtime::open(Image(open()), 100_000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!((rt.state().events, &rt.state().files), (91, &state.files));
     assert_eq!(&*rt.past(Moment::Event(60)).unwrap().files["f4"].content, "content 60");
     // Doing it again changes nothing.

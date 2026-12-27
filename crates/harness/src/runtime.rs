@@ -107,8 +107,8 @@ impl<D: BlockDevice> Runtime<D> {
         Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
     }
 
-    /// Replay the log and record this boot.
-    pub fn open(dev: D, now: u64) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
+    /// Replay the log and record this boot. `library` is what can be installed.
+    pub fn open(dev: D, now: u64, library: &'static [Extension]) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         let opened = Log::open(dev).map_err(|(e, d)| (Fatal::Open(e), Some(d)))?;
         let first = opened.log.next_seq() - opened.events.len() as u64;
         let unreadable = |seq| (Fatal::Unreadable { seq }, None);
@@ -123,7 +123,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library: &[],
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
@@ -133,10 +133,6 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    /// Let these be installed.
-    pub fn offer(&mut self, library: &'static [Extension]) {
-        self.library = library;
-    }
     pub fn state(&self) -> &State {
         &self.state
     }

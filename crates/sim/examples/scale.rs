@@ -69,7 +69,7 @@ fn main() {
 
     let mut now = 1_800_000_000_000;
     let disk = Runtime::format(disk, 1).ok().unwrap();
-    let mut rt = Runtime::open(disk, now).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut rng = Rng::new(1);
     let user = |c, now, rt: &mut Runtime<Sparse>| match rt.submit(now, Actor::User, c).unwrap() {
         Outcome::Done(_) => {}
@@ -122,7 +122,7 @@ fn main() {
     let state = serde_json::to_string(rt.state()).unwrap();
     let mut disk = rt.into_device();
     disk.reads = 0;
-    let ((mut rt, report), d) = timed(|| Runtime::open(disk, now).ok().unwrap());
+    let ((mut rt, report), d) = timed(|| Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap());
     println!("  start: {:.0} ms, {} events replayed, {} reads", d.as_secs_f64() * 1e3, report.replayed, rt.device().reads);
     drop(state);
 

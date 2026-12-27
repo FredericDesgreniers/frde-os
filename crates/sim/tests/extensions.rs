@@ -9,8 +9,7 @@ const NOW: u64 = 1_798_380_000_000;
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, NOW).ok().unwrap().0;
-    rt.offer(EXTENSIONS);
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -98,7 +97,7 @@ fn the_calendar() {
     let mut disk = rt.into_device();
     disk.power_cycle();
     now += 11 * 60_000;
-    let mut rt = Runtime::open(disk, now).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, now, &[]).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     let mut moved = |w: &Web| {
         asked.push(w.url.clone());
@@ -207,7 +206,7 @@ fn chaos(seed: u64, count: &mut [u32; 5]) {
     let mut rng = Rng::new(seed);
     let mut now = NOW;
     let disk = Runtime::format(SimDisk::new(2048, seed), seed | 1).unwrap();
-    let mut rt = Some(Runtime::open(disk, now).ok().unwrap().0);
+    let mut rt = Some(Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0);
     assert!(matches!(user(rt.as_mut().unwrap(), now, json!({"do": "view.save", "name": "C", "code": COUNTER})), Outcome::Done(_)));
     let mut work: Vec<Start> = vec![];
     for step in 0..400 {
@@ -260,7 +259,7 @@ fn chaos(seed: u64, count: &mut [u32; 5]) {
             work.clear();
             let mut disk = m.into_device();
             disk.power_cycle();
-            m = Runtime::open(disk, now).ok().unwrap().0;
+            m = Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0;
         }
         let s = m.state();
         let v = &s.views["C"];
@@ -412,9 +411,9 @@ const actions = {post: {about: 'post', run() { os({do: 'web.request', method: 'P
 #[test]
 fn only_what_a_build_offers_can_be_installed() {
     const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
-    let (mut rt, now) = (runtime(), NOW);
+    let now = NOW;
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[LAMP]).ok().unwrap().0;
     let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0)["can_install"].clone();
-    rt.offer(&[LAMP]);
     assert_eq!(offered(&rt, &[LAMP]), json!([{"name": "Lamp", "about": "the light on the desk"}]));
     let mail = json!({"do": "app.install", "name": "Mail"});
     assert!(matches!(user(&mut rt, now, mail.clone()), Outcome::Rejected(w) if w.contains("Lamp") && !w.contains("Calendar")));
@@ -422,10 +421,9 @@ fn only_what_a_build_offers_can_be_installed() {
     assert_eq!(offered(&rt, &[LAMP]), json!([]));
 
     // Another build keeps what was installed, but doesn't offer it.
-    let mut rt = Runtime::open(rt.into_device(), now).ok().unwrap().0;
+    let mut rt = Runtime::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().views["Lamp"].vars["state"]["on"], false);
     assert!(matches!(user(&mut rt, now, json!({"do": "app.install", "name": "Lamp"})), Outcome::Rejected(_)));
-    rt.offer(EXTENSIONS);
     assert!(matches!(user(&mut rt, now, mail), Outcome::Done(_)));
 }
 

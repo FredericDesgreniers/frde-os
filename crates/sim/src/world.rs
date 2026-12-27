@@ -176,9 +176,8 @@ impl World {
             if self.faults && self.rng.below(5) == 0 {
                 disk.crash_in = Some(self.rng.below(6));
             }
-            match Runtime::open(disk, clock) {
+            match Runtime::open(disk, clock, crate::EXTENSIONS) {
                 Ok((mut rt, _)) => {
-                    rt.offer(crate::EXTENSIONS);
                     self.now = clock;
                     let got = rt.state().clone();
                     // Any earlier boot attempt that lost power may or may not have been recorded.

@@ -536,8 +536,7 @@ struct Run {
 fn attempt(model: &Model, task: &Task) -> Run {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut now = 1_798_365_600_000;
-    let mut rt = Runtime::open(disk, now).ok().unwrap().0;
-    rt.offer(fos_sim::EXTENSIONS);
+    let mut rt = Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
         now += 1000;

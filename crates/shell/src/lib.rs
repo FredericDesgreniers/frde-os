@@ -895,7 +895,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("/get address [name]", "Download a web page into a file and show it"),
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
-                        cmd("/install Calendar or /install Mail", "Add an app that comes with the system"),
+                        cmd("/install name", "Add an app that comes with the system"),
                         cmd("/send person text", "Send a message"),
                         cmd("/theme dark or /theme light", "Change the theme"),
                         cmd("/stop", "Stop what the agent is doing"),

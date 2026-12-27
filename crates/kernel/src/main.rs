@@ -88,7 +88,7 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     if let Some(mut dev) = disk::find() {
         // A disk can fail for a moment, so try again before giving up on it.
         for attempt in 0..3 {
-            match Runtime::open(dev, now) {
+            match Runtime::open(dev, now, EXTENSIONS) {
                 Ok((rt, r)) => {
                     log!(
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
@@ -128,7 +128,7 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     }
     log!("running from memory");
     let disk = Runtime::format(Disk::Memory(vec![0; MEMORY_DISK]), 1).expect("memory disk");
-    match Runtime::open(disk, now) {
+    match Runtime::open(disk, now, EXTENSIONS) {
         Ok((rt, _)) => (rt, false, notice),
         Err((e, _)) => panic!("memory disk: {e:?}"),
     }
@@ -138,7 +138,6 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
     let (mut rt, durable, notice) = open(clock());
-    rt.offer(EXTENSIONS);
     let mut network = Network::start();
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();

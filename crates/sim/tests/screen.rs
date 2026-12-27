@@ -11,7 +11,7 @@ const STATUS: Status = Status { durable: true, saying: None };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -60,6 +60,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
 /// Raw junk from a model must be rejected or handled, never crash.
 #[test]
 fn fuzz_replies() {
+    let mut installed = 0;
     for seed in 0..3000 {
         let mut rng = Rng::new(seed);
         let mut text = model::chaotic(&mut rng, 1).into_bytes();
@@ -72,7 +73,9 @@ fn fuzz_replies() {
         let id = rt.pump(1000).unwrap()[0].id;
         rt.effect_done(1000, id, EffectResult::Ok(String::from_utf8_lossy(&text).into())).unwrap();
         assert!(rt.state().files.len() <= 6);
+        installed += fos_sim::EXTENSIONS.iter().filter(|e| rt.state().views.contains_key(e.name)).count();
     }
+    assert!(installed > 10, "only {installed} extensions were installed");
 }
 
 fn random_input(seeds: std::ops::Range<u64>) {
@@ -84,6 +87,12 @@ fn random_input(seeds: std::ops::Range<u64>) {
         let mut rng = Rng::new(seed);
         let mut rt = runtime();
         let mut now = 1000;
+        // The model seldom gets to install one, so some runs start with it on screen.
+        if let Some(e) = fos_sim::EXTENSIONS.get(rng.below(6) as usize) {
+            for c in [Command::AppInstall { name: e.name.into() }, Command::ViewOpen { name: e.name.into() }] {
+                assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
+            }
+        }
         let mut shell = Shell::new(rt.state());
         for _ in 0..120 {
             now += rng.below(900);
@@ -228,7 +237,7 @@ fn a_turn_waits_for_the_web() {
 
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 3000).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, 3000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert!(rt.pump(3000).unwrap().is_empty(), "there is no network yet");
     rt.network(3000, Some("10.0.0.7".into())).unwrap();
     let web = start(&mut rt, 3000);
@@ -247,7 +256,7 @@ fn an_interrupted_post_is_not_repeated() {
     let id = start(&mut rt, 1000).id;
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 2000).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, 2000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.pump(900_000).unwrap().is_empty());
     rt.submit(900_000, Actor::User, Command::Resolve { id, again: true }).unwrap();
@@ -553,7 +562,7 @@ impl Desk {
     fn restart(self) -> Desk {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        let rt = Runtime::open(disk, self.now).ok().unwrap().0;
+        let rt = Runtime::open(disk, self.now, fos_sim::EXTENSIONS).ok().unwrap().0;
         let shell = Shell::new(rt.state());
         let mut d = Desk { rt, shell, ..self };
         d.pass(0);
@@ -754,7 +763,7 @@ fn the_agent_knows_what_was_done_by_hand() {
 
     // It survives a restart, and doesn't grow without end.
     let acts = d.rt.state().acts.clone();
-    let mut rt = Runtime::open(d.rt.into_device(), d.now).ok().unwrap().0;
+    let mut rt = Runtime::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().acts, acts);
     for i in 0..100 {
         rt.submit(d.now, Actor::User, press("Add", 0, serde_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
@@ -873,7 +882,7 @@ fn an_answer_belongs_to_what_asked_for_it() {
     assert_eq!(run(&mut d).len(), 1);
     let mut disk = d.rt.into_device();
     disk.power_cycle();
-    d.rt = Runtime::open(disk, d.now).ok().unwrap().0;
+    d.rt = Runtime::open(disk, d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
     d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
     let again = run(&mut d);
@@ -1000,7 +1009,7 @@ fn old_logs_still_open() {
         serde_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
     ];
     log.append(&old.map(|e| e.to_string())).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     let key = |name: &str| Command::AppKey { name: name.into(), key: "ArrowRight".into() };
     rt.submit(1000, Actor::User, key("Walk")).unwrap();
     rt.submit(1000, Actor::User, key("Two")).unwrap();
@@ -1021,7 +1030,7 @@ fn old_disks_without_causes_still_open() {
     state.as_object_mut().unwrap().remove("typing");
     let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
     log.append(&[serde_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
     rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
