@@ -155,7 +155,7 @@ pub const fn see_through(color: u32, percent: u32) -> u32 {
 pub(crate) const CLEAR: u32 = 0xff000000;
 
 /// `a` of `over` and the rest of `under`, where all of it is 256.
-pub fn mix(under: u32, over: u32, a: u32) -> u32 {
+pub(crate) fn mix(under: u32, over: u32, a: u32) -> u32 {
     // Two channels at once, and `under * (256 - a) + over * a` with one
     // multiplication. What wraps around on the way comes back.
     let part = |under: u32, over: u32| (under << 8).wrapping_add(over.wrapping_sub(under).wrapping_mul(a)) >> 8;

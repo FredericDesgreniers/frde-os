@@ -4,7 +4,7 @@ use crate::{ease::Ease, Page};
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, State};
-use fos_ui::{breaks, mix, see_through, span, stops, wrap, Blur, Canvas, Fonts, Rect, Selection, Style, Theme, REACH, SPREAD};
+use fos_ui::{breaks, see_through, span, stops, unfocus, wrap, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
 const PILL_W: i32 = 440;
@@ -304,9 +304,9 @@ impl Agent {
             self.far.clear();
         } else if self.far.len() != page.len() {
             self.far.resize(page.len(), 0);
-            self.unfocus(page, full, full, t);
+            unfocus(page, full, full, &mut self.far, t);
         } else if !fresh.is_empty() {
-            dirty = self.unfocus(page, fresh, full, t);
+            dirty = unfocus(page, full, fresh, &mut self.far, t);
         }
         if opened != self.glass.opened {
             dirty = full;
@@ -359,27 +359,6 @@ impl Agent {
         });
         self.panel = panel;
         dirty.around(&on)
-    }
-
-    /// Bring `far` up to date where a change in the part `r` of the page shows
-    /// in it. Returns where that is.
-    fn unfocus(&mut self, page: &[u32], r: Rect, full: Rect, t: &Theme) -> Rect {
-        // Blurred copies only agree when their cells do.
-        let around = |r: Rect| {
-            let down = |v: i32| (v - SPREAD).div_euclid(SPREAD) * SPREAD;
-            let up = |v: i32| -down(-v);
-            let (x, y) = (down(r.x), down(r.y));
-            Rect::new(x, y, up(r.x + r.w) - x, up(r.y + r.h) - y).intersect(&full)
-        };
-        let shows = around(r);
-        let width = full.w as usize;
-        let blur = Blur::of(page, width, around(shows)).map(|p| mix(p, t.bg, 80));
-        let mut room = Vec::new();
-        for y in shows.y..shows.y + shows.h {
-            let row = &mut self.far[y as usize * width + shows.x as usize..][..shows.w as usize];
-            blur.row(shows.x, y, row, &mut room);
-        }
-        shows
     }
 
     /// The page, further out of focus and dimmer the more the conversation is open.

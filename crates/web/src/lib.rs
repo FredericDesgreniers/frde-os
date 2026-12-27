@@ -160,10 +160,16 @@ impl<D: BlockDevice> Machine<D> {
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
         self.dirty = true;
+        let (w, h) = self.size;
+        let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         let intent = match event {
             Event::Key(name) => key(&name).and_then(|k| self.shell.key(k, self.rt.state())),
-            Event::Click(x, y) => self.shell.click(x, y, self.rt.state()),
+            Event::Click(x, y) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.click(x, y, self.rt.state())
+            }
             Event::Drag(x, y) => {
+                let (x, y) = on_screen(x, y);
                 self.shell.drag(x, y);
                 None
             }

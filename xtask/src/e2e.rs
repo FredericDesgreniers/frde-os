@@ -29,6 +29,7 @@ pub const CASES: &[Case] = &[
     ("bad-net", hostile_network),
     ("restart", restart_and_shutdown),
     ("mouse", mouse_presses_a_button),
+    ("editing", keys_and_a_drag_edit_text),
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
 ];
@@ -401,6 +402,60 @@ fn mouse_presses_a_button(m: &mut Machine) {
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");
+}
+
+/// The keys for editing and a drag, as a real keyboard and mouse send them.
+fn keys_and_a_drag_edit_text(m: &mut Machine) {
+    boot_online(m);
+    // Each leaves a name for the file, which the log then shows.
+    let wrote = |m: &mut Machine, name: &str| {
+        let from = m.seen.len();
+        m.keys(&["home"]);
+        m.type_text("/write ");
+        m.keys(&["end"]);
+        m.type_line(" x");
+        m.expect_after(from, &format!("wrote {name} "));
+    };
+    m.type_text("one two");
+    m.keys(&["ctrl", "left"]);
+    m.keys(&["ctrl", "backspace"]);
+    m.keys(&["end"]);
+    m.type_text("six");
+    wrote(m, "twosix");
+
+    m.type_text("ab");
+    m.keys(&["shift", "left"]);
+    m.keys(&["ctrl", "x"]);
+    m.keys(&["home"]);
+    m.keys(&["ctrl", "v"]);
+    m.keys(&["ctrl", "a"]);
+    m.keys(&["ctrl", "c"]);
+    m.keys(&["right"]);
+    m.keys(&["ctrl", "v"]);
+    m.keys(&["left"]);
+    m.keys(&["delete"]);
+    wrote(m, "bab");
+
+    m.type_text("c d");
+    m.keys(&["home"]);
+    m.keys(&["ctrl", "delete"]);
+    m.keys(&["delete"]);
+    m.keys(&["shift", "end"]);
+    m.type_text("ef");
+    m.keys(&["shift", "home"]);
+    m.keys(&["ctrl", "right"]);
+    wrote(m, "ef");
+
+    // From the end of the text to before its start.
+    m.type_text("gone");
+    m.move_mouse(100, 350);
+    m.button(true);
+    m.move_mouse(-400, 0);
+    m.button(false);
+    // Without the button, moving selects nothing.
+    m.move_mouse(300, 0);
+    m.type_text("kept");
+    wrote(m, "kept");
 }
 
 fn kernel_panic_recovers(m: &mut Machine) {

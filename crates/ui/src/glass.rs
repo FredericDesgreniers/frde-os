@@ -22,10 +22,10 @@ fn wave(angle: i32) -> i32 {
 }
 
 /// How far a change on the screen can show in a blurred copy, and a bit, in whole cells.
-pub const SPREAD: i32 = 8 * SCALE;
+const SPREAD: i32 = 8 * SCALE;
 
 /// A blurred copy of part of the screen.
-pub struct Blur {
+struct Blur {
     area: Rect,
     w: i32,
     h: i32,
@@ -35,7 +35,7 @@ pub struct Blur {
 impl Blur {
     /// `area` has to be inside the picture. Two areas that start at multiples of
     /// four look the same where both are further than `SPREAD` from their edges.
-    pub fn of(pixels: &[u32], stride: usize, area: Rect) -> Blur {
+    fn of(pixels: &[u32], stride: usize, area: Rect) -> Blur {
         let (w, h) = ((area.w + SCALE - 1) / SCALE, (area.h + SCALE - 1) / SCALE);
         let mut px = Vec::with_capacity((w * h) as usize);
         let mut sums = vec![(0u32, 0u32); w as usize];
@@ -88,13 +88,13 @@ impl Blur {
     }
 
     /// Change every colour in it.
-    pub fn map(mut self, f: impl Fn(u32) -> u32) -> Blur {
+    fn map(mut self, f: impl Fn(u32) -> u32) -> Blur {
         self.px.iter_mut().for_each(|p| *p = f(*p));
         self
     }
 
     /// Fill `out` with the blurred row at `y`, starting at `x`. `line` is only room to work in.
-    pub fn row(&self, x: i32, y: i32, out: &mut [u32], line: &mut Vec<u32>) {
+    fn row(&self, x: i32, y: i32, out: &mut [u32], line: &mut Vec<u32>) {
         if self.px.is_empty() {
             return;
         }
@@ -119,6 +119,27 @@ impl Blur {
         whole.iter_mut().zip(first + 1..).for_each(|(o, cell)| *o = four(cell));
         tail.copy_from_slice(&four(after)[..tail.len()]);
     }
+}
+
+/// Bring `far`, a copy of a whole page that is dimmer and out of focus, up to
+/// date with a change in the part `r` of the page. Returns where that shows.
+pub fn unfocus(page: &[u32], full: Rect, r: Rect, far: &mut [u32], t: &Theme) -> Rect {
+    // Blurred copies only agree when their cells do.
+    let around = |r: Rect| {
+        let down = |v: i32| (v - SPREAD).div_euclid(SPREAD) * SPREAD;
+        let up = |v: i32| -down(-v);
+        let (x, y) = (down(r.x), down(r.y));
+        Rect::new(x, y, up(r.x + r.w) - x, up(r.y + r.h) - y).intersect(&full)
+    };
+    let shows = around(r);
+    let width = full.w as usize;
+    let blur = Blur::of(page, width, around(shows)).map(|p| mix(p, t.bg, 80));
+    let mut room = Vec::new();
+    for y in shows.y..shows.y + shows.h {
+        let row = &mut far[y as usize * width + shows.x as usize..][..shows.w as usize];
+        blur.row(shows.x, y, row, &mut room);
+    }
+    shows
 }
 
 fn average(five: [u32; 5]) -> u32 {

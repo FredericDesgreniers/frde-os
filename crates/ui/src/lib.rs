@@ -15,8 +15,8 @@ mod layout;
 mod node;
 mod theme;
 
-pub use canvas::{mix, see_through, Canvas, Font, Fonts, Rect, Style};
-pub use glass::{wallpaper, Blur, REACH, SPREAD};
+pub use canvas::{see_through, Canvas, Font, Fonts, Rect, Style};
+pub use glass::{unfocus, wallpaper, REACH};
 pub use layout::{fill_action, breaks, layout, span, stops, wrap, Data, FileRow, Hit, Op, Scene, Selection, Target, TimerRow};
 pub use node::{Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_TEXT};
 pub use theme::Theme;

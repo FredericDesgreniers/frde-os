@@ -246,10 +246,25 @@ fn a_hostile_page_changes_nothing() {
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
-            let e = match rng.below(6) {
+            let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
+            let e = match rng.below(9) {
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
+                4 => Event::Click(any(&mut rng), any(&mut rng)),
+                5 => {
+                    // A drag only counts after a click in a text, such as the prompt.
+                    let (picture, w) = p.m().frame();
+                    let (w, h) = (w, picture.len() as i32 / w);
+                    p.event(Event::Key("é".into()), b"").unwrap();
+                    p.event(Event::Click(w / 2, h - 47), b"").unwrap();
+                    Event::Drag(any(&mut rng), any(&mut rng))
+                }
+                6 => {
+                    let way = *rng.pick(&["Move", "Select", "Erase", "All", "Copy", "Cut", ""]);
+                    let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
+                    Event::Key(format!("{way}{to}"))
+                }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
