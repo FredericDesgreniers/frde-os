@@ -239,6 +239,16 @@ fn a_map_goes_by_what_is_on_the_disk() {
         empty.read(stale, &mut map).unwrap();
         let mut d = disk.clone();
         d.write(stale, &map).unwrap();
+        let mut other = d.clone();
+        other.write(1 - stale, &[7; BLOCK]).unwrap();
+        assert_eq!(saved(Log::open(reopen(other, false))), Ok(vec![b"kept".to_vec()]), "only copy {stale} is left");
+        for seed in 0..50 {
+            let mut other = d.clone();
+            (other.read_error_permille, other.rng) = (500, Rng::new(seed));
+            let mut other = reopen(other, false).into_device();
+            other.read_error_permille = 0;
+            assert_eq!(saved(Log::open(reopen(other, false))), Ok(vec![b"kept".to_vec()]), "copy {stale}, seed {seed}");
+        }
         let mut stuck = d.clone();
         stuck.crash_in = Some(0);
         assert!(matches!(Sparse::open(stuck, false), Err((OpenError::Io, _))), "copy {stale} wasn't repaired");
@@ -263,6 +273,19 @@ fn refuses_someone_elses_disk() {
     assert_eq!(Log::open(SimDisk::new(BLOCKS, 1)).unwrap_err().0, OpenError::Blank);
 }
 
+/// Until it works, as a page does.
+fn reopen(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
+    loop {
+        match Sparse::open(disk, new) {
+            Ok(d) => return d,
+            Err((e, d)) => {
+                assert_eq!(e, OpenError::Io);
+                disk = d;
+            }
+        }
+    }
+}
+
 /// The disk that remembers what was written holds the same as one that doesn't,
 /// whenever the power goes, and also when its map is damaged. Saying that saved
 /// data was never written is what it must not do.
@@ -274,7 +297,8 @@ fn a_map_never_hides_what_was_saved() {
         // Not a whole number of parts.
         let mut inner = SimDisk::new(2 + 64 * 5 + 7, seed);
         inner.io_error_permille = rng.below(2) * 30;
-        let mut disk = Sparse::open(inner, true).ok().unwrap();
+        inner.read_error_permille = rng.below(2) * 100;
+        let mut disk = reopen(inner, true);
         let blocks = disk.blocks();
         // For each block, what it may hold. One value once it's saved.
         let mut may: Vec<Vec<u8>> = vec![vec![0]; blocks as usize];
@@ -323,16 +347,7 @@ fn a_map_never_hides_what_was_saved() {
                 }
                 rotten += 1;
             }
-            // A page tries again too.
-            disk = loop {
-                match Sparse::open(inner, false) {
-                    Ok(d) => break d,
-                    Err((e, d)) => {
-                        assert_eq!(e, OpenError::Io);
-                        inner = d;
-                    }
-                }
-            };
+            disk = reopen(inner, false);
             let mut b = vec![0; blocks as usize * BLOCK];
             while disk.read(0, &mut b).is_err() {}
             for (i, b) in b.chunks(BLOCK).enumerate() {

@@ -32,44 +32,43 @@ impl<D: BlockDevice> Sparse<D> {
             return Err((OpenError::TooSmall, dev));
         }
         let mut copies = [[0; BLOCK]; MAPS as usize];
-        let read = [0, 1].map(|i| dev.read(i, &mut copies[i as usize]).is_ok());
+        for (i, copy) in copies.iter_mut().enumerate() {
+            // It could be the copy that says more.
+            if dev.read(i as u64, copy).is_err() {
+                return Err((OpenError::Io, dev));
+            }
+        }
         if copies[0].starts_with(&crate::MAGIC[..7]) {
             return Err((OpenError::Foreign, dev));
         }
+        let mut s = Sparse { dev, written: [0; MAP] };
         // The map is on the disk before anything else is.
-        if new && read == [true; 2] && copies == [[0; BLOCK]; 2] {
-            return Ok(Sparse { dev, written: [0; MAP] });
+        if new && copies == [[0; BLOCK]; 2] {
+            return Ok(s);
         }
         let good = copies.map(|b| {
             let written = b[8..8 + MAP].try_into().unwrap();
             (b == Self::block(written)).then_some(written)
         });
-        if let Some(any) = good[0].or(good[1]) {
-            // A disk can lose a write that it said it did, so believe the copy that says more.
-            let both = good[1].unwrap_or(any);
-            let written = core::array::from_fn(|i| any[i] | both[i]);
-            let mut s = Sparse { dev, written };
-            // Until both say this much, losing one could hide something.
-            if good != [Some(written); 2] && s.save(written).is_err() {
-                return Err((OpenError::Io, s.dev));
-            }
-            return Ok(s);
-        }
-        // Both are damaged, or the first write never finished. Look at everything once.
-        let mut s = Sparse { dev, written: [0; MAP] };
-        let mut found = [0; MAP];
-        let mut buf = vec![0; PART as usize * BLOCK];
-        for part in 0..s.blocks().div_ceil(PART) {
-            let buf = &mut buf[..PART.min(s.blocks() - part * PART) as usize * BLOCK];
-            // What can't be read now may hold something.
-            if s.dev.read(MAPS + part * PART, buf).is_err() || buf.iter().any(|b| *b != 0) {
-                found[part as usize / 8] |= 1 << (part % 8);
+        // A disk can lose a write that it said it did, so believe the copy that says more.
+        let mut written = [0; MAP];
+        good.iter().flatten().for_each(|g| written.iter_mut().zip(g).for_each(|(w, g)| *w |= g));
+        if good.contains(&None) {
+            // One is damaged, or the first write never finished. Look at everything once.
+            let mut buf = vec![0; PART as usize * BLOCK];
+            for part in 0..s.blocks().div_ceil(PART) {
+                let buf = &mut buf[..PART.min(s.blocks() - part * PART) as usize * BLOCK];
+                // What can't be read now may hold something.
+                if s.dev.read(MAPS + part * PART, buf).is_err() || buf.iter().any(|b| *b != 0) {
+                    written[part as usize / 8] |= 1 << (part % 8);
+                }
             }
         }
-        // If this fails, we look again the next time. It may be on the disk all
-        // the same, so from here on every other part has to be added to it first.
-        let _ = s.save(found);
-        s.written = found;
+        // Until both copies say this much, losing one could hide something.
+        if good != [Some(written); 2] && s.save(written).is_err() {
+            return Err((OpenError::Io, s.dev));
+        }
+        s.written = written;
         Ok(s)
     }
 
