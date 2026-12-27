@@ -1756,7 +1756,6 @@ fn a_request_is_undone_with_a_press() {
     let code = "let state = {n: 1, m: 1}; let every = 100; let t = 0; function tick() { t++ }
         function view() { return [{type: 'stat', label: 'n', value: String(state.n)}, {type: 'stat', label: 'm', value: String(state.m)}] }";
     let mut d = Desk::new("Count", code);
-    d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     d.draw();
     let turn = |d: &mut Desk, commands: serde_json::Value| {
         d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
@@ -1772,10 +1771,11 @@ fn a_request_is_undone_with_a_press() {
     let did = d.rt.state().finished.back().unwrap().did.clone();
     assert_eq!((did.what, did.changed.len()), (vec!["changed Count".to_string(), "wrote a".into()], 2));
 
-    // Undo is beside what it said. Find it like someone would, by pressing there.
+    // Undo is beside what it said, above what the tour says. Find it by pressing there.
     while d.shell.glide(100) {}
     d.draw();
-    let undo = (W / 2..W / 2 + 300).step_by(8).find_map(|x| match d.shell.click(x, H - 106, d.rt.state()) {
+    let places = (H - 260..H - 90).step_by(8).flat_map(|y| (W / 2..W / 2 + 300).step_by(8).map(move |x| (x, y)));
+    let undo = places.into_iter().find_map(|(x, y)| match d.shell.click(x, y, d.rt.state()) {
         Some(Intent::User(c @ Command::Undo { .. })) => Some(c),
         _ => None,
     });
@@ -1822,6 +1822,17 @@ fn undo_takes_back_what_the_agent_pressed() {
     assert_eq!(d.data("Count")["n"], 2);
     d.rt.submit(d.now, Actor::User, Command::Undo { turn: None }).unwrap();
     assert_eq!(d.data("Count")["n"], 1);
+
+    // To only ask an app something changes nothing, so there's nothing to undo.
+    let code = "let state = {n: 0}; let every = 100; function tick() { state.n++ }
+        function view() { return [{type: 'button', label: 'Look', action: () => {}}] }";
+    let mut d = Desk::new("Asked", code);
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "how many?".into() }).unwrap();
+    let id = d.rt.pump(d.now).unwrap()[0].id;
+    let reply = r#"{"commands": [{"do": "app.press", "name": "Asked", "button": "Look"}], "done": true}"#;
+    d.rt.effect_done(d.now, id, EffectResult::Ok(reply.into())).unwrap();
+    let f = d.rt.state().finished.back().unwrap();
+    assert_eq!((f.did.what.as_slice(), d.rt.state().undoable(f.turn)), (["used Asked".to_string()].as_slice(), false));
 }
 
 /// An idea on Home goes to the prompt, and only Enter sends it.

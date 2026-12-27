@@ -637,7 +637,9 @@ impl State {
             Body::AppRan { name, input, changes, heard, gave, .. } => {
                 let events = self.events;
                 // Also when another app does it, because a person may have pressed something there.
-                let used = !matches!(input, Input::Tick | Input::Event(_));
+                // But an agent that only asks an app something leaves it as it was.
+                let asked = changes.is_empty() && matches!(ev.by, Actor::Agent { .. });
+                let used = !asked && !matches!(input, Input::Tick | Input::Event(_));
                 self.change_view(name, |v| {
                     if used {
                         v.event = events;
@@ -816,7 +818,7 @@ impl State {
             Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => (false, path, now),
             Body::FileDeleted { path } => (false, path, None),
             Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } => (true, name, now),
-            Body::AppRan { name, .. } => (true, name, now),
+            Body::AppRan { name, changes, .. } if !changes.is_empty() => (true, name, now),
             Body::ViewDeleted { name } => (true, name, None),
             _ => return None,
         };

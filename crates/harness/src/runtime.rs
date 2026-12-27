@@ -367,7 +367,11 @@ impl<D: BlockDevice> Runtime<D> {
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
         for at in moments {
             let old = self.past(Moment::Event(at)).ok_or_else(gone)?;
-            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+            for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+                // Where the disk is damaged, this can be from an earlier moment.
+                if old.changed_in(*view, name) != *was {
+                    return Err(gone());
+                }
                 if *view {
                     then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
                 } else {
