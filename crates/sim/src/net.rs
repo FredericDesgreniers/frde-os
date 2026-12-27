@@ -3,7 +3,7 @@
 use crate::Rng;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls::{pki_types::PrivateKeyDer, ServerConfig, ServerConnection};
+use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
@@ -150,6 +150,8 @@ struct Visitor {
     tls: Option<ServerConnection>,
     /// The start of a TLS connection, until all of it is here.
     hello: Vec<u8>,
+    /// The key exchange that the client named first.
+    favourite: Option<NamedGroup>,
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
@@ -206,6 +208,7 @@ impl Internet {
                     port: if i < SOCKETS { 80 } else { 443 },
                     tls: None,
                     hello: vec![],
+                    favourite: None,
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
@@ -326,7 +329,7 @@ impl Internet {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, hello: vec![], request: vec![], answer: VecDeque::new(), answered: false, ..*v };
+                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
@@ -354,6 +357,7 @@ impl Visitor {
                     return;
                 }
                 bytes = std::mem::take(&mut self.hello);
+                self.favourite = favourite(&bytes);
                 let site = server_name(&bytes).and_then(|n| keys().sites.get(n.as_str()));
                 let Some(site) = site else { return s.abort() };
                 self.tls = ServerConnection::new(site.clone()).ok();
@@ -372,7 +376,7 @@ impl Visitor {
         }
         self.request.extend(bytes);
         if !self.answered {
-            if let Some(mut a) = answer(&self.request, self.tls.as_ref(), posted, rng) {
+            if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.favourite)), posted, rng) {
                 self.answered = true;
                 match &mut self.tls {
                     Some(t) => {
@@ -408,6 +412,12 @@ fn nobody_home(f: &[u8]) -> bool {
     to == [10, 0, 0, 9] || to == [10, 0, 0, 200]
 }
 
+fn favourite(hello: &[u8]) -> Option<NamedGroup> {
+    let mut a = Acceptor::default();
+    a.read_tls(&mut &hello[..]).ok()?;
+    a.accept().ok()??.client_hello().named_groups()?.first().copied()
+}
+
 /// The site name from a TLS hello, which must come first here.
 fn server_name(hello: &[u8]) -> Option<String> {
     let find = |n: &&&str| hello.windows(n.len()).any(|w| w == n.as_bytes());
@@ -419,7 +429,7 @@ pub fn pattern(n: usize) -> String {
     (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
 }
 
-fn answer(request: &[u8], tls: Option<&ServerConnection>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
+fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
     let length: usize = head
@@ -471,7 +481,8 @@ fn answer(request: &[u8], tls: Option<&ServerConnection>, posted: &mut BTreeMap<
     } else if path == "/secure" {
         plain("200 OK", if tls.is_some() { "yes" } else { "no" })
     } else if path == "/exchange" {
-        plain("200 OK", &format!("{:?}, {:?}", tls?.negotiated_key_exchange_group()?.name(), tls?.handshake_kind()?))
+        let (tls, favourite) = tls?;
+        plain("200 OK", &format!("{:?}, favourite {:?}", tls.negotiated_key_exchange_group()?.name(), favourite?))
     } else if path == "/hang" {
         return None;
     } else {
