@@ -348,7 +348,7 @@ impl World {
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
                         assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
-                        let now = self.now;
+                        let now = is.now; // the clock outside can jump back, but time inside doesn't
                         let timers = was.timers.iter().filter(|(_, t)| t.due > now).map(|(id, t)| (id, t.due));
                         let set: Vec<_> = is.timers.iter().map(|(id, t)| (id, t.due)).collect();
                         assert!(timers.eq(set), "seed {}: timers", self.seed);
