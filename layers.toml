@@ -9,7 +9,8 @@
 # of one of our own crates that has to be allowed by name.
 #
 # `attacks` are the tests that play the enemy: they feed a layer the worst of what
-# its contract says it distrusts. Every layer that distrusts something needs one.
+# its contract says it distrusts, as the file of the test program and the name of
+# the test, or "e2e" and a case. Every layer that distrusts something needs one.
 
 [fos-log]
 pure = true
@@ -71,4 +72,4 @@ uses = [
 
 [xtask]
 uses = ["fos-app", "fos-harness", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
-attacks = ["xtask/src/web.rs junk_from_visitors_is_harmless"]
+attacks = ["xtask/src/main.rs web::junk_from_visitors_is_harmless"]
