@@ -90,6 +90,15 @@ fn redirects_do_not_leak_headers() {
     assert!(other.contains("Host: second.test") && !other.contains("token"), "{other}");
 }
 
+/// A site can't make us send something a second time, or to someone else.
+#[test]
+fn what_is_sent_does_not_follow_a_redirect() {
+    let mut i = internet(4, CLEAN);
+    i.start(1, Request { method: "POST".into(), url: "http://a.test/away".into(), body: b"once".to_vec(), ..Default::default() });
+    let r = i.finish(1, 60_000).remove(&1).unwrap().unwrap();
+    assert_eq!((r.status, i.posted.get("once")), (307, Some(&1)));
+}
+
 /// Requests of every kind over a terrible network. Answers must be exact,
 /// posts must arrive at most once, and "it didn't happen" must be true.
 fn chaos(seeds: std::ops::Range<u64>) {
