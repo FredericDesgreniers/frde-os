@@ -197,6 +197,9 @@ pub struct Effect {
     /// The turn that waits for it, though an app asked for it.
     #[serde(default)]
     pub turn: Option<u64>,
+    /// The turn that it's part of, also when that is over.
+    #[serde(default)]
+    pub asker: Option<u64>,
 }
 
 fn system() -> Actor {
@@ -735,7 +738,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -790,7 +793,9 @@ impl State {
         }
         if let (Some(turn), Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (ev.for_turn(), &ev.body) {
             let events = self.events;
-            self.change_view(name, |v| v.touched = events);
+            if self.turns.contains_key(&turn) {
+                self.change_view(name, |v| v.touched = events);
+            }
             self.settle_app(turn, name);
         }
     }
@@ -804,12 +809,20 @@ impl State {
         its.any(|c| cause.is_some_and(|n| n <= c.before))
     }
 
+    /// Whether someone else has used an app since event `cause`, in which a turn asked it for
+    /// something. An answer is theirs too then, because the same request is only sent once.
+    pub(crate) fn used_since(&self, name: &str, turn: u64, cause: u64) -> bool {
+        let now = self.changed_in(true, name);
+        let own = self.did(turn).is_some_and(|d| d.changed.iter().any(|c| c.view && c.name == name && c.event == now));
+        now.is_some_and(|n| n > cause) && !own
+    }
+
     /// If all that a turn did in an app came to nothing, such as a sign that it's waiting
     /// for an answer, it's again what it was, and there's nothing to undo.
     fn settle_app(&mut self, turn: u64, name: &str) {
-        let Some(vars) = self.views.get(name).map(|v| fingerprint(&v.vars)) else { return };
+        let Some((vars, now)) = self.views.get(name).map(|v| (fingerprint(&v.vars), v.event)) else { return };
         let its = self.did_mut(turn).and_then(|d| d.changed.iter_mut().find(|c| c.view && c.name == name));
-        if let Some(c) = its.filter(|c| c.vars == Some(vars) && !c.over) {
+        if let Some(c) = its.filter(|c| c.vars == Some(vars) && c.event == Some(now) && !c.over) {
             c.event = c.was;
             if let Some(event) = c.was {
                 self.change_view(name, |v| v.event = event);

@@ -68,6 +68,8 @@ pub struct Runtime<D> {
     last_tick: Option<(String, u64)>,
     /// The turn on whose behalf commands are running.
     asker: Option<u64>,
+    /// It's for someone else too, so that turn didn't do it.
+    shared: bool,
     /// Goes up when a tick may have changed the picture without changing anything kept.
     beat: u64,
     /// Inputs that apps took during this step, so that they can't go round in circles.
@@ -121,7 +123,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, shared: false, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -172,7 +174,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
         let cause = self.cause.filter(|c| *c <= self.state.events);
-        let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }));
+        let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }) && !self.shared);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, body };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
@@ -538,6 +540,19 @@ impl<D: BlockDevice> Runtime<D> {
         every
     }
 
+    /// Do something with the answer to a request. What an app makes of it is part of the turn
+    /// that asked for it, also when that is over.
+    fn answer<T>(&mut self, to: &Effect, what: impl FnOnce(&mut Self) -> T) -> T {
+        self.asker = to.asker.or(to.turn);
+        self.shared = match (to.asker, &to.by) {
+            (Some(turn), Actor::View { name }) => self.state.used_since(name, turn, to.cause),
+            _ => true,
+        };
+        let out = what(self);
+        (self.asker, self.shared) = (None, false);
+        out
+    }
+
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
     fn tell(&mut self, name: &str, tag: &str, result: EffectResult, turn: Option<u64>) {
@@ -549,8 +564,6 @@ impl<D: BlockDevice> Runtime<D> {
             EffectResult::Failed(why) => event["error"] = why.into(),
             _ => event["error"] = "it was interrupted, and may or may not have gone through".into(),
         }
-        // Also when that is over: what the app makes of the answer is part of it.
-        self.asker = turn;
         let app = Actor::View { name: name.into() };
         let (out, answer) = self.give(&app, name, Input::Event(event), None);
         let text = match (out, answer) {
@@ -559,7 +572,7 @@ impl<D: BlockDevice> Runtime<D> {
             _ => None,
         };
         // Something the app did may have ended the turn.
-        if let (Some(turn), Some(text)) = (self.asker.take().filter(|t| self.state.turns.contains_key(t)), text) {
+        if let (Some(turn), Some(text)) = (turn.filter(|t| self.state.turns.contains_key(t)), text) {
             self.emit(&app, Body::TurnFeedback { turn, text });
         }
     }
@@ -1008,7 +1021,7 @@ impl<D: BlockDevice> Runtime<D> {
         let listener = self.state.listener(id).map(String::from);
         // It was told already.
         let known = effect.state == EffectState::Unknown && result == EffectResult::Unknown;
-        match (effect.kind, result) {
+        match (effect.kind.clone(), result) {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
                 self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(String::new()) });
@@ -1022,16 +1035,15 @@ impl<D: BlockDevice> Runtime<D> {
                 if let (Some(app), Some(tag)) = (&listener, &w.tag) {
                     // The answer lives on in what the app is given, so don't store it twice.
                     self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
-                    self.tell(app, tag, EffectResult::Answer { status, body, truncated }, effect.turn);
+                    let result = EffectResult::Answer { status, body, truncated };
+                    self.answer(&effect, |rt| rt.tell(app, tag, result, effect.turn));
                 } else if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
                     let result = match self.check(&write) {
                         Ok(()) => {
-                            self.asker = effect.turn;
-                            self.perform(&effect.by, write);
-                            self.asker = None;
+                            self.answer(&effect, |rt| rt.perform(&effect.by, write));
                             EffectResult::Ok(note)
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
@@ -1045,7 +1057,7 @@ impl<D: BlockDevice> Runtime<D> {
             (kind, result) => {
                 self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
                 if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
-                    self.tell(&app, &tag, result, effect.turn);
+                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, effect.turn));
                 }
             }
         }

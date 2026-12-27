@@ -170,6 +170,20 @@ without = "{ self.asked_before(name, ev.cause); false }"
 test = "crates/sim/tests/screen.rs what_an_app_does_belongs_to_whoever_asked"
 
 [[rule]]
+rule = "An answer that someone else asked for too isn't the agent's alone"
+file = "crates/harness/src/runtime.rs"
+code = "matches!(by, Actor::View { .. }) && !self.shared"
+without = "matches!(by, Actor::View { .. })"
+test = "crates/sim/tests/screen.rs what_an_app_does_belongs_to_whoever_asked"
+
+[[rule]]
+rule = "A request that did nothing in an app gives back only what it had itself"
+file = "crates/harness/src/state.rs"
+code = "c.event == Some(now) && !c.over"
+without = "!c.over"
+test = "crates/sim/tests/screen.rs what_an_app_does_belongs_to_whoever_asked"
+
+[[rule]]
 rule = "Every event of the past has its own number, also after a record was emptied"
 file = "crates/harness/src/past.rs"
 code = "events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first"

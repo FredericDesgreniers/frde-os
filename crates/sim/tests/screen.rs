@@ -1879,10 +1879,12 @@ fn undo_takes_back_what_the_agent_pressed() {
 fn what_an_app_does_belongs_to_whoever_asked() {
     let code = "let state = {waiting: false, by: 'nobody', got: []};
         function ask(tag) { state.waiting = true; os({do: 'web.request', url: 'https://a.test/', tag}) }
-        function event(e) { if (e.type === 'web') { state.waiting = false; if (e.tag === 'keep') state.got.push(e.body) } }
+        function event(e) { if (e.type === 'web') { state.waiting = false; if (e.tag !== 'look') state.got.push(e.body); if (e.tag === 'chain') ask('keep') } }
         function view() { return [
             {type: 'button', label: 'Look', action: () => ask('look')},
             {type: 'button', label: 'Keep', action: () => ask('keep')},
+            {type: 'button', label: 'Chain', action: () => ask('chain')},
+            {type: 'button', label: 'Nothing', action: () => {}},
             {type: 'button', label: 'Note', action: () => os({do: 'file.write', path: 'note', content: 'from the app'})},
             {type: 'button', label: 'Twice', action: () => { state.waiting = !state.waiting }}] }";
     let press = |button: &str| serde_json::json!({"do": "app.press", "name": "App", "button": button});
@@ -1953,6 +1955,45 @@ fn what_an_app_does_belongs_to_whoever_asked() {
     answer(&mut rt, web, "for the person");
     assert!(!undo(&mut rt, turn));
     assert_eq!(app(&rt)["got"][0], "for the person");
+
+    // Both asked for the same, which is sent once. Then it's the person's too.
+    let mut rt = new();
+    let turn = ask(&mut rt, serde_json::json!([press("Keep")]));
+    let web = start(&mut rt, 3500).id;
+    let button = serde_json::from_value(serde_json::json!({"button": "Keep"})).unwrap();
+    rt.submit(4000, Actor::User, Command::AppPress { name: "App".into(), press: button }).unwrap();
+    assert!(rt.state().effects.len() == 1);
+    answer(&mut rt, web, "for both");
+    assert!(!undo(&mut rt, turn));
+    assert_eq!(app(&rt)["got"][0], "for both");
+
+    // An answer that makes the app ask for more is still part of the request, though that is over.
+    let mut rt = new();
+    let turn = ask(&mut rt, serde_json::json!([press("Chain")]));
+    for body in ["one", "two"] {
+        let web = start(&mut rt, 4000).id;
+        assert!(rt.state().turns.is_empty());
+        answer(&mut rt, web, body);
+    }
+    assert_eq!(app(&rt)["got"], serde_json::json!(["one", "two"]));
+    assert!(undo(&mut rt, turn));
+    assert_eq!(app(&rt)["got"], serde_json::json!([]));
+
+    // A request that goes on doesn't give an app back to who made it, after someone else changed it.
+    let mut rt = runtime();
+    let save = serde_json::json!({"do": "view.save", "name": "App", "code": code});
+    let made = ask(&mut rt, serde_json::json!([save]));
+    rt.submit(3000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let step = |rt: &mut Runtime<SimDisk>, commands: serde_json::Value, done: bool| {
+        let id = rt.pump(3000).unwrap()[0].id;
+        rt.effect_done(3000, id, EffectResult::Ok(serde_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
+    };
+    step(&mut rt, serde_json::json!([press("Twice"), press("Twice")]), false);
+    let mine = format!("{code} // mine");
+    rt.submit(3000, Actor::User, Command::ViewSave { name: "App".into(), tree: None, code: Some(mine.clone()) }).unwrap();
+    step(&mut rt, serde_json::json!([press("Nothing")]), true);
+    assert!(!undo(&mut rt, made));
+    assert_eq!(rt.state().views["App"].code, mine);
 }
 
 /// An idea on Home goes to the prompt, and only Enter sends it.
