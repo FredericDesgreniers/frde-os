@@ -352,11 +352,13 @@ impl<D: BlockDevice> Runtime<D> {
                     }
                 }
             }
-            // What came before is in the stretch before this one.
-            if l.start().events >= end {
+            // What came before is in the stretch before this one. The event that this
+            // one starts after counts as part of both, so ask for the one before that.
+            let start = l.start().events;
+            if start < first || start > end {
                 break;
             }
-            end = l.start().events;
+            end = start - 1;
         }
         [files, views].map(|all| {
             let mut out = BTreeMap::new();

@@ -1337,6 +1337,18 @@ fn undo_is_offered_when_it_works() {
     user(&mut rt, Command::Undo { turn: None });
     assert_eq!((&*rt.state().files["a"].content, &*rt.state().files["b"].content), ("before", "mine"));
 
+    // So much happened during the request that its start is in another part of the log.
+    let mut rt = ask(serde_json::json!([write("a"), write("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let web = start(&mut rt, 4000);
+    user(&mut rt, Command::FileWrite { path: "late".into(), content: "mine".into() });
+    for n in 0..1500 {
+        user(&mut rt, Command::FileWrite { path: "big".into(), content: format!("{n}").repeat(1500) });
+        rt.pump(8000).unwrap();
+    }
+    rt.effect_done(8000, web.id, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert!(undo(&mut rt));
+    assert_eq!((&*rt.state().files["a"].content, &*rt.state().files["late"].content), ("before", "mine"));
+
     // Bringing back one file by hand isn't the same as undoing all of it.
     let mut rt = ask(serde_json::json!([write("a"), write("b")]), true);
     let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
