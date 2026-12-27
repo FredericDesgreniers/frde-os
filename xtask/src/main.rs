@@ -7,6 +7,7 @@
 //!   cargo xtask build [--edition=file]       just build the EFI file
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
 //!   cargo xtask check                        layers, clippy and simulated tests
+//!   cargo xtask rules                        take out each rule in rules.toml, to see that a test notices
 //!   cargo xtask review                       print what a reviewer needs for this branch
 //!   cargo xtask land                         check everything, move main to this branch, and publish it
 //!   cargo xtask publish                      put main on the website, if landing couldn't
@@ -16,6 +17,7 @@
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
 //! Distrusts: whoever connects to the viewer.
 mod check;
+mod rules;
 mod connect;
 mod e2e;
 mod eval;
@@ -56,13 +58,14 @@ fn main() {
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => check::run(),
+        Some("rules") => check::rules_only(),
         Some("review") => land::review(),
         Some("land") => land::land(has("--owner-said-yes")),
         Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
             std::process::exit(2);
         }
     }

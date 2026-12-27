@@ -66,7 +66,12 @@ publishes `main`, and needs the right to push to the website.
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
   `random_input` compares it with drawing everything.
-- "Pull the plug" ends the worker, whatever it's doing. What was written but not
+- frde_os has the whole window. What belongs to the demo is said inside it, in
+  `shell/src/demo.rs`: someone new first reads which model gets their words, and that
+  they go through OpenRouter. The page "About this demo" has the rest, the credits and
+  "Start over". Only that page and the first message can open links. `page/model.json` names the
+  model, and `./os site` stops if the website asks another one.
+- Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - The website passes the model's answer on as it comes, and the pill shows what it
   says before the rest is there. That is only on the screen: the log gets an
@@ -77,15 +82,17 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
-  for, and the page credits them. The page asks no other site, though
+  for, and "About this demo" credits them. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
-- At `/os#google` there's a button that connects your own Google Calendar and Gmail,
+- At `/os#google`, Home has a button that connects your own Google Calendar and Gmail,
   only to read. The browser asks Google itself, and keeps the proof in memory: it's gone
   after an hour or when the page closes, and the website never gets it. What the agent
   looks up does go to the model, through the website. Google must know the website: make
   a client of the type "Web application" with the redirect address
   `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
+- A phone shows its keyboard when you tap a text: the prompt, or an input in an app. The
+  machine tells the page where those are, because the page must ask for the keyboard during the tap.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 
@@ -111,10 +118,11 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. Any edit needs a new review,
-and so does a change on `main` to the same files. Two things are taken on trust:
-that someone else wrote the review, and that `--owner-said-yes` is true. It is
+and so does a change on `main` to the same files. Three things are taken on trust:
+that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
+`rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
+`review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -168,6 +176,11 @@ The page fills the screen, and the agent is a layer on top of it.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
+- A new machine shows its person around: a line above the pill says what to try
+  next, and goes on once that has happened, in whatever way (`harness/src/tour.rs`). Ask for
+  something, use it by hand, let the agent go on from there, take that back, and open the
+  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- What Home and the tour suggest goes to the prompt first, and Enter sends it.
 - During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
@@ -348,6 +361,12 @@ before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
 ## Rules the tests enforce
+
+`rules.toml` names the most important of these, the code that sees to each and the
+test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
+rule has a switch, and runs each test with its rule off. If it still passes, the
+rule could be lost without anyone noticing, so the check fails. The same goes for a test
+that fails with every rule in place, that is gone, or that takes over a minute.
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.
