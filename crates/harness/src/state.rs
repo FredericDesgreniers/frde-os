@@ -145,14 +145,18 @@ pub struct Act {
 
 impl Act {
     /// Add something it changed. When that's too much, the first and the latest stay.
-    fn add(&mut self, mut text: String) {
+    fn add(&mut self, text: String) {
+        const MORE: &str = "(more, left out here)";
         if text.is_empty() {
             return;
         }
-        text.truncate(text.floor_char_boundary(ACT_SIZE));
-        self.changed.push(text);
-        while self.changed.len() > 2 && self.changed.iter().map(String::len).sum::<usize>() > 2 * ACT_SIZE {
-            self.changed.remove(1);
+        self.changed.push(cut(&text, ACT_SIZE));
+        while self.changed.len() > 3 && self.changed.iter().map(String::len).sum::<usize>() > 2 * ACT_SIZE {
+            if self.changed[1] == MORE {
+                self.changed.remove(2);
+            } else {
+                self.changed[1] = MORE.into();
+            }
         }
     }
 }
@@ -273,22 +277,11 @@ impl State {
         }
     }
 
-    /// Whether the person did this directly. A fixed screen does nothing by
-    /// itself, so what comes from one is a button that they pressed. In an app
-    /// the press itself is theirs, and what the app does then is its own.
-    fn by_hand(&self, by: &Actor) -> bool {
-        match by {
-            Actor::User => true,
-            Actor::View { name } => self.views.get(name).is_some_and(|v| !v.is_app()),
-            _ => false,
-        }
-    }
-
     /// Keep what the person did, in words. Comes before the event is folded in,
     /// because afterwards nobody can tell what was removed.
     fn witness(&mut self, ev: &Event) {
         let answering = core::mem::take(&mut self.answering);
-        if !self.by_hand(&ev.by) {
+        if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
             // What apps do right after a press is what the press did, unless
             // time passed or something else woke them.
             let alone = matches!(ev.body, Body::AppRan { input: Input::Tick | Input::Event(_), .. } | Body::AppFailed { input: Input::Tick | Input::Event(_), .. });
@@ -307,6 +300,7 @@ impl State {
                 })
             }
             Body::AppFailed { error, .. } => format!("The app stopped: {error}"),
+            Body::AppRestarted { name, vars } => self.views.get(name).map_or(String::new(), |v| crate::apps::explain(&v.vars, vars)),
             _ => String::new(),
         };
         let what = match &ev.body {
@@ -327,7 +321,7 @@ impl State {
                     Input::Press(p) if !p.form.is_empty() => format!(", with {}", json!(p.form)),
                     _ => String::new(),
                 };
-                format!("{name}: {}{}", clip(&input.describe()), form.chars().take(400).collect::<String>())
+                format!("{name}: {}{}", clip(&input.describe()), cut(&form, 400))
             }
             Body::TimerCancelled { id } => {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
@@ -338,6 +332,10 @@ impl State {
                 format!("{}: {}", describe(&ev.body), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
             }
             body => describe(body),
+        };
+        let what = match &ev.by {
+            Actor::Press { view } => format!("{view}: pressed a button: {what}"),
+            _ => what,
         };
         let mut act = Act { at: ev.at, what, changed: Vec::new() };
         act.add(changed);
@@ -490,7 +488,7 @@ impl State {
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
             Body::CommandRejected { reason, .. } => {
-                if matches!(ev.by, Actor::User | Actor::View { .. }) {
+                if matches!(ev.by, Actor::User | Actor::Press { .. } | Actor::View { .. }) {
                     self.say(Chat::Error, reason.clone());
                 }
             }
@@ -627,6 +625,7 @@ fn summary(ev: &Event) -> String {
     let by = match &ev.by {
         Actor::User => "user".to_string(),
         Actor::Agent { turn } => format!("agent#{turn}"),
+        Actor::Press { view } => format!("press:{view}"),
         Actor::View { name } => format!("view:{name}"),
         Actor::System => "system".to_string(),
     };
@@ -701,6 +700,11 @@ fn changed(changes: &[fos_app::Change]) -> String {
     let mut names: Vec<&str> = changes.iter().filter_map(|c| c.at.first()?.as_str()).collect();
     names.dedup();
     if names.is_empty() { String::new() } else { clip(&format!(", changed {}", names.join(", "))) }
+}
+
+/// The start of a text, and a sign when there was more.
+pub(crate) fn cut(s: &str, most: usize) -> String {
+    if s.len() <= most { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(most)]) }
 }
 
 pub(crate) fn clip(s: &str) -> String {

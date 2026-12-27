@@ -1,5 +1,5 @@
 //! Apps as an agent sees them.
-use crate::state::{Live, State};
+use crate::state::{cut, Live, State};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -59,7 +59,7 @@ pub fn explain(before: &Value, after: &Value) -> String {
 }
 
 fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
-    let short = |v: &Value| v.to_string().chars().take(300).collect::<String>();
+    let short = |v: &Value| cut(&v.to_string(), 300);
     let inside = |step: &str| if at.is_empty() { step.to_string() } else { format!("{at}.{step}") };
     match (old, new) {
         _ if old == new => {}

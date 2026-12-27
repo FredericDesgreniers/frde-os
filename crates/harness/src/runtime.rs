@@ -180,10 +180,10 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(out)
     }
 
-    /// Run a command written by a view's author. It is checked like any untrusted input.
+    /// Run a command that a view's author put on a button, which the person pressed. It is checked like any untrusted input.
     pub fn submit_raw(&mut self, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
         self.tick(now);
-        let actor = Actor::View { name: view.into() };
+        let actor = Actor::Press { view: view.into() };
         let out = self.run_raw(&actor, command);
         self.commit()?;
         Ok(out)

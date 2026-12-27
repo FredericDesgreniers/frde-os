@@ -694,6 +694,40 @@ fn the_agent_knows_what_a_press_led_to() {
     assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
 }
 
+/// Clicks through the real screen: the agent can tell the person's button from
+/// what the app does by itself, also when both give the same command.
+#[test]
+fn a_click_is_the_persons() {
+    let code = "let state = {n: 0, notes: ['a']}; let every = 100;
+        function tick() { if (++state.n % 40 === 0) os({do: 'message.send', to: 'Robot', body: 'tick'}) }
+        function key(k) { if (k === 'x') state.n.x.y = 1 }
+        function view() { return [{type: 'input', name: 'to'}, {type: 'button', label: 'Send', action: {do: 'message.send', to: '{{to}}', body: 'hello'}}] }";
+    let mut d = Desk::new("Mail", code);
+    d.pass(6000);
+    d.draw();
+    d.key(Key::Tab);
+    "Kim".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Tab);
+    d.key(Key::Enter);
+    d.pass(5000);
+    let seen = format!("{:?}", d.rt.state().acts);
+    assert!(d.rt.state().acts.back().unwrap().what == "Mail: pressed a button: asked to send to Kim: hello", "{seen}");
+    assert!(!seen.contains("Robot"), "{seen}");
+    assert!(d.rt.state().recent.iter().any(|l| l.starts_with("view:Mail") && l.contains("send")));
+
+    // Starting over says what was lost.
+    let restart = serde_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: serde_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
+    d.rt.submit_raw(d.now, "Mail", &restart).unwrap();
+    let last = d.rt.state().acts.back().unwrap();
+    assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "{last:?}");
+
+    // What doesn't fit is marked, not silently gone.
+    let set = |v: serde_json::Value| Command::AppSet { name: "Mail".into(), values: v.as_object().unwrap().clone() };
+    d.rt.submit(d.now, Actor::User, set(serde_json::json!({"state.notes": ["é".repeat(5000)]}))).unwrap();
+    assert!(d.rt.state().acts.back().unwrap().changed[0].contains('…'));
+}
+
 /// Disks from before apps were reductions still open, with their data.
 #[test]
 fn old_logs_still_open() {
