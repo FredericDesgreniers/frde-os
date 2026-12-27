@@ -234,6 +234,8 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
+  // That was sent, and a phone's keyboard would only cover what comes of it.
+  if (e.key === "Enter") typed.blur();
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
