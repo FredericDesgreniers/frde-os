@@ -1,9 +1,10 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless]   boot it
+//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --headless]   boot it
+//!   cargo xtask connect google [file]        let the system read your calendar and mail
 //!   cargo xtask eval [model...]              score real models on everyday requests
 //!   cargo xtask e2e [name...]                boot real VMs and break them
-//!   cargo xtask build                        just build the EFI file
+//!   cargo xtask build [--edition=file]       just build the EFI file
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
 //!   cargo xtask check                        layers, clippy and simulated tests
 //!   cargo xtask review                       print what a reviewer needs for this branch
@@ -15,6 +16,7 @@
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
 //! Distrusts: whoever connects to the viewer.
 mod check;
+mod connect;
 mod e2e;
 mod eval;
 mod land;
@@ -32,14 +34,17 @@ const DISK_BYTES: u64 = 4 << 30;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
+    // Which extensions to offer: a file like `extensions/computer.rs`, also from outside this repo.
+    let edition = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
-        Some("build") => println!("{}", vm::build().display()),
+        Some("build") => println!("{}", vm::build(edition).display()),
         Some("run") => {
             // Each name is a separate computer with its own disk.
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
             let model = args.iter().find_map(|a| a.strip_prefix("--model="));
-            run(name, model, has("--fresh"), has("--web"), has("--headless"))
+            run(name, edition, model, has("--fresh"), has("--web"), has("--headless"))
         }
+        Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => check::run(),
@@ -49,18 +54,18 @@ fn main() {
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | e2e [name...] | eval [model...] | build | site <folder> | check | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | review | land | publish");
             std::process::exit(2);
         }
     }
 }
 
-fn run(name: &str, model: Option<&str>, fresh: bool, web: bool, headless: bool) {
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, web: bool, headless: bool) {
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
         std::process::exit(2);
     });
-    let efi = vm::build();
+    let efi = vm::build(edition);
     let dir = vm::root().join("run").join(name);
     if fresh {
         let _ = std::fs::remove_file(dir.join("disk.img"));
@@ -81,6 +86,10 @@ fn run(name: &str, model: Option<&str>, fresh: bool, web: bool, headless: bool) 
             let _ = m.outside.model.set(model);
         }
         None => println!("model: simulated"),
+    }
+    if let Some(google) = connect::Google::open() {
+        println!("Google: signed in, for reading the calendar and mail");
+        let _ = m.outside.google.set(google);
     }
     m.share_memory = !m.window && !headless;
     m.start();

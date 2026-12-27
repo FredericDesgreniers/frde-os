@@ -2,13 +2,15 @@
 //! JavaScript, that a view runs on the machine itself: no model is involved
 //! while someone uses it.
 //!
-//! An app is made of a few well-known names, all optional except `view`:
+//! An app is made of a few well-known names. It needs `view`, or `actions` or
+//! `event` to be of use without a screen:
 //!
 //! - `state`: plain data that outlives changes to the code
 //! - `view()`: the components to show
 //! - `tick()`: runs every `every` milliseconds
 //! - `key(name)`: a key was pressed
-//! - `event(e)`: something happened in the system
+//! - `event(e)`: something happened in the system, or a web answer came
+//! - `actions`: what others may ask of it, each with `about` and `run(with)`
 //!
 //! An app holds nothing itself. [`Program::run`] takes its variables and one
 //! [`Input`], and returns the new variables and the commands it gave, so an
@@ -37,6 +39,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::cell::RefCell;
 use fos_ui::Node;
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
@@ -73,6 +76,8 @@ pub enum Input {
     Key(String),
     Event(Json),
     Press(Press),
+    /// Someone asks for one of its `actions`.
+    Run { action: String, with: Json },
 }
 
 /// A button by its label, its number, or both. A canvas by the place on it.
@@ -100,6 +105,7 @@ impl Input {
                 (_, Some((x, y))) => format!("pressed at {x}, {y}"),
                 _ => "pressed a button".into(),
             },
+            Input::Run { action, .. } => format!("asked to {action}"),
         }
     }
 }
@@ -118,6 +124,8 @@ pub struct Did {
     /// The new variables, if any changed.
     pub vars: Option<Json>,
     pub commands: Vec<Json>,
+    /// What the function returned, for whoever asked. Only for actions and events.
+    pub answer: Option<Json>,
     /// Milliseconds until the next tick, if the app has any.
     pub every: Option<u64>,
     pub printed: String,
@@ -137,6 +145,8 @@ pub struct Program {
     pub ticks: bool,
     pub keys: bool,
     pub hears: bool,
+    /// What others can ask of it, and what each is about.
+    pub actions: Vec<(String, String)>,
 }
 
 /// The host while the code runs from the top.
@@ -164,14 +174,16 @@ impl Program {
         host.spent(files::PARSING * code.len() as u64);
         let (names, code) = read(code)?;
         let start = STATEMENT * code.len() as u64 + names.list.len() as u64 / PER_STEP;
-        let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false };
+        let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
-        if !has("view") {
-            return Err("the app needs a function view() that returns components".into());
-        }
+        let shows = has("view");
         (p.ticks, p.keys, p.hears) = (has("tick"), has("key"), has("event"));
+        p.actions = actions(&mut m)?;
+        if !shows && !p.hears && p.actions.is_empty() {
+            return Err("the app needs a function view() that returns components, or else actions or a function event()".into());
+        }
         let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
         if let Json::Object(c) = constants {
             p.constants = c;
@@ -216,7 +228,7 @@ impl Program {
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
         fitting(&vars)?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { vars: None, commands, every, printed }))
+        Ok((vars, Did { commands, every, printed, ..Default::default() }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -243,6 +255,13 @@ impl Program {
             Input::Tick => ("tick()", m.global("tick"), vec![]),
             Input::Key(k) => ("key()", m.global("key"), vec![json!(k)]),
             Input::Event(e) => ("event()", m.global("event"), vec![e.clone()]),
+            Input::Run { action, with } => {
+                if !self.actions.iter().any(|(name, _)| name == action) {
+                    let all: Vec<&str> = self.actions.iter().map(|(name, _)| name.as_str()).collect();
+                    return Err(Fault::Refused(format!("it has no action {action}, only: {}", all.join(", "))));
+                }
+                ("an action", run_of(&mut m, action), vec![with.clone()])
+            }
             Input::Press(p) => {
                 let mut actions = vec![];
                 let tree = show(&mut m, &mut actions).map_err(Fault::Broke)?;
@@ -253,16 +272,30 @@ impl Program {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let commands = vec![fos_ui::fill_action(&action, &fields)];
-                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), printed: String::new() });
+                    return Ok(Did { vars: None, commands, answer: None, every: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
             }
         };
-        let broke = |m: &mut Machine, e| Fault::Broke(format!("in {place}: {}", explain(m, e)));
+        // Who asks with the wrong things gets an error. That's no reason to stop the app.
+        let asked = matches!(input, Input::Run { .. });
+        let broke = |m: &mut Machine, e| {
+            let why = format!("in {place}: {}", explain(m, e));
+            if asked { Fault::Refused(why) } else { Fault::Broke(why) }
+        };
+        let mut answer = None;
         if let Some(f @ Value::Function(_)) = f {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
-            done.map_err(|e| broke(&mut m, e))?;
+            let returned = done.map_err(|e| broke(&mut m, e))?;
+            if (asked || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
+                match m.json_of(&returned, 0, None) {
+                    Ok(v) => answer = Some(v),
+                    Err(e) if asked => return Err(broke(&mut m, e)),
+                    // Most events are nobody's question, so what comes back may be anything.
+                    Err(_) => {}
+                }
+            }
         }
         let commands = core::mem::take(&mut m.commands);
         let mut new = None;
@@ -274,7 +307,7 @@ impl Program {
         }
         m.refill(STEPS);
         let printed = core::mem::take(&mut m.printed);
-        Ok(Did { vars: new, commands, every: self.every_in(&mut m), printed })
+        Ok(Did { vars: new, commands, answer, every: self.every_in(&mut m), printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -320,6 +353,35 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
     Ran { printed: core::mem::take(&mut m.printed), commands, error }
 }
 
+/// The function of an action.
+fn run_of(m: &mut Machine, name: &str) -> Option<Value> {
+    let Some(Value::Object(all)) = m.global("actions") else { return None };
+    let Some(Value::Object(one)) = m.prop(all, name) else { return None };
+    m.prop(one, "run").filter(|f| matches!(f, Value::Function(_)))
+}
+
+/// The actions of an app. A variable that only happens to have that name has no functions in it.
+fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
+    let Some(Value::Object(all)) = m.global("actions") else { return Ok(vec![]) };
+    let names: Vec<String> = m.props(all).iter().map(|(name, _)| name.to_string()).collect();
+    let runs: Vec<bool> = names.iter().map(|n| run_of(m, n).is_some()).collect();
+    if !runs.contains(&true) {
+        return Ok(vec![]);
+    }
+    let mut out = vec![];
+    for (name, runs) in names.into_iter().zip(runs) {
+        let about = match m.prop(all, &name) {
+            Some(Value::Object(one)) => m.prop(one, "about"),
+            _ => None,
+        };
+        match about {
+            Some(Value::Str(about)) if runs => out.push((name, about.to_string())),
+            _ => return Err(format!("the action {name} needs a text `about` that says what it does and takes, and a function `run`")),
+        }
+    }
+    Ok(out)
+}
+
 fn fitting(vars: &Json) -> Result<(), String> {
     if vars.to_string().len() > MAX_DATA {
         return Err("the app's variables hold more than 128 KiB".into());
@@ -331,7 +393,7 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
     m.looking = true;
     let shown = match m.global("view") {
         Some(f) => m.call(&f, vec![], None).and_then(|v| m.json_of(&v, 0, Some(actions))),
-        None => m.throw("the app has no view()"),
+        None => return Ok(without_a_screen(m)),
     };
     let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;
     m.commands.clear();
@@ -343,6 +405,17 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
     let node: Node = serde_json::from_value(tree).map_err(|e| format!("view() returned a component that isn't right: {e}"))?;
     node.validate(&mut |_| Ok(())).map_err(|e| format!("view() returned a component that isn't right: {}", e.0))?;
     Ok(node)
+}
+
+/// What there is to see of an app that has no view().
+fn without_a_screen(m: &mut Machine) -> Node {
+    let mut items = vec![];
+    for (name, about) in actions(m).unwrap_or_default() {
+        items.push(json!({"title": name, "detail": about}));
+    }
+    let text = json!({"type": "text", "text": "This works in the background and has no screen of its own.", "tone": "muted"});
+    let tree = json!({"type": "column", "children": [text, {"type": "list", "items": items}]});
+    serde_json::from_value(tree).unwrap_or(Node::Divider)
 }
 
 /// The labels of everything that can be pressed, with a number for each function.
@@ -467,6 +540,8 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
                             out.extend(inner);
                         }
                     }
+                    // What is left of `message && component`.
+                    Json::String(s) if !pixels && s.is_empty() => {}
                     Json::String(s) if !pixels => out.push(json!({"type": "text", "text": s})),
                     Json::Number(n) if !pixels => out.push(json!({"type": "text", "text": n.to_string()})),
                     v => out.extend(tidy(v, pixels)),
@@ -545,8 +620,13 @@ impl Host for Counting<'_> {
 pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
     let host = &Counting { host, steps: Cell::new(0) };
     // False when it has been tried enough.
+    let tags = RefCell::new(Vec::<Json>::new());
     let check = |did: Did, app: &App| -> Result<bool, String> {
         for c in &did.commands {
+            let mut tags = tags.borrow_mut();
+            if c["tag"].is_string() && !tags.contains(&c["tag"]) && tags.len() < 20 {
+                tags.push(c["tag"].clone());
+            }
             valid(c).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
         }
         let node = app.view(host)?;
@@ -592,7 +672,13 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
             app.vars = later;
         }
     }
-    for e in [json!({"type": "timer", "label": "Tea"}), json!({"type": "file", "path": "notes.md"})] {
+    let mut news = vec![json!({"type": "timer", "label": "Tea"}), json!({"type": "file", "path": "notes.md"})];
+    // Everything it asked of the web fails, in the ways that it will sooner or later.
+    for tag in tags.take() {
+        news.push(json!({"type": "web", "tag": tag, "status": 0, "body": "", "error": "there's no network"}));
+        news.push(json!({"type": "web", "tag": tag, "status": 503, "body": "<h1>Try again later</h1>"}));
+    }
+    for e in news {
         let did = app.event(host, &e)?;
         check(did, &app)?;
     }

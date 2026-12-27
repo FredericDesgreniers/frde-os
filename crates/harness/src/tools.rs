@@ -274,11 +274,12 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
     for trial in inputs.iter().take(TRIALS) {
         let (input, times) = trial.input()?;
         let before = app.vars.clone();
-        let (mut commands, mut printed) = (Vec::new(), String::new());
+        let (mut commands, mut printed, mut answer) = (Vec::new(), String::new(), None);
         let times = times.min(MAX_TICKS);
         *out += &format!("\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() });
         for _ in 0..times {
             let did: Did = app.input(host, input.clone())?;
+            answer = did.answer;
             commands.extend(did.commands.into_iter().take(20usize.saturating_sub(commands.len())));
             printed += cut(&did.printed, 2000usize.saturating_sub(printed.len())).as_str();
             if host.steps.get() - start > TRIAL_COST {
@@ -286,6 +287,9 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
             }
         }
         *out += &explain(&before, &app.vars);
+        if let Some(answer) = answer {
+            *out += &format!(" It answers {answer}.");
+        }
         tell(&commands, &printed, out);
     }
     if inputs.len() > TRIALS {
@@ -319,9 +323,10 @@ impl Trial {
         Ok(match self {
             Trial { key: Some(k), .. } => (Input::Key(k.clone()), 1),
             Trial { ticks: Some(n), .. } => (Input::Tick, *n),
+            Trial { action: Some(a), with, .. } => (Input::Run { action: a.clone(), with: with.clone() }, 1),
             Trial { event: Some(e), .. } => (Input::Event(e.clone()), 1),
             Trial { press, .. } if press.button.is_some() || press.at.is_some() => (Input::Press(press.clone()), 1),
-            _ => return Err("an input has a key, ticks, an event, a button, or a place to press with at".into()),
+            _ => return Err("an input has a key, ticks, an event, an action, a button, or a place to press with at".into()),
         })
     }
 }

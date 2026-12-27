@@ -190,7 +190,8 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
 /// Writes a secret and erases it in the same breath, after so much else that
 /// it may not all fit in the log.
 fn regret(rng: &mut Rng) -> String {
-    let path = secret(rng);
+    // A name of its own: in a long life the others are nearly always being erased.
+    let path = format!("secret {:x}", rng.next());
     let mut commands: Vec<Value> = (0..rng.below(28)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
     commands.push(json!({"do": "file.write", "path": path, "content": format!("{} was a mistake", word(rng))}));
     commands.push(json!({"do": "file.read", "path": path}));
@@ -210,21 +211,21 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(56) {
-        43 | 44 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
-        45 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
-        46 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
-        47 => json!({"do": "file.list", "in": *rng.pick(&["", "apps"])}),
-        48 => json!({"do": "result.read", "n": rng.below(30), "from": 1 + rng.below(3)}),
-        49 => json!({"do": "result.read", "n": rng.below(30), "text": "s"}),
-        50 | 51 => {
+    match rng.below(63) {
+        48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
+        50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
+        51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
+        52 => json!({"do": "file.list", "in": *rng.pick(&["", "apps"])}),
+        53 => json!({"do": "result.read", "n": rng.below(30), "from": 1 + rng.below(3)}),
+        54 => json!({"do": "result.read", "n": rng.below(30), "text": "s"}),
+        55 | 56 => {
             let end = *rng.pick(&["", "nope()"]);
             json!({"do": "run", "code": format!("print(read('{}')); os({{do: 'file.write', path: '{path}', content: 'run'}}); os({{do: 'run', code: ''}}); {end}", secret(rng))})
         }
-        52 => json!({"do": "app.try", "code": format!("let n = 0; function key(k) {{ print(read(\"{}\")); n++ }} function view() {{ return n }}", secret(rng)), "inputs": [{"key": "a"}, {"ticks": 2}]}),
-        53 => json!({"do": "plan", "text": "go on"}),
-        54 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
-        55 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
+        57 => json!({"do": "app.try", "code": format!("let n = 0; function key(k) {{ print(read(\"{}\")); n++ }} function view() {{ return n }}", secret(rng)), "inputs": [{"key": "a"}, {"ticks": 2}]}),
+        58 => json!({"do": "plan", "text": "go on"}),
+        59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
+        60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})
@@ -235,7 +236,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         40 => json!({"do": "app.press", "name": "app", "button": "go"}),
         41 => json!({"do": "app.set", "name": "app", "values": {"state.n": rng.below(9)}}),
         42 => json!({"do": "app.restart", "name": "app", "fresh": rng.below(2) == 0}),
-        35 => json!({"do": "file.erase", "path": secret(rng)}),
+        35 | 61 | 62 => json!({"do": "file.erase", "path": secret(rng)}),
         33 | 34 => json!({"do": "file.write", "path": secret(rng), "content": format!("{} {}", word(rng), "x".repeat(rng.below(900) as usize))}),
         23 | 24 => json!({"do": "file.read", "path": secret(rng)}),
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
@@ -245,6 +246,12 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
         31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
         32 => json!({"do": "view.delete", "name": "v"}),
+        43..=45 => json!({"do": "app.run", "name": *rng.pick(&["v", "app", "Mail"]), "action": *rng.pick(&["ask", "ask", "inbox", "no"]), "with": {"n": rng.below(9)}}),
+        46 => json!({"do": "app.install", "name": *rng.pick(&["Calendar", "Mail"])}),
+        47 => {
+            let code = "let state = {n: 0, heard: 0}; let every = 60000; function ask(n) { state.n++; os({do: 'web.request', method: n % 2 ? 'POST' : 'GET', url: 'c.test/' + n, tag: 't' + n}) } function tick() { ask(0) } function event(e) { if (e.type == 'web') { state.heard++; return e.status } } const actions = {ask: {about: 'ask', run(w) { ask(w.n) }}}";
+            json!({"do": "view.save", "name": "app", "code": code})
+        }
         0..=2 => json!({"do": "file.write", "path": path, "content": "x".repeat(rng.below(3000) as usize)}),
         3 => json!({"do": "file.delete", "path": path}),
         4 => json!({"do": "file.read", "path": path}),

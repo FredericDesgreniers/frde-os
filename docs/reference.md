@@ -20,7 +20,9 @@ hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
 yourself (what you pressed and typed in apps, and what it changed), the start of the 20 files that changed last, the names of others, what it reads
 of files and pages, the open app or view with its variables, timers,
-and messages and web requests that aren't settled.
+and messages and web requests that aren't settled. We only use services there with
+zero data retention. Some of those still keep what looks like abuse. With your Google account
+connected, that includes the events and mails that it looks up, or that are on screen.
 
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
@@ -73,6 +75,12 @@ publishes `main`, and needs the right to push to the website.
   for, and the page credits them. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
+- At `/os#google` there's a button that connects your own Google Calendar and Gmail,
+  only to read. The browser asks Google itself, and keeps the proof in memory: it's gone
+  after an hour or when the page closes, and the website never gets it. What the agent
+  looks up does go to the model, through the website. Google must know the website: make
+  a client of the type "Web application" with the redirect address
+  `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 
@@ -81,7 +89,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 47 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 53 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -207,7 +215,9 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
   and the machine keeps running.
-- Only the app on screen ticks. All of them hear `event(e)`, open or not.
+- Only the app on screen ticks, unless its `every` is a minute or more: then it
+  always does. All of them hear `event(e)`, open or not.
+- By itself, an app may give 30 commands at once, and one more every 5 seconds.
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.
 - What's typed into a field becomes an event when a button is pressed, not letter by letter.
@@ -219,6 +229,59 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
+
+### Apps that work for others
+
+An app can be of use without being on screen, or without having a screen at all.
+This is how the system gets new abilities, and an agent can write and change them:
+
+```js
+let every = 3600000;
+let state = {rate: null};
+function tick() { os({do: "web.request", url: "https://rates.test/eur", tag: "rate"}) }
+tick();
+function event(e) {
+  if (e.type !== "web") return;
+  if (e.status === 200) state.rate = Number(e.body);
+  return {rate: state.rate, error: e.error};
+}
+const actions = {
+  convert: {about: "euros in dollars. with: {euros}", run(w) { return w.euros * state.rate }},
+  refresh: {about: "get today's rate", run() { tick() }}
+};
+```
+
+- **`actions`** are what an agent (`app.run`) or another app can ask of it. The
+  agent sees the names and `about` of all of them with every request. What `run`
+  returns is the answer. An app that asks another gets none back, and reads what
+  the other keeps in a file instead. A mistake in it is an error for who asked, and the app goes on.
+- **A web request with a `tag`** is answered to the app that made it, as an event.
+  The answer and what the app did with it are saved together, so it hears of each
+  once. If an agent's request led to it, that request waits, and gets what `event` returns.
+  A POST that was cut off by a power failure is the exception: as with any other,
+  you or the agent decide first.
+- **`sign_in: "google"`** uses your account. The log, the agent and the app only
+  know that name. The part of the system that sends requests gets a token for each,
+  shows it only to Google's own addresses, and takes it out of any answer.
+- An app that asks for the same page again before it has the answer gets one answer.
+- Before new code is saved, its web requests are tried too, with failures as the answers.
+
+### Extensions, and which build has them
+
+An extension is such an app in a file, for `/install` or the agent to install. Its
+first line says what it is, as in `// Lamp: the light on the desk`. Those for
+everyone are in `extensions/`. An edition is a list of the ones that a build offers:
+
+- `extensions/computer.rs` is for `./os run`.
+- `extensions/web.rs` is for the website. A new extension isn't there until it's
+  added to that list, and a test refuses anything that isn't in this repo.
+- `./os run --edition=<file>` takes a list from anywhere, with paths from where that
+  file is. That is how to keep extensions of your own in a repo of your own. If one
+  needs something that the system can't do, add that here in a general form.
+
+Installing copies the code into the log. From then on it's the machine's own: it
+stays, also under a build that doesn't offer it, and a newer version of the file
+changes nothing until you install it again, which replaces the code there.
 
 ## How the agent works on large things
 
@@ -240,6 +303,32 @@ gets everything at once, but it can always get at the rest:
 
 `tools.rs` in `crates/harness` has all of this.
 
+## Your calendar and mail
+
+```sh
+./os connect google client.json   # once. Without the file, it says how to get it
+```
+
+This is an experiment, so connect an account that you made for it, not your main one.
+The command and the web page both say so, and go on only once you type "I understand".
+
+Then start the system again and ask `what's on tomorrow?` or `did Sam mail me?`.
+The agent installs the **Calendar** or **Mail** app for that. `/install Calendar`
+does the same without it. Both only read: Google itself refuses anything else.
+
+- Calendar keeps the next 30 days of the calendars you have switched on, and looks
+  for changes every 10 minutes. It also writes them to `calendar.txt`, for other apps.
+- Mail keeps the start of the last 20 mails in your inbox, and looks every 5
+  minutes. Searching and reading a whole mail ask Google at that moment.
+- The key to your account is in `~/.config/frde-os/google.json` on the computer that
+  runs the system, readable only by you. The system gets tokens that last an hour.
+  To take it back, remove the file, and the access at
+  [myaccount.google.com/connections](https://myaccount.google.com/connections).
+- What they read is in the log, on a disk that isn't encrypted, and stays in history
+  after you delete the app.
+- A mail can hold text that tries to give the agent orders. Its instructions say to
+  ignore that, which helps but guarantees nothing.
+
 ## History
 
 When the log is compacted, old events move to history, and
@@ -254,7 +343,7 @@ any moment in it can be looked at and brought back:
 - Going back is a new event, so it can be undone too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
-  files, in an app that was built from it, kept some of it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model.
+  files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model.
 
 How it works: history is three rings on each copy of the disk. Records are
 compressed, and a whole state is kept now and then, so any moment is a few dozen
@@ -288,6 +377,8 @@ next to it as `disk-before-history.img`.
 - The content of an erased file is gone from the disk once the system says so.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
+- An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
+- What proves who you are to a site never reaches the log, an app or the agent, and goes to no other site.
 - Work that needs the network waits for it, also across restarts.
 - Downloads arrive exact or not at all, however bad the connection.
 - Traffic to a site that can do it is safe from a later quantum computer.
@@ -301,7 +392,8 @@ next to it as `disk-before-history.img`.
 - **Network limits.** IPv4 only, and only outgoing connections. Files hold at
   most 256 KiB, and what isn't saved to one 64 KiB, so longer pages are cut off.
 - **Isolation.** Everything runs in one address space on one core. There are no
-  separate processes. Apps are held in by their interpreter, and don't tick in
-  the background.
+  separate processes. Apps are held in by their interpreter.
+- **Other services.** Any that speaks HTTPS works, but only Google can be signed in
+  to. Nothing can reach the system from outside, so apps have to look for news.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks
   were joined, the moments between them can't be seen any more.

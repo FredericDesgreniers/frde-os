@@ -12,7 +12,7 @@ impl Desk {
     /// A machine with these files, and an agent that has just been asked something.
     fn new(files: &[(&str, &str)]) -> Desk {
         let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         for (path, content) in files {
             let done = rt.submit(1000, Actor::User, Command::FileWrite { path: path.to_string(), content: content.to_string() }).unwrap();
@@ -40,7 +40,7 @@ impl Desk {
     fn restart(self) -> Runtime<SimDisk> {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        Runtime::open(disk, 2000).ok().unwrap().0
+        Runtime::open(disk, 2000, &[]).ok().unwrap().0
     }
 }
 
@@ -244,6 +244,8 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "view.save", "name": "S", "code": "const s = 1; function view() { return [{type: 'button', label: read('diary') || '', action: () => os({do: 'file.delete', path: read('diary')})}] }"},
          {"do": "view.read", "name": "S"}, {"do": "app.press", "name": "S", "button": "nope"}, {"do": "app.press", "name": "S", "n": 0}],
         [{"do": "view.save", "name": "T", "code": "let state = {n: 0}; function view() { if (state.n) throw read('diary'); return ['x'] }"}, {"do": "app.set", "name": "T", "values": {"state.n": 1}}],
+        // An app answers with it, which `app.run` hands on.
+        [{"do": "view.save", "name": "R", "code": "const actions = {look: {about: 'look', run() { return read('diary') }}}"}, {"do": "app.run", "name": "R", "action": "look"}],
         // The agent says it in its own words, in something that isn't right.
         [{"do": "file.read", "path": "diary"}, {"do": "file.edit", "path": "diary", "old": "dear xyzzy"}, {"do": "file.edit", "path": "diary", "old": 1, "xyzzy": 2}],
         // Code that failed was kept in a file, and that's the one to erase.
@@ -334,6 +336,14 @@ fn a_copy_of_put_together_code_takes_no_new_imports() {
     assert!(!d.give(json!({"do": "view.save", "name": "X", "file": "copy.js"})).contains("rejected"));
     d.give(json!({"do": "file.edit", "path": "copy.js", "old": "import {a}", "new": "import {b} from './n.js'; import {a}"}));
     assert!(d.give(json!({"do": "view.save", "name": "X", "file": "copy.js"})).contains("can't import another"));
+}
+
+#[test]
+fn actions_can_be_tried_out() {
+    let mut d = Desk::new(&[]);
+    let code = "let n = 2; const actions = {times: {about: 'n times. with: {by}', run(w) { n *= w.by; return {n} }}}";
+    let said = d.give(json!({"do": "app.try", "code": code, "inputs": [{"action": "times", "with": {"by": 3}}, {"action": "no"}]}));
+    assert!(said.contains(r#"It answers {"n":6}"#) && said.contains("has no action no"), "{said}");
 }
 
 /// Files may be larger than one record of the log's history, and still come back.

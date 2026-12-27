@@ -19,12 +19,14 @@ use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
+/// Always this list: a computer can be built with another one, which may be private.
+const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
 
 /// Something that happened in the page.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
     /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
@@ -44,6 +46,8 @@ pub enum Event {
     Part { id: u64 },
     /// A request got no answer, so nobody knows whether it arrived.
     Failed { id: u64, reason: String },
+    /// The visitor signed in to Google, and this proves it for so many seconds.
+    Google { token: String, seconds: u64 },
 }
 
 /// The key we know for a browser's name of it.
@@ -125,7 +129,7 @@ impl<D: BlockDevice> Machine<D> {
     pub fn open(mut dev: D, now: u64, salt: u64, durable: bool) -> Result<Self, Fatal> {
         let mut formatted = false;
         let rt = loop {
-            match Runtime::open(dev, now) {
+            match Runtime::open(dev, now, EXTENSIONS) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
                     dev = Runtime::format(d, salt | 1)?;
@@ -198,6 +202,10 @@ impl<D: BlockDevice> Machine<D> {
                 self.fetches.failed(id, reason);
                 None
             }
+            Event::Google { token, seconds } => {
+                self.fetches.signed_in(token, seconds);
+                None
+            }
         };
         let outcome = match intent {
             Some(Intent::User(c)) => self.rt.submit(now, Actor::User, c)?,
@@ -220,7 +228,7 @@ impl<D: BlockDevice> Machine<D> {
         for (id, text) in self.carrier.growing(&mut self.fetches) {
             self.rt.answering(id, &text);
         }
-        for (id, result) in self.carrier.finished(&mut self.fetches) {
+        for (id, result) in self.carrier.finished(&mut self.fetches, up) {
             self.rt.effect_done(now, id, result)?;
         }
         let state = self.rt.state();

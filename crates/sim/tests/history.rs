@@ -48,7 +48,7 @@ fn text(s: &State) -> String {
 }
 
 fn open(disk: Mem, now: u64) -> Runtime<Mem> {
-    Runtime::open(disk, now).ok().unwrap().0
+    Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0
 }
 
 /// A day at this computer: mostly a game that ticks, and now and then something else.
@@ -337,7 +337,7 @@ fn converting_an_old_disk_survives_anything() {
         let crashed = new.crashed;
         assert!(!(done && crashed), "cut {at}: said yes without power");
         new.power_cycle();
-        match Runtime::open(new, 2_000_000) {
+        match Runtime::open(new, 2_000_000, fos_sim::EXTENSIONS) {
             Ok((mut rt, _)) if done => {
                 assert_eq!((rt.state().events, &rt.state().files), (901, &state.files));
                 let past = rt.past(Moment::Event(400)).unwrap();
@@ -379,7 +379,7 @@ impl BlockDevice for Loan<'_> {
 fn erasing_takes_what_an_agent_read() {
     for still_working in [false, true] {
         let disk = Runtime::format(SimDisk::new(2048, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+        let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
         let write = |path: &str, content: &str| Command::FileWrite { path: path.into(), content: content.into() };
@@ -421,7 +421,7 @@ fn a_damaged_old_disk_is_never_trusted() {
         }
         match convert(&mut old, SimDisk::new(4096, seed), 5) {
             Ok(new) => {
-                let (rt, _) = Runtime::open(new, 2_000_000).ok().unwrap();
+                let (rt, _) = Runtime::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
                 let n = rt.state().events - 1; // this start is one too
                 assert!(n >= 899, "seed {seed}: only {n} events");
                 let mut state = State::default();
