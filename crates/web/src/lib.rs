@@ -40,6 +40,8 @@ pub enum Event {
     Online(bool),
     /// The answer to a request. Its body comes separately.
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
+    /// More of an answer that is still coming, as the body.
+    Part { id: u64 },
     /// A request got no answer, so nobody knows whether it arrived.
     Failed { id: u64, reason: String },
 }
@@ -188,6 +190,10 @@ impl<D: BlockDevice> Machine<D> {
                 self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
                 None
             }
+            Event::Part { id } => {
+                self.fetches.grew(id, body);
+                None
+            }
             Event::Failed { id, reason } => {
                 self.fetches.failed(id, reason);
                 None
@@ -211,6 +217,9 @@ impl<D: BlockDevice> Machine<D> {
             self.rt.submit(now, Actor::User, c)?;
         }
         self.rt.network(now, self.online.then(|| "through your browser".into()))?;
+        for (id, text) in self.carrier.growing(&mut self.fetches) {
+            self.rt.answering(id, &text);
+        }
         for (id, result) in self.carrier.finished(&mut self.fetches) {
             self.rt.effect_done(now, id, result)?;
         }
@@ -237,7 +246,7 @@ impl<D: BlockDevice> Machine<D> {
         let state = self.rt.state();
         let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
-            self.shell.draw(state, now, Status { durable: self.durable }, &mut canvas, &mut self.fonts)
+            self.shell.draw(state, now, Status { durable: self.durable, saying: self.rt.saying() }, &mut canvas, &mut self.fonts)
         } else if moved {
             self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
         } else {

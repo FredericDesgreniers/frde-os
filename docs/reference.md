@@ -58,6 +58,12 @@ publishes `main`, and needs the right to push to the website.
   `random_input` compares it with drawing everything.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
+- The website passes the model's answer on as it comes, and the pill shows what it
+  says before the rest is there. That is only on the screen: the log gets an
+  answer once it's whole, and one that breaks off is asked for again. On its own
+  kernel the machine still waits for the whole answer.
+- When you start typing, at most once a minute, the page asks the website to
+  connect to the model already.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask

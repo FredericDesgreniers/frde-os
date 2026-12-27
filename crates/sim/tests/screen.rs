@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true };
+const STATUS: Status = Status { durable: true, saying: None };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();

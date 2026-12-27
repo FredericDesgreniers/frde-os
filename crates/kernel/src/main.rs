@@ -222,7 +222,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
             logged = events;
         }
-        let status = Status { durable };
+        // `net` only hands over whole answers.
+        let status = Status { durable, saying: None };
         let up = cpu::uptime();
         // While something moves, draw it at most this often.
         let mut moved = false;

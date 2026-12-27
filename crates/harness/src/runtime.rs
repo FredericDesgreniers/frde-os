@@ -1,5 +1,5 @@
 use crate::{
-    model::{model_request, parse_command, parse_reply},
+    model::{model_request, parse_command, parse_reply, said_so_far},
     state::{clip, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
     types::*,
 };
@@ -69,6 +69,9 @@ pub struct Runtime<D> {
     urgent: bool,
     /// When the oldest tick in the batch happened.
     since: u64,
+    /// What an unfinished answer says so far, and to which effect. It's only for
+    /// the screen: the log gets the answer once it's whole.
+    saying: Option<(u64, String)>,
 }
 
 /// How long ticks may wait to be written together. A power cut loses at most
@@ -98,7 +101,7 @@ impl<D: BlockDevice> Runtime<D> {
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
         let budget = (opened_area_bytes(&opened.log) / 8).min(2 << 20);
         let skew = state.now.saturating_sub(now);
-        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, urgent: false, since: 0 };
+        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, urgent: false, since: 0, saying: None };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
         match rt.commit() {
@@ -117,6 +120,11 @@ impl<D: BlockDevice> Runtime<D> {
     /// Changes when an app on screen may look different, though its state is the same.
     pub fn beat(&self) -> u64 {
         self.beat
+    }
+    /// What the agent is saying right now, before it has finished.
+    pub fn saying(&self) -> Option<&str> {
+        let (id, text) = self.saying.as_ref()?;
+        self.state.effects.contains_key(id).then_some(text)
     }
     pub fn log(&self) -> &Log<D> {
         &self.log
@@ -570,7 +578,16 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
+    /// The start of an answer has arrived, up to and including `text`.
+    pub fn answering(&mut self, id: u64, text: &str) {
+        let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
+        if self.state.effects.get(&id).is_some_and(running) {
+            self.saying = said_so_far(text).map(|s| (id, speakable(&s))).filter(|(_, s)| !s.is_empty());
+        }
+    }
+
     fn finish(&mut self, id: u64, result: EffectResult) {
+        self.saying.take_if(|(of, _)| *of == id);
         let Some(effect) = self.state.effects.get(&id).cloned() else { return };
         if effect.attempts > 0 {
             self.led_by(effect.cause, |rt| rt.take_result(id, effect, result));
@@ -636,9 +653,8 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
-                let said = reply.say.trim();
-                if !said.is_empty() {
-                    let text = said.chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect();
+                let text = speakable(&reply.say);
+                if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
@@ -742,6 +758,11 @@ impl<D: BlockDevice> Runtime<D> {
 
 fn opened_area_bytes<D: BlockDevice>(log: &Log<D>) -> usize {
     log.capacity_bytes() as usize
+}
+
+/// What an agent says, as we keep and show it.
+fn speakable(said: &str) -> String {
+    said.trim().chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect()
 }
 
 fn printable(c: char) -> bool {

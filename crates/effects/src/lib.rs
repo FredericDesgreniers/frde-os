@@ -39,6 +39,11 @@ pub trait Wire {
     /// Drop requests nobody is waiting for any more.
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool);
     fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)>;
+    /// All there is so far of the answers that have grown since the last time.
+    /// Not every way out can tell.
+    fn growing(&mut self) -> Vec<(u64, Vec<u8>)> {
+        Vec::new()
+    }
 }
 
 impl Wire for Net {
@@ -109,6 +114,13 @@ impl Carrier {
     pub fn keep(&mut self, net: &mut impl Wire, now: u64, wanted: impl Fn(u64) -> bool) {
         self.pending.retain(|(id, _)| wanted(*id));
         net.keep(now, wanted);
+    }
+
+    /// The start of answers from our own services that are still coming.
+    pub fn growing(&self, net: &mut impl Wire) -> Vec<(u64, String)> {
+        let ours = |id: u64| self.pending.iter().any(|(p, kind)| *p == id && matches!(kind, Kind::Service));
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).trim_end_matches('\u{fffd}').to_string();
+        net.growing().into_iter().filter(|(id, _)| ours(*id)).map(|(id, b)| (id, text(b))).collect()
     }
 
     pub fn finished(&mut self, net: &mut impl Wire) -> Vec<(u64, EffectResult)> {
