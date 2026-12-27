@@ -1,6 +1,6 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --headless]   boot it
+//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless]   boot it
 //!   cargo xtask connect google [file]        let the system read your calendar and mail
 //!   cargo xtask eval [model...]              score real models on everyday requests
 //!   cargo xtask e2e [name...]                boot real VMs and break them
@@ -42,7 +42,15 @@ fn main() {
             // Each name is a separate computer with its own disk.
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
             let model = args.iter().find_map(|a| a.strip_prefix("--model="));
-            run(name, edition, model, has("--fresh"), has("--web"), has("--headless"))
+            // For a machine that others reach through something that lets only them in.
+            let port = args.iter().find_map(|a| a.strip_prefix("--port=")).map(|p| {
+                p.parse().unwrap_or_else(|_| {
+                    eprintln!("{p} isn't a port");
+                    std::process::exit(2);
+                })
+            });
+            let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::Any };
+            run(name, edition, model, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
@@ -54,13 +62,21 @@ fn main() {
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | review | land | publish");
             std::process::exit(2);
         }
     }
 }
 
-fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, web: bool, headless: bool) {
+/// Where the machine's screen goes.
+enum Screen {
+    /// A window, or the browser if there's no display.
+    Any,
+    Browser(Option<u16>),
+    Nowhere,
+}
+
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, screen: Screen) {
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
         std::process::exit(2);
@@ -76,7 +92,13 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, web:
         std::process::exit(1);
     }
     let mut m = vm::Machine::create(dir, &efi, DISK_BYTES);
-    m.window = display && !web && !headless;
+    let (window, port) = match screen {
+        Screen::Any if display => (true, None),
+        Screen::Any => (false, Some(None)),
+        Screen::Browser(port) => (false, Some(port)),
+        Screen::Nowhere => (false, None),
+    };
+    m.window = window;
     m.internet = true;
     m.echo = true;
     println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());
@@ -91,12 +113,16 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, web:
         println!("Google: signed in, for reading the calendar and mail");
         let _ = m.outside.google.set(google);
     }
-    m.share_memory = !m.window && !headless;
+    m.share_memory = port.is_some();
     m.start();
-    if m.share_memory {
+    if let Some(port) = port {
         m.expect("READY");
-        let address = viewer::start(&m);
-        println!("\n  There's no display here, so open the screen in your browser:\n\n    {address}\n\n  Ctrl+C here turns the computer off.\n");
+        let address = viewer::start(&m, port).unwrap_or_else(|e| {
+            eprintln!("The screen can't be shown in a browser: {e}");
+            m.kill();
+            std::process::exit(1);
+        });
+        println!("\n  Open the screen in your browser:\n\n    {address}\n\n  Ctrl+C here turns the computer off.\n");
     }
     m.wait_exit();
 }

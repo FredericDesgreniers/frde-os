@@ -13,6 +13,11 @@ instead (`--web` always does this). Anyone who has the whole address can use the
 machine, and the connection is plain HTTP, so keep it to networks you trust.
 `--name=x` runs a second, separate machine with its own disk.
 
+`--port=n` is for a machine that is always on. Its address stays the same, and only
+this computer can open it. Let something else pass it on to your own devices, such as
+`tailscale serve --bg --http=<n> http://127.0.0.1:<n>`. The secret last part of the
+address is in `run/<name>/viewer-key`: remove that file to get another one.
+
 Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
 and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
