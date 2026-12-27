@@ -112,10 +112,12 @@ pub struct Did {
     pub what: Vec<String>,
     /// Some of it was a file or a view, which can be brought back.
     pub undoable: bool,
+    /// It was brought back, and nothing was changed since.
     pub undone: bool,
 }
 
-/// A turn that is over, and the events in which it happened.
+/// A turn that is over, and the events in which it happened. What it asked for
+/// can still arrive after that, and then `last` moves on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finished {
     pub turn: u64,
@@ -652,10 +654,9 @@ impl State {
                 }
             }
             Body::EffectFinished { id, result } => self.finish(*id, result),
-            Body::Rewound { to, time, what } => {
-                // Undoing a request goes back to just before it.
-                if let Some(f) = self.finished.iter_mut().find(|f| what.is_some() && f.first == to + 1) {
-                    f.did.undone = true;
+            Body::Rewound { time, what, turn, .. } => {
+                if let Some(did) = turn.and_then(|t| self.did_mut(t)) {
+                    did.undone = true;
                 }
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
@@ -690,38 +691,53 @@ impl State {
 
     /// Remember what an agent does, before it's applied.
     fn remember(&mut self, turn: u64, body: &Body) {
-        let (what, undoable) = match body {
-            Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => (format!("wrote {path}"), true),
-            Body::FileDeleted { path } => (format!("deleted {path}"), true),
-            Body::ViewSaved { name, .. } if self.views.contains_key(name) => (format!("changed {name}"), true),
-            Body::ViewSaved { name, .. } => (format!("made {name}"), true),
-            Body::ViewDeleted { name } => (format!("deleted {name}"), true),
-            Body::AppChanged { name, .. } => (format!("changed {name}"), true),
-            Body::AppRan { name, .. } => (format!("used {name}"), false),
-            Body::AppRestarted { name, .. } => (format!("restarted {name}"), false),
-            Body::TimerSet { label, .. } => (format!("set a timer: {label}"), false),
+        let what = match body {
+            Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => format!("wrote {path}"),
+            Body::FileDeleted { path } => format!("deleted {path}"),
+            Body::ViewSaved { name, .. } if self.views.contains_key(name) => format!("changed {name}"),
+            Body::ViewSaved { name, .. } => format!("made {name}"),
+            Body::ViewDeleted { name } => format!("deleted {name}"),
+            Body::AppChanged { name, .. } => format!("changed {name}"),
+            Body::AppRan { name, .. } => format!("used {name}"),
+            Body::AppRestarted { name, .. } => format!("restarted {name}"),
+            Body::TimerSet { label, .. } => format!("set a timer: {label}"),
             Body::TimerCancelled { id } => match self.timers.get(id) {
-                Some(t) => (format!("stopped a timer: {}", t.label), false),
+                Some(t) => format!("stopped a timer: {}", t.label),
                 None => return,
             },
-            Body::ThemeChanged { name } => (format!("switched to the {name} theme"), false),
-            Body::EffectRequested { effect: EffectKind::Send { to, .. }, .. } => (format!("sent a message to {to}"), false),
-            Body::EraseStarted { path } => (format!("erased {path}"), false),
+            Body::ThemeChanged { name } => format!("switched to the {name} theme"),
+            Body::EffectRequested { effect: EffectKind::Send { to, .. }, .. } => format!("sent a message to {to}"),
+            Body::EraseStarted { path } => format!("erased {path}"),
             _ => return,
         };
-        // What was asked for can still arrive after the turn is over.
-        let did = match self.turns.get_mut(&turn) {
-            Some(t) => &mut t.did,
-            None => match self.finished.iter_mut().rev().find(|f| f.turn == turn) {
-                Some(f) => &mut f.did,
-                None => return,
-            },
-        };
-        let what: String = what.chars().take(80).collect();
+        let undoable = body.file().is_some() || body.view().is_some();
+        let events = self.events;
+        if let Some(f) = self.finished.iter_mut().rev().find(|f| f.turn == turn && undoable) {
+            f.last = events;
+        }
+        let Some(did) = self.did_mut(turn) else { return };
         did.undoable |= undoable;
+        did.undone &= !undoable;
+        let what: String = what.chars().take(80).collect();
         if did.what.len() < DID_KEPT && !did.what.contains(&what) {
             did.what.push(what);
         }
+    }
+
+    /// What a request has changed, also while it's still being worked on.
+    pub fn did(&self, turn: u64) -> Option<&Did> {
+        let over = || self.finished.iter().rev().find(|f| f.turn == turn).map(|f| &f.did);
+        self.turns.get(&turn).map(|t| &t.did).or_else(over)
+    }
+
+    fn did_mut(&mut self, turn: u64) -> Option<&mut Did> {
+        let over = self.finished.iter_mut().rev().find(|f| f.turn == turn).map(|f| &mut f.did);
+        self.turns.get_mut(&turn).map(|t| &mut t.did).or(over)
+    }
+
+    /// Whether there is something to undo in what this request changed.
+    pub fn undoable(&self, turn: u64) -> bool {
+        self.did(turn).is_some_and(|d| d.undoable && !d.undone)
     }
 
     /// Tell a turn how something it did turned out.

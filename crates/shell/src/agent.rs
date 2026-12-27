@@ -442,14 +442,10 @@ impl Agent {
         for item in state.chat.iter().chain(&self.saying).rev() {
             let turn = item.turn.filter(|t| !listed.contains(t));
             listed.extend(turn);
-            items.push((item, turn.and_then(|t| did(state, t)).filter(|d| !d.what.is_empty())));
+            items.push((item, turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty())));
         }
         items.reverse();
-        // While a request is worked on, it can't be undone yet.
-        let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
-            let old = o.did.as_ref();
-            o.item == **item && old.map(|d| &d.did) == *did && old.and_then(|d| d.undo) == did.and_then(|_| undoable(state, item))
-        };
+        let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| o.item == **item && o.did.as_ref().map(|d| &d.did) == *did;
         if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
         }
@@ -618,16 +614,9 @@ fn draw_undo(r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     c.text(fonts, Style::CAPTION, r.x + 12, r.y + 3, t.text, UNDO);
 }
 
-/// What a request has changed, also while it's still being worked on.
-fn did(state: &State, turn: u64) -> Option<&Did> {
-    let over = state.finished.iter().rev().find(|f| f.turn == turn).map(|f| &f.did);
-    over.or(state.turns.get(&turn).map(|t| &t.did))
-}
-
-/// The request that this was said in, if it's over and can be undone.
+/// The request that this was said in, if it can be undone.
 fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
-    let turn = item.turn.filter(|t| !state.turns.contains_key(t))?;
-    did(state, turn).filter(|d| d.undoable && !d.undone).map(|_| turn)
+    item.turn.filter(|t| state.undoable(*t))
 }
 
 /// What a request changed, as a sentence in lines, with space for the button.

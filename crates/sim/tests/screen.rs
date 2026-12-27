@@ -1265,6 +1265,51 @@ fn undo_keeps_a_view_that_changed_since() {
     }
 }
 
+/// What is offered to undo is what can be undone, whatever came in between.
+#[test]
+fn undo_is_offered_when_it_works() {
+    let names = |rt: &Runtime<SimDisk>| rt.state().files.keys().cloned().collect::<Vec<_>>();
+    let undo = |rt: &mut Runtime<SimDisk>| matches!(rt.submit(9000, Actor::User, Command::Undo { turn: Some(1) }).unwrap(), Outcome::Done(_));
+    let write = |path: &str| serde_json::json!({"do": "file.write", "path": path, "content": path});
+    let ask = |commands: serde_json::Value, done: bool| {
+        let mut rt = runtime();
+        rt.submit(2000, Actor::User, Command::FileWrite { path: "a".into(), content: "before".into() }).unwrap();
+        rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let s = start(&mut rt, 3000);
+        assert_eq!(s.kind, EffectKind::Model { turn: 1 });
+        rt.effect_done(3000, s.id, EffectResult::Ok(serde_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
+        rt
+    };
+
+    // A file can arrive when the request is long over, and after someone else changed another.
+    let mut rt = ask(serde_json::json!([write("a"), write("b"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let web = start(&mut rt, 4000);
+    assert!(rt.state().turns.is_empty());
+    assert!(undo(&mut rt) && !rt.state().undoable(1) && !undo(&mut rt));
+    rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "mine".into() }).unwrap();
+    rt.effect_done(6000, web.id, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert_eq!(names(&rt), ["a", "late"]);
+    assert!(rt.state().undoable(1) && undo(&mut rt) && !rt.state().undoable(1));
+    assert_eq!(names(&rt), ["a"], "what is mine stays");
+
+    // Bringing back one file by hand isn't the same as undoing all of it.
+    let mut rt = ask(serde_json::json!([write("a"), write("b")]), true);
+    let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
+    assert!(matches!(rt.submit(4000, Actor::User, Command::Rewind { point, file: Some("a".into()), view: None }).unwrap(), Outcome::Done(_)));
+    assert_eq!(names(&rt), ["a", "b"]);
+    assert!(rt.state().undoable(1) && undo(&mut rt) && !rt.state().undoable(1));
+    assert_eq!(names(&rt), ["a"]);
+
+    // One that is still worked on can be undone, and again if it does more.
+    let mut rt = ask(serde_json::json!([write("a")]), false);
+    assert!(rt.state().undoable(1) && undo(&mut rt) && !rt.state().undoable(1));
+    let s = start(&mut rt, 9000);
+    rt.effect_done(9000, s.id, EffectResult::Ok(serde_json::json!({"done": true, "commands": [write("b")]}).to_string())).unwrap();
+    assert!(rt.state().turns.is_empty() && rt.state().undoable(1) && undo(&mut rt));
+    assert_eq!(&*rt.state().files["a"].content, "before");
+    assert!(names(&rt) == ["a"] && !rt.state().undoable(1));
+}
+
 /// Bringing files back counts as storage too.
 #[test]
 fn going_back_stops_when_storage_is_full() {

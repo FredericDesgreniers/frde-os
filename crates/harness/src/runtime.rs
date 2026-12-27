@@ -6,7 +6,7 @@ use crate::{
     types::*,
 };
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     rc::Rc,
     string::{String, ToString},
@@ -322,13 +322,14 @@ impl<D: BlockDevice> Runtime<D> {
             changed
         };
         let what = file.or(view);
-        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone() });
+        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone(), turn: None });
         Ok(format!("{} is as it was at {when}. Changed: {changed:?}", what.as_deref().unwrap_or("Everything")))
     }
 
-    /// The files and views that a turn changed, by looking through its events.
-    fn touched(&mut self, turn: u64, first: u64, last: u64) -> (Vec<String>, Vec<String>) {
-        let (mut files, mut views) = (vec![], vec![]);
+    /// The files and views that a turn changed, by looking through its events,
+    /// and in which event it last did.
+    fn touched(&mut self, turn: u64, first: u64, last: u64) -> (BTreeMap<String, u64>, BTreeMap<String, u64>) {
+        let (mut files, mut views) = (BTreeMap::new(), BTreeMap::new());
         let by = Actor::Agent { turn };
         let mut end = last;
         while end >= first {
@@ -337,10 +338,11 @@ impl<D: BlockDevice> Runtime<D> {
                 if ev.by != by || !(first..=last).contains(n) {
                     continue;
                 }
-                match &ev.body {
-                    Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => files.push(path.clone()),
-                    Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } => views.push(name.clone()),
-                    _ => {}
+                for (names, name) in [(&mut files, ev.body.file()), (&mut views, ev.body.view())] {
+                    if let Some(name) = name {
+                        let at = names.entry(name.clone()).or_insert(*n);
+                        *at = (*at).max(*n);
+                    }
                 }
             }
             // What came before is in the stretch before this one.
@@ -348,10 +350,6 @@ impl<D: BlockDevice> Runtime<D> {
                 break;
             }
             end = l.start().events;
-        }
-        for names in [&mut files, &mut views] {
-            names.sort();
-            names.dedup();
         }
         (files, views)
     }
@@ -364,34 +362,38 @@ impl<D: BlockDevice> Runtime<D> {
         if turns.is_empty() {
             return Err("that request isn't known any more. Use rewind to go back to a moment".into());
         }
-        for (turn, first, last) in turns.into_iter().rev().take(10) {
-            let (files, views) = self.touched(turn, first, last);
-            if files.is_empty() && views.is_empty() {
-                continue;
-            }
-            let gone = || format!("what was there before request {turn} isn't kept any more");
-            let before = self.past(Moment::Event(first - 1)).ok_or_else(gone)?;
-            let after = self.past(Moment::Event(last)).ok_or_else(gone)?;
-            // What was changed again since then isn't the agent's any more.
+        turns.retain(|(id, ..)| self.state.undoable(*id));
+        let (turn, first, last) = turns.pop().ok_or("there's nothing left to undo in what was asked for")?;
+        let (files, views) = self.touched(turn, first, last);
+        let gone = || format!("what was there before request {turn} isn't kept any more");
+        let before = self.past(Moment::Event(first - 1)).ok_or_else(gone)?;
+        let same = |a: Option<&Rc<crate::View>>, b: Option<&Rc<crate::View>>| match (a, b) {
+            // An app moves on by itself.
+            (Some(a), Some(b)) => a.code == b.code && a.tree == b.tree,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        // What was changed again after it isn't the agent's any more.
+        let ends: BTreeSet<u64> = files.values().chain(views.values()).copied().collect();
+        let (mut its_files, mut its_views, mut newer) = (vec![], vec![], vec![]);
+        for end in ends {
+            let after = self.past(Moment::Event(end)).ok_or_else(gone)?;
             let now = &self.state;
-            let (files, newer): (Vec<_>, Vec<_>) =
-                files.into_iter().partition(|p| after.files.get(p).map(|f| &f.content) == now.files.get(p).map(|f| &f.content));
-            let same = |a: Option<&Rc<crate::View>>, b: Option<&Rc<crate::View>>| match (a, b) {
-                // An app moves on by itself.
-                (Some(a), Some(b)) => a.code == b.code && a.tree == b.tree,
-                (a, b) => a.is_none() && b.is_none(),
-            };
-            let (views, newer_views): (Vec<_>, Vec<_>) = views.into_iter().partition(|n| same(after.views.get(n), now.views.get(n)));
-            let changed = self.restore(by, &before, Some(&files), Some(&views))?;
-            let left: Vec<String> = newer.into_iter().chain(newer_views).collect();
-            let note = if left.is_empty() { String::new() } else { format!(" Left alone, because it changed since: {left:?}") };
-            if changed.is_empty() {
-                return Err(format!("nothing that request {turn} changed can be undone.{note}"));
+            for (path, _) in files.iter().filter(|(_, at)| **at == end) {
+                let its = after.files.get(path).map(|f| &f.content) == now.files.get(path).map(|f| &f.content);
+                if its { &mut its_files } else { &mut newer }.push(path.clone());
             }
-            self.emit(by, Body::Rewound { to: first - 1, time: before.now, what: Some(clip(&changed.join(", "))) });
-            return Ok(format!("Undid request {turn}: {changed:?} as before.{note}"));
+            for (name, _) in views.iter().filter(|(_, at)| **at == end) {
+                let its = same(after.views.get(name), now.views.get(name));
+                if its { &mut its_views } else { &mut newer }.push(name.clone());
+            }
         }
-        Err("no recent request changed a file or a view".into())
+        let changed = self.restore(by, &before, Some(&its_files), Some(&its_views))?;
+        let note = if newer.is_empty() { String::new() } else { format!(" Left alone, because it changed since: {newer:?}") };
+        if changed.is_empty() {
+            return Err(format!("nothing that request {turn} changed can be undone.{note}"));
+        }
+        self.emit(by, Body::Rewound { to: first - 1, time: before.now, what: Some(clip(&changed.join(", "))), turn: Some(turn) });
+        Ok(format!("Undid request {turn}: {changed:?} as before.{note}"))
     }
 
     /// Record a file's new content, or only what changed if that is much shorter.

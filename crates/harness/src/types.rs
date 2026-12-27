@@ -365,7 +365,14 @@ pub enum Body {
     EffectResolved { id: u64, again: bool },
     /// Everything, or what is named, went back to how it was after event `to`, at
     /// that time. The events before this one, in the same batch, did it.
-    Rewound { to: u64, time: u64, what: Option<String> },
+    /// `turn` is the request that this undid, if it was one.
+    Rewound {
+        to: u64,
+        time: u64,
+        what: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     Erased { path: String },
@@ -377,6 +384,24 @@ impl Event {
         match self.body {
             Body::AppRan { times, .. } => times,
             _ => 1,
+        }
+    }
+}
+
+impl Body {
+    /// The file that this changes.
+    pub fn file(&self) -> Option<&String> {
+        match self {
+            Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The view that this changes, in a way that can be brought back.
+    pub fn view(&self) -> Option<&String> {
+        match self {
+            Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } => Some(name),
+            _ => None,
         }
     }
 }
