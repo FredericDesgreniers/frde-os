@@ -116,10 +116,13 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     let mut next = out.start().events + 1;
     while let Some(e) = log.history_from(at.tier, at.end()).filter(|e| e.chapter == found.chapter && e.first == next) {
         let Some(raw) = log.content(&e) else { break };
-        for line in raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-            let Ok(ev) = serde_json::from_slice(line) else { return Some(out) };
-            out.add(ev);
+        let lines = raw.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+        let Ok(events) = lines.map(serde_json::from_slice::<Event>).collect::<Result<Vec<_>, _>>() else { break };
+        // Erasing can have emptied it. The numbers after it would be too low then.
+        if events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first {
+            break;
         }
+        events.into_iter().for_each(|ev| out.add(ev));
         next = e.last + 1;
         at = e;
     }

@@ -1776,7 +1776,7 @@ fn long_lists_of_files_end() {
     for n in 0..500u64 {
         // The last ones by name are the oldest.
         let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into() };
-        s.apply(&Event { at: n, by: Actor::User, cause: None, body });
+        s.apply(&Event { at: n, by: Actor::User, cause: None, asker: None, body });
     }
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
@@ -1871,6 +1871,88 @@ fn undo_takes_back_what_the_agent_pressed() {
     d.rt.effect_done(d.now, id, EffectResult::Ok(reply.into())).unwrap();
     let f = d.rt.state().finished.back().unwrap();
     assert_eq!((f.did.what.as_slice(), d.rt.state().undoable(f.turn)), (["used Asked".to_string()].as_slice(), false));
+}
+
+/// What an app does for the agent is the agent's doing: it's listed and can be undone. What
+/// it does for a person is theirs, also when that arrives later.
+#[test]
+fn what_an_app_does_belongs_to_whoever_asked() {
+    let code = "let state = {waiting: false, by: 'nobody', got: []};
+        function ask(tag) { state.waiting = true; os({do: 'web.request', url: 'https://a.test/', tag}) }
+        function event(e) { if (e.type === 'web') { state.waiting = false; if (e.tag === 'keep') state.got.push(e.body) } }
+        function view() { return [
+            {type: 'button', label: 'Look', action: () => ask('look')},
+            {type: 'button', label: 'Keep', action: () => ask('keep')},
+            {type: 'button', label: 'Note', action: () => os({do: 'file.write', path: 'note', content: 'from the app'})},
+            {type: 'button', label: 'Twice', action: () => { state.waiting = !state.waiting }}] }";
+    let press = |button: &str| serde_json::json!({"do": "app.press", "name": "App", "button": button});
+    let new = || {
+        let mut rt = runtime();
+        for c in [
+            Command::ViewSave { name: "App".into(), tree: None, code: Some(code.into()) },
+            Command::FileWrite { path: "note".into(), content: "mine".into() },
+        ] {
+            assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
+        }
+        rt
+    };
+    let ask = |rt: &mut Runtime<SimDisk>, commands: serde_json::Value| {
+        rt.submit(3000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let turn = *rt.state().turns.keys().last().unwrap();
+        let id = rt.pump(3000).unwrap().into_iter().find(|s| s.kind == EffectKind::Model { turn }).unwrap().id;
+        rt.effect_done(3000, id, EffectResult::Ok(serde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+        turn
+    };
+    let answer = |rt: &mut Runtime<SimDisk>, id: u64, body: &str| {
+        rt.effect_done(5000, id, EffectResult::Answer { status: 200, body: body.into(), truncated: false }).unwrap();
+    };
+    let undo = |rt: &mut Runtime<SimDisk>, turn: u64| {
+        let offered = rt.state().undoable(turn);
+        let done = matches!(rt.submit(6000, Actor::User, Command::Undo { turn: Some(turn) }).unwrap(), Outcome::Done(_));
+        assert_eq!(offered, done);
+        done
+    };
+    let app = |rt: &Runtime<SimDisk>| rt.state().views["App"].vars["state"].clone();
+
+    // A file that the app wrote because the agent pressed something.
+    let mut rt = new();
+    let turn = ask(&mut rt, serde_json::json!([press("Note")]));
+    assert_eq!(rt.state().did(turn).unwrap().what, ["used App", "wrote note"]);
+    assert_eq!(&*rt.state().files["note"].content, "from the app");
+    assert!(undo(&mut rt, turn));
+    assert_eq!(&*rt.state().files["note"].content, "mine");
+
+    // Only looking something up leaves nothing to undo, and neither does changing it back.
+    let mut rt = new();
+    let turn = ask(&mut rt, serde_json::json!([press("Look")]));
+    let web = start(&mut rt, 4000).id;
+    assert!(rt.state().undoable(turn));
+    answer(&mut rt, web, "x");
+    assert!(!undo(&mut rt, turn) && !rt.state().undone(turn));
+    let turn = ask(&mut rt, serde_json::json!([press("Twice"), press("Twice")]));
+    assert!(!undo(&mut rt, turn));
+
+    // An answer that the app keeps is a change, and what was there before stays.
+    let turn = ask(&mut rt, serde_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "first"}}]));
+    let later = ask(&mut rt, serde_json::json!([press("Keep")]));
+    let web = start(&mut rt, 4000).id;
+    answer(&mut rt, web, "for the agent");
+    assert_eq!(app(&rt)["got"][0], "for the agent");
+    assert!(undo(&mut rt, later));
+    assert_eq!(app(&rt), serde_json::json!({"waiting": false, "by": "first", "got": []}));
+    assert!(undo(&mut rt, turn));
+    assert_eq!(app(&rt)["by"], "nobody");
+
+    // A person asked, and the answer comes after the agent changed the app.
+    let mut rt = new();
+    let button = serde_json::from_value(serde_json::json!({"button": "Keep"})).unwrap();
+    rt.submit(2500, Actor::User, Command::AppPress { name: "App".into(), press: button }).unwrap();
+    let web = start(&mut rt, 2500).id;
+    let turn = ask(&mut rt, serde_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "agent"}}]));
+    assert!(rt.state().undoable(turn));
+    answer(&mut rt, web, "for the person");
+    assert!(!undo(&mut rt, turn));
+    assert_eq!(app(&rt)["got"][0], "for the person");
 }
 
 /// An idea on Home goes to the prompt, and only Enter sends it.

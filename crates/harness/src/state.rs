@@ -95,6 +95,11 @@ impl View {
     }
 }
 
+/// Tells variables apart without keeping them (FNV-1a).
+fn fingerprint(vars: &Value) -> u64 {
+    vars.to_string().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
 fn made_in(files: &BTreeMap<String, File>, views: &BTreeMap<String, Rc<View>>, view: bool, name: &str) -> Option<u64> {
     if view { views.get(name).map(|v| v.event) } else { files.get(name).map(|f| f.event) }
 }
@@ -154,6 +159,9 @@ pub struct Changed {
     /// It was undone.
     #[serde(default)]
     pub over: bool,
+    /// A fingerprint of the variables that the turn found, while it only used the app.
+    #[serde(default)]
+    pub vars: Option<u64>,
 }
 
 /// A turn that is over, and the events in which it happened. What it asked for
@@ -538,7 +546,7 @@ impl State {
         self.events += ev.count();
         self.note(ev, first);
         self.witness(ev);
-        if let Actor::Agent { turn } = ev.by {
+        if let Some(turn) = ev.for_turn() {
             self.remember(turn, &ev.body);
         }
         self.tour = self.tour.map(|t| t.after(ev));
@@ -637,10 +645,14 @@ impl State {
             }
             Body::AppRan { name, input, changes, heard, gave, .. } => {
                 let events = self.events;
-                // Also when another app does it, because a person may have pressed something there.
-                // But an agent that only asks an app something leaves it as it was.
-                let asked = changes.is_empty() && matches!(ev.by, Actor::Agent { .. });
-                let used = !asked && !matches!(input, Input::Tick | Input::Event(_));
+                let used = match (ev.for_turn(), input) {
+                    // An agent that only asks an app something leaves it as it was.
+                    (Some(_), _) => !changes.is_empty(),
+                    (None, Input::Tick) => false,
+                    (None, Input::Event(_)) => heard.is_none() && !changes.is_empty() && self.asked_before(name, ev.cause),
+                    // Also when another app does it, because a person may have pressed something there.
+                    _ => true,
+                };
                 self.change_view(name, |v| {
                     if used {
                         v.event = events;
@@ -739,11 +751,17 @@ impl State {
             Body::EffectFinished { id, result } => self.finish(*id, result),
             Body::Rewound { time, what, back, turn, .. } => {
                 for Back { name, view, event } in back {
-                    self.bring_back(&ev.by, *view, name, *event);
+                    self.bring_back(ev.for_turn(), *view, name, *event);
                 }
                 self.settle_undone(*turn);
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
+            }
+            Body::UndoLost { turn, gone } => {
+                if let Some(d) = self.did_mut(*turn) {
+                    d.changed.retain(|c| !gone.iter().any(|g| (g.view, &g.name) == (c.view, &c.name)));
+                    d.more = true;
+                }
             }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
@@ -770,9 +788,32 @@ impl State {
                 }
             }
         }
-        if let (Actor::Agent { .. }, Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (&ev.by, &ev.body) {
+        if let (Some(turn), Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (ev.for_turn(), &ev.body) {
             let events = self.events;
             self.change_view(name, |v| v.touched = events);
+            self.settle_app(turn, name);
+        }
+    }
+
+    /// Whether what an app now hears was asked for before a turn changed that app. Then it's
+    /// someone else's, and undoing the turn would lose it.
+    fn asked_before(&self, name: &str, cause: Option<u64>) -> bool {
+        let now = self.changed_in(true, name);
+        let all = self.finished.iter().map(|f| &f.did).chain(self.turns.values().map(|t| &t.did));
+        let mut its = all.flat_map(|d| &d.changed).filter(|c| c.view && c.name == name && c.event == now && c.event != c.was);
+        its.any(|c| cause.is_some_and(|n| n <= c.before))
+    }
+
+    /// If all that a turn did in an app came to nothing, such as a sign that it's waiting
+    /// for an answer, it's again what it was, and there's nothing to undo.
+    fn settle_app(&mut self, turn: u64, name: &str) {
+        let Some(vars) = self.views.get(name).map(|v| fingerprint(&v.vars)) else { return };
+        let its = self.did_mut(turn).and_then(|d| d.changed.iter_mut().find(|c| c.view && c.name == name));
+        if let Some(c) = its.filter(|c| c.vars == Some(vars) && !c.over) {
+            c.event = c.was;
+            if let Some(event) = c.was {
+                self.change_view(name, |v| v.event = event);
+            }
         }
     }
 
@@ -825,15 +866,17 @@ impl State {
         };
         let known = self.did(turn)?.changed.iter().find(|c| (c.view, &c.name) == (view, name));
         let at = self.changed_in(view, name);
-        let (before, was) = match known {
-            Some(c) if c.event == at && !c.over => (c.before, c.was),
-            _ => (self.events - 1, at),
+        let (before, was, vars) = match known {
+            Some(c) if c.event == at && c.event != c.was && !c.over => (c.before, c.was, c.vars),
+            _ => (self.events - 1, at, self.views.get(name).filter(|_| view).map(|v| fingerprint(&v.vars))),
         };
-        Some(Changed { name: name.clone(), view, before, was, event, over: false })
+        // New code makes it something else, whatever its variables are.
+        let vars = vars.filter(|_| matches!(body, Body::AppRan { .. } | Body::AppChanged { .. }));
+        Some(Changed { name: name.clone(), view, before, was, event, over: false, vars })
     }
 
     /// This is what it was after an old event again, so it also belongs to whoever made it so.
-    fn bring_back(&mut self, by: &Actor, view: bool, name: &str, event: u64) {
+    fn bring_back(&mut self, by: Option<u64>, view: bool, name: &str, event: u64) {
         let now = self.changed_in(view, name);
         if view {
             self.change_view(name, |v| v.event = event);
@@ -841,7 +884,7 @@ impl State {
             f.event = event;
         }
         // Whoever brought it back can be undone too.
-        let did = if let Actor::Agent { turn } = by { self.did_mut(*turn) } else { None };
+        let did = by.and_then(|turn| self.did_mut(turn));
         let its = did.and_then(|d| d.changed.iter_mut().find(|c| (c.view, c.name.as_str(), c.event) == (view, name, now)));
         if let Some(c) = its {
             c.event = Some(event);
@@ -1088,6 +1131,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} finished: {r}")
         }
         Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
+        Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::Erased { path } => format!("erased {path} from history"),
         Body::EffectResolved { id, again } => {

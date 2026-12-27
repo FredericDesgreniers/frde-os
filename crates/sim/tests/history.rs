@@ -255,7 +255,14 @@ fn undo_never_guesses_from_a_damaged_past() {
             } else {
                 assert_eq!(is, ("the agent's", &changed), "seed {seed}: {done:?}");
                 refused += 1;
+                // It isn't offered for that again. Something may be left that can be undone.
+                if rt.state().undoable(turn) {
+                    let rest = rt.submit(now, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
+                    let is = (&*rt.state().files[&path].content, &rt.state().views[&clock].vars);
+                    assert!(matches!(rest, Outcome::Done(_)) && (is == ("mine", &changed) || is == ("the agent's", &was)), "seed {seed}: {rest:?}");
+                }
             }
+            assert!(!rt.state().undoable(turn));
         }
     }
     println!("{right} right, {refused} refused");
@@ -364,7 +371,7 @@ fn search_goes_through_all_of_history() {
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds

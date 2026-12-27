@@ -155,9 +155,23 @@ test = "crates/sim/tests/screen.rs undo_keeps_a_view_that_changed_since"
 [[rule]]
 rule = "What someone does in an app is theirs, so undo leaves it alone"
 file = "crates/harness/src/state.rs"
-code = "!asked && !matches!(input, Input::Tick | Input::Event(_))"
-without = "{ let _ = asked; false }"
+code = "_ => true,\n                };\n                self.change_view"
+without = "_ => false,\n                };\n                self.change_view"
 test = "crates/sim/tests/screen.rs undo_is_offered_when_it_works"
+
+[[rule]]
+rule = "An answer that someone else asked an app for is never lost in an undo"
+file = "crates/harness/src/state.rs"
+code = "self.asked_before(name, ev.cause)"
+without = "{ self.asked_before(name, ev.cause); false }"
+test = "crates/sim/tests/screen.rs what_an_app_does_belongs_to_whoever_asked"
+
+[[rule]]
+rule = "Every event of the past has its own number, also after a record was emptied"
+file = "crates/harness/src/past.rs"
+code = "events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first"
+without = "false"
+test = "crates/harness/src/runtime.rs an_emptied_record_shifts_no_numbers"
 
 [[rule]]
 rule = "Undo brings back exactly what was there, or nothing"
@@ -169,7 +183,7 @@ test = "crates/sim/tests/history.rs undo_never_guesses_from_a_damaged_past"
 [[rule]]
 rule = "What was brought back belongs to whoever had made it so"
 file = "crates/harness/src/state.rs"
-code = "self.bring_back(&ev.by, *view, name, *event);"
+code = "self.bring_back(ev.for_turn(), *view, name, *event);"
 without = "let _ = (view, name, event);"
 test = "crates/sim/tests/screen.rs undoing_everything_ends_at_the_start"
 

@@ -317,6 +317,9 @@ pub struct Event {
     /// server now answers. An app that hears about something acts by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<u64>,
+    /// The turn that this is part of, when an app did it for the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<u64>,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -408,12 +411,19 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    /// A request can't be undone for these, because what was there before isn't kept.
+    UndoLost { turn: u64, gone: Vec<Back> },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     Erased { path: String },
 }
 
 impl Event {
+    /// The turn that did this, by itself or through an app.
+    pub fn for_turn(&self) -> Option<u64> {
+        if let Actor::Agent { turn } = self.by { Some(turn) } else { self.asker }
+    }
+
     /// How many events this stands for.
     pub fn count(&self) -> u64 {
         match self.body {

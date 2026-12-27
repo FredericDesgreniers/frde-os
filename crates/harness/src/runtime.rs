@@ -172,7 +172,8 @@ impl<D: BlockDevice> Runtime<D> {
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
         let cause = self.cause.filter(|c| *c <= self.state.events);
-        let ev = Event { at: self.now, by: by.clone(), cause, body };
+        let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }));
+        let ev = Event { at: self.now, by: by.clone(), cause, asker, body };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
@@ -353,7 +354,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Bring back what a request changed, except what someone else has changed since.
     fn undo(&mut self, by: &Actor, turn: Option<u64>) -> Result<String, String> {
-        let me = if let Actor::Agent { turn } = by { *turn } else { 0 };
+        let me = if let Actor::Agent { turn } = by { *turn } else { self.asker.unwrap_or(0) };
         let s = &self.state;
         let over = s.finished.iter().map(|f| (f.turn, f.first));
         let mut turns: Vec<(u64, u64)> = over.chain(s.turns.iter().filter(|(id, _)| **id != me).map(|(id, t)| (*id, t.first))).collect();
@@ -364,9 +365,9 @@ impl<D: BlockDevice> Runtime<D> {
         let (turn, first) = turns.into_iter().rfind(|(id, _)| s.undoable(*id)).ok_or("there's nothing left to undo in what was asked for")?;
         let did = s.did(turn).cloned().unwrap_or_default();
         let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.as_left(c));
-        let gone = || format!("what was there before request {turn} isn't kept any more");
         let to = first.saturating_sub(1);
-        let time = self.past(Moment::Event(to)).ok_or_else(gone)?.now;
+        let asked = s.chat.iter().find(|c| c.turn == Some(turn)).map_or(s.now, |c| c.at);
+        let time = self.exactly(to).map_or(asked, |s| s.now);
 
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
@@ -374,15 +375,26 @@ impl<D: BlockDevice> Runtime<D> {
             if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
         }
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
+        let mut gone = Vec::new();
         for at in moments {
-            let old = self.exactly(at).ok_or_else(gone)?;
-            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+            let old = self.exactly(at);
+            for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+                let Some(old) = &old else {
+                    gone.push(Back { name: name.clone(), view: *view, event: was.unwrap_or(0) });
+                    continue;
+                };
                 if *view {
                     then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
                 } else {
                     then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
                 }
             }
+        }
+        if !gone.is_empty() {
+            let names = gone.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+            self.emit(by, Body::UndoLost { turn, gone });
+            let rest = if self.state.undoable(turn) { ". The rest can still be undone" } else { "" };
+            return Err(format!("what was there before request {turn} isn't kept any more: {}{rest}", clip(&names)));
         }
         self.restore(by, &then, None, None)?;
         // Also what the request wrote just as it was already.
@@ -537,7 +549,8 @@ impl<D: BlockDevice> Runtime<D> {
             EffectResult::Failed(why) => event["error"] = why.into(),
             _ => event["error"] = "it was interrupted, and may or may not have gone through".into(),
         }
-        self.asker = turn.filter(|t| self.state.turns.contains_key(t));
+        // Also when that is over: what the app makes of the answer is part of it.
+        self.asker = turn;
         let app = Actor::View { name: name.into() };
         let (out, answer) = self.give(&app, name, Input::Event(event), None);
         let text = match (out, answer) {
@@ -941,7 +954,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
-        let turn = self.asker.filter(|_| matches!(by, Actor::View { .. }));
+        // What an app asks for when the turn is over is its own.
+        let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && self.state.turns.contains_key(t));
         self.emit(by, Body::EffectRequested { id, effect, turn });
     }
 
@@ -1015,7 +1029,9 @@ impl<D: BlockDevice> Runtime<D> {
                     let write = Command::FileWrite { path, content: body };
                     let result = match self.check(&write) {
                         Ok(()) => {
+                            self.asker = effect.turn;
                             self.perform(&effect.by, write);
+                            self.asker = None;
                             EffectResult::Ok(note)
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
@@ -1221,7 +1237,7 @@ impl<D: BlockDevice> Past for Runtime<D> {
 mod tests {
     use super::*;
     use alloc::vec;
-    use fos_log::{IoError, BLOCK};
+    use fos_log::{history::Kind, IoError, Packed, BLOCK};
 
     struct Mem(Vec<u8>);
     impl BlockDevice for Mem {
@@ -1260,5 +1276,42 @@ mod tests {
         let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         assert_eq!(&*rt.state.files["a"].content, "mine");
+    }
+
+    /// Erasing empties a record if what's left of it doesn't fit there. The events
+    /// after it keep their numbers, so that is where the past ends.
+    #[test]
+    fn an_emptied_record_shifts_no_numbers() {
+        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut was = BTreeMap::new();
+        for n in 0..6000 {
+            let content = format!("{n} {}", n * 7919 % 1_000_003);
+            rt.submit(1000 + n, Actor::User, Command::FileWrite { path: "a".into(), content: content.clone() }).unwrap();
+            was.insert(rt.state.events, content);
+            rt.pump(1000 + n).unwrap();
+        }
+        let mut records = vec![];
+        for tier in 0..fos_log::history::TIERS {
+            let mut at = rt.log.history_start(tier);
+            while let Some(e) = at {
+                records.extend((e.kind == Kind::Events).then_some(e));
+                at = rt.log.history_from(tier, e.end());
+            }
+        }
+        let e = records[records.len() / 2];
+        assert!(rt.log.rewrite_history(&e, &Packed::default()).unwrap());
+        rt.loaded = None;
+        let (mut right, mut lost) = (0, 0);
+        for (n, content) in was.range(e.first..).step_by(50) {
+            match rt.exactly(*n) {
+                Some(s) => {
+                    assert_eq!((s.events, &*s.files["a"].content), (*n, content.as_str()));
+                    right += 1;
+                }
+                None => lost += 1,
+            }
+        }
+        assert!(right > 0 && lost > 0, "{right} right, {lost} lost");
     }
 }

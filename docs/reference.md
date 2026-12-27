@@ -193,8 +193,10 @@ The page fills the screen, and the agent is a layer on top of it.
   caused the event in the log.
 - Below each request is what it changed. Undo, there or beside what the agent
   just said, brings its files and views back, except what someone else has changed
-  since, and an app that someone used since. If nothing is left of it, it isn't
-  offered. If more arrives later, such as a file, that can be undone too.
+  since, and an app that someone used since, or that got an answer they were waiting for.
+  What an app did because the agent used it counts too. If nothing is left of it, it isn't
+  offered, and neither is what turned out to be damaged. If more arrives later,
+  such as a file, that can be undone too.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
 - A new machine shows its person around: a line above the pill says what to try

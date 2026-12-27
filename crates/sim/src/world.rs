@@ -197,10 +197,10 @@ impl World {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
                                 let new = s.events == 0;
-                                s.apply(&Event { at, by: Actor::System, cause: None, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, asker: None, body: Body::Booted });
                                 // Never one without the other.
                                 if new {
-                                    s.apply(&Event { at, by: Actor::System, cause: None, body: Body::Tour { on: true } });
+                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, body: Body::Tour { on: true } });
                                 }
                             }
                         }
