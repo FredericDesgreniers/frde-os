@@ -3,7 +3,7 @@
 use crate::{ease::Ease, Page};
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
-use fos_harness::{Chat, ChatItem, State};
+use fos_harness::{Chat, ChatItem, Did, State};
 use fos_ui::{breaks, see_through, span, stops, unfocus, wrap, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
@@ -53,6 +53,8 @@ pub struct Agent {
     /// Each line of the prompt on screen: its y, the places where the caret can
     /// go with their x, and which part of the prompt it is.
     lines: Vec<Line>,
+    /// Where a request can be undone, and which one that is.
+    undo: Vec<(Rect, u64)>,
     panel: Rect,
     bubble_at: Rect,
     /// The page dimmed and out of focus, for behind an open conversation.
@@ -83,6 +85,7 @@ struct Bubble {
     visible: u32,
     words: Words,
     offers: Vec<(Rect, Offer)>,
+    undo: Option<Rect>,
 }
 
 /// What it said, and below that what the tour says.
@@ -90,6 +93,8 @@ struct Bubble {
 struct Words {
     said: Vec<String>,
     color: u32,
+    /// The request that it was said in, if that can be undone.
+    undo: Option<u64>,
     hint: Vec<String>,
 }
 
@@ -133,6 +138,17 @@ struct Told {
     lines: Vec<String>,
     /// The width of the longest line.
     w: i32,
+    /// What the request changed, below the last thing said in it.
+    did: Option<Changes>,
+}
+
+struct Changes {
+    did: Did,
+    /// The request, if it can be undone.
+    undo: Option<u64>,
+    undone: bool,
+    lines: Vec<String>,
+    w: i32,
 }
 
 #[derive(Default, PartialEq)]
@@ -162,6 +178,8 @@ pub enum Touch {
     /// The conversation itself.
     Talk,
     Page(Page),
+    /// Undo what this request changed.
+    Undo(u64),
     Offer(Offer),
 }
 
@@ -201,6 +219,7 @@ impl Agent {
             words: Words::default(),
             offers: Vec::new(),
             lines: Vec::new(),
+            undo: Vec::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
             far: Vec::new(),
@@ -238,7 +257,7 @@ impl Agent {
     /// What it's saying now, if it hasn't finished.
     pub fn hear(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
-            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0 });
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
         }
     }
 
@@ -253,7 +272,8 @@ impl Agent {
         self.said_ms = match item.from {
             // A problem stays until you've done something about it.
             Chat::Error => u64::MAX,
-            _ => 4000 + 60 * item.text.len() as u64,
+            // Time to read it, and to think again about what it changed.
+            _ => 4000 + 60 * item.text.len() as u64 + if undoable(state, item).is_some() { 4000 } else { 0 },
         };
         self.said = Some(item.clone());
     }
@@ -278,6 +298,9 @@ impl Agent {
     }
 
     pub fn click(&self, x: i32, y: i32) -> Touch {
+        if let Some((_, turn)) = self.undo.iter().find(|(r, _)| r.contains(x, y)) {
+            return Touch::Undo(*turn);
+        }
         if self.open {
             if let Some((_, page, _)) = self.above.chips.iter().find(|(r, _, _)| r.contains(x, y)) {
                 return Touch::Page(page.clone());
@@ -361,7 +384,7 @@ impl Agent {
             if news {
                 self.above = Above::default();
             }
-            let total = self.chat(None, (0, 0), fonts, t);
+            let total = self.chat(None, (0, 0), fonts, t, &mut Vec::new());
             chat_h = total.min(most);
             self.scroll.clamp(0, total - chat_h);
         }
@@ -391,6 +414,7 @@ impl Agent {
             (_, Some(item)) => (Some(item.text.as_str()), if item.from == Chat::Error { t.bad } else { t.text }),
             _ => (None, t.text),
         };
+        let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let shown = !self.open && (text.is_some() || hint.is_some());
         self.bubble.aim(if shown { 256 } else { 0 });
         // While it fades, it keeps what it had.
@@ -400,7 +424,7 @@ impl Agent {
                 said.truncate(5);
                 said[4].push('…');
             }
-            self.words = Words { said, color, hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
+            self.words = Words { said, color, undo: turn, hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
         }
         let words = self.words.clone();
@@ -415,7 +439,11 @@ impl Agent {
             x += w + 6;
             wide = wide.max(x - 6);
         }
-        let bubble_w = words.said.iter().chain(&words.hint).map(|l| fonts.width(body, l)).max().unwrap_or(0).max(wide) + 36;
+        let mut widest = |lines: &[String]| lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
+        let (said_w, hint_w) = (widest(&words.said), widest(&words.hint));
+        // Undo sits beside what was said.
+        let undo_w = undo_width(fonts);
+        let bubble_w = (said_w + words.undo.map_or(0, |_| undo_w + 6)).max(hint_w).max(wide) + 36;
         let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, full.h - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
@@ -423,7 +451,11 @@ impl Agent {
         for (r, _) in &mut self.offers {
             (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
         }
-        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone() });
+        let b = self.bubble_at;
+        let said_h = words.said.len() as i32 * body.line_height();
+        let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
+        self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
+        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, full.h - BOTTOM - foot - chat_h - head);
@@ -470,6 +502,7 @@ impl Agent {
         // While the panel still grows, its lowest part can be taller than all of it.
         let on = if keep && above == self.above { pill } else { panel }.intersect(&panel).intersect(&full);
         self.above = above;
+        let mut undo = Vec::new();
         c.clipped(on, |c| {
             if keep {
                 for y in on.y..on.y + on.h {
@@ -484,13 +517,19 @@ impl Agent {
                     c.text(fonts, if on { Style::STRONG } else { body }, r.x + 13, r.y + 4, t.text, name);
                 }
                 if talking {
-                    c.clipped(Rect::new(left, top + head, open_w, chat_h), |c| {
-                        self.chat(Some(c), (left + 20, top + head + chat_h + self.scroll.get()), fonts, t);
+                    let seen = Rect::new(left, top + head, open_w, chat_h);
+                    c.clipped(seen, |c| {
+                        self.chat(Some(c), (left + 20, top + head + chat_h + self.scroll.get()), fonts, t, &mut undo);
                     });
+                    // Only what can be seen can be pressed.
+                    undo.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
                 }
             });
             self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
         });
+        if self.open {
+            self.undo = undo;
+        }
         self.panel = panel;
         dirty.around(&on)
     }
@@ -511,33 +550,63 @@ impl Agent {
 
     /// Break what is new in the conversation into lines. True if anything changed.
     fn listen_again(&mut self, state: &State, w: i32, fonts: &mut Fonts) -> bool {
-        let items = || state.chat.iter().chain(&self.saying);
-        if self.told_w == w && self.told.iter().map(|o| &o.item).eq(items()) {
+        // What a request changed goes below the last thing said in it.
+        let mut items: Vec<(&ChatItem, Option<&Did>)> = Vec::new();
+        let mut listed = Vec::new();
+        for item in state.chat.iter().chain(&self.saying).rev() {
+            let turn = item.turn.filter(|t| !listed.contains(t));
+            listed.extend(turn);
+            items.push((item, turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty())));
+        }
+        items.reverse();
+        let undone = |item: &ChatItem| item.turn.is_some_and(|t| state.undone(t));
+        let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
+            let old = o.did.as_ref().map(|d| (&d.did, d.undo, d.undone));
+            o.item == **item && old == did.map(|d| (d, undoable(state, item), undone(item)))
+        };
+        if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
         }
         let body = Style::BODY;
-        let tell = |item: &ChatItem| {
+        let tell = |(item, did): &(&ChatItem, Option<&Did>)| {
             let lines = wrap(fonts, body, &item.text, if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
-            Told { item: item.clone(), lines, w: widest }
+            let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
+            Told { item: (*item).clone(), lines, w: widest, did }
         };
         // While an answer is coming, only its last lines are new.
         let mut told = core::mem::take(&mut self.told);
-        let same = told.iter().zip(items()).take_while(|(o, item)| self.told_w == w && o.item == **item).count();
+        let same = told.iter().zip(&items).take_while(|(o, i)| self.told_w == w && same(o, i)).count();
         told.truncate(same);
-        told.extend(items().skip(same).map(tell));
+        told.extend(items.iter().skip(same).map(tell));
         self.told = told;
         self.told_w = w;
         true
     }
 
     /// The conversation, from its end at `end` upwards. Without a canvas it only
-    /// measures. Returns the height.
-    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme) -> i32 {
+    /// measures. Returns the height, and in `undo` where a request can be undone.
+    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, undo: &mut Vec<(Rect, u64)>) -> i32 {
         let body = Style::BODY;
         let line_h = body.line_height();
         let mut y = end - 4;
-        for Told { item, lines, w } in self.told.iter().rev() {
+        for Told { item, lines, w, did } in self.told.iter().rev() {
+            if let Some(did) = did {
+                let small = Style::CAPTION;
+                y -= (did.lines.len() as i32 * small.line_height()).max(UNDO_H);
+                if let Some(c) = &mut c {
+                    c.rounded(Rect::new(x, y + 9, 7, 7), 4, t.muted);
+                    for (i, l) in did.lines.iter().enumerate() {
+                        c.text(fonts, small, x + 16, y + 3 + i as i32 * small.line_height(), t.muted, l);
+                    }
+                    if let Some(turn) = did.undo {
+                        let r = Rect::new(x + 16 + did.w + 10, y, undo_width(fonts), UNDO_H);
+                        draw_undo(r, c, fonts, t);
+                        undo.push((r, turn));
+                    }
+                }
+                y -= 8;
+            }
             let h = lines.len() as i32 * line_h;
             let mut left = x;
             let color = if item.from == Chat::Error { t.bad } else { t.text };
@@ -667,6 +736,38 @@ impl Agent {
     }
 }
 
+const UNDO: &str = "Undo";
+const UNDO_H: i32 = 24;
+
+fn undo_width(fonts: &mut Fonts) -> i32 {
+    fonts.width(Style::CAPTION, UNDO) + 24
+}
+
+fn draw_undo(r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+    c.panel(r, UNDO_H / 2, t.edge, t.control);
+    c.text(fonts, Style::CAPTION, r.x + 12, r.y + 3, t.text, UNDO);
+}
+
+/// The request that this was said in, if it can be undone.
+fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
+    item.turn.filter(|t| state.undoable(*t))
+}
+
+/// What a request changed, as a sentence in lines, with space for the button.
+fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts) -> Changes {
+    let mut words = did.what.join(", ");
+    if let Some(first) = words.get(..1).map(str::to_ascii_uppercase) {
+        words.replace_range(..1, &first);
+    }
+    if undone {
+        words.insert_str(0, "Undone: ");
+    }
+    let w = w - undo_width(fonts) - 28;
+    let lines = wrap(fonts, Style::CAPTION, &words, w);
+    let w = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
+    Changes { did: did.clone(), undo, undone, lines, w }
+}
+
 /// What is left of `r` above, below and on both sides of `hole`.
 fn around(r: Rect, hole: Rect) -> Vec<Rect> {
     let h = r.intersect(&hole);
@@ -704,7 +805,7 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let before = if b.visible < 256 { c.read(area) } else { Vec::new() };
     c.glass(b.at, 20, t);
     let line_h = Style::BODY.line_height();
-    let Words { said, color, hint } = &b.words;
+    let Words { said, color, hint, .. } = &b.words;
     for (i, l) in said.iter().enumerate() {
         c.text(fonts, Style::BODY, b.at.x + 18, b.at.y + 10 + i as i32 * line_h, *color, l);
     }
@@ -723,6 +824,9 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         if matches!(offer, Offer::Link(..)) {
             c.fill(Rect::new(x, r.y + 24, fonts.width(Style::BODY, offer.label()), 1), t.muted);
         }
+    }
+    if let Some(r) = b.undo {
+        draw_undo(r, c, fonts, t);
     }
     if b.visible < 256 {
         let after = c.read(area);

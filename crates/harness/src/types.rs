@@ -413,7 +413,17 @@ pub enum Body {
     EffectResolved { id: u64, again: bool },
     /// Everything, or what is named, went back to how it was after event `to`, at
     /// that time. The events before this one, in the same batch, did it.
-    Rewound { to: u64, time: u64, what: Option<String> },
+    /// For what came back, `back` has the event that had made it what it is again.
+    Rewound {
+        to: u64,
+        time: u64,
+        what: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        back: Vec<Back>,
+        /// The request that this undid, if it was one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     Erased { path: String },
@@ -427,6 +437,14 @@ impl Event {
             _ => 1,
         }
     }
+}
+
+/// A file or view that is again what it was after an event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Back {
+    pub name: String,
+    pub view: bool,
+    pub event: u64,
 }
 
 fn one() -> u64 {

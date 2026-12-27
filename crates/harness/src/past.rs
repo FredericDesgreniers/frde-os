@@ -78,6 +78,11 @@ impl Loaded {
         }
     }
 
+    /// Whether it goes up to event `n`. If not, something between is damaged.
+    pub fn reaches(&self, n: u64) -> bool {
+        self.numbers.last().copied().unwrap_or(self.start().events) >= n
+    }
+
     /// The next event after number `n`, or the last tick of a row.
     pub fn after(&self, n: u64) -> Option<u64> {
         let from = self.numbers.partition_point(|x| *x <= n);
