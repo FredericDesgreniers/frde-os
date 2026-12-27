@@ -438,6 +438,11 @@ impl Shell {
         })
     }
 
+    /// On Home, a suggestion goes to the prompt first, where everything is asked.
+    fn suggested<'a>(&self, action: &'a Value) -> Option<&'a str> {
+        action["suggest"].as_str().filter(|_| self.scene_page == Page::Home)
+    }
+
     /// Put this in the prompt, to be sent or changed.
     fn suggest(&mut self, text: &str) {
         self.agent.set_open(false);
@@ -561,8 +566,7 @@ impl Shell {
                     // After bringing something back, show how things are.
                     self.history.see(Look::Now);
                 }
-                // On Home, a suggestion goes to the prompt first, where everything is asked.
-                if let (Page::Home, Some(text)) = (&self.scene_page, action["suggest"].as_str()) {
+                if let Some(text) = self.suggested(action) {
                     let text = text.to_string();
                     self.suggest(&text);
                     return None;
@@ -714,13 +718,19 @@ impl Shell {
         }
     }
 
-    /// Where a click puts the caret in a text, as it was last drawn: the prompt
-    /// and the inputs of the page. A phone shows its keyboard for these.
+    /// Where a click puts the caret in a text, as it was last drawn: the prompt,
+    /// the inputs of the page, and what fills the prompt, which is then sent or
+    /// changed. A phone shows its keyboard for these.
     pub fn texts(&self) -> Vec<Rect> {
         let mut texts = Vec::from(self.agent.prompt_at());
         if !self.agent.is_open() {
-            let inputs = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Input { .. }));
-            texts.extend(inputs.flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
+            texts.extend(self.agent.tries());
+            let types = |h: &&Hit| match &h.target {
+                Target::Input { .. } => true,
+                Target::Button { action } => self.suggested(action).is_some(),
+                Target::Canvas { .. } => false,
+            };
+            texts.extend(self.scene.hits.iter().filter(types).flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
         }
         texts.retain(|r| !r.is_empty());
         texts

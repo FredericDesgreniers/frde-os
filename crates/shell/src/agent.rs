@@ -318,6 +318,12 @@ impl Agent {
         }
     }
 
+    /// Where a click on the bubble fills the prompt.
+    pub fn tries(&self) -> impl Iterator<Item = Rect> + '_ {
+        let shown = self.offers.iter().filter(|_| self.bubble.target() > 0);
+        shown.filter(|(_, o)| matches!(o, Offer::Try(_))).map(|(r, _)| *r)
+    }
+
     /// Where a click is for the prompt, as it was last drawn.
     /// The second part is above the round button, next to the upper lines.
     pub fn prompt_at(&self) -> [Rect; 2] {
