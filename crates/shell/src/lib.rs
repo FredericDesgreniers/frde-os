@@ -405,11 +405,13 @@ impl Shell {
     fn enter(&mut self, state: &State) -> Option<Intent> {
         match self.focus {
             Some(i) => self.press(i, None, state),
-            None => {
-                let text = core::mem::take(&mut self.prompt);
-                self.say(&text, state)
-            }
+            None => self.send(state),
         }
+    }
+
+    fn send(&mut self, state: &State) -> Option<Intent> {
+        let text = core::mem::take(&mut self.prompt);
+        self.say(&text, state)
     }
 
     /// As if the user had typed this and pressed Enter. What they were typing stays.
@@ -614,6 +616,10 @@ impl Shell {
                 return None;
             }
             Touch::Offer(Offer::About) => return self.go(Page::About),
+            Touch::Send => {
+                (self.focus, self.playing) = (None, false);
+                return self.send(state);
+            }
             touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
@@ -832,7 +838,7 @@ impl Shell {
         }
         let (words, ask) = match self.prompt.is_empty() {
             true => tour.says(state, open),
-            false => ("Press Enter to ask me this, or change it first.", None),
+            false => ("Send me this, or change it first.", None),
         };
         let tries = ask.map(|ask| Offer::Try(ask.into()));
         Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))
