@@ -94,7 +94,7 @@ publishes `main`, and needs the right to push to the website.
 - A phone shows its keyboard when you tap a text: the prompt, an input in an app, or a
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
-  A tap anywhere else, such as on the button that sends, puts it away.
+  Enter puts it away, and so does a tap anywhere else, such as on the button that sends.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 
