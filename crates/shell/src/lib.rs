@@ -47,6 +47,8 @@ const TOUCH_MS: i64 = 500;
 const GLOW_MS: i64 = 220;
 /// Two clicks within this time select a word.
 const DOUBLE_MS: u64 = 400;
+/// How long the caret stays, and then how long it's gone.
+const BLINK_MS: u64 = 530;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -108,6 +110,8 @@ pub struct Shell {
     /// Where in a text the last click was, and how long ago.
     clicked: Option<(Option<usize>, usize)>,
     clicked_ms: u64,
+    /// How long ago the caret last had a reason to stay in sight.
+    caret_ms: u64,
     scroll: Ease,
     max_scroll: i32,
     seen_open: u64,
@@ -153,6 +157,7 @@ impl Shell {
             clip: None,
             clicked: None,
             clicked_ms: 0,
+            caret_ms: 0,
             scroll: Ease::default(),
             max_scroll: 0,
             seen_open: state.opened_at,
@@ -283,6 +288,7 @@ impl Shell {
 
     pub fn key(&mut self, key: Key, state: &State) -> Option<Intent> {
         self.sync(state);
+        self.caret_ms = 0;
         if let Some(i) = self.play(key) {
             return Some(i);
         }
@@ -374,6 +380,7 @@ impl Shell {
     /// As if the user had typed this and pressed Enter. What they were typing stays.
     pub fn say(&mut self, text: &str, state: &State) -> Option<Intent> {
         self.notice = None;
+        self.caret_ms = 0;
         self.agent.hush();
         self.agent.scroll.aim(0);
         if !text.trim().is_empty() {
@@ -504,6 +511,7 @@ impl Shell {
 
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
+        self.caret_ms = 0;
         let before = self.clicked.take();
         match self.agent.click(x, y) {
             Touch::Page(page) => return self.go(page),
@@ -551,6 +559,7 @@ impl Shell {
         if self.clicked.is_some() {
             let caret = self.place(x, y);
             self.marked_mut().caret = caret;
+            self.caret_ms = 0;
         }
     }
 
@@ -592,7 +601,22 @@ impl Shell {
     pub fn glide(&mut self, ms: u64) -> bool {
         self.clicked_ms = self.clicked_ms.saturating_add(ms);
         let agent = self.agent.step(ms, self.playing);
-        agent | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS)
+        let shown = self.caret_shown();
+        self.caret_ms = self.caret_ms.saturating_add(ms);
+        let blinked = self.typing() && shown != self.caret_shown();
+        agent | blinked | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS)
+    }
+
+    /// Whether there is a caret: keys go to the prompt or to an input.
+    fn typing(&self) -> bool {
+        match self.focus {
+            Some(i) => matches!(self.scene.hits.get(i), Some(Hit { target: Target::Input { .. }, .. })),
+            None => !self.playing,
+        }
+    }
+
+    fn caret_shown(&self) -> bool {
+        (self.caret_ms / BLINK_MS).is_multiple_of(2)
     }
 
     /// The mouse wheel turned, by this many pixels.
@@ -656,6 +680,8 @@ impl Shell {
             self.stale = self.stale.around(&self.around_content());
         }
         self.look = look;
+        let caret = self.scene.show_caret(self.caret_shown(), &t);
+        self.stale = self.stale.around(&self.on_screen(caret));
         let stale = core::mem::take(&mut self.stale).intersect(&c.size);
         let mut drawn = core::mem::take(&mut self.drawn);
         drawn.resize(self.wall.2.len(), 0);
@@ -666,6 +692,7 @@ impl Shell {
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.focus.is_none() && !self.playing,
+            caret: self.caret_shown(),
             playing: self.playing,
             page: &self.page,
         };
@@ -676,6 +703,11 @@ impl Shell {
     fn around_content(&self) -> Rect {
         let size = self.wall.1;
         self.content.inset(-PAD).intersect(&Rect::new(0, TOP, size.w, size.h - TOP))
+    }
+
+    /// Where this part of the page was last drawn, as far as it can be seen.
+    fn on_screen(&self, r: Rect) -> Rect {
+        Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.look.2, ..r }.intersect(&self.content)
     }
 
     /// Work out what the page shows now, and which part of it that changes.
@@ -700,13 +732,14 @@ impl Shell {
         let w = widest.min(self.tree.snug().unwrap_or(widest));
         let before = (self.content, self.around_content());
         self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
-        let scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
+        let mut scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
+        scene.show_caret(self.caret_shown(), t);
         let old_scene = core::mem::replace(&mut self.scene, scene);
         let changed = self.scene.changed(&old_scene);
         self.stale = self.stale.around(&if self.content != before.0 {
             before.1.around(&self.around_content())
         } else {
-            Rect { x: changed.x + self.content.x, y: changed.y + self.content.y - self.look.2, ..changed }.intersect(&self.content)
+            self.on_screen(changed)
         });
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();

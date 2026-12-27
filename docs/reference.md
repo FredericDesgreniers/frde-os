@@ -128,21 +128,22 @@ implementations (ring and AWS-LC).
 
 The page fills the screen, and the agent is a layer on top of it.
 
-- You talk to it in the pill at the bottom. Its ring turns amber and the room
-  lights up while it works. What it says shows above the pill for a moment, and
+- You talk to it in the pill at the bottom. The dot in it opens into an
+  amber ring and the room lights up while it works. What it says shows above the pill for a moment, and
   problems stay until you press Esc.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
-  select, double-click for a word. There is no undo. In a web page on a Mac, the keys
+  select, double-click for a word. The caret blinks, and stays in sight while you type.
+  There is no undo. In a web page on a Mac, the keys
   are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
 - An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
-- During a game the pill shrinks to its ring. Esc or Super brings it back.
+- During a game the pill shrinks to its dot. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
