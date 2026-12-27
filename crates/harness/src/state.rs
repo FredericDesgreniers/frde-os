@@ -567,6 +567,7 @@ impl State {
                     for f in self.finished.iter_mut().rev() {
                         kept += f.did.changed.len();
                         if kept > UNDO_KEPT_OVER {
+                            f.did.more |= !f.did.changed.is_empty();
                             f.did.changed.clear();
                         }
                     }

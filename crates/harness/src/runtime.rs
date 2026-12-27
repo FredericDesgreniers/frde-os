@@ -368,8 +368,10 @@ impl<D: BlockDevice> Runtime<D> {
         for at in moments {
             let old = self.past(Moment::Event(at)).ok_or_else(gone)?;
             for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
-                // Where the disk is damaged, this can be from an earlier moment.
-                if old.changed_in(*view, name) != *was {
+                // Where the disk is damaged, this can be from an earlier moment. What is
+                // in a snapshot from before there were these numbers has 0.
+                let right = if *was == Some(0) { old.events == at } else { old.changed_in(*view, name) == *was };
+                if !right {
                     return Err(gone());
                 }
                 if *view {
@@ -1209,5 +1211,51 @@ impl<D: BlockDevice> Past for Runtime<D> {
 
     fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
         past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use fos_log::{IoError, BLOCK};
+
+    struct Mem(Vec<u8>);
+    impl BlockDevice for Mem {
+        fn blocks(&self) -> u64 {
+            (self.0.len() / BLOCK) as u64
+        }
+        fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+            let at = b as usize * BLOCK;
+            buf.copy_from_slice(&self.0[at..at + buf.len()]);
+            Ok(())
+        }
+        fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+            let at = b as usize * BLOCK;
+            self.0[at..at + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+
+    /// A snapshot from before files knew which event made them has none, while the
+    /// events before it say which it was. Such a file can be brought back too.
+    #[test]
+    fn undo_works_after_an_upgrade() {
+        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        rt.network(1000, Some("10.0.0.7".into())).unwrap();
+        rt.submit(1000, Actor::User, Command::FileWrite { path: "a".into(), content: "mine".into() }).unwrap();
+        rt.state.files.get_mut("a").unwrap().event = 0;
+        rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let id = rt.pump(1000).unwrap()[0].id;
+        let reply = r#"{"commands": [{"do": "file.write", "path": "a", "content": "the agent's"}], "done": true}"#;
+        rt.effect_done(1000, id, EffectResult::Ok(reply.into())).unwrap();
+        assert_eq!(&*rt.state.files["a"].content, "the agent's");
+        let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        assert_eq!(&*rt.state.files["a"].content, "mine");
     }
 }
