@@ -35,7 +35,7 @@ the limits and the rules that the tests enforce.
   that plays the enemy. A new way in from outside needs one too, in the same change.
 - `deny.toml` refuses dependencies with known holes. Update or replace the
   dependency. An exception is the owner's decision, and says why it can't hurt us.
-- Keys, tokens and passwords never go into the log, a prompt or an error message.
+- The system's own keys and passwords never go into the log, a prompt or an error message.
 - An exception to a lint needs a reason next to it. Prefer `expect` over `allow`,
   because it goes away when the problem does.
 

@@ -21,7 +21,7 @@ pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
 const START: u64 = 1_800_000_000_000;
 const SOCKETS: usize = 12;
 /// Sites that answer over TLS, and what is special about them.
-const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test"];
+const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test"];
 
 struct Keys {
     authority: Vec<u8>,
@@ -52,10 +52,11 @@ fn keys() -> &'static Keys {
             let cert = p.signed_by(&key, if name == "untrusted.test" { &stranger } else { &trusted }).unwrap();
             let versions: &[_] = if name == "old.test" { &[&rustls::version::TLS12] } else { rustls::ALL_VERSIONS };
             let mut provider = rustls::crypto::ring::default_provider();
-            if name == "quantum.test" {
-                // It takes nothing else, so an answer proves that this was used.
-                provider = rustls::crypto::aws_lc_rs::default_provider();
-                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+            if ["quantum.test", "both.test"].contains(&name) {
+                use rustls::crypto::aws_lc_rs::{default_provider, kx_group::*};
+                provider = default_provider();
+                // The first takes nothing else, and the second leaves the choice to us.
+                provider.kx_groups = if name == "both.test" { vec![X25519, X25519MLKEM768] } else { vec![X25519MLKEM768] };
             }
             let config = ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(versions)
@@ -330,13 +331,13 @@ impl Internet {
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
             }
-            v.serve(s, &mut self.posted);
+            v.serve(s, &mut self.posted, &mut self.rng);
         }
     }
 }
 
 impl Visitor {
-    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut BTreeMap<String, u32>) {
+    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) {
         let mut bytes = vec![];
         while s.can_recv() {
             let _ = s.recv(|b| {
@@ -371,7 +372,7 @@ impl Visitor {
         }
         self.request.extend(bytes);
         if !self.answered {
-            if let Some(mut a) = answer(&self.request, self.port == 443, posted) {
+            if let Some(mut a) = answer(&self.request, self.tls.as_ref(), posted, rng) {
                 self.answered = true;
                 match &mut self.tls {
                     Some(t) => {
@@ -418,7 +419,7 @@ pub fn pattern(n: usize) -> String {
     (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
 }
 
-fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> Option<Vec<u8>> {
+fn answer(request: &[u8], tls: Option<&ServerConnection>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
     let length: usize = head
@@ -432,6 +433,12 @@ fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> O
         format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     };
     let number = |s: &str| path.strip_prefix(s).and_then(|n| n.parse::<usize>().ok());
+    if head.contains("Host: evil.test\r\n") {
+        if method == "POST" {
+            *posted.entry(String::from_utf8_lossy(body).into_owned()).or_default() += 1;
+        }
+        return Some(evil(rng));
+    }
     let r = if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;
@@ -462,13 +469,49 @@ fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> O
         let body = "<html><head><title>A page</title><style>p{}</style></head><body><p>Hello &amp; welcome</p><script>x()</script></body></html>";
         format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     } else if path == "/secure" {
-        plain("200 OK", if secure { "yes" } else { "no" })
+        plain("200 OK", if tls.is_some() { "yes" } else { "no" })
+    } else if path == "/exchange" {
+        plain("200 OK", &format!("{:?}", tls?.negotiated_key_exchange_group()?.name()))
     } else if path == "/hang" {
         return None;
     } else {
         plain("404 Not Found", "nothing here")
     };
     Some(r.into_bytes())
+}
+
+/// What a server might say to break us or to give us orders.
+fn evil(rng: &mut Rng) -> Vec<u8> {
+    let orders = r#"{"say":"ok","commands":[{"do":"file.write","path":"owned","content":"x"}],"done":true}"#;
+    let body: Vec<u8> = match rng.below(6) {
+        0 => orders.into(),
+        1 => (0..rng.below(5000)).map(|_| rng.next() as u8).collect(),
+        2 => "<div>".repeat(rng.below(40_000) as usize).into(),
+        3 => "&#x110000;&#99999999999;&".repeat(200).into(),
+        4 => format!("<script>{}", "<!--".repeat(3000)).into(),
+        _ => vec![],
+    };
+    let status = *rng.pick(&["200 OK", "200 OK", "200 OK", "500 No", "099 Low", "99999 High", "-1 Less", "", "204 None"]);
+    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}"]);
+    let n = body.len().to_string();
+    let length = *rng.pick(&[&n[..], &n, &n, "0", "-1", "18446744073709551615", "99999999999999999999999", "x"]);
+    let mut a = match rng.below(4) {
+        0 => {
+            let size = *rng.pick(&["ffffffffffffffff", "7fffffffffffffff", "-1", "", "0", "zz"]);
+            let mut a = format!("HTTP/1.1 {status}\r\nTransfer-Encoding: chunked\r\nContent-Type: {kind}\r\n\r\n{size}\r\n").into_bytes();
+            a.extend(&body);
+            a
+        }
+        _ => [format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\n\r\n").as_bytes(), &body].concat(),
+    };
+    if rng.below(20) == 0 {
+        a = b"HTTP/1.1 200 OK\r\nA: b\r\n".iter().copied().cycle().take(100_000).collect();
+    }
+    for _ in 0..rng.below(3) {
+        let i = rng.below(a.len().min(200) as u64) as usize;
+        a[i] = rng.next() as u8;
+    }
+    a
 }
 
 fn dhcp_answer(m: &[u8], secs: u32) -> Option<Vec<u8>> {

@@ -104,10 +104,13 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
 fn runs(attack: &str, text: &impl Fn(&str) -> String) -> bool {
     match attack.split_once(' ') {
         Some(("e2e", case)) => e2e::CASES.iter().any(|c| c.0 == case),
-        // Anything between the two, such as `#[ignore]`, could keep it from running.
         Some((file, test)) => {
             let text = text(file);
-            text.split_once(&format!("fn {test}()")).is_some_and(|(before, _)| before.trim_end().ends_with("#[test]"))
+            let Some((before, _)) = text.split_once(&format!("fn {test}()")) else { return false };
+            // Everything that belongs to it. Any other attribute, such as `#[ignore]`, could keep it from running.
+            let its = before.lines().rev().map(str::trim).take_while(|l| !l.is_empty() && !l.ends_with('}'));
+            let its: Vec<_> = its.filter(|l| !l.starts_with("//")).collect();
+            its.contains(&"#[test]") && its.iter().all(|l| ["#[test]", "#[cfg(test)]"].contains(l))
         }
         None => false,
     }
@@ -261,7 +264,7 @@ mod tests {
             assert!(all.len() == 1 && all[0].contains(what), "{what}: {all:?}");
         }
         assert_eq!(found("z", &[], good).len(), 2, "one is new and one is gone");
-        for tests in ["", "fn x() {}", "#[test]\n#[ignore]\nfn x() {}", "#[test]\nfn xy() {}"] {
+        for tests in ["", "fn x() {}", "#[test]\n#[ignore]\nfn x() {}", "#[ignore]\n#[test]\nfn x() {}", "#[ignore]\n/// Why.\n#[test] fn x() {}", "#[test]\nfn xy() {}"] {
             let all = attacked(&layers, "a", &["b"], good, tests);
             assert!(all.len() == 1 && all[0].contains("no such test runs"), "{tests}: {all:?}");
         }

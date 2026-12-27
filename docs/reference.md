@@ -67,7 +67,7 @@ and for changes to the code that runs those. Nothing stops anyone from moving
   and refuses any that isn't from crates.io. It needs the internet for that, and
   can start failing on its own when a hole becomes known.
 - **Encryption.** HTTPS uses X25519MLKEM768 wherever the site can, so that what is
-  recorded today stays closed to a quantum computer. Other sites get X25519.
+  recorded today stays closed to a quantum computer. Other sites get a classic exchange.
   Certificates still use classic signatures, as everywhere on the web.
 - **Memory.** Only the kernel has unsafe code. Only code can execute, and code
   can't be written.
@@ -78,6 +78,8 @@ What it doesn't do yet:
 - An agent that reads a hostile page or file can be talked into something, and it
   may do anything, also send your files away. Its instructions tell it not to
   listen, which helps but guarantees nothing.
+- A token that you or an agent put in a web request is kept in the log, like the
+  rest of the request.
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
 - Nothing checks that the system itself wasn't changed before it starts.
 

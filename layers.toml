@@ -49,7 +49,7 @@ attacks = [
 [fos-effects]
 pure = true
 uses = ["fos-harness", "fos-net", "serde_json"]
-attacks = ["crates/sim/tests/effects.rs chaos_a"]
+attacks = ["crates/sim/tests/effects.rs hostile_a"]
 
 [fos-shell]
 pure = true
@@ -61,7 +61,7 @@ attacks = [
 
 [fos-kernel]
 uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
-attacks = ["e2e bad-disk"]
+attacks = ["e2e bad-disk", "e2e bad-net"]
 
 [fos-sim]
 uses = [
