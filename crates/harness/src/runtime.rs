@@ -581,7 +581,9 @@ impl<D: BlockDevice> Runtime<D> {
     /// The start of an answer has arrived, up to and including `text`.
     pub fn answering(&mut self, id: u64, text: &str) {
         let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
-        if self.state.effects.get(&id).is_some_and(running) {
+        // With two at once, the words of the last question stay, instead of taking turns.
+        let newer = self.saying().is_some() && self.saying.as_ref().is_some_and(|(of, _)| *of > id);
+        if !newer && self.state.effects.get(&id).is_some_and(running) {
             self.saying = said_so_far(text).map(|s| (id, speakable(&s))).filter(|(_, s)| !s.is_empty());
         }
     }

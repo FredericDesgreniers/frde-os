@@ -87,3 +87,26 @@ fn an_unfinished_answer_only_says_what_the_whole_one_will() {
         assert_eq!(rt.saying(), None);
     }
 }
+
+/// Answers to two questions can come at once. The screen shows one of them, and
+/// doesn't jump between the two.
+#[test]
+fn the_last_question_is_the_one_you_hear() {
+    use fos_harness::{Actor, Command, EffectResult, Runtime};
+    let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
+    let mut rt = Runtime::open(disk, 1).ok().unwrap().0;
+    rt.network(1, Some("x".into())).unwrap();
+    let ask = |rt: &mut Runtime<_>| {
+        rt.submit(1, Actor::User, Command::Prompt { text: "hi".into() }).unwrap();
+        rt.pump(1).unwrap()[0].id
+    };
+    let (one, two) = (ask(&mut rt), ask(&mut rt));
+    rt.answering(one, r#"{"say":"one"#);
+    assert_eq!(rt.saying(), Some("one"));
+    rt.answering(two, r#"{"say":"two"#);
+    rt.answering(one, r#"{"say":"one more"#);
+    assert_eq!(rt.saying(), Some("two"));
+    rt.effect_done(1, two, EffectResult::Ok(r#"{"say":"two"}"#.into())).unwrap();
+    rt.answering(one, r#"{"say":"one more"#);
+    assert_eq!(rt.saying(), Some("one more"));
+}
