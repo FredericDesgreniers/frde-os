@@ -21,12 +21,13 @@ pub fn build(site: &Path) -> Res<()> {
     let (public, server) = (site.join("public/os"), site.join("src/os"));
     let home = std::env::var("HOME").unwrap_or_default();
     // Everyone can download this, so it leaves out the names of folders here.
-    let quiet = format!("--config=target.{TARGET}.rustflags=['--remap-path-prefix={home}=~']");
+    // Drawing handles four pixels at once, which every browser since 2023 can.
+    let flags = format!("--config=target.{TARGET}.rustflags=['--remap-path-prefix={home}=~', '-Ctarget-feature=+simd128']");
     let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true"];
     run(&root(), Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .args(["build", "--quiet", "--release", "-p", "fos-web", "--target", TARGET])
         .args(small)
-        .arg(quiet))?;
+        .arg(flags))?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
     let machine = public.join("os.wasm");

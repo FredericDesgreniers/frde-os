@@ -19,5 +19,4 @@ rustflags = [
 # In a web page the browser encrypts. Our own code for that must never run there,
 # so it gets an error instead of something that only looks random.
 [target.wasm32-unknown-unknown]
-# Drawing handles four pixels at once. Every browser since 2023 can do that.
-rustflags = ["--cfg=getrandom_backend=\"unsupported\"", "-Ctarget-feature=+simd128"]
+rustflags = ["--cfg=getrandom_backend=\"unsupported\""]
