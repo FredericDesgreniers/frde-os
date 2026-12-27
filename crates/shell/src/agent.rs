@@ -231,7 +231,7 @@ impl Agent {
         match () {
             _ if !p.contains(x, y) => Touch::Elsewhere,
             _ if has_button(p) && x >= p.x + p.w - PILL && y >= p.y + p.h - PILL => Touch::Switch,
-            _ if self.lines.first().is_none_or(|l| y >= l.y - PILL / 2) => Touch::Prompt,
+            _ if self.prompt_at().iter().any(|r| r.contains(x, y)) => Touch::Prompt,
             _ => Touch::Talk,
         }
     }
@@ -245,9 +245,11 @@ impl Agent {
         [Rect::new(p.x, top, p.w - side, h), Rect::new(p.x + p.w - side, top, side, h - PILL)]
     }
 
-    /// How far down the page can be clicked, before this layer is in front.
-    pub fn top(&self) -> i32 {
-        self.panel.y
+    /// The parts of `r` that the pill isn't in front of: above it, and on both sides.
+    pub fn beside(&self, r: Rect) -> [Rect; 3] {
+        let (p, right, bottom) = (self.panel, r.x + r.w, r.y + r.h);
+        let side = |from: i32, to: i32| Rect::new(from, p.y, to - from, bottom - p.y).intersect(&r);
+        [Rect::new(r.x, r.y, r.w, p.y - r.y).intersect(&r), side(r.x, p.x), side(p.x + p.w, right)]
     }
 
     /// The place in the prompt that is nearest to this one on screen.

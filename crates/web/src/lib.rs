@@ -160,6 +160,10 @@ impl<D: BlockDevice> Machine<D> {
         self.shell.notify(text);
         self.dirty = true;
     }
+    /// Where the texts are that can be typed in.
+    pub fn texts(&self) -> &[Rect] {
+        &self.texts
+    }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
         (&self.frame, self.size.0)

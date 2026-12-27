@@ -624,9 +624,8 @@ impl Shell {
     pub fn texts(&self) -> Vec<Rect> {
         let mut texts = Vec::from(self.agent.prompt_at());
         if !self.agent.is_open() {
-            let seen = Rect { h: self.agent.top() - self.content.y, ..self.content };
             let inputs = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Input { .. }));
-            texts.extend(inputs.map(|h| self.on_screen(h.rect).intersect(&seen)));
+            texts.extend(inputs.flat_map(|h| self.agent.beside(self.on_screen(h.rect))));
         }
         texts.retain(|r| !r.is_empty());
         texts

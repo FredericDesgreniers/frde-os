@@ -549,10 +549,12 @@ fn the_page_knows_where_texts_are() {
 
     let ui = json!({"type": "column", "children": [{"type": "input", "name": "who", "label": "Who"}]});
     let command = json!({"do": "view.save", "name": "Form", "tree": ui});
+    let inputs: Vec<_> = (0..9).map(|i| json!({"type": "input", "name": format!("i{i}"), "label": "Many"})).collect();
+    let many = json!({"do": "view.save", "name": "Many", "tree": {"type": "column", "children": inputs}});
     p.event(Event::Ask("a form".into()), b"").unwrap();
     p.step().unwrap();
     let id = p.waiting.pop().unwrap().0;
-    let reply = json!({"say": "", "commands": [command, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
+    let reply = json!({"say": "", "commands": [command, many, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
     assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
@@ -583,4 +585,27 @@ fn the_page_knows_where_texts_are() {
     let input = both[1];
     let open = texts(&mut p).unwrap();
     assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
+
+    // On a wide screen, inputs can be next to the pill, or partly behind it.
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.event(Event::Size(1200, 420), b"").unwrap();
+    p.event(Event::Ask("/open Many".into()), b"").unwrap();
+    texts(&mut p);
+    let mut next_to = 0;
+    for scroll in 0..12 {
+        p.event(Event::Wheel(if scroll == 0 { 0 } else { 9 }), b"").unwrap();
+        texts(&mut p);
+        let places = p.m().texts().to_vec();
+        for r in places.iter().filter(|r| r.y >= places[0].y && r.x != places[0].x) {
+            tap(&mut p, places[0]);
+            assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
+            tap(&mut p, *r);
+            typed(&mut p, "Bo");
+            tap(&mut p, places[0]);
+            assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "{r:?} is no input");
+            p.event(Event::Key("Cut".into()), b"").unwrap();
+            next_to += 1;
+        }
+    }
+    assert!(next_to > 5, "only {next_to} next to the pill");
 }
