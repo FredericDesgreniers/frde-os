@@ -842,6 +842,44 @@ fn what_broke_off_fades_as_it_was() {
     assert!(looks.len() > 3, "it doesn't fade");
 }
 
+/// A tap on a suggestion fills the prompt, so the page has to know that a phone
+/// needs its keyboard there. The other buttons aren't for typing.
+#[test]
+fn a_suggestion_brings_the_keyboard() {
+    let mut p = Page::new(9);
+    p.event(Event::Size(1280, 800), b"").unwrap();
+    let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
+    let prompt = |p: &mut Page| {
+        for key in ["All", "Cut"] {
+            p.event(Event::Key(key.into()), b"").unwrap();
+        }
+        let (now, up) = (NOW + p.up, p.up);
+        p.m().step(now, up).unwrap().copied.unwrap_or_default()
+    };
+    let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
+    settle(&mut p);
+    // The pill, and an idea in each of the three cards.
+    let places = p.m().texts().to_vec();
+    assert_eq!(places.len(), 4, "{places:?}");
+    for (r, word) in places[1..].iter().zip(["grocery", "habit", "day"]) {
+        tap(&mut p, *r);
+        let filled = prompt(&mut p);
+        assert!(filled.contains(word), "{filled}");
+        settle(&mut p);
+    }
+    // In the bubble too, once there is something to suggest there.
+    p.ask("Make a grocery list I can tick off, with milk, eggs and bread");
+    p.run(100);
+    p.event(Event::Key("Tab".into()), b"").unwrap();
+    p.event(Event::Key("Enter".into()), b"").unwrap();
+    settle(&mut p);
+    let places = p.m().texts().to_vec();
+    // The pill, the suggestion, and the list's own input.
+    assert_eq!((places.len(), p.m().state().tour), (3, Some(Tour::Share)), "{places:?}");
+    tap(&mut p, places[1]);
+    assert_eq!(prompt(&mut p), "Add what's missing for pancakes");
+}
+
 /// A phone shows its keyboard for a tap in these places, so typing must work after it.
 #[test]
 fn the_page_knows_where_texts_are() {
@@ -865,8 +903,8 @@ fn the_page_knows_where_texts_are() {
         let (now, up) = (NOW + p.up, p.up);
         p.m().step(now, up).unwrap().copied
     };
-    let prompt = texts(&mut p).unwrap();
-    assert_eq!(prompt.len(), 1);
+    let first = texts(&mut p).unwrap();
+    let prompt = &first[..1];
     assert!(texts(&mut p).is_none(), "it's told again without a change");
 
     let ui = json!({"type": "column", "children": [{"type": "input", "name": "who", "label": "Who"}]});
@@ -876,7 +914,7 @@ fn the_page_knows_where_texts_are() {
     p.ask("a form");
     p.step().unwrap();
     let id = p.waiting.pop().unwrap().0;
-    let reply = json!({"say": "", "commands": [command, many, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
+    let reply = json!({"say": "", "commands": [command, many, {"do": "tour", "on": false}, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
     assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
