@@ -288,6 +288,11 @@ pub struct Event {
     /// Milliseconds since 1970. Never goes backwards.
     pub at: u64,
     pub by: Actor,
+    /// The number of the event that led to this one, unless it stands by itself:
+    /// the press that made an app give a command, or that asked for what a web
+    /// server now answers. An app that hears about something acts by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<u64>,
     #[serde(flatten)]
     pub body: Body,
 }

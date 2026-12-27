@@ -84,11 +84,18 @@ function send(event, body = new Uint8Array()) {
 
 /** Which requests may go out, and when, was decided before they come here. */
 async function carry({ id, method, url, headers, body }) {
+  // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
+  const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
   try {
     const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials: "omit", signal });
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, signal });
     const type = r.headers.get("content-type") ?? "";
-    const answer = new Uint8Array(await r.arrayBuffer());
+    const parts = [], reader = r.body?.getReader();
+    for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
+      // The model takes seconds to finish, so the machine hears what there is already.
+      if (ours && r.ok) send({ part: { id } }, p.value);
+    }
+    const answer = new Uint8Array(await new Blob(parts).arrayBuffer());
     send({ answer: { id, status: r.status, headers: [["content-type", type]], truncated: false } }, answer);
   } catch {
     send({ failed: { id, reason: "it can't be reached" } });

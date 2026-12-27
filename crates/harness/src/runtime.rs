@@ -1,6 +1,6 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
-    model::{model_request, parse_command, parse_reply},
+    model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
     types::*,
@@ -53,6 +53,8 @@ pub struct Runtime<D> {
     log: Log<D>,
     state: State,
     batch: Vec<Event>,
+    /// The event that leads to what is happening now.
+    cause: Option<u64>,
     /// Keeps time moving forward if the hardware clock went back.
     skew: u64,
     now: u64,
@@ -78,6 +80,9 @@ pub struct Runtime<D> {
     looked: u64,
     /// The first moment that is kept, and what the log was like when we found it.
     oldest: Option<((u64, u64), (u64, u64))>,
+    /// What an unfinished answer says so far, and to which effect. It's only for
+    /// the screen: the log gets the answer once it's whole.
+    saying: Option<(u64, String)>,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -108,8 +113,8 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None,
+            log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None,
         };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
@@ -130,6 +135,11 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn beat(&self) -> u64 {
         self.beat
     }
+    /// What the agent is saying right now, before it has finished.
+    pub fn saying(&self) -> Option<&str> {
+        let (id, text) = self.saying.as_ref()?;
+        self.state.effects.contains_key(id).then_some(text)
+    }
     pub fn log(&self) -> &Log<D> {
         &self.log
     }
@@ -149,7 +159,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
-        let ev = Event { at: self.now, by: by.clone(), body };
+        let cause = self.cause.filter(|c| *c <= self.state.events);
+        let ev = Event { at: self.now, by: by.clone(), cause, body };
         self.state.apply(&ev);
         if self.batch.is_empty() {
             self.since = self.now;
@@ -433,6 +444,15 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(out)
     }
 
+    /// Do something that `cause` led to, unless all this began even earlier.
+    fn led_by<T>(&mut self, cause: u64, what: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.cause;
+        self.cause = outer.or(Some(cause));
+        let out = what(self);
+        self.cause = outer;
+        out
+    }
+
     fn run_raw(&mut self, actor: &Actor, command: &Value) -> Outcome {
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
@@ -450,7 +470,8 @@ impl<D: BlockDevice> Runtime<D> {
         if let Err(reason) = self.check(&command) {
             return self.reject(actor, &command.describe(), reason);
         }
-        self.perform(actor, command)
+        // The first event of a command leads to all others.
+        self.led_by(self.state.events + 1, |rt| rt.perform(actor, command))
     }
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
@@ -525,7 +546,7 @@ impl<D: BlockDevice> Runtime<D> {
                 };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
-                self.obey(name, did.commands);
+                self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 Outcome::Done(done)
             }
             Err(Fault::Refused(why)) => self.reject(by, &what, why),
@@ -834,11 +855,25 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
-    fn finish(&mut self, id: u64, result: EffectResult) {
-        let Some(effect) = self.state.effects.get(&id).cloned() else { return };
-        if effect.attempts == 0 {
-            return;
+    /// The start of an answer has arrived, up to and including `text`.
+    pub fn answering(&mut self, id: u64, text: &str) {
+        let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
+        // With two at once, the words of the last question stay, instead of taking turns.
+        let newer = self.saying().is_some() && self.saying.as_ref().is_some_and(|(of, _)| *of > id);
+        if !newer && self.state.effects.get(&id).is_some_and(running) {
+            self.saying = said_so_far(text).map(|s| (id, speakable(&s))).filter(|(_, s)| !s.is_empty());
         }
+    }
+
+    fn finish(&mut self, id: u64, result: EffectResult) {
+        self.saying.take_if(|(of, _)| *of == id);
+        let Some(effect) = self.state.effects.get(&id).cloned() else { return };
+        if effect.attempts > 0 {
+            self.led_by(effect.cause, |rt| rt.take_result(id, effect, result));
+        }
+    }
+
+    fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
             (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
@@ -897,9 +932,8 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
-                let said = reply.say.trim();
-                if !said.is_empty() {
-                    let text = said.chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect();
+                let text = speakable(&reply.say);
+                if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
@@ -1003,6 +1037,11 @@ impl<D: BlockDevice> Runtime<D> {
             })
             .collect())
     }
+}
+
+/// What an agent says, as we keep and show it.
+fn speakable(said: &str) -> String {
+    said.trim().chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect()
 }
 
 fn printable(c: char) -> bool {

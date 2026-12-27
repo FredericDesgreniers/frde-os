@@ -27,7 +27,7 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   repaired from the other.
 - **One path for everyone.** You, an app and the agent all give the same commands,
   and the agent can read and change everything you can. Every event records who
-  caused it.
+  caused it and what led to it, also when an answer from the web comes much later.
 - **Effects are explicit.** A model call, message or web request is logged before
   it starts and again when it ends. If a message or a POST is interrupted, the
   system says so, and you or the agent decide whether to send it again.
