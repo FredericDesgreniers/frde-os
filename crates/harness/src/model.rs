@@ -125,6 +125,22 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
     serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
 }
 
+/// What an answer says, as far as it has come. Only if that is the first thing
+/// in it, which is what we ask for: anything else could be part of a command.
+pub(crate) fn said_so_far(text: &str) -> Option<String> {
+    let (_, body) = text.split_once('{')?;
+    let said = body.trim_start().strip_prefix("\"say\"")?.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let mut escaped = false;
+    let end = said.find(|c| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    let said = &said[..end.unwrap_or(said.len())];
+    // It may break off inside an escape. The longest is a pair of `\u1234`.
+    (0..12).find_map(|cut| serde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
+}
+
 /// Check a command from an untrusted source.
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
     serde_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))

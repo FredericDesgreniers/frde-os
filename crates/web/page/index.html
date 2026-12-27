@@ -79,7 +79,15 @@ const size = () => {
   const scale = Math.max(1, w / LARGEST[0], h / LARGEST[1]);
   return [Math.round(w / scale), Math.round(h / scale)];
 };
-const send = (event) => worker?.postMessage(event);
+let warmed = -Infinity;
+const send = (event) => {
+  worker?.postMessage(event);
+  // Whoever types may be about to ask something, so the way to the model opens already.
+  if (event.key && performance.now() - warmed > 60_000) {
+    warmed = performance.now();
+    fetch("/os/api/warm", { method: "POST" }).catch(() => {});
+  }
+};
 
 function stop(why, canStart) {
   worker?.terminate();

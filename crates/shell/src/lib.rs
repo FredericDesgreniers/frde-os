@@ -79,9 +79,11 @@ pub enum Intent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Status {
+pub struct Status<'a> {
     /// False when running from memory because there's no usable disk.
     pub durable: bool,
+    /// What the agent is saying, while its answer is still coming.
+    pub saying: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -653,6 +655,7 @@ impl Shell {
             self.wall = (state.theme.clone(), c.size, wallpaper(&t, c.size.w, c.size.h));
             self.forget();
         }
+        self.agent.hear(status.saying);
         let line = status_line(state, now, status, c.size.w, fonts, &t);
         if self.line != line {
             self.line = line;

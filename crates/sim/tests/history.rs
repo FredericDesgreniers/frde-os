@@ -158,7 +158,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
             let mut disk = rt.into_device();
             let rings = history::blocks(blocks as u64).unwrap();
-            for _ in 0..1 + rng.below(12) {
+            for _ in 0..10 + rng.below(30) {
                 let b = (rings.start + rng.below(rings.end - rings.start)) as usize;
                 let byte = rng.below(BLOCK as u64) as usize;
                 for copy in [b, b + blocks / 2] {
@@ -201,6 +201,50 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
     assert!(lost > 5 && kept > 100, "{lost} lost, {kept} right");
 }
 #[test] fn damaged_history_a() { damaged_history(100..102) }
+
+/// A record in the middle is gone, header and all. What came after it means
+/// nothing without it, now and also after more thinning.
+#[test]
+fn a_hole_is_never_bridged() {
+    let (mut lost, mut later) = (0, 0);
+    for seed in 200..202 {
+        let (mut rng, mut now, blocks) = (Rng::new(seed), 1_800_000_000_000, 1200);
+        let mut rt = start(blocks, now);
+        let mut seen = Seen::new();
+        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(6) == 0).collect();
+        let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
+        let mut disk = rt.into_device();
+        for b in history::blocks(blocks as u64).unwrap() {
+            let b = b as usize;
+            if history::content_at(&disk.bytes[b * BLOCK..]).is_some() && rng.below(12) == 0 {
+                let byte = 16 + rng.below(100) as usize;
+                for copy in [b, b + blocks / 2] {
+                    disk.bytes[copy * BLOCK + byte] ^= 1;
+                }
+            }
+        }
+        rt = open(disk, now);
+        let look = |rt: &mut Runtime<Mem>, when: &str| {
+            let mut gone = 0;
+            for (n, right) in asked.iter().zip(&right) {
+                let Some(past) = rt.past(Moment::Event(*n)) else { continue };
+                assert!(past.events <= *n);
+                gone += (Some(past.events) < *right) as u32;
+                assert!(seen.get(&past.events).is_none_or(|w| *w == text(&past)), "seed {seed}, {when}: event {} never was like this", past.events);
+            }
+            gone
+        };
+        lost += look(&mut rt, "at once");
+        for _ in 0..4 {
+            live(&mut rt, &mut rng, &mut now, 4_000, &mut Seen::new());
+            later += look(&mut rt, "later");
+        }
+    }
+    println!("{lost} lost, {later} later");
+    assert!(lost > 50 && later > 50, "{lost} lost, {later} later");
+}
+
 /// One copy of old records rots, and later the other. In between, it was repaired.
 #[test]
 fn slow_rot_is_repaired_in_time() {
@@ -260,7 +304,7 @@ fn search_goes_through_all_of_history() {
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds
