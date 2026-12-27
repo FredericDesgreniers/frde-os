@@ -81,6 +81,8 @@ pub struct Scene {
     pub hits: Vec<Hit>,
     /// Which ops are the backs of cards, stats and charts, in the order of `Node::walk`.
     cards: Vec<usize>,
+    /// Which op is the caret, if an input has the focus.
+    caret: Option<usize>,
     pub height: i32,
 }
 
@@ -103,6 +105,18 @@ impl Scene {
             }
         }
         out
+    }
+
+    /// Show or hide the caret, so that it can blink. Returns the part to draw again.
+    pub fn show_caret(&mut self, shown: bool, t: &Theme) -> Rect {
+        let new = if shown { t.accent } else { CLEAR };
+        match self.caret.and_then(|i| self.ops.get_mut(i)) {
+            Some(Op::Fill { rect, color }) if *color != new => {
+                *color = new;
+                *rect
+            }
+            _ => Rect::default(),
+        }
     }
 
     /// Light up these cards, by their place in `cards`. `light` goes up to 256.
@@ -543,6 +557,7 @@ impl Ctx<'_> {
                     let caret = marked.and_then(|m| stops.iter().find(|(at, _)| *at == m.caret));
                     if let Some((_, at)) = caret {
                         let rect = Rect::new(x + 1 + at, ty + 1, 2, 18);
+                        self.scene.caret = Some(self.scene.ops.len());
                         self.scene.ops.push(Op::Fill { rect, color: t.accent });
                     }
                 }
