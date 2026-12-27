@@ -33,6 +33,8 @@ fn runs(first: u64) {
         t.thinned += s.thinned;
         t.erased += s.erased;
         t.fronted += s.fronted;
+        t.regretted += s.regretted;
+        t.spilled += s.spilled;
         t.confided += s.confided;
         t.quoted += s.quoted;
         t.peeked += s.peeked;
@@ -40,10 +42,10 @@ fn runs(first: u64) {
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.fronted, t.confided, t.quoted, t.peeked].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.peeked].iter().all(|&n| n > 0));
     assert_eq!(long, t.thinned > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();
-    assert!(missing.is_empty(), "nobody gave command {missing:?}, see `number` in world.rs");
+    assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.rs");
 }
 
 #[test] fn chaos_a() { runs(0) }

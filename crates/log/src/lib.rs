@@ -722,6 +722,11 @@ impl<D: BlockDevice> Log<D> {
     pub fn base(&self) -> u64 {
         self.base
     }
+    /// The first event that the live area still holds in full. It can be from
+    /// before the snapshot, when a batch didn't fit and went in along with it.
+    pub fn live_from(&self) -> u64 {
+        self.base - self.extra.len() as u64
+    }
     /// Bytes one area can hold.
     pub fn capacity_bytes(&self) -> u64 {
         self.layout.area * BLOCK as u64

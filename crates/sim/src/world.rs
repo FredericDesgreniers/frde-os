@@ -32,13 +32,17 @@ pub struct Stats {
     pub erased: u64,
     /// How often text was added at the start of a file that was erased later.
     pub fronted: u64,
+    /// How often an agent erased one.
+    pub regretted: u64,
+    /// How often it wrote it in the same batch, and that didn't fit in the live area.
+    pub spilled: u64,
     /// How often an agent wrote such a file.
     pub confided: u64,
     /// How often an agent read something that was erased later.
     pub quoted: u64,
     /// How often one tried to while it was being erased.
     pub peeked: u64,
-    /// Which commands were given, by anyone.
+    /// Which commands agents gave. They can do all that a user can, so they must try it.
     pub commands: BTreeSet<usize>,
 }
 
@@ -262,7 +266,6 @@ impl World {
 
     fn submit(&mut self, c: Command) -> Option<Outcome> {
         let now = self.now;
-        self.stats.commands.insert(number(&c));
         let r = self.rt().submit(now, Actor::User, c);
         self.settle(r)
     }
@@ -393,8 +396,10 @@ impl World {
         }
     }
 
-    /// Note which commands an agent is about to give.
-    fn watch(&mut self, reply: &str) {
+    /// Note which commands an agent is about to give. The result is the files that
+    /// it will erase, if the reply counts, with the words that are in them by then.
+    fn watch(&mut self, reply: &str) -> BTreeMap<String, Vec<String>> {
+        let mut erases = BTreeMap::new();
         let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
         for c in reply["commands"].as_array().into_iter().flatten() {
             let Ok(c) = serde_json::from_value::<Command>(c.clone()) else { continue };
@@ -408,9 +413,14 @@ impl World {
                     self.stats.confided += 1;
                 }
                 Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
+                Command::FileErase { path } if !state.erasing.contains_key(path) && !erases.contains_key(path) => {
+                    let words = self.hidden.iter().filter(|(p, _)| p == path).map(|(_, word)| word.clone()).collect();
+                    erases.insert(path.clone(), words);
+                }
                 _ => {}
             }
         }
+        erases
     }
 
     /// Start new work, and finish whatever is due, not always successfully.
@@ -442,6 +452,7 @@ impl World {
             }
             let w = self.work.remove(i);
             let failure = if self.faults { self.rng.below(10) } else { 9 };
+            let (mut erases, known) = (BTreeMap::new(), self.hidden.len());
             let result = match (&w.start.kind, failure) {
                 (_, 0) => EffectResult::Failed("offline".into()),
                 (k, 1) if !k.repeatable() => {
@@ -453,7 +464,7 @@ impl World {
                 (_, 2) => continue, // the answer never arrives
                 (EffectKind::Model { turn }, _) => {
                     let reply = model::chaotic(&mut self.rng, *turn);
-                    self.watch(&reply);
+                    erases = self.watch(&reply);
                     EffectResult::Ok(reply)
                 }
                 (EffectKind::Web(web), _) => {
@@ -470,11 +481,30 @@ impl World {
                     EffectResult::Ok("sent".into())
                 }
             };
+            // Now and then the user pastes so much first that the reply may not fit.
+            let flood = !erases.is_empty() && self.rng.below(2) == 0;
+            while flood && self.rt().log().used_percent() < 90 {
+                let content = self.rng.next().to_string().repeat(180);
+                if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {
+                    return;
+                }
+            }
+            let gen = self.rt().log().generation();
             let twice = self.rng.below(20) == 0;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {
                     return;
+                }
+            }
+            let new: Vec<String> = self.hidden[known..].iter().map(|(_, word)| word.clone()).collect();
+            let spilled = self.rt().log().generation() > gen;
+            for (path, words) in erases {
+                if self.rt().state().erasing.contains_key(&path) {
+                    self.stats.regretted += 1;
+                    self.stats.spilled += (spilled && words.iter().any(|w| new.contains(w))) as u64;
+                    self.hidden.retain(|(_, word)| !words.contains(word));
+                    self.secrets.extend(words);
                 }
             }
         }
