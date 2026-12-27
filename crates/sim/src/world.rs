@@ -86,7 +86,7 @@ impl World {
                         for (i, &at) in tried.iter().enumerate() {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
-                                s.apply(&Event { at, by: Actor::System, screen: 0, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, screen: 0, body: Body::Booted });
                             }
                         }
                         s

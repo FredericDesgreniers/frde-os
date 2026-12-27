@@ -339,41 +339,43 @@ fn little_is_drawn_again() {
     assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
 }
 
-/// The agent's mark is a dot while it rests, and grows into a ring while it works.
+/// The agent's mark is an f in a ring while it rests. The f is pulled out into
+/// the ring while it works, and comes back after.
 #[test]
-fn the_dot_opens_into_a_ring() {
+fn the_f_opens_into_a_ring() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Esc);
     d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
-    // The middle of the mark, and how far out it differs from the glass around it.
+    // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
     let look = |d: &mut Desk| {
         let px = d.draw();
-        let (x, y) = (W / 2 - 220 + 27, H - 20 - 27);
-        let at = |dx: i32| px[(y * W + x + dx) as usize];
+        let at = |dx: i32, dy: i32| px[((H - 47 + dy) * W + W / 2 - 193 + dx) as usize];
         let apart = |a: u32, b: u32| (0..3).map(|i| (a >> (8 * i) & 0xff).abs_diff(b >> (8 * i) & 0xff)).max().unwrap();
-        let size = (0..14).rev().find(|dx| apart(at(*dx), at(16)).max(apart(at(-dx), at(-16))) > 24);
-        (at(0), size.unwrap_or(0))
+        let inside = (-6..6).flat_map(|y: i32| (-6..6).map(move |x: i32| (x, y))).filter(|(x, y)| (2 * x + 1).pow(2) + (2 * y + 1).pow(2) < 144);
+        (inside.filter(|(x, y)| apart(at(*x, *y), at(16, *y)) > 24).count(), at(-7, -6))
     };
-    let settle = |d: &mut Desk| (0..100).for_each(|_| _ = d.shell.glide(20));
-    look(&mut d);
-    settle(&mut d);
-    let (middle, dot) = look(&mut d);
-    assert_eq!(middle, Theme::DARK.text);
-    assert!((3..6).contains(&dot), "{dot}");
+    let follow = |d: &mut Desk| {
+        look(d);
+        (0..60).map(|_| (d.shell.glide(16), look(d)).1).collect::<Vec<_>>()
+    };
+    // The soft edge of its end can add a pixel or two on the way.
+    let sizes = |seen: &[(usize, u32)]| seen.iter().map(|s| s.0).collect::<Vec<_>>();
+    let rest = follow(&mut d)[59];
+    assert!(rest.0 > 20 && rest.1 == Theme::DARK.text, "{rest:x?}");
 
     "hello".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
-    let follow = |d: &mut Desk| {
-        look(d);
-        (0..60).map(|_| (d.shell.glide(16), look(d).1).1).collect::<Vec<_>>()
-    };
-    let grows = follow(&mut d);
-    assert!(grows.is_sorted() && grows[0] < 7 && grows[59] >= 8, "{grows:?}");
-    assert!(grows.iter().any(|s| (6..8).contains(s)), "it jumped: {grows:?}");
+    let opens = follow(&mut d);
+    let left = sizes(&opens);
+    assert!(left.is_sorted_by(|a, b| a + 2 >= *b) && left[59] == 0, "{left:?}");
+    let between = |sizes: &[usize]| sizes.iter().filter(|n| (1..rest.0).contains(n)).count();
+    assert!(between(&left) > 5, "it jumped: {left:?}");
+    let (red, blue) = (opens[59].1 >> 16, opens[59].1 & 0xff);
+    assert!(red > blue + 20, "not amber: {:x}", opens[59].1);
     d.rt.submit(d.now, Actor::User, Command::CancelTurn { turn: *d.rt.state().turns.keys().next().unwrap() }).unwrap();
-    let shrinks = follow(&mut d);
-    assert!(shrinks.iter().rev().is_sorted() && shrinks[59] == dot, "{shrinks:?}");
-    assert!(shrinks.iter().any(|s| (6..8).contains(s)), "it jumped: {shrinks:?}");
+    let closes = follow(&mut d);
+    assert!(sizes(&closes).is_sorted_by(|a, b| *a <= b + 2) && closes[59] == rest, "{closes:x?}");
+    assert!(between(&sizes(&closes)) > 5, "it jumped: {closes:x?}");
 }
 
 /// The caret blinks where typing goes, stays in sight while you type, and
@@ -793,6 +795,134 @@ fn the_agent_knows_what_a_press_led_to() {
     assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
 }
 
+/// What led to what is in the log, so it doesn't matter what else happens at the
+/// same time, how long an answer takes, or whether the power fails before it.
+#[test]
+fn an_answer_belongs_to_what_asked_for_it() {
+    let code = "let state = {n: 0}; let every = 100; const get = f => os({do: 'web.request', url: 'https://a.test/' + f, save: f});
+        function tick() { if (++state.n === 3) get('own.txt') }
+        function key(k) { if (k === 'g') get('key.txt') }
+        function view() { return [{type: 'button', label: 'Get', action: () => get('press.txt')}, {type: 'button', label: 'Other', action: () => { state.other = 1 }}] }";
+    let mut d = Desk::new("Web", code);
+    // As `pass`, but returns what goes out.
+    let run = |d: &mut Desk| -> Vec<Start> {
+        let one = |_| {
+            d.now += 10;
+            d.rt.pump(d.now).unwrap()
+        };
+        (0..50).flat_map(one).collect()
+    };
+    let press = |b: &str| Command::AppPress { name: "Web".into(), press: serde_json::from_value(serde_json::json!({"button": b})).unwrap() };
+    let answer = || EffectResult::Answer { status: 200, body: "x".into(), truncated: false };
+    let mut waiting = run(&mut d);
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    d.rt.submit_raw(0, d.now, "Web", &serde_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
+    for key in ["a", "g", "b"] {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Web".into(), key: key.into() }).unwrap();
+    }
+    waiting.extend(run(&mut d));
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    assert_eq!(waiting.len(), 4);
+    // The answers come in another order, and right after an unrelated press.
+    for s in waiting.iter().rev() {
+        d.rt.effect_done(d.now, s.id, answer()).unwrap();
+    }
+    assert_eq!(d.rt.state().files.len(), 4);
+    let acts = d.rt.state().acts.clone();
+    let of = |file: &str| -> Vec<&str> {
+        let wrote = format!("Then: wrote {file} (1 B).");
+        acts.iter().filter(|a| a.changed.contains(&wrote)).map(|a| a.what.as_str()).collect()
+    };
+    assert_eq!(of("press.txt"), ["Web: pressed Get"]);
+    assert_eq!(of("plain.txt"), ["Web: pressed a button: asked to GET https://a.test/plain.txt"]);
+    assert_eq!(of("key.txt"), ["Web: key a, g, b"]);
+    assert!(!format!("{acts:?}").contains("own.txt"), "{acts:?}");
+    let last = acts.back().unwrap();
+    assert_eq!((last.what.as_str(), last.changed.len()), ("Web: pressed Other", 1));
+
+    // The power fails while a request is out. It goes out again, and is still known.
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    assert_eq!(run(&mut d).len(), 1);
+    let mut disk = d.rt.into_device();
+    disk.power_cycle();
+    d.rt = Runtime::open(disk, d.now).ok().unwrap().0;
+    d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    let again = run(&mut d);
+    d.now += 60_000;
+    d.rt.effect_done(d.now, again[0].id, answer()).unwrap();
+    let acts = &d.rt.state().acts;
+    let get = acts.iter().rfind(|a| a.what == "Web: pressed Get").unwrap();
+    assert!(get.changed.contains(&"Then, 61 seconds later: wrote press.txt (1 B).".into()), "{acts:?}");
+    assert_eq!(acts.back().unwrap().what, "Web: pressed Other");
+}
+
+/// One command is one act, and what the agent does comes between two.
+#[test]
+fn acts_are_neither_split_nor_merged() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
+    let before = d.rt.state().acts.len();
+    d.rt.submit_raw(0, d.now, "Walk", &serde_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
+    let moved = d.rt.state().acts.back().unwrap();
+    assert_eq!(d.rt.state().acts.len(), before + 1);
+    assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
+
+    // Also the very first ones.
+    let mut rt = runtime();
+    let agent = Actor::Agent { turn: 9 };
+    rt.submit(1000, agent, Command::ViewSave { name: "Walk".into(), tree: None, code: Some(WALKER.into()) }).unwrap();
+    for key in ["a", "b"] {
+        rt.submit(1000, Actor::User, Command::AppKey { name: "Walk".into(), key: key.into() }).unwrap();
+    }
+    assert_eq!(rt.state().acts.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["Walk: key a, b"]);
+
+    let key = |d: &mut Desk| {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Walk".into(), key: "ArrowRight".into() }).unwrap();
+        d.pass(500);
+        d.rt.state().acts.back().unwrap().what.clone()
+    };
+    key(&mut d);
+    assert_eq!(key(&mut d), "Walk: key ArrowRight, ArrowRight");
+    let set = Command::AppSet { name: "Walk".into(), values: serde_json::from_str(r#"{"state.x": 50}"#).unwrap() };
+    d.rt.submit(d.now, Actor::Agent { turn: 9 }, set).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    assert_eq!(d.data("Walk")["x"], 60);
+    // Neither does a question, nor a button that gives the same key.
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "why?".into() }).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    d.rt.submit_raw(0, d.now, "Fixed", &serde_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
+    assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+}
+
+/// Stopping a request isn't something that failed.
+#[test]
+fn stopping_the_agent_is_no_failure() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let turn = *rt.state().turns.keys().next().unwrap();
+    rt.submit(1000, Actor::Agent { turn }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    rt.submit(1000, Actor::User, Command::CancelTurn { turn }).unwrap();
+    let acts = &rt.state().acts;
+    assert!(acts.len() == 1 && acts[0].what.contains("dropped: send to Sam: hi") && acts[0].changed.is_empty(), "{acts:?}");
+}
+
+/// Who repeats something that was interrupted did what comes of it.
+#[test]
+fn a_repeated_message_is_whose_who_repeats_it() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::Agent { turn: 9 }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Unknown).unwrap();
+    assert!(rt.state().acts.is_empty());
+    rt.submit(2000, Actor::User, Command::Resolve { id, again: true }).unwrap();
+    assert_eq!(rt.pump(2000).unwrap()[0].id, id);
+    rt.effect_done(3000, id, EffectResult::Ok(String::new())).unwrap();
+    let act = rt.state().acts.back().unwrap();
+    assert!(act.what.contains("repeated: send to Sam: hi") && act.changed.join(" ").contains("finished: ok"), "{act:?}");
+}
+
 /// Clicks through the real screen: the agent can tell the person's button from
 /// what the app does by itself, also when both give the same command.
 #[test]
@@ -888,6 +1018,28 @@ fn apps_tick_on_every_screen() {
     rt.screen(2000, 1, false).unwrap();
     rt.submit_on(1, 2000, Actor::User, Command::ViewOpen { name: "b".into(), screen: None }).unwrap();
     assert_eq!(rt.state().open_on(0), Some("b"));
+}
+
+/// Disks from before events knew what led to them still open, also with a
+/// request under way, and nothing is credited to the wrong act.
+#[test]
+fn old_disks_without_causes_still_open() {
+    let mut state = serde_json::to_value(State::default()).unwrap();
+    state["next_id"] = 8.into();
+    state["events"] = 5.into();
+    state["answering"] = true.into();
+    state["acts"] = serde_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
+    state["effects"] = serde_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
+    state.as_object_mut().unwrap().remove("typing");
+    let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    log.append(&[serde_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
+    rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert!(rt.state().files.contains_key("old.txt"));
+    let acts: Vec<_> = rt.state().acts.iter().map(|a| (a.what.as_str(), a.changed.len())).collect();
+    assert_eq!(acts, [("Old: pressed Go", 1), ("Old: pressed a button: theme light", 0)]);
 }
 
 /// Typing goes to a game while it's in use, and to the prompt otherwise.

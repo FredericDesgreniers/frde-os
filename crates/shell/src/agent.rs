@@ -18,7 +18,7 @@ const PACE: i64 = 70;
 const FADE: i64 = 110;
 /// How long the hint stays before the pill makes room for a game.
 const HINT_MS: u64 = 3000;
-/// How the dot opens into a ring, and closes again.
+/// How the f in the pill opens into a ring, and comes back.
 const ORBIT_MS: i64 = 130;
 /// The ring's light goes round once in this time.
 const TURN_MS: u64 = 1600;
@@ -38,7 +38,7 @@ pub struct Agent {
     seen: Option<ChatItem>,
     angle: i32,
     working: bool,
-    /// How far the dot has opened into a ring, up to 256.
+    /// How far the f has opened into a ring, up to 256.
     orbit: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
@@ -451,7 +451,7 @@ impl Agent {
         end - y
     }
 
-    /// The dot or ring, what's being typed, and the button.
+    /// The mark, what's being typed, and the button.
     #[allow(clippy::too_many_arguments)]
     fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
