@@ -3,13 +3,14 @@
 use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_web::{Event, Machine, SERVICES};
 use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;
 
 struct Page {
-    m: Option<Machine<SimDisk>>,
+    m: Option<Machine<Sparse<SimDisk>>>,
     up: u64,
     /// Requests on their way.
     waiting: Vec<(u64, Request)>,
@@ -17,10 +18,10 @@ struct Page {
 
 impl Page {
     fn new(seed: u64) -> Self {
-        let m = Machine::open(SimDisk::new(2048, seed), NOW, seed, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
         Page { m: Some(m), up: 0, waiting: vec![] }
     }
-    fn m(&mut self) -> &mut Machine<SimDisk> {
+    fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
     }
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
@@ -59,10 +60,10 @@ impl Page {
     }
     /// Start again from what the disk has.
     fn restart(&mut self) {
-        let mut disk = self.m.take().unwrap().into_device();
+        let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
         self.waiting.clear();
-        self.m = Some(Machine::open(disk, NOW + self.up, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
     }
 }
 
@@ -295,9 +296,9 @@ fn chaos() {
     let mut cuts = 0;
     for seed in 0..60 {
         let mut rng = Rng::new(seed);
-        let mut disk = SimDisk::new(2048, seed);
+        let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
-        let Ok(m) = Machine::open(disk, NOW, seed, true) else {
+        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![] };
@@ -338,4 +339,43 @@ fn the_past_is_shown() {
     p.run(200);
     let then = p.m().frame().0.to_vec();
     assert!(now.iter().zip(&then).filter(|(a, b)| a != b).count() > 1000, "it looks the same");
+}
+
+/// Counts what is read of a disk.
+struct Counted(SimDisk, u64);
+
+impl BlockDevice for Counted {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.1 += (buf.len() / BLOCK) as u64;
+        self.0.read(block, buf)
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(block, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}
+
+/// The page starts quickly because of this: the log looks at its whole disk, and
+/// in a browser every look takes long.
+#[test]
+fn little_is_read_to_start() {
+    const ALL: u64 = 16384;
+    let start = |disk, new| {
+        let m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let Counted(disk, read) = m.into_device().into_device();
+        (disk, read)
+    };
+    let (disk, first) = start(SimDisk::new(ALL + 2, 1), true);
+    let (mut disk, second) = start(disk, false);
+    assert!(first < ALL / 50 && second < ALL / 20, "{first} and {second} blocks of {ALL}");
+    // Without its map it looks at everything, but only once.
+    disk.write(0, &[7; 2 * BLOCK]).unwrap();
+    let (disk, third) = start(disk, false);
+    let (_, fourth) = start(disk, false);
+    assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
 }

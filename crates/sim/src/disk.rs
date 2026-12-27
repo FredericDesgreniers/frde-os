@@ -17,6 +17,8 @@ pub struct SimDisk {
     pub crashed: bool,
     /// Chance, out of 1000, that an operation fails without a crash.
     pub io_error_permille: u64,
+    /// Chance, out of 1000, that a read fails, and works the next time.
+    pub read_error_permille: u64,
     pub ops: u64,
     pub rng: Rng,
 }
@@ -30,6 +32,7 @@ impl SimDisk {
             crash_in: None,
             crashed: false,
             io_error_permille: 0,
+            read_error_permille: 0,
             ops: 0,
             rng: Rng::new(seed),
         }
@@ -102,7 +105,7 @@ impl BlockDevice for SimDisk {
         self.blocks
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        if self.crashed {
+        if self.crashed || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");
