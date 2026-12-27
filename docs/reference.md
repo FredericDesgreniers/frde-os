@@ -44,7 +44,9 @@ It needs `wasm-opt`, from the package `binaryen`.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
-  for, and the page credits them. No other site is contacted, and no message delivered.
+  for, and the page credits them. The page asks no other site, though
+  one of them could redirect it. No message is delivered.
+  `crates/harness/src/in_a_page.md` tells the model about all this.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 

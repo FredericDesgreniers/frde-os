@@ -1,7 +1,7 @@
 //! Which sites a web page may reach, and how politely: only services that offer
 //! an API for this and allow it, at the pace that they ask for. The list, with
-//! links to them, is `page/sites.json`. The website's server tells the model.
-use fos_effects::Wire;
+//! links to them, is `page/sites.json`. `harness` tells the model about them.
+use fos_effects::{To, Wire};
 use fos_net::{Failure, Request, Response, Url, MAX_BODY};
 use serde::Deserialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -121,8 +121,8 @@ impl Fetches {
 }
 
 impl Wire for Fetches {
-    fn start(&mut self, _: u64, id: u64, mut request: Request) {
-        if request.url.starts_with(SERVICES) {
+    fn start(&mut self, _: u64, id: u64, to: To, mut request: Request) {
+        if to == To::Service {
             self.busy.insert(id, (request.clone(), None));
             return self.new.push((id, request));
         }
@@ -180,9 +180,19 @@ mod tests {
     }
 
     #[test]
+    fn the_model_hears_of_every_site() {
+        let sites: Vec<serde_json::Value> = serde_json::from_str(include_str!("../page/sites.json")).unwrap();
+        for s in sites {
+            let line = fos_harness::IN_A_PAGE.lines().find(|l| l.starts_with(&format!("- {}. ", s["name"].as_str().unwrap()))).expect("a line about it");
+            assert!(line.contains(s["credit"].as_str().unwrap_or("")), "{line}");
+            assert!(s["starts"].as_array().unwrap().iter().any(|a| line.contains(a.as_str().unwrap())), "{line}");
+        }
+    }
+
+    #[test]
     fn requests_keep_to_the_pace_of_a_site() {
         let mut f = Fetches::default();
-        let ask = |f: &mut Fetches, id: u64, n: u64| f.start(0, id, Request::get(&format!("https://api.crossref.org/works?query={n}")));
+        let ask = |f: &mut Fetches, id: u64, n: u64| f.start(0, id, To::Site, Request::get(&format!("https://api.crossref.org/works?query={n}")));
         let answer = |body: &str| Response { status: 200, headers: vec![], body: body.into(), truncated: false };
         for id in 0..5 {
             ask(&mut f, id, id % 3);

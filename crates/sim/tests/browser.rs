@@ -1,9 +1,10 @@
 //! The machine in a web page: the code that takes the kernel's place there,
 //! with a simulated disk, page and model.
-use fos_harness::Fatal;
+use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_web::{Event, Machine, SERVICES};
+use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -166,6 +167,33 @@ fn only_sites_that_allow_it_are_reached() {
     assert_eq!(p.m().state().files["show"].content.as_str(), "Under the Dome");
     let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
     assert!(chat.contains("only uses services that allow it"), "{chat}");
+}
+
+/// The way to the model can't be used by writing its address.
+#[test]
+fn an_address_never_passes_for_one_of_ours() {
+    let mut p = Page::new(7);
+    let bad = ["/model", "/send", "/../../admin", "", "x"].map(|end| format!("{SERVICES}{end}"));
+    for url in &bad {
+        p.event(Event::Ask(format!("/get {url}")), b"").unwrap();
+    }
+    p.event(Event::Ask("hello".into()), b"").unwrap();
+    p.step().unwrap();
+    let [(id, asked)] = &std::mem::take(&mut p.waiting)[..] else { panic!("only the model is asked") };
+    assert_eq!(asked.url, format!("{SERVICES}/model"));
+    // The model is no friend either.
+    let commands: Vec<_> = bad.iter().flat_map(|url| ["GET", "POST"].map(|m| json!({"do": "web.request", "method": m, "url": url}))).collect();
+    let reply = json!({"say": "", "commands": commands, "done": true}).to_string();
+    p.event(Event::Answer { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    for _ in 0..20 {
+        p.step().unwrap();
+        // It may be asked again, about what came of these.
+        p.waiting.retain(|(_, r)| !serde_json::from_slice::<serde_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello"));
+    }
+    assert!(p.waiting.is_empty(), "{:?}", p.waiting);
+    let refused = p.m().state().chat.iter().filter(|c| c.text.contains("this demo")).count();
+    assert!(refused >= bad.len(), "{refused}");
+    assert!(p.m().state().effects.values().all(|e| matches!(e.kind, EffectKind::Model { .. })));
 }
 
 #[test]
