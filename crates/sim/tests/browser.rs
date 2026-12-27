@@ -875,7 +875,7 @@ fn the_round_button_sends_or_opens_the_conversation() {
     p.run(100);
     let s = p.m().state();
     assert_eq!(s.chat.front().map(|c| c.text.as_str()), Some("make a game"));
-    assert_eq!(s.open_view.as_deref(), Some("Ring"));
+    assert_eq!(s.open_on(0), Some("Ring"));
 }
 
 /// A tap on a suggestion fills the prompt, so the page has to know that a phone
