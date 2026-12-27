@@ -8,7 +8,7 @@
 mod browser;
 
 use fos_effects::{Carrier, Wire};
-use fos_harness::{Actor, Command, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
+use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Failure, Request, Response, MAX_BODY};
 use fos_shell::{Intent, Key, Moved, Shell, Status};
@@ -69,14 +69,14 @@ fn key(name: &str) -> Option<Key> {
 #[derive(Default)]
 struct Fetches {
     new: Vec<(u64, Request)>,
-    /// Those the page is busy with, and whether they are harmless to repeat.
-    busy: BTreeMap<u64, bool>,
+    /// Those the page is busy with.
+    busy: BTreeMap<u64, Request>,
     done: Vec<(u64, Result<Response, Failure>)>,
 }
 
 impl Wire for Fetches {
     fn start(&mut self, _: u64, id: u64, request: Request) {
-        self.busy.insert(id, request.repeatable());
+        self.busy.insert(id, request.clone());
         self.new.push((id, request));
     }
     fn keep(&mut self, _: u64, wanted: impl Fn(u64) -> bool) {
@@ -163,7 +163,7 @@ impl<D: BlockDevice> Machine<D> {
                 self.shell.wheel(d);
                 None
             }
-            Event::Ask(text) => Some(Intent::User(Command::Prompt { text })),
+            Event::Ask(text) => self.shell.say(&text, self.rt.state()),
             Event::Size(w, h) => {
                 self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1));
                 None
@@ -179,7 +179,7 @@ impl<D: BlockDevice> Machine<D> {
                 None
             }
             Event::Failed { id, reason, refused } => {
-                self.answered(id, |harmless| Err(Failure { reason, maybe: !refused && !harmless }));
+                self.answered(id, |request| Err(Failure::of(request, !refused, reason)));
                 None
             }
         };
@@ -194,9 +194,9 @@ impl<D: BlockDevice> Machine<D> {
         Ok(())
     }
 
-    fn answered(&mut self, id: u64, result: impl FnOnce(bool) -> Result<Response, Failure>) {
-        if let Some(harmless) = self.fetches.busy.remove(&id) {
-            self.fetches.done.push((id, result(harmless)));
+    fn answered(&mut self, id: u64, result: impl FnOnce(&Request) -> Result<Response, Failure>) {
+        if let Some(request) = self.fetches.busy.remove(&id) {
+            self.fetches.done.push((id, result(&request)));
         }
     }
 

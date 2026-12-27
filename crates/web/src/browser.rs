@@ -2,6 +2,7 @@
 //! `INBOX` and calls us, and we call the functions it gave us.
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
+#![warn(clippy::undocumented_unsafe_blocks)]
 use crate::{Event, Machine};
 use fos_harness::Fatal;
 use fos_log::{BlockDevice, IoError, OpenError, BLOCK};
