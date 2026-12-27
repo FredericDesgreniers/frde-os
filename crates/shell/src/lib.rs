@@ -45,6 +45,9 @@ const PAD: i32 = 24;
 const GLIDE_MS: i64 = 45;
 /// How the light fades from what the agent changed.
 const TOUCH_MS: i64 = 500;
+/// How a page comes in, and from how far below.
+const ARRIVE_MS: i64 = 130;
+const ARRIVE: i32 = 36;
 /// How the room lights up while the agent works.
 const GLOW_MS: i64 = 220;
 /// Two clicks within this time select a word.
@@ -134,13 +137,15 @@ pub struct Shell {
     /// The cards an agent just changed, and how much they still glow.
     touched: Vec<usize>,
     touch: Ease,
-    /// The last change by an agent to the view on screen that we know of.
+    /// How far the page has come in since it was opened, up to 256.
+    arrived: Ease,
+    /// The last event when we last looked for changes.
     noticed: u64,
     /// The wallpaper with its theme and size, and the page drawn on it.
     wall: (String, Rect, Vec<u32>),
     drawn: Vec<u32>,
-    /// What `drawn` shows of the light in the room, the touched cards and the scroll.
-    look: (i32, i32, i32),
+    /// What `drawn` shows of the light in the room, the touched cards, the scroll and the page coming in.
+    look: (i32, i32, i32, i32),
     /// The part of `drawn` that has to be painted again.
     stale: Rect,
     line: Vec<Word>,
@@ -190,7 +195,8 @@ impl Shell {
             glow: Ease::default(),
             touched: Vec::new(),
             touch: Ease::default(),
-            noticed: 0,
+            arrived: Ease::rest(256),
+            noticed: state.events,
             wall: Default::default(),
             drawn: Vec::new(),
             look: Default::default(),
@@ -738,7 +744,7 @@ impl Shell {
         let shown = self.caret_shown();
         self.caret_ms = self.caret_ms.saturating_add(ms);
         let blinked = self.typing() && shown != self.caret_shown();
-        agent | blinked | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS)
+        agent | blinked | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
     }
 
     /// Whether there is a caret: keys go to the prompt or to an input.
@@ -825,11 +831,11 @@ impl Shell {
     /// Draw again what `glide` moved, when nothing else is new.
     pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         let t = Theme::named(&state.theme);
-        let look = (self.glow.get(), self.touch.get().min(256), self.scroll.get());
+        let look = (self.glow.get(), self.touch.get().min(256), self.scroll.get(), self.arrived.get());
         if look.0 != self.look.0 {
             self.stale = self.stale.around(&light(c.size));
         }
-        if (look.1, look.2) != (self.look.1, self.look.2) {
+        if (look.1, look.2, look.3) != (self.look.1, self.look.2, self.look.3) {
             self.stale = self.stale.around(&self.around_content());
         }
         self.look = look;
@@ -915,6 +921,11 @@ impl Shell {
         } else {
             self.on_screen(changed)
         });
+        if self.scene_page != self.page {
+            // Swapped at once, nobody would see what happened.
+            self.arrived = Ease::rest(0);
+            self.arrived.aim(256);
+        }
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
         self.max_scroll = (self.scene.height + FOOT - self.content.h).max(0);
@@ -927,15 +938,23 @@ impl Shell {
         for y in r.y..r.y + r.h {
             c.copy(r.x, y, wall(r.x, y, r.w));
         }
-        let (glow, touch, scroll) = self.look;
+        let (glow, touch, scroll, arrived) = self.look;
         if glow > 0 {
             c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
         }
-        self.scene.draw(c, fonts, self.content, scroll);
+        let empty = if arrived < 256 { c.read(r) } else { Vec::new() };
+        let lower = scroll - ARRIVE * (256 - arrived) / 256;
+        self.scene.draw(c, fonts, self.content, lower);
         if touch > 0 {
             c.clipped(self.around_content(), |c| {
-                self.scene.light_cards(c, (self.content.x, self.content.y - scroll), &self.touched, touch as u32, t);
+                self.scene.light_cards(c, (self.content.x, self.content.y - lower), &self.touched, touch as u32, t);
             });
+        }
+        if arrived < 256 {
+            let page = c.read(r);
+            for (i, (empty, page)) in empty.chunks(r.w.max(1) as usize).zip(page.chunks(r.w.max(1) as usize)).enumerate() {
+                c.fade(r.x, r.y + i as i32, empty, page, arrived as u32);
+            }
         }
         // What scrolls out at the top fades into the wallpaper.
         for i in 0..scroll.min(16) {
@@ -950,11 +969,10 @@ impl Shell {
 
     /// See which cards an agent has just changed.
     fn notice_changes(&mut self, old: &Node, state: &State) {
+        let seen = core::mem::replace(&mut self.noticed, state.events);
         let Page::View(name) = &self.page else { return };
         let Some(view) = state.views.get(name) else { return };
-        let news = view.touched > self.noticed && self.scene_page == self.page;
-        self.noticed = view.touched;
-        if !news {
+        if view.touched <= seen {
             return;
         }
         let mut before = Vec::new();

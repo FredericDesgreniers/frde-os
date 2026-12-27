@@ -1180,6 +1180,10 @@ fn going_back_in_time() {
 
     // Looking changes nothing.
     d.key(Key::F(3));
+    d.draw();
+    // Until the page has come in, with the caret in sight.
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
     let now = d.draw();
     // While something is typed, the arrows are for that.
     d.key(Key::Char('a'));
@@ -1906,6 +1910,7 @@ fn what_the_agent_changed_glows() {
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
     rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false));
+    while shell.glide(100) {}
     rt.submit(1000, Actor::User, save(tree("3", "2"))).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false), "a person did that");
 
@@ -1916,6 +1921,62 @@ fn what_the_agent_changed_glows() {
     assert_eq!(glowing(&rt, &mut shell), (false, true));
     while shell.glide(100) {}
     assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
+}
+
+/// After asking, the words stay in sight until there is an answer. Then the new
+/// page comes in from below, glowing, instead of being there all at once.
+#[test]
+fn it_shows_what_happens_after_asking() {
+    let mut rt = runtime();
+    let mut shell = Shell::new(rt.state());
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut look = |rt: &Runtime<SimDisk>, shell: &mut Shell, saying: Option<&str>| {
+        shell.draw(rt.state(), 1000, Status { saying, ..STATUS }, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+        px.clone()
+    };
+    rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
+    look(&rt, &mut shell, None);
+    let bubble = |px: &[u32]| px[((H - 110) * W) as usize..((H - 90) * W) as usize].to_vec();
+    // The f in the pill and the light in the room move too, so compare two requests.
+    let asked = ["one", "another"].map(|text| {
+        let mut rt = runtime();
+        rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
+        let mut shell = Shell::new(rt.state());
+        rt.submit(1000, Actor::User, Command::Prompt { text: text.into() }).unwrap();
+        for _ in 0..40 {
+            look(&rt, &mut shell, None);
+            shell.glide(50);
+        }
+        let waiting = bubble(&look(&rt, &mut shell, None));
+        let answering = bubble(&look(&rt, &mut shell, Some("Here")));
+        (waiting, answering)
+    });
+    assert!(asked[0].0 != asked[1].0, "the request isn't there");
+    assert!(asked[0].1 == asked[1].1, "it's still there next to the answer");
+
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    look(&rt, &mut shell, None);
+    let model = start(&mut rt, 1000);
+    let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.accent).map(|i| i as i32 / W);
+    assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
+    let mut tops = vec![];
+    while shell.glide(16) {
+        tops.extend(top(&look(&rt, &mut shell, None)));
+    }
+    tops.dedup();
+    assert!(!tops.is_empty(), "nothing glows");
+
+    // Opened again later, it isn't new.
+    shell.key(Key::F(1), rt.state());
+    look(&rt, &mut shell, None);
+    rt.submit(1000, Actor::User, Command::ViewClose { screen: None }).unwrap();
+    look(&rt, &mut shell, None);
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    while shell.glide(16) {
+        assert_eq!(top(&look(&rt, &mut shell, None)), None);
+    }
 }
 
 /// Of very many files, lists show the ones that changed last.

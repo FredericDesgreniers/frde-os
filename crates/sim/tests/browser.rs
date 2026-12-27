@@ -798,7 +798,9 @@ fn words_show_while_the_answer_is_coming() {
         for _ in 0..100 {
             p.step().unwrap();
         }
-        assert!(above_the_pill(&mut p) == seen[0], "open: {open}");
+        let after = above_the_pill(&mut p);
+        // The bubble had the request until there were words, and has nothing now.
+        assert!(if open { after == seen[0] } else { !seen.contains(&after) }, "open: {open}");
         p.run(400);
         assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
     }
