@@ -24,8 +24,40 @@ use alloc::{
     vec::Vec,
 };
 use fos_harness::{EffectKind, EffectResult, Start, Web};
-use fos_net::{readable, Net, Request, Response, Url};
+use fos_net::{readable, Failure, Net, Request, Response, Url};
 use serde_json::{json, Value};
+
+/// Who chose the address of a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum To {
+    /// We did: the model, or delivery of messages.
+    Service,
+    /// The agent, an app or a visitor did, so it can be anything.
+    Site,
+    /// They did too, but it's a site that our sign-in is for, and the request carries proof of who asks.
+    Account,
+}
+
+/// Whatever moves requests: our own network stack, or a web page's.
+pub trait Wire {
+    /// Begin a request. It replaces an earlier one with the same id.
+    fn start(&mut self, now: u64, id: u64, to: To, request: Request);
+    /// Drop requests nobody is waiting for any more.
+    fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool);
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)>;
+}
+
+impl Wire for Net {
+    fn start(&mut self, now: u64, id: u64, _: To, request: Request) {
+        Net::start(self, now, id, request);
+    }
+    fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
+        Net::keep(self, now, wanted);
+    }
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
+        Net::finished(self)
+    }
+}
 
 /// The effects that are on their way.
 pub struct Carrier {
@@ -48,7 +80,7 @@ impl Carrier {
     }
 
     /// Start an effect. False if it isn't one for the network.
-    pub fn start(&mut self, net: &mut Net, now: u64, s: &Start) -> bool {
+    pub fn start(&mut self, net: &mut impl Wire, now: u64, s: &Start) -> bool {
         let service = |path: &str, body: String| Request {
             method: "POST".into(),
             url: format!("{}{path}", self.services),
@@ -67,18 +99,22 @@ impl Carrier {
             EffectKind::Power { .. } => return false,
         };
         self.pending.retain(|(id, _)| *id != s.id);
+        let to = match kind {
+            Kind::Service | Kind::SignIn(_) => To::Service,
+            Kind::Web { .. } => To::Site,
+        };
         self.pending.push((s.id, kind));
-        net.start(now, s.id, request);
+        net.start(now, s.id, to, request);
         true
     }
 
     /// Forget requests the harness no longer waits for.
-    pub fn keep(&mut self, net: &mut Net, now: u64, wanted: impl Fn(u64) -> bool) {
+    pub fn keep(&mut self, net: &mut impl Wire, now: u64, wanted: impl Fn(u64) -> bool) {
         self.pending.retain(|(id, _)| wanted(*id));
         net.keep(now, wanted);
     }
 
-    pub fn finished(&mut self, net: &mut Net, now: u64) -> Vec<(u64, EffectResult)> {
+    pub fn finished(&mut self, net: &mut impl Wire, now: u64) -> Vec<(u64, EffectResult)> {
         let mut out = vec![];
         for (id, r) in net.finished() {
             let Some(i) = self.pending.iter().position(|(p, _)| *p == id) else { continue };
@@ -89,7 +125,7 @@ impl Carrier {
                 (Ok(r), Kind::SignIn(w)) => match signed_in(&w, &r) {
                     Ok((request, secret)) => {
                         self.pending.push((id, Kind::Web { raw: w.raw, secret: Some(secret) }));
-                        net.start(now, id, request);
+                        net.start(now, id, To::Account, request);
                         continue;
                     }
                     Err(why) => EffectResult::Failed(why),

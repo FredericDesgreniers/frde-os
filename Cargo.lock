@@ -700,6 +700,7 @@ dependencies = [
  "fos-net",
  "fos-shell",
  "fos-ui",
+ "fos-web",
  "rcgen",
  "rustls",
  "serde_json",
@@ -711,6 +712,20 @@ name = "fos-ui"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fos-web"
+version = "0.1.0"
+dependencies = [
+ "fos-effects",
+ "fos-harness",
+ "fos-log",
+ "fos-net",
+ "fos-shell",
+ "fos-ui",
  "serde",
  "serde_json",
 ]

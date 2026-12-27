@@ -59,6 +59,9 @@ the limits and the rules that the tests enforce.
 ./os land      # merges main, runs all of the above, and moves main to your branch
 ```
 
+- **Land as you go.** As soon as a piece of work is whole, land it and then run
+  `git push origin main`, so that the other agents build on it. Don't collect
+  finished work in a branch, and merge `main` into yours often.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

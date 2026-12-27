@@ -38,7 +38,7 @@ mod state;
 mod types;
 
 pub use convert::convert;
-pub use model::{model_request, Reply, INSTRUCTIONS};
+pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use past::{Hit, Past};
 pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};

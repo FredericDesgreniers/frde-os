@@ -32,6 +32,32 @@ moment and run it again: everything that was saved is still there.
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
 and `cargo install --locked cargo-deny`.
 
+## In a web page
+
+`crates/web` takes the kernel's place in a browser, and everything above it is the
+same code, compiled to WebAssembly. `./os site ~/Code/frde.me` builds it
+into the website, whose server has the model's key and the limits on spending.
+It needs `wasm-opt`, from the package `binaryen`.
+
+- The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
+  for the page. A second tab can't have it too, so that one runs from memory.
+- "Pull the plug" ends the worker, whatever it's doing. What was written but not
+  flushed usually survives that, unlike in a real power cut. The simulator covers those.
+- Only the model goes through the website, because it costs money. Everything else
+  goes from the browser straight to the service. `page/sites.json` lists those: they
+  have an API for this and allow it. `sites.rs` keeps to the pace that they ask
+  for, and the page credits them. The page asks no other site, though
+  one of them could redirect it. No message is delivered.
+  `crates/harness/src/in_a_page.md` tells the model about all this.
+- At `/os#google` there's a button that connects your own Google Calendar and Gmail,
+  only to read. The browser asks Google itself, and keeps the proof in memory: it's gone
+  after an hour or when the page closes, and the website never gets it. What the agent
+  looks up does go to the model, through the website. Google must know the website: make
+  a client of the type "Web application" with the redirect address
+  `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
+- The page and `worker.js` have no automatic test. The rest is tested in
+  `crates/web` and `crates/sim/tests/browser.rs`.
+
 ## Test it
 
 ```sh

@@ -64,10 +64,17 @@ attacks = [
 uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
 attacks = ["e2e bad-disk", "e2e bad-net"]
 
+# The kernel's place when the machine runs in a web page.
+[fos-web]
+uses = [
+    "fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "serde", "serde_json",
+]
+attacks = ["crates/sim/tests/browser.rs a_hostile_page_changes_nothing"]
+
 [fos-sim]
 uses = [
     "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-log", "fos-net", "fos-shell", "fos-ui",
-    "rcgen", "rustls", "serde_json", "smoltcp",
+    "fos-web", "rcgen", "rustls", "serde_json", "smoltcp",
 ]
 
 [xtask]

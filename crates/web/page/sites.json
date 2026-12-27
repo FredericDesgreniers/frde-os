@@ -1,0 +1,34 @@
+[
+  {
+    "name": "Hacker News", "link": "https://github.com/HackerNews/API", "gap": 50, "atOnce": 3,
+    "starts": ["https://hacker-news.firebaseio.com/v0/"]
+  },
+  {
+    "name": "Wikipedia", "link": "https://www.wikipedia.org", "credit": "Text from Wikipedia, CC BY-SA 4.0", "gap": 500, "atOnce": 1, "says": "api-user-agent",
+    "starts": ["https://en.wikipedia.org/api/rest_v1/", "https://en.wikipedia.org/w/api.php", "https://fr.wikipedia.org/api/rest_v1/", "https://fr.wikipedia.org/w/api.php", "https://api.wikimedia.org/feed/v1/wikipedia/"]
+  },
+  {
+    "name": "Open-Meteo", "link": "https://open-meteo.com/", "credit": "Weather data by Open-Meteo.com", "gap": 200, "atOnce": 2,
+    "starts": ["https://api.open-meteo.com/v1/", "https://geocoding-api.open-meteo.com/v1/", "https://air-quality-api.open-meteo.com/v1/"]
+  },
+  {
+    "name": "Frankfurter", "link": "https://frankfurter.dev", "credit": "Exchange rates by Frankfurter", "gap": 500, "atOnce": 1,
+    "starts": ["https://api.frankfurter.dev/v1/"]
+  },
+  {
+    "name": "USGS", "link": "https://earthquake.usgs.gov", "credit": "Credit: U.S. Geological Survey", "gap": 1000, "atOnce": 1,
+    "starts": ["https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/"]
+  },
+  {
+    "name": "TVmaze", "link": "https://www.tvmaze.com", "credit": "TV data from TVmaze, CC BY-SA 4.0", "gap": 600, "atOnce": 1,
+    "starts": ["https://api.tvmaze.com/"]
+  },
+  {
+    "name": "Crossref", "link": "https://www.crossref.org", "gap": 1100, "atOnce": 1,
+    "starts": ["https://api.crossref.org/works"]
+  },
+  {
+    "name": "GitHub", "link": "https://github.com", "gap": 1000, "atOnce": 1,
+    "starts": ["https://api.github.com/repos/", "https://api.github.com/search/repositories", "https://api.github.com/users/"]
+  }
+]

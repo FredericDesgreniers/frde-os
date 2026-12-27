@@ -15,3 +15,8 @@ rustflags = [
     # There is no operating system to ask for random numbers, so ask the processor.
     "--cfg=getrandom_backend=\"rdrand\"",
 ]
+
+# In a web page the browser encrypts. Our own code for that must never run there,
+# so it gets an error instead of something that only looks random.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=getrandom_backend=\"unsupported\""]

@@ -1,0 +1,17 @@
+[package]
+name = "fos-web"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+fos-effects.workspace = true
+fos-harness.workspace = true
+fos-log.workspace = true
+fos-net.workspace = true
+fos-shell.workspace = true
+fos-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
