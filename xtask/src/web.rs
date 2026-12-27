@@ -2,6 +2,9 @@
 use sha1::{Digest, Sha1};
 use std::io::{BufRead, BufReader, Read, Write};
 
+/// The largest request that is read.
+const MOST: u64 = 1 << 22;
+
 pub struct Request {
     pub path: String,
     pub body: Vec<u8>,
@@ -10,7 +13,8 @@ pub struct Request {
 }
 
 pub fn read(from: impl Read) -> Option<Request> {
-    let mut r = BufReader::new(from);
+    // Whoever connects decides how much they send, so stop somewhere.
+    let mut r = BufReader::new(from.take(MOST));
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
     let mut words = line.split(' ');
@@ -26,7 +30,7 @@ pub fn read(from: impl Read) -> Option<Request> {
             None => break,
         }
     }
-    let mut body = vec![0; (length <= 1 << 22).then_some(length)?];
+    let mut body = vec![0; (length as u64 <= MOST).then_some(length)?];
     r.read_exact(&mut body).ok()?;
     Some(Request { path, body, websocket })
 }
@@ -112,4 +116,30 @@ fn socket_handshake_matches_the_standard() {
     let mut out = vec![];
     accept_socket(&mut out, "dGhlIHNhbXBsZSBub25jZQ==").unwrap();
     assert!(String::from_utf8(out).unwrap().contains("Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
+}
+
+/// Anyone who can reach the port can send anything.
+#[cfg(test)]
+#[test]
+fn junk_from_visitors_is_harmless() {
+    let endless = std::io::repeat(b'a');
+    assert!(read(endless).is_none(), "a line without an end");
+    assert!(read(&b"GET / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n"[..]).is_none());
+    let good = b"POST /live?state=a&code=%41 HTTP/1.1\r\nContent-Length: 4\r\nSec-WebSocket-Key: a\r\n\r\nbody";
+    assert_eq!(read(&good[..]).unwrap().body, b"body");
+    let mut rng = fos_sim::Rng::new(1);
+    for _ in 0..50_000 {
+        let mut b = good.to_vec();
+        for _ in 0..1 + rng.below(6) {
+            let i = rng.below(b.len() as u64) as usize;
+            b[i] = *rng.pick(&[0, b'\n', b':', b' ', b'9', 0x7f, 0x80, 0x81, 0xff]);
+        }
+        b.truncate(rng.below(b.len() as u64 + 1) as usize);
+        // Nor can they sign in for the person, without knowing our question.
+        if let Some(r) = read(&b[..]) {
+            assert!(crate::connect::code(&r.path, "the question").is_err());
+        }
+        let mut m = &b[rng.below(b.len() as u64 + 1) as usize..];
+        while read_message(&mut m).is_some() {}
+    }
 }

@@ -59,10 +59,11 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Crash consistency testing** | A disk workload is repeated with the power cut at every single write and flush, and sometimes again during recovery. |
 | **Fuzzing** | Corrupted disks, altered packets with valid checksums, broken model replies, random UI trees, keys and clicks. |
 | **Property-based testing** | Tests state rules that hold for every seed: a saved event is never lost, a message is never sent twice, a view never draws outside its area. |
-| **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to one built on ring. |
+| **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to ones built on ring and AWS-LC. |
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
+| **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
 | **Evals** | Real models get 46 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
@@ -95,6 +96,7 @@ is the one of `net`:
 //! Owns: protocols, from frames to HTTPS, whether a failed request may have arrived, and turning an answer into text.
 //! Never: knows about effects, agents or devices, or repeats a request that may change something.
 //! Instead: effects go in `effects`, retries in `harness`, the card in `kernel`.
+//! Distrusts: everything that arrives: packets, names, certificates and answers.
 ```
 
 The compiler and `./os check` enforce the part that can be written as a rule. For
@@ -103,8 +105,8 @@ broken. A problem that shows up in two reviews becomes a check, a test or a type
 
 ## Try it
 
-Needs Linux, `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust
-through `rustup`.
+Needs Linux, `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust
+through `rustup`, and `cargo install --locked cargo-deny`.
 
 ```sh
 ./os run      # boot in a QEMU window, or in your browser if there is no display

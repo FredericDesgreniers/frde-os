@@ -65,6 +65,17 @@ fn https_works_and_rejects_impostors() {
     i.start(1, Request::get("https://good.test/"));
 }
 
+/// Traffic that someone records today must stay closed to a quantum computer.
+#[test]
+fn https_resists_quantum_computers() {
+    let mut i = internet(5, CLEAN);
+    assert_eq!(body(fetch(&mut i, "https://quantum.test/bytes/70000")), pattern(70_000));
+    // It has to be our first choice, because many sites take whatever is named
+    // first. An old one still gets what it knows.
+    assert_eq!(body(fetch(&mut i, "https://both.test/exchange")), "X25519MLKEM768, favourite X25519MLKEM768");
+    assert_eq!(body(fetch(&mut i, "https://good.test/exchange")), "secp384r1, favourite X25519MLKEM768");
+}
+
 #[test]
 fn redirects_do_not_leak_headers() {
     let mut i = internet(4, CLEAN);
@@ -166,7 +177,7 @@ fn fuzz(seeds: std::ops::Range<u64>) {
         for _ in 0..400 {
             i.step(4);
             if i.net.address().is_some() && rng.below(20) == 0 {
-                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "https://good.test/bytes/9000", "http://a.test/open/3000"])));
+                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
             }
             for _ in 0..rng.below(4) {
                 let seen = i.record.as_ref().unwrap();

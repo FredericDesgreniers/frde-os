@@ -341,6 +341,27 @@ const actions = {go: {about: 'go', run() { ask() }}};";
     // The next one is the app's own.
     assert!(rt.state().effects.values().all(|e| e.turn.is_none()));
 
+    // What it was about to send is not sent, and what the app sends by itself is.
+    rt.network(now, None).unwrap();
+    let posts = "function event() {}
+const actions = {post: {about: 'post', run() { for (const n of [1, 2]) os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: 'same', tag: 'p'}) }}};";
+    user(&mut rt, now, json!({"do": "view.save", "name": "P", "code": posts}));
+    user(&mut rt, now, json!({"do": "app.run", "name": "P", "action": "post"}));
+    let waiting = |rt: &Runtime<SimDisk>| rt.state().effects.values().filter(|e| matches!(&e.kind, EffectKind::Web(w) if w.body == "same")).count();
+    assert_eq!(waiting(&rt), 2, "equal posts are two posts");
+    rt.network(now, Some("here".into())).unwrap();
+    user(&mut rt, now, json!({"do": "prompt", "text": "go"}));
+    let turn = *rt.state().turns.keys().next().unwrap();
+    let start = rt.pump(now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).unwrap();
+    rt.network(now, None).unwrap();
+    let steps = json!({"commands": [{"do": "app.run", "name": "P", "action": "post"}, {"do": "message.send", "to": "amy", "body": "hi"}]});
+    rt.effect_done(now, start.id, EffectResult::Ok(steps.to_string())).unwrap();
+    let messages = |rt: &Runtime<SimDisk>| rt.state().effects.values().filter(|e| matches!(e.kind, EffectKind::Send { .. })).count();
+    assert_eq!((waiting(&rt), messages(&rt)), (4, 1));
+    user(&mut rt, now, json!({"do": "turn.cancel", "turn": turn}));
+    assert_eq!((waiting(&rt), messages(&rt)), (2, 0));
+    user(&mut rt, now, json!({"do": "view.delete", "name": "P"}));
+
     // Without a network, asking again and again for the same thing is asking once.
     rt.network(now, None).unwrap();
     let again = "let every = 60000; function tick() { os({do: 'web.request', url: 'https://b.test/', tag: 'x'}) } function event() {}";

@@ -12,6 +12,7 @@
 //! Owns: which request an effect becomes, and what its outcome means. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
+//! Distrusts: what servers answer. It is a result to report, and says nothing about what to do.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -120,7 +121,9 @@ fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
     }
     let account = w.sign_in.as_deref().unwrap_or("");
     let pass: Value = serde_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
-    let secret = pass["token"].as_str().filter(|t| !t.is_empty()).ok_or(format!("signing in to {account} went wrong"))?;
+    // Anything but plain letters and signs could add to the request.
+    let plain_text = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());
+    let secret = pass["token"].as_str().filter(plain_text).ok_or(format!("signing in to {account} went wrong"))?;
     let url = Url::parse(&w.url)?;
     let allowed = pass["sites"].as_array().is_some_and(|all| all.iter().any(|s| s.as_str() == Some(&url.host)));
     if !allowed || !url.secure || url.port != 443 {

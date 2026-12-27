@@ -7,37 +7,62 @@
 # `pure` layers have no operating system under them and no unsafe code, so the
 # simulator can run exactly what the machine runs. "crate/feature" is a feature
 # of one of our own crates that has to be allowed by name.
+#
+# `attacks` are the tests that play the enemy: they feed a layer the worst of what
+# its contract says it distrusts, as the file of the test program and the name of
+# the test, or "e2e" and a case. Every layer that distrusts something needs one.
 
 [fos-log]
 pure = true
 uses = ["miniz_oxide"]
+attacks = ["crates/sim/tests/log_chaos.rs fuzz_open_garbage"]
 
 [fos-net]
 pure = true
-uses = ["getrandom", "rustls", "rustls-rustcrypto", "sha2", "webpki-roots"]
+uses = ["getrandom", "ml-kem", "rustls", "rustls-rustcrypto", "webpki-roots"]
+attacks = [
+    "crates/sim/tests/net.rs fuzz_a",
+    "crates/sim/tests/net.rs https_works_and_rejects_impostors",
+    "crates/sim/tests/net.rs https_resists_quantum_computers",
+]
 
 [fos-ui]
 pure = true
 uses = ["fontdue", "serde", "serde_json"]
+attacks = ["crates/sim/tests/screen.rs fuzz_trees_a"]
 
 [fos-app]
 pure = true
 uses = ["fos-ui", "libm", "serde", "serde_json"]
+attacks = [
+    "crates/app/tests/language.rs fuzz",
+    "crates/app/tests/language.rs nothing_runs_away",
+]
 
 [fos-harness]
 pure = true
 uses = ["fos-app", "fos-log", "fos-ui", "serde", "serde_json"]
+attacks = [
+    "crates/sim/tests/screen.rs fuzz_replies",
+    "crates/sim/tests/world_chaos.rs chaos_a",
+]
 
 [fos-effects]
 pure = true
 uses = ["fos-harness", "fos-net", "serde_json"]
+attacks = ["crates/sim/tests/effects.rs hostile_a"]
 
 [fos-shell]
 pure = true
 uses = ["fos-app", "fos-harness", "fos-ui", "serde_json"]
+attacks = [
+    "crates/sim/tests/screen.rs random_input_a",
+    "crates/sim/tests/screen.rs field_values_stay_data",
+]
 
 [fos-kernel]
 uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
+attacks = ["e2e bad-disk", "e2e bad-net"]
 
 [fos-sim]
 uses = [
@@ -47,3 +72,4 @@ uses = [
 
 [xtask]
 uses = ["fos-app", "fos-harness", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
+attacks = ["xtask/src/main.rs web::junk_from_visitors_is_harmless"]

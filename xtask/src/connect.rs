@@ -114,7 +114,7 @@ fn given(address: &str, name: &str) -> Option<String> {
 }
 
 /// The code in the address that Google sends the browser to, if it is about our question.
-fn code(address: &str, state: &str) -> Result<String, String> {
+pub fn code(address: &str, state: &str) -> Result<String, String> {
     if given(address, "state").as_deref() != Some(state) {
         return Err("That isn't the address that this sign-in led to.".into());
     }

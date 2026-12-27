@@ -68,6 +68,33 @@ fn signing_in() {
     assert_eq!(get("bank", "https://good.test/headers"), EffectResult::Failed("nobody signed in to that".into()));
 }
 
+/// Whatever happens while signing in, the request itself was never sent.
+#[test]
+fn cut_off_while_signing_in() {
+    for (services, wait) in [("http://a.test", 0), ("http://missing.test", 0), ("http://10.0.0.200", 0), ("http://a.test", 8)] {
+        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 40 });
+        i.online();
+        let mut c = Carrier::new(services);
+        let post = Web { method: "POST".into(), url: "https://good.test/".into(), body: "x".into(), sign_in: Some("google".into()), ..Default::default() };
+        let now = i.now();
+        assert!(c.start(&mut i.net, now, &start(1, EffectKind::Web(post))));
+        // Our own service is asked, and then the cable falls out.
+        for _ in 0..wait {
+            i.step(4);
+        }
+        i.plugged = services != "http://a.test";
+        let result = loop {
+            i.step(4);
+            let now = i.now();
+            assert!(now < 400_000, "{services}: it never finished");
+            if let Some((1, r)) = c.finished(&mut i.net, now).pop() {
+                break r;
+            }
+        };
+        assert!(matches!(result, EffectResult::Failed(_)) && i.posted.is_empty(), "{services}: {result:?}");
+    }
+}
+
 /// Messages and posts go out at most once, and what we say about them is true,
 /// also when packets get lost and the power fails.
 fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
@@ -169,6 +196,69 @@ fn runs(first: u64) {
 }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
+
+/// Servers that answer with nonsense, bombs and orders. Whatever they say is
+/// only a result: nothing breaks, nothing is obeyed, and a request that arrived
+/// is never reported as one that didn't.
+fn hostile(seeds: std::ops::Range<u64>) {
+    let mut count = BTreeMap::<&str, u32>::new();
+    for seed in seeds {
+        let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+        i.online();
+        let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL).ok().unwrap().0;
+        let mut c = Carrier::new("http://evil.test");
+        let ask = |method: &str, body: &str, raw| Command::Web(Web { method: method.into(), url: "http://evil.test/".into(), body: body.into(), raw, ..Default::default() });
+        let signed = |method: &str, body: &str| Command::Web(Web { method: method.into(), url: "https://good.test/headers".into(), body: body.into(), sign_in: Some("google".into()), ..Default::default() });
+        for command in [
+            signed("GET", ""), signed("POST", "four"),
+            ask("GET", "", false), ask("GET", "", true), ask("POST", "one", false), ask("POST", "two", true),
+            Command::MessageSend { to: "amy".into(), body: "three".into() },
+        ] {
+            assert!(matches!(rt.submit(WALL, Actor::User, command), Ok(Outcome::Done(_))), "seed {seed}");
+        }
+        let mut kinds = BTreeMap::new();
+        for _ in 0..100_000 {
+            let now = i.now();
+            rt.network(WALL + now, i.net.address().map(|a| format!("{a:?}"))).unwrap();
+            for s in rt.pump(WALL + now).unwrap() {
+                kinds.insert(s.id, s.kind.clone());
+                c.start(&mut i.net, now, &s);
+            }
+            c.keep(&mut i.net, now, |id| rt.state().effects.contains_key(&id));
+            i.step(4);
+            for (id, r) in c.finished(&mut i.net, now) {
+                *count.entry(match &r {
+                    EffectResult::Ok(_) => "ok",
+                    EffectResult::Answer { .. } => "answer",
+                    EffectResult::Failed(_) => "failed",
+                    EffectResult::Unknown => "unknown",
+                }).or_default() += 1;
+                // Signing in is only as good as what our services say, but it never leaks or adds anything.
+                if let (EffectKind::Web(Web { sign_in: Some(_), .. }), EffectResult::Answer { body, .. }) = (&kinds[&id], &r) {
+                    assert!(!body.contains(TOKEN) && !body.contains("X: added"), "seed {seed}: {body}");
+                    *count.entry("signed in").or_default() += 1;
+                }
+                if let (EffectKind::Web(w), EffectResult::Failed(why)) = (&kinds[&id], &r) {
+                    let sent = i.posted.get(&w.body).copied().unwrap_or(0);
+                    assert!(w.repeatable() || sent == 0, "seed {seed}: \"{}\" arrived, but we said it didn't: {why}", w.body);
+                }
+                rt.effect_done(WALL + i.now(), id, r).unwrap();
+            }
+            if rt.state().effects.values().all(|e| e.state == EffectState::Unknown) {
+                break;
+            }
+        }
+        let s = rt.state();
+        assert!(s.effects.values().all(|e| e.state == EffectState::Unknown), "seed {seed}: something never ended");
+        assert!(i.posted.values().all(|n| *n == 1), "seed {seed}: sent twice: {:?}", i.posted);
+        assert!(s.files.is_empty() && s.views.is_empty() && s.turns.is_empty(), "seed {seed}: it obeyed a server");
+    }
+    for kind in ["ok", "answer", "failed", "unknown", "signed in"] {
+        assert!(count.contains_key(kind), "no {kind}: {count:?}");
+    }
+}
+#[test] fn hostile_a() { hostile(0..150) }
+#[test] fn hostile_b() { hostile(1000..1150) }
 
 #[test]
 fn replay() {

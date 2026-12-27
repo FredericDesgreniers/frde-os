@@ -27,6 +27,7 @@
 //! Owns: what is on disk: the layout, checksums, mirrors, repair, and when something counts as saved.
 //! Never: knows what an event means, or which device it is on.
 //! Instead: meaning goes in `harness`, drivers in `kernel`.
+//! Distrusts: every byte it reads from the disk.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

@@ -4,6 +4,7 @@
 //! Owns: components, design tokens, layout, text and drawing.
 //! Never: knows about commands or apps, asks for live data except through `Data`, or does anything when clicked.
 //! Instead: pages go in `shell`, app code in `app`, what a click does in `harness`.
+//! Distrusts: every tree of components, whoever wrote it.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

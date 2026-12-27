@@ -9,11 +9,13 @@
 //! Owns: protocols, from frames to HTTPS, whether a failed request may have arrived, and turning an answer into text.
 //! Never: knows about effects, agents or devices, or repeats a request that may change something.
 //! Instead: effects go in `effects`, retries in `harness`, the card in `kernel`.
+//! Distrusts: everything that arrives: packets, names, certificates and answers.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod http;
+mod quantum;
 mod stack;
 mod tcp;
 mod tls;
