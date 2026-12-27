@@ -100,6 +100,28 @@ fn any_window_and_any_key_works() {
     }
 }
 
+/// A suggestion does and shows exactly what typing it does, also when there was a notice.
+#[test]
+fn a_suggestion_is_like_typing_it() {
+    let [typed, suggested] = [true, false].map(|typing| {
+        let mut p = Page::new(5);
+        p.m().notify("Nothing will be saved.".into());
+        p.run(1);
+        if typing {
+            for c in "make a game".chars() {
+                p.event(Event::Key(c.into()), b"").unwrap();
+            }
+            p.event(Event::Key("Enter".into()), b"").unwrap();
+        } else {
+            p.event(Event::Ask("make a game".into()), b"").unwrap();
+        }
+        p.run(30);
+        assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+        p.m().frame().0.to_vec()
+    });
+    assert!(typed == suggested);
+}
+
 /// What the page knows about a request decides whether it is ever repeated.
 #[test]
 fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
