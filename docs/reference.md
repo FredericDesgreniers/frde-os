@@ -59,6 +59,7 @@ The page fills the screen, and the agent is a layer on top of it.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
 - During a game the pill shrinks to its ring. Esc or Super brings it back.
+- A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
 

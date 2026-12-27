@@ -520,8 +520,6 @@ impl Shell {
             c.glow(Rect::new((full.w - w) / 2, full.h - h / 2, w, h), t.lamp, t.glow() * self.glow.get() as u32 / 256);
         }
 
-        let w = (full.w - 2 * PAD).min(WIDEST);
-        self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
@@ -532,6 +530,8 @@ impl Shell {
             page => built_in_page(page, state),
         };
         let old = core::mem::replace(&mut self.tree, tree);
+        let w = (full.w - 2 * PAD).min(WIDEST).min(self.tree.snug().unwrap_or(WIDEST));
+        self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
         self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus);
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();

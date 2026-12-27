@@ -477,7 +477,7 @@ impl Ctx<'_> {
                 }
                 let fill = t.color(background).unwrap_or(t.bg);
                 let mut ops = Vec::with_capacity(shapes.len() + 1);
-                ops.push(Op::Fill { rect: Rect::new(0, 0, rect.w, rect.h), color: fill });
+                ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
                 for shape in shapes {
                     let color = t.color(&shape.color).unwrap_or(t.text);
                     if let Some([x, y, w, h]) = shape.rect {
