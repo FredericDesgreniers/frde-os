@@ -28,6 +28,8 @@ pub struct Stats {
     pub squeezed: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
+    /// How often an app heard an answer from the web.
+    pub told: u64,
     pub looks_back: u64,
     pub rewinds: u64,
     pub thinned: u64,
@@ -49,7 +51,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 28;
+pub const COMMANDS: usize = 30;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -82,6 +84,8 @@ fn number(c: &Command) -> usize {
         Command::Web { .. } => 25,
         Command::Power { .. } => 26,
         Command::Resolve { .. } => 27,
+        Command::AppRun { .. } => 28,
+        Command::AppInstall { .. } => 29,
     }
 }
 
@@ -516,6 +520,7 @@ impl World {
             }
             let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
+            self.stats.told += self.rt().state().listener(w.start.id).is_some() as u64;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {
@@ -568,7 +573,12 @@ impl World {
     fn heal(&mut self) {
         self.faults = false;
         self.crash();
-        for _ in 0..600 {
+        for i in 0..600 {
+            if i == 500 {
+                // Some apps never stop asking by themselves.
+                let names: Vec<String> = self.rt().state().views.keys().cloned().collect();
+                names.into_iter().for_each(|name| drop(self.submit(Command::ViewDelete { name })));
+            }
             self.now += 2000;
             self.machine();
             self.settle_unknown();

@@ -196,7 +196,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         if let Some(n) = &mut network {
             busy = n.poll(cpu::uptime(), now);
             must(rt.network(now, n.address()));
-            for (id, result) in n.finished() {
+            for (id, result) in n.finished(cpu::uptime()) {
                 must(rt.effect_done(now, id, result));
             }
             n.keep(cpu::uptime(), |id| rt.state().effects.contains_key(&id));

@@ -2,7 +2,7 @@
 //! with a simulated disk, page and model.
 use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_web::{Event, Machine, Note, Tab, SERVICES};
 use serde_json::{json, Value};
@@ -250,6 +250,7 @@ fn a_hostile_page_changes_nothing() {
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
             let e = match rng.below(12) {
+                9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
@@ -463,6 +464,48 @@ fn hostile_notes_to_a_follower(seed: u64) {
     p.hears(HERE);
     (0..4).for_each(|_| p.run(1000));
     assert!(p.agree(), "seed {seed}: it stayed wrong");
+}
+
+/// Once the visitor signs in, the calendar comes straight from Google, for as
+/// long as that lasts. What proves who they are goes nowhere else.
+#[test]
+fn a_visitor_connects_their_calendar() {
+    const TOKEN: &str = "ya29.very-secret";
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    let mut p = Page::new(4);
+    let run = |p: &mut Page| {
+        let mut sent = vec![];
+        for _ in 0..20 {
+            p.step().unwrap();
+            for (id, r) in std::mem::take(&mut p.waiting) {
+                let body = google.answer(&r.url).1;
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+                sent.push(r);
+            }
+        }
+        sent
+    };
+    p.event(Event::Ask("/install Calendar".into()), b"").unwrap();
+    assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
+    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
+
+    p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
+    // The app looks again every 10 minutes.
+    p.up += 600_000;
+    let sent = run(&mut p);
+    assert!(sent.len() >= 2);
+    for r in &sent {
+        assert!(r.url.starts_with("https://www.googleapis.com/calendar/v3/"), "{}", r.url);
+        assert_eq!(r.headers, [("Authorization".to_string(), format!("Bearer {TOKEN}"))]);
+    }
+    assert!(p.m().state().files["calendar.txt"].content.contains("Dentist"));
+    assert!(!serde_json::to_string(p.m().state()).unwrap().contains(TOKEN));
+
+    // An hour later, it asks to sign in again.
+    p.up += 3_600_000;
+    assert!(run(&mut p).is_empty());
+    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the

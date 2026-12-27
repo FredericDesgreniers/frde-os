@@ -37,6 +37,20 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
+/// What each app can be asked to do.
+pub fn actions(state: &State) -> Value {
+    let host = Live(state, state.now);
+    let mut out = serde_json::Map::new();
+    for (name, v) in state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")) {
+        let known = Program::new(&v.code, v.born, &host).map_or(Vec::new(), |p| p.actions);
+        if !known.is_empty() {
+            let known = known.into_iter().map(|(action, about)| (action, Value::from(about)));
+            out.insert(name.clone(), Value::Object(known.collect()));
+        }
+    }
+    Value::Object(out)
+}
+
 /// What changed in an app's variables, in words.
 pub fn explain(before: &Value, after: &Value) -> String {
     let mut said = Vec::new();

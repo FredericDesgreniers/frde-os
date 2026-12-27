@@ -248,7 +248,8 @@ impl<D: BlockDevice> Tab<D> {
         } else {
             m.surface.size = mine.size;
         }
-        (m.online, m.seen) = (self.online, self.seen);
+        // This tab's clock goes on, and what lasts a while starts from it.
+        (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
         for wanted in std::mem::take(&mut f.queue) {
             m.want(now, wanted)?;
         }
@@ -293,6 +294,8 @@ impl<D: BlockDevice> Tab<D> {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }
+            // Only the machine signs in, and nobody else has to know.
+            Event::Google { .. } => {}
             // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();

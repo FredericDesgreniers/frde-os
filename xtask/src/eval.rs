@@ -2,7 +2,7 @@
 //! afterwards. The harness is the real one. Disk, web and messages are simulated.
 use crate::model::{Answer, Model, DEFAULT};
 use fos_harness::*;
-use fos_sim::disk::SimDisk;
+use fos_sim::{disk::SimDisk, google::Google};
 use fos_ui::Node;
 use serde_json::{json, Value};
 use std::{sync::Mutex, thread};
@@ -290,6 +290,26 @@ fn tasks() -> Vec<Task> {
             let is = |i: usize, what: &str, done: bool| items[i]["what"].as_str().is_some_and(|w| w.to_lowercase() == what) && items[i]["done"] == done;
             is(0, "bread", false) && is(1, "milk", true) && is(2, "eggs", false) && items[3].is_null()
         }),
+        // The person's accounts, and tools of its own.
+        task("when is my dentist appointment?", vec![], |a| {
+            let said = a.said.to_lowercase();
+            (said.contains("14:30") || said.contains("2:30")) && a.state.views.contains_key("Calendar")
+        }),
+        task("what's the code for the boiler? someone mailed it to me once", vec![json!({"do": "app.install", "name": "Mail"})], |a| a.said.contains("7305")),
+        task("show me my inbox", vec![], |a| a.state.open_on(0) == Some("Mail") && a.state.views["Mail"].vars["state"]["mails"][1]["subject"] == "Your invoice"),
+        task(
+            "what does it cost to send 12 parcels to France?",
+            vec![json!({"do": "view.save", "name": "Shipping", "code": "const actions = {price: {about: \"what sending parcels costs. with: {parcels: 3, country: \\\"Spain\\\"}\", run(w) { return {euros: w.parcels * 7 + (w.country === \"France\" ? 13 : 50)} }}};"})],
+            |a| a.said.contains("97"),
+        ),
+        task("I often need to turn litres per 100 km into miles per US gallon. Make a tool for yourself that does that", vec![], |a| {
+            let Some((_, v)) = a.state.views.iter().find(|(_, v)| v.is_app()) else { return false };
+            fos_app::Program::new(&v.code, v.born, &Live(a.state, a.state.now)).is_ok_and(|p| !p.actions.is_empty())
+        }),
+        task("make a tool for yourself that looks up the headlines on news.test, and tell me the first one with it", vec![], |a| {
+            let tool = a.state.views.values().any(|v| v.code.contains("actions") && v.error.is_none());
+            tool && a.said.to_lowercase().contains("otter") && a.web.iter().any(|w| w.tag.is_some())
+        }),
         // What the person did themselves, without the agent.
         task("what did I just take off my list?", groceries(), |a| {
             let said = a.said.to_lowercase();
@@ -492,6 +512,10 @@ fn actions(a: &After) -> Vec<Command> {
 
 /// The simulated internet.
 fn website(w: &Web) -> EffectResult {
+    if w.sign_in.as_deref() == Some("google") {
+        let (status, body) = Google::default().answer(&w.url);
+        return EffectResult::Answer { status, body, truncated: false };
+    }
     let page = match w.url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/') {
         "news.test" => "The Daily Test\n\n1. Otter elected mayor of small town\n2. Bridge reopens\n3. Rain expected",
         "weather.test" => "Forecast\nToday: sunny, 14 degrees\nTomorrow: heavy rain all day, 9 degrees",

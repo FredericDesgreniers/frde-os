@@ -29,7 +29,7 @@ pub use tabs::{Note, Tab, Wanted};
 const EMPTY_MS: u64 = 10_000;
 
 /// Something that happened in the page.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
     /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
@@ -55,6 +55,8 @@ pub enum Event {
     Note,
     /// A tab that had joined was closed.
     Gone(String),
+    /// The visitor signed in to Google, and this proves it for so many seconds.
+    Google { token: String, seconds: u64 },
 }
 
 /// The key we know for a browser's name of it.
@@ -229,6 +231,7 @@ impl<D: BlockDevice> Machine<D> {
             }
             Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
+            Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
             Event::Note => {
                 if let Ok(note) = serde_json::from_slice(body) {
                     self.hear(now, note)?;
@@ -336,7 +339,7 @@ impl<D: BlockDevice> Machine<D> {
         for (id, text) in self.carrier.growing(&mut self.fetches) {
             self.rt.answering(id, &text);
         }
-        for (id, result) in self.carrier.finished(&mut self.fetches) {
+        for (id, result) in self.carrier.finished(&mut self.fetches, up) {
             self.rt.effect_done(now, id, result)?;
         }
         let state = self.rt.state();

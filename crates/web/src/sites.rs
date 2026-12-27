@@ -1,6 +1,7 @@
 //! Which sites a web page may reach, and how politely: only services that offer
 //! an API for this and allow it, at the pace that they ask for. The list, with
 //! links to them, is `page/sites.json`. `harness` tells the model about them.
+//! Besides those, there's the visitor's own Google account, once they sign in.
 use fos_effects::{To, Wire};
 use fos_net::{Failure, Request, Response, Url, MAX_BODY};
 use serde::Deserialize;
@@ -12,6 +13,8 @@ pub const SERVICES: &str = "/os/api";
 const FRESH_MS: u64 = 60_000;
 const MOST_FRESH: usize = 20;
 const MOST_WAITING: usize = 40;
+/// Where proof of who the visitor is may be shown.
+const ACCOUNT_SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
 
 #[derive(Deserialize)]
 struct Site {
@@ -27,8 +30,8 @@ struct Site {
     says: Option<String>,
 }
 
-/// The site of an address and the address in full, if it's on the list.
-fn find(sites: &[Site], address: &str) -> Option<(usize, String)> {
+/// An address in full, written so that a browser can't read it as another.
+fn clear(address: &str) -> Option<(String, String)> {
     let url = Url::parse(address).ok()?;
     if url.port != if url.secure { 443 } else { 80 } {
         return None;
@@ -38,7 +41,12 @@ fn find(sites: &[Site], address: &str) -> Option<(usize, String)> {
     if path.contains('\\') || path.split('/').any(|part| part == "." || part == "..") {
         return None;
     }
-    let mut full = format!("https://{}{}", url.host, url.path);
+    Some((format!("https://{}{}", url.host, url.path), path))
+}
+
+/// The site of an address and the address in full, if it's on the list.
+fn find(sites: &[Site], address: &str) -> Option<(usize, String)> {
+    let (mut full, path) = clear(address)?;
     let site = sites.iter().position(|s| s.starts.iter().any(|start| full.starts_with(start)))?;
     // Wikipedia only answers other pages that say who may read it.
     if path == "/w/api.php" && !full.contains("origin=") {
@@ -60,14 +68,16 @@ pub struct Fetches {
     done: Vec<(u64, Result<Response, Failure>)>,
     /// The start of answers from our own server, and whether that is news.
     parts: BTreeMap<u64, (Vec<u8>, bool)>,
-    now: u64,
+    pub now: u64,
+    /// Proof of who the visitor is at Google, and until when. Only in memory, and never in an answer that is kept.
+    google: Option<(String, u64)>,
 }
 
 impl Default for Fetches {
     fn default() -> Self {
         let sites: Vec<Site> = serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites");
         let lines = sites.iter().map(|_| Default::default()).collect();
-        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0 }
+        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0, google: None }
     }
 }
 
@@ -100,10 +110,27 @@ impl Fetches {
         std::mem::take(&mut self.new)
     }
 
+    /// The visitor signed in to Google in the page, for this many seconds.
+    pub fn signed_in(&mut self, token: String, seconds: u64) {
+        // A little less, so that it doesn't expire on its way.
+        self.google = Some((token, self.now.saturating_add(seconds.saturating_sub(60).saturating_mul(1000))));
+    }
+
+    /// The part of our services that is here: proof of who the visitor is, and where it may be shown.
+    fn pass(&self, now: u64, question: &[u8]) -> Response {
+        let account = serde_json::from_slice::<serde_json::Value>(question).unwrap_or_default();
+        let google = self.google.as_ref().filter(|(_, until)| account["account"] == "google" && now < *until);
+        let (status, body) = match google {
+            Some((token, _)) => (200, serde_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
+            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google, and then Refresh in the app".into()),
+        };
+        Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
+    }
+
     /// More of an answer that is still coming. Only our own server's are worth
     /// showing early. The whole answer comes at the end all the same.
     pub fn grew(&mut self, id: u64, more: &[u8]) {
-        if let Some((_, None)) = self.busy.get(&id) {
+        if self.busy.get(&id).is_some_and(|(r, _)| r.url.starts_with(SERVICES)) {
             let (part, news) = self.parts.entry(id).or_default();
             part.extend(&more[..more.len().min(MAX_BODY - part.len())]);
             *news = true;
@@ -135,7 +162,10 @@ impl Fetches {
 }
 
 impl Wire for Fetches {
-    fn start(&mut self, _: u64, id: u64, to: To, mut request: Request) {
+    fn start(&mut self, now: u64, id: u64, to: To, mut request: Request) {
+        if to == To::Service && request.url.strip_prefix(SERVICES) == Some("/sign-in") {
+            return self.done.push((id, Ok(self.pass(now, &request.body))));
+        }
         if to == To::Service {
             self.parts.remove(&id);
             self.busy.insert(id, (request.clone(), None));
@@ -143,6 +173,15 @@ impl Wire for Fetches {
         }
         if request.method != "GET" {
             return self.refuse(id, &request, "this demo can only read from the web, with GET".into());
+        }
+        if to == To::Account {
+            let Some((url, _)) = clear(&request.url) else {
+                return self.refuse(id, &request, "that address can't be used with an account".into());
+            };
+            request.url = url;
+            request.headers.retain(|(name, _)| name == "Authorization");
+            self.busy.insert(id, (request.clone(), None));
+            return self.new.push((id, request));
         }
         let Some((site, url)) = find(&self.sites, &request.url) else {
             let names: Vec<_> = self.sites.iter().map(|s| s.name.as_str()).collect();
@@ -208,6 +247,28 @@ mod tests {
             let line = fos_harness::IN_A_PAGE.lines().find(|l| l.starts_with(&format!("- {}. ", s["name"].as_str().unwrap()))).expect("a line about it");
             assert!(line.contains(s["credit"].as_str().unwrap_or("")), "{line}");
             assert!(s["starts"].as_array().unwrap().iter().any(|a| line.contains(a.as_str().unwrap())), "{line}");
+        }
+    }
+
+    #[test]
+    fn an_account_can_only_be_read_and_never_waits() {
+        let mut f = Fetches::default();
+        let ask = |f: &mut Fetches, id: u64, method: &str, url: &str| {
+            let headers = vec![("X-Other".into(), "x".into()), ("Authorization".into(), "Bearer t".into())];
+            f.start(0, id, To::Account, Request { method: method.into(), headers, ..Request::get(url) });
+        };
+        ask(&mut f, 1, "GET", "https://WWW.googleapis.com/calendar/v3/x?a=1#b");
+        let due = f.due(0);
+        assert_eq!(due[0].1.url, "https://www.googleapis.com/calendar/v3/x?a=1");
+        assert_eq!(due[0].1.headers, [("Authorization".to_string(), "Bearer t".to_string())]);
+        // Someone else's answer to the same question isn't theirs.
+        f.answered(1, Response { status: 200, headers: vec![], body: b"private".to_vec(), truncated: false });
+        f.finished();
+        ask(&mut f, 2, "GET", "https://www.googleapis.com/calendar/v3/x?a=1");
+        assert_eq!(f.due(0).len(), 1);
+        for (method, url) in [("POST", "https://www.googleapis.com/x"), ("GET", "https://www.googleapis.com/..\\x"), ("GET", "https://www.googleapis.com:444/x"), ("GET", "")] {
+            ask(&mut f, 3, method, url);
+            assert!(f.due(0).is_empty() && f.finished()[0].1.as_ref().is_err_and(|e| !e.maybe), "{method} {url}");
         }
     }
 

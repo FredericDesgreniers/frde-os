@@ -2,6 +2,7 @@
 //! them can have, hear each other's notes, and are closed at the worst moments.
 use fos_harness::{Command, State};
 use fos_log::Sparse;
+use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_web::{Event, Machine, Note, Tab, Wanted};
 use std::collections::{BTreeMap, VecDeque};
@@ -24,13 +25,15 @@ struct Browser {
     /// The model takes its time.
     slow: bool,
     late: Vec<(String, u64, String)>,
+    /// What went out to the internet.
+    sent: Vec<Request>,
 }
 
 impl Browser {
     fn new(seed: u64) -> Self {
         Browser {
             tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true,
-            trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![],
+            trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
@@ -75,6 +78,7 @@ impl Browser {
         let joined = tab.joined();
         for note in tab.notes() {
             let note = serde_json::to_string(&note).unwrap();
+            assert!(!note.contains("very-secret"), "a sign-in went to other tabs");
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
             }
@@ -113,6 +117,7 @@ impl Browser {
         for (id, r) in out.requests {
             let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.late.push((name.into(), id, reply));
+            self.sent.push(r);
         }
         if !self.slow {
             for (name, id, reply) in std::mem::take(&mut self.late) {
@@ -501,6 +506,35 @@ fn chaos_c() {
 #[test]
 fn chaos_d() {
     chaos(30..40);
+}
+
+/// Every page has the sign-in and hands it to its own tab, and only the machine
+/// uses it. It goes along to no other tab, and lasts as long after a move.
+#[test]
+fn a_sign_in_goes_where_the_machine_goes() {
+    const TOKEN: &str = "ya29.very-secret";
+    let google = || Event::Google { token: TOKEN.into(), seconds: 3600 };
+    let mut b = two();
+    // A tab that was open for hours, because its clock doesn't start again.
+    b.up += 20_000_000;
+    b.run(3);
+    b.event("b", google());
+    b.event("a", google());
+    b.run(1);
+    b.ask("b", "/install Calendar");
+    b.run(3);
+    b.agree();
+    let signed = |b: &mut Browser| std::mem::take(&mut b.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count();
+    assert!(signed(&mut b) > 0);
+    b.close("a");
+    assert_eq!(b.host.as_deref(), Some("b"));
+    // The page hears that the machine is here now, before it has gone around once.
+    b.event("b", google());
+    // The app looks again every 10 minutes.
+    b.up += 600_000;
+    b.run(5);
+    assert!(signed(&mut b) > 0, "it wasn't signed in after the move");
+    assert!(!serde_json::to_string(b.state("b")).unwrap().contains(TOKEN));
 }
 
 /// Notes are checked like anything from outside: junk, notes out of order, and
