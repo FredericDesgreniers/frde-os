@@ -21,8 +21,14 @@ impl Rect {
         let b = (self.y + self.h).min(o.y + o.h);
         Rect { x, y, w: (r - x).max(0), h: (b - y).max(0) }
     }
-    /// The smallest rectangle around both.
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+    /// The smallest rectangle around both. An empty one adds nothing.
     pub fn around(&self, o: &Rect) -> Rect {
+        if self.is_empty() || o.is_empty() {
+            return if o.is_empty() { *self } else { *o };
+        }
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
         Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
     }
@@ -148,10 +154,13 @@ pub const fn see_through(color: u32, percent: u32) -> u32 {
 /// For a panel that is only an outline.
 pub(crate) const CLEAR: u32 = 0xff000000;
 
+/// `a` of `over` and the rest of `under`, where all of it is 256.
 pub(crate) fn mix(under: u32, over: u32, a: u32) -> u32 {
-    // Blend two channels at once; `a` is 0..=256.
-    let rb = ((under & 0xff00ff) * (256 - a) + (over & 0xff00ff) * a) >> 8 & 0xff00ff;
-    let g = ((under & 0x00ff00) * (256 - a) + (over & 0x00ff00) * a) >> 8 & 0x00ff00;
+    // Two channels at once, and `under * (256 - a) + over * a` with one
+    // multiplication. What wraps around on the way comes back.
+    let part = |under: u32, over: u32| (under << 8).wrapping_add(over.wrapping_sub(under).wrapping_mul(a)) >> 8;
+    let rb = part(under & 0xff00ff, over & 0xff00ff) & 0xff00ff;
+    let g = part(under >> 8 & 0xff, over >> 8 & 0xff) << 8;
     rb | g
 }
 
@@ -198,17 +207,26 @@ impl<'a> Canvas<'a> {
 
     /// Part of a row, `part` of the way from `a` to `b`, in 1/256.
     pub fn fade(&mut self, x: i32, y: i32, a: &[u32], b: &[u32], part: u32) {
-        let skip = (self.clip.x - x).max(0) as usize;
-        let row = self.row(x, y, a.len().min(b.len()) as i32);
-        for (p, (a, b)) in row.iter_mut().zip(a.iter().zip(b).skip(skip)) {
+        let most = a.len().min(b.len());
+        let skip = ((self.clip.x - x).max(0) as usize).min(most);
+        let row = self.row(x, y, most as i32);
+        for (p, (a, b)) in row.iter_mut().zip(a[skip..].iter().zip(&b[skip..])) {
             *p = mix(*a, *b, part);
         }
     }
 
     pub fn read(&self, r: Rect) -> Vec<u32> {
         let r = r.intersect(&self.size);
-        let row = |y: i32| &self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize];
-        (r.y..r.y + r.h).flat_map(row).copied().collect()
+        let mut out = Vec::with_capacity((r.w * r.h) as usize);
+        for y in r.y..r.y + r.h {
+            out.extend_from_slice(&self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize]);
+        }
+        out
+    }
+
+    /// Whether drawing here can change anything.
+    pub fn shows(&self, r: &Rect) -> bool {
+        !self.clip.intersect(r).is_empty()
     }
 
     pub fn fill(&mut self, r: Rect, color: u32) {
@@ -315,11 +333,12 @@ impl<'a> Canvas<'a> {
         for c in text.chars() {
             let g = fonts.glyph(style, c);
             let (gx, gy) = (((pen + 32) >> 6) + g.left, baseline - g.top);
-            for row in 0..g.h {
-                for col in 0..g.w {
-                    let a = g.coverage[(row * g.w + col) as usize] as u32;
-                    if a != 0 {
-                        self.blend(gx + col, gy + row, color, a + (a >> 7));
+            let skip = (self.clip.x - gx).max(0) as usize;
+            for y in gy.max(self.clip.y)..(gy + g.h).min(self.clip.y + self.clip.h) {
+                let coverage = &g.coverage[((y - gy) * g.w) as usize..][..g.w as usize];
+                for (p, a) in self.row(gx, y, g.w).iter_mut().zip(coverage.iter().skip(skip)) {
+                    if *a != 0 {
+                        *p = mix(*p, color, *a as u32 + (*a as u32 >> 7));
                     }
                 }
             }
@@ -341,4 +360,23 @@ pub(crate) fn corner_coverage(radius: i32, x: i32, y: i32) -> u32 {
         }
     }
     hits * 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixing_is_exact() {
+        for a in 0..=256 {
+            for under in 0..=255 {
+                for over in 0..=255 {
+                    let want = (under * (256 - a) + over * a) >> 8;
+                    let all = |c: u32| c << 16 | (255 - c) << 8 | c;
+                    let other = ((255 - under) * (256 - a) + (255 - over) * a) >> 8;
+                    assert_eq!(mix(all(under), all(over), a), want << 16 | other << 8 | want);
+                }
+            }
+        }
+    }
 }

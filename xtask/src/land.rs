@@ -1,14 +1,14 @@
 //! The way into main: up to date, reviewed, checked, and only then moved.
-use crate::{check, e2e, vm::root};
+use crate::{check, e2e, site, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{exit, Command},
 };
 
-type Res<T> = Result<T, String>;
+pub type Res<T> = Result<T, String>;
 
-fn git(dir: &Path, args: &[&str]) -> Res<String> {
+pub fn git(dir: &Path, args: &[&str]) -> Res<String> {
     let out = Command::new("git").current_dir(dir).args(args).output().map_err(|e| e.to_string())?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
@@ -106,7 +106,7 @@ fn advance(dir: &Path, checked: &str) -> Res<()> {
     Ok(())
 }
 
-fn or_stop<T>(r: Res<T>) -> T {
+pub fn or_stop<T>(r: Res<T>) -> T {
     r.unwrap_or_else(|why| {
         eprintln!("{why}");
         exit(1)
@@ -150,6 +150,10 @@ pub fn land(owner_said_yes: bool) {
     e2e::run(&[]);
     or_stop(advance(&dir, &commit));
     println!("main is now at {commit}");
+    if let Err(why) = site::publish() {
+        eprintln!("main has moved, but the website still has the version before it: {why}\nSolve that, and then run `./os publish`.");
+        exit(1);
+    }
 }
 
 #[cfg(test)]

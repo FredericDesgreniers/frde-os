@@ -134,6 +134,11 @@ impl Theme {
         if self.light { 200 } else { 64 }
     }
 
+    /// Behind selected text.
+    pub fn marked(&self) -> u32 {
+        see_through(self.text, 72)
+    }
+
     pub fn named(name: &str) -> Theme {
         if name == "light" { Self::LIGHT } else { Self::DARK }
     }

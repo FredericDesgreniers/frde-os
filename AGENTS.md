@@ -56,12 +56,15 @@ the limits and the rules that the tests enforce.
 ./os check     # layers, clippy (warnings fail), dependencies with known holes and everything simulated. Run it often.
 ./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
-./os land      # merges main, runs all of the above, and moves main to your branch
+./os land      # merges main, runs all of the above, moves main to your branch, and puts it on frde.me/os
 ```
 
 - **Land as you go.** As soon as a piece of work is whole, land it and then run
   `git push origin main`, so that the other agents build on it. Don't collect
   finished work in a branch, and merge `main` into yours often.
+- **What lands goes online**, to everyone. If a change also needs one in the
+  website, push that there first, in a form that works with both versions. If
+  landing says that the website stayed behind, solve it and run `./os publish`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 
