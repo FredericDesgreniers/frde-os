@@ -429,3 +429,74 @@ fn refuses_someone_elses_disk() {
     assert_eq!(Log::open(d).unwrap_err().0, OpenError::Old);
     assert_eq!(Log::open(SimDisk::new(BLOCKS, 1)).unwrap_err().0, OpenError::Blank);
 }
+
+/// The power fails at every point while a record of history is rewritten. It's
+/// always the old or the new one, and doing it again leaves nothing of the old.
+#[test]
+fn rewriting_history_survives_anything() {
+    let (mut old, mut new) = (0, 0);
+    for seed in 0..60 {
+        for at in 0.. {
+            let mut log = Log::format(SimDisk::new(BLOCKS, seed * 100 + at), 1, &[]).unwrap();
+            let long = |word: &str| (0..900).map(|n| format!("{word} {n} ")).collect::<String>().into_bytes();
+            let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+            let pos = log.put_history(0, note, &Packed::of(&long("secret"))).unwrap().unwrap();
+            log.commit_history().unwrap();
+            let e = log.entry(0, pos).unwrap();
+            log.device().crash_in = Some(at);
+            let done = log.rewrite_history(&e, &Packed::of(b"public")).is_ok();
+            let mut disk = log.into_device();
+            disk.power_cycle();
+            let mut log = Log::open(disk).unwrap().log;
+            let e = log.entry(0, pos).expect("a record");
+            let is = log.content(&e).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
+            assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
+            if is == b"public" { new += 1 } else { old += 1 }
+            if is != b"public" {
+                assert!(log.rewrite_history(&e, &Packed::of(b"public")).unwrap());
+            }
+            assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
+            // The new content is short, so nothing may be left after the first sector.
+            let start = blocks(BLOCKS).unwrap().start;
+            for block in start..BLOCKS {
+                let b = log.device().block(block);
+                let clean = !b.starts_with(b"FRDEHIST") || b[512..].iter().all(|b| *b == 0);
+                assert!(clean, "seed {seed}, cut {at}: old content behind the new");
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    println!("{old} old, {new} new");
+    assert!(old > 20 && new > 60);
+}
+
+/// A record is whole when its last sector is still the old one, if the record
+/// ends before it. What was there must go all the same.
+#[test]
+fn nothing_old_stays_behind_a_record() {
+    let mut whole = 0;
+    for seed in 0..300 {
+        let mut log = Log::format(SimDisk::new(BLOCKS, seed), 1, &[]).unwrap();
+        let old = b"secret ".repeat(BLOCK / 7 + 1);
+        let end = blocks(BLOCKS).unwrap().end; // rounding leaves a block or two that nothing uses
+        for block in (0..BLOCKS).filter(|b| b % (BLOCKS / 2) < end) {
+            if log.device().block(block).iter().all(|b| *b == 0) {
+                log.device().write(block, &old[..BLOCK]).unwrap();
+            }
+        }
+        log.device().flush().unwrap();
+        log.device().crash_in = Some(2); // both copies are written, but not flushed
+        assert!(log.append(&[b"new"]).is_err());
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        let opened = Log::open(disk).unwrap();
+        whole += opened.events.len();
+        let (mut log, mut wipe) = (opened.log, Wipe::default());
+        while !log.wipe_unused(&mut wipe).unwrap() {}
+        assert!(!log.device().holds("secret"), "seed {seed}");
+    }
+    println!("{whole} whole");
+    assert!(whole > 100);
+}

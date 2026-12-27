@@ -427,10 +427,10 @@ impl Thin {
 
 /// Files whose content must go from history, up to an event.
 #[derive(Clone, Default, PartialEq)]
-struct Erasing(Vec<(String, u64)>);
+pub(crate) struct Erasing(Vec<(String, u64)>);
 
 impl Erasing {
-    fn of(state: &State) -> Erasing {
+    pub fn of(state: &State) -> Erasing {
         Erasing(state.erasing.iter().map(|(p, n)| (p.clone(), *n)).collect())
     }
     fn is_empty(&self) -> bool {
@@ -447,7 +447,7 @@ impl Erasing {
         }
         match &mut ev.body {
             Body::FileWritten { path, content } if self.has(path, n) && !content.is_empty() => content.clear(),
-            Body::FileEdited { path, start, end, text } if self.has(path, n) && *end > 0 => {
+            Body::FileEdited { path, start, end, text } if self.has(path, n) && (*end > 0 || !text.is_empty()) => {
                 (*start, *end) = (0, 0);
                 text.clear();
             }
@@ -459,10 +459,11 @@ impl Erasing {
         true
     }
 
-    fn state(&self, s: &mut State, seq: u64) -> bool {
+    /// The same for a state from before event `seq`.
+    pub fn state(&self, s: &mut State, seq: u64) -> bool {
         let mut found = false;
-        for (path, last) in &self.0 {
-            if let Some(f) = s.files.get_mut(path).filter(|f| seq <= last + 1 && !f.content.is_empty()) {
+        for (path, _) in self.0.iter().filter(|(_, last)| seq <= last + 1) {
+            if let Some(f) = s.files.get_mut(path).filter(|f| !f.content.is_empty()) {
                 f.content = "".into();
                 found = true;
             }
@@ -640,8 +641,10 @@ impl Keeper {
             }
             return Ok(None);
         }
-        // What is to be erased must be out of the live area first.
-        let waiting = erasing.0.iter().any(|(_, n)| *n >= log.base());
+        // What is to be erased must be out of the live area first, and what was
+        // dropped must be free for good.
+        let dropped = !erasing.is_empty() && log.history().pending() && log.commit_history().is_err();
+        let waiting = dropped || erasing.0.iter().any(|(_, n)| *n >= log.base());
         let used = log.used_percent();
         let small = (self.dumped.max(state.stored_bytes()) as u64 * 100 / log.capacity_bytes()) * 2;
         if waiting || self.stuck || used >= 50 && used > small {

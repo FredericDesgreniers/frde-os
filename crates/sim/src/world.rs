@@ -2,7 +2,7 @@
 //! outbox for messages. Things fail at any point, and the rules are checked throughout.
 use crate::{disk::SimDisk, model, Rng};
 use fos_harness::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Small, so that history fills up. The smaller ones have to thin it out and drop some.
 fn blocks(seed: u64) -> u64 {
@@ -30,6 +30,49 @@ pub struct Stats {
     pub rewinds: u64,
     pub thinned: u64,
     pub erased: u64,
+    /// How often an agent read something that was erased later.
+    pub quoted: u64,
+    /// How often one tried to while it was being erased.
+    pub peeked: u64,
+    /// Which commands were given, by anyone.
+    pub commands: BTreeSet<usize>,
+}
+
+/// How many commands there are.
+pub const COMMANDS: usize = 28;
+/// By name, so that a new command doesn't compile until it has a number here.
+/// After that, the chaos tests fail until they use it.
+fn number(c: &Command) -> usize {
+    match c {
+        Command::Prompt { .. } => 0,
+        Command::CancelTurn { .. } => 1,
+        Command::FileWrite { .. } => 2,
+        Command::FileRead { .. } => 3,
+        Command::FileDelete { .. } => 4,
+        Command::FileMove { .. } => 5,
+        Command::FileFind { .. } => 6,
+        Command::FileErase { .. } => 7,
+        Command::HistoryRead { .. } => 8,
+        Command::HistoryFind { .. } => 9,
+        Command::Rewind { .. } => 10,
+        Command::Undo { .. } => 11,
+        Command::TimerSet { .. } => 12,
+        Command::TimerCancel { .. } => 13,
+        Command::ViewSave { .. } => 14,
+        Command::ViewRead { .. } => 15,
+        Command::ViewOpen { .. } => 16,
+        Command::ViewClose { .. } => 17,
+        Command::ViewDelete { .. } => 18,
+        Command::AppKey { .. } => 19,
+        Command::AppPress { .. } => 20,
+        Command::AppSet { .. } => 21,
+        Command::AppRestart { .. } => 22,
+        Command::ThemeSet { .. } => 23,
+        Command::MessageSend { .. } => 24,
+        Command::Web { .. } => 25,
+        Command::Power { .. } => 26,
+        Command::Resolve { .. } => 27,
+    }
 }
 
 pub struct World {
@@ -47,7 +90,9 @@ pub struct World {
     faults: bool,
     /// States that were certainly durable, by the number of their last event.
     seen: BTreeMap<u64, String>,
-    /// Files that were erased, by a word that only their content had.
+    /// Files that will be erased, each with a word that only it has.
+    hidden: Vec<(String, String)>,
+    /// The words of those that were.
     secrets: Vec<String>,
     pub stats: Stats,
 }
@@ -62,6 +107,10 @@ fn print(s: &State) -> String {
         }
     };
     s.recent.iter_mut().for_each(sizeless);
+    // Neither may what an agent read in them.
+    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
+    let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
+    lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
     serde_json::to_string(&s).expect("a state is JSON")
 }
 
@@ -79,6 +128,7 @@ impl World {
             repeats: BTreeMap::new(),
             faults: true,
             seen: BTreeMap::new(),
+            hidden: vec![],
             secrets: vec![],
             stats: Stats::default(),
         };
@@ -208,6 +258,7 @@ impl World {
 
     fn submit(&mut self, c: Command) -> Option<Outcome> {
         let now = self.now;
+        self.stats.commands.insert(number(&c));
         let r = self.rt().submit(now, Actor::User, c);
         self.settle(r)
     }
@@ -277,24 +328,26 @@ impl World {
             }
             17 => drop(self.submit(Command::Undo { turn: None })),
             18 => {
-                if self.rng.below(4) == 0 {
-                    // Written, changed, and then erased for good.
-                    let secret = format!("s{:x}s", self.rng.next());
-                    let path = format!("secret {}", self.secrets.len());
-                    let content = format!("{secret} {}", "x".repeat(self.rng.below(3000) as usize));
+                let path = model::secret(&mut self.rng);
+                if self.rng.below(2) == 0 {
+                    let word = format!("s{:x}s", self.rng.next());
+                    let content = format!("{word} {}", "x".repeat(self.rng.below(3000) as usize));
+                    self.hidden.push((path.clone(), word.clone()));
                     self.submit(Command::FileWrite { path: path.clone(), content: content.clone() });
-                    self.submit(Command::FileWrite { path: path.clone(), content: content + &secret });
-                    if let Some(Outcome::Done(_)) = self.submit(Command::FileErase { path }) {
-                        self.stats.erased += 1;
-                        self.secrets.push(secret);
-                    }
+                    self.submit(Command::FileWrite { path, content: content + &word });
+                } else if let Some(Outcome::Done(_)) = self.submit(Command::FileErase { path: path.clone() }) {
+                    self.stats.erased += 1;
+                    let (gone, left) = std::mem::take(&mut self.hidden).into_iter().partition::<Vec<_>, _>(|(p, _)| *p == path);
+                    self.hidden = left;
+                    self.secrets.extend(gone.into_iter().map(|(_, word)| word));
                 }
             }
             11..=14 => {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
-                let command = match self.rng.below(6) {
+                let command = match self.rng.below(7) {
                     0 => Command::ViewOpen { name },
+                    5 => Command::ViewClose {},
                     1 => Command::AppKey { name, key: "a".into() },
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
@@ -330,6 +383,21 @@ impl World {
             self.stats.uncertain += 1;
             let again = self.rng.below(2) == 0;
             self.submit(Command::Resolve { id, again });
+        }
+    }
+
+    /// Note which commands an agent is about to give.
+    fn watch(&mut self, reply: &str) {
+        let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
+        for c in reply["commands"].as_array().into_iter().flatten() {
+            let Ok(c) = serde_json::from_value::<Command>(c.clone()) else { continue };
+            self.stats.commands.insert(number(&c));
+            let state = self.rt().state();
+            match &c {
+                Command::FileRead { path } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
+                Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
+                _ => {}
+            }
         }
     }
 
@@ -371,7 +439,11 @@ impl World {
                     EffectResult::Unknown
                 }
                 (_, 2) => continue, // the answer never arrives
-                (EffectKind::Model { turn }, _) => EffectResult::Ok(model::chaotic(&mut self.rng, *turn)),
+                (EffectKind::Model { turn }, _) => {
+                    let reply = model::chaotic(&mut self.rng, *turn);
+                    self.watch(&reply);
+                    EffectResult::Ok(reply)
+                }
                 (EffectKind::Web(web), _) => {
                     if web.repeatable() {
                         self.stats.fetched += 1;

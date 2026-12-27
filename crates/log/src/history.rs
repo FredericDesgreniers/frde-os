@@ -14,7 +14,7 @@
 //!
 //! Nothing here counts until [`Log::commit_history`]. Until then, only space
 //! that was already free is written to, so a crash leaves the old history whole.
-use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
+use crate::{clear_rest, crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
@@ -126,7 +126,8 @@ pub enum Fits {
 #[derive(Clone, Debug, Default)]
 pub struct Wipe {
     from: u64,
-    used: [u64; TIERS],
+    /// Where history was, now and for the disk.
+    heads: (Heads, Heads),
 }
 
 /// Note that `word` is inside. A search can skip records without its marks.
@@ -399,30 +400,40 @@ impl<D: BlockDevice> Log<D> {
 
     /// A record's content as it is stored, to put it elsewhere. If one mirror's
     /// copy is bad, it is repaired.
+    ///
+    /// When the power fails while a record is rewritten, one copy can be new and
+    /// the other old, or one can be broken. So each is judged by its own header,
+    /// and the first good one wins, which either finishes or undoes the rewrite.
     pub fn packed(&mut self, e: &Entry) -> Option<Packed> {
         let r = self.history.now.rings[e.tier];
-        if e.pos < r.tail || e.kind == Kind::Pad || ENTRY + e.len as usize > e.bytes() {
+        if e.pos < r.tail || e.kind == Kind::Pad {
             return None;
         }
         let place = self.place(e.tier, e.pos);
-        let mut good: Option<Vec<u8>> = None;
-        let mut bad = [false; 2];
+        let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
+        let mut copies = [None, None];
         for m in 0..2 {
             let mut b = vec![0u8; e.bytes()];
-            let read = self.dev.read(place + m * self.layout.mirror, &mut b).is_ok();
-            let fine = read && Entry::decode(&b, self.salt) == Some(*e) && crc32c(0, &b[ENTRY..ENTRY + e.len as usize]) == e.crc;
-            if fine {
-                good = good.or(Some(b));
-            } else {
-                bad[m as usize] = read;
+            if self.dev.read(place + m * self.layout.mirror, &mut b).is_ok() {
+                let found = Entry::decode(&b, self.salt).filter(same);
+                let packed = found.and_then(|f| f.packed(&b).filter(|p| crc32c(0, &p.bytes) == f.crc));
+                copies[m as usize] = Some((b, packed));
             }
         }
-        let b = good?;
-        for m in (0..2).filter(|m| bad[*m as usize]) {
-            // Failing to repair is no reason to fail: the good copy is still there.
-            let _ = self.dev.write(place + m * self.layout.mirror, &b);
+        let good = copies.iter().position(|c| c.as_ref().is_some_and(|(_, packed)| packed.is_some()))?;
+        let packed = copies[good].as_mut()?.1.take()?;
+        let mut whole = copies[good].as_ref()?.0.clone();
+        clear_rest(&mut whole, ENTRY + packed.bytes.len());
+        for m in [1 - good, good] {
+            let Some((_, was)) = copies[m].take().filter(|(bytes, _)| *bytes != whole) else { continue };
+            let written = self.dev.write(place + m as u64 * self.layout.mirror, &whole);
+            // Failing to repair a broken copy is no reason to fail: the good one is
+            // still there. But a whole one that is out of date must not stay.
+            self.failed |= (m == good || was.is_some()) && written.is_err();
+            // One copy at a time, also when the caller goes on to rewrite this record.
+            self.flush().ok()?;
         }
-        e.packed(&b)
+        Some(packed)
     }
 
     /// Where the chapter that starts with this record ends.
@@ -509,7 +520,7 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// Clear what is left of old data in unused space, a piece at a time. True
-    /// when all of it is clear.
+    /// when all of it is clear. What was dropped but not committed isn't unused yet.
     pub fn wipe_unused(&mut self, wipe: &mut Wipe) -> Result<bool, AppendError> {
         const PIECE: u64 = 256;
         if self.failed {
@@ -517,10 +528,10 @@ impl<D: BlockDevice> Log<D> {
         }
         // First the spare area, then the end of the live one, and the free part of each ring.
         let area = self.layout.area;
-        let used = self.history.used();
-        if used != wipe.used {
-            // Records that were added have moved the unused space.
-            *wipe = Wipe { from: 0, used };
+        let heads = (self.history.now, self.history.done);
+        if heads != wipe.heads {
+            // Records that came or went have moved the unused space.
+            *wipe = Wipe { from: 0, heads };
         }
         let mut from = wipe.from;
         if (area..area + self.tail).contains(&from) {

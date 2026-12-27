@@ -318,19 +318,29 @@ fn read_record<D: BlockDevice>(
         if crc32c(0, &raw[HEADER..HEADER + header.len as usize]) != header.payload_crc {
             continue;
         }
+        let clean = clear_rest(&mut raw, HEADER + header.len as usize);
         match &mut found {
             None => {
                 let mut good = [false; 2];
-                good[mirror as usize] = true;
+                good[mirror as usize] = clean;
                 found = Some(Record { header, raw, good });
             }
-            Some(first) => first.good[1] = first.header.crc == header.crc,
+            Some(first) => first.good[1] = clean && first.header.crc == header.crc,
         }
     }
     if found.is_none() && io_failed {
         return Err(OpenError::Io);
     }
     Ok(found)
+}
+
+/// Clear what comes after a record in its last block. When the power fails during
+/// a write, the record can be whole while older data is still behind it. False if
+/// there was any, so that the copy on disk must be written again.
+fn clear_rest(raw: &mut [u8], end: usize) -> bool {
+    let clean = raw[end..].iter().all(|x| *x == 0);
+    raw[end..].fill(0);
+    clean
 }
 
 /// Look for any intact record header matching `hit` from `offset` onwards.
@@ -872,6 +882,8 @@ fn repair<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, 
         // A mirror that can't be written stays bad; the other copy still counts.
         if !rec.good[mirror as usize] && dev.write(layout.at(mirror, area, offset), &rec.raw).is_ok() {
             report.repaired += 1;
+            // Never both copies at once. The flush that matters for errors comes at the end.
+            let _ = dev.flush();
         }
     }
 }

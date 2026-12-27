@@ -1,5 +1,5 @@
 use crate::{
-    archive::{read_state, write_state, Keeper},
+    archive::{read_state, write_state, Erasing, Keeper},
     model::{model_request, parse_command, parse_reply},
     past::{self, Hit, Loaded, Past},
     state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
@@ -1029,6 +1029,10 @@ impl<D: BlockDevice> Past for Runtime<D> {
                 s.apply(ev);
             }
         }
+        // Whoever looks, what is being erased is gone already. Seeing it now would
+        // make a copy that nobody erases.
+        let next = s.events + 1;
+        Erasing::of(&self.state).state(&mut s, next);
         Some(s)
     }
 

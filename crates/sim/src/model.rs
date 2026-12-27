@@ -186,9 +186,22 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
     json!({"say": "ok", "commands": commands, "done": rng.below(3) == 0}).to_string()
 }
 
+/// The name of a file that is erased for good now and then.
+pub fn secret(rng: &mut Rng) -> String {
+    format!("secret {}", rng.below(3))
+}
+
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(23) {
+    match rng.below(33) {
+        23 | 24 => json!({"do": "file.read", "path": secret(rng)}),
+        25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
+        27 => json!({"do": "file.find", "text": "s"}),
+        28 => json!({"do": "history.find", "text": "wrote"}),
+        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"])}),
+        30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
+        31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
+        32 => json!({"do": "view.delete", "name": "v"}),
         0..=2 => json!({"do": "file.write", "path": path, "content": "x".repeat(rng.below(3000) as usize)}),
         3 => json!({"do": "file.delete", "path": path}),
         4 => json!({"do": "file.read", "path": path}),

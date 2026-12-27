@@ -1,6 +1,6 @@
 //! Whole-system runs in the simulated world. See `World` for the rules checked.
 //! Replay one failure with: SEED=123 cargo test -p fos-sim --test world_chaos replay
-use fos_sim::world::{Stats, World};
+use fos_sim::world::{Stats, World, COMMANDS};
 
 const LONG: u64 = 9_000_000;
 fn steps(seed: u64) -> u64 {
@@ -32,11 +32,16 @@ fn runs(first: u64) {
         t.rewinds += s.rewinds;
         t.thinned += s.thinned;
         t.erased += s.erased;
+        t.quoted += s.quoted;
+        t.peeked += s.peeked;
+        t.commands.extend(&s.commands);
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.quoted, t.peeked].iter().all(|&n| n > 0));
     assert_eq!(long, t.thinned > 0);
+    let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();
+    assert!(missing.is_empty(), "nobody gave command {missing:?}, see `number` in world.rs");
 }
 
 #[test] fn chaos_a() { runs(0) }

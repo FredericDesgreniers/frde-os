@@ -64,6 +64,12 @@ impl SimDisk {
         self.media.entry(sector).or_insert([0; SECTOR])[byte % SECTOR] ^= 1 << bit;
     }
 
+    pub fn block(&mut self, block: u64) -> Vec<u8> {
+        let mut b = vec![0; BLOCK];
+        self.read(block, &mut b).expect("a working disk");
+        b
+    }
+
     /// Whether some text can still be found anywhere, also inside packed history.
     pub fn holds(&mut self, text: &str) -> bool {
         let has = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());

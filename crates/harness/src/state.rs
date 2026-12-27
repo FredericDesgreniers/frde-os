@@ -365,10 +365,12 @@ impl State {
             }
             Body::FileEdited { path, start, end, text } => {
                 let old = self.files.get(path).map_or("", |f| &*f.content);
-                if let (Some(a), Some(b)) = (old.get(..*start), old.get(*end..)) {
-                    let content = [a, text, b].concat().into();
-                    self.set_file(path, Some(File { content, changed: ev.at }));
-                }
+                let content = match (old.get(..*start), old.get(*end..)) {
+                    (Some(a), Some(b)) => [a, text, b].concat(),
+                    // While a file is being erased, what was edited can be gone already.
+                    _ => old.into(),
+                };
+                self.set_file(path, Some(File { content: content.into(), changed: ev.at }));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileDeleted { path } => {
