@@ -41,7 +41,10 @@ const PARALLEL: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
 pub fn run(only: &[String]) {
-    let efi = vm::build(None);
+    // A copy of our own, because the next build in this checkout replaces it.
+    let efi = vm::root().join(format!("run/e2e/kernel-{}.efi", std::process::id()));
+    fs::create_dir_all(efi.parent().unwrap()).unwrap();
+    fs::copy(vm::build(None), &efi).unwrap();
     no_vector_registers(&efi);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::open();
@@ -69,6 +72,7 @@ pub fn run(only: &[String]) {
                     println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
                     if !ok {
                         failed.lock().unwrap().push(*name);
+                        passed.remove(&format!("e2e-{name}"));
                     } else if *name != "internet" {
                         // That one also depends on the sites of others.
                         passed.add(&format!("e2e-{name}"), &hash);
@@ -77,6 +81,7 @@ pub fn run(only: &[String]) {
             });
         }
     });
+    let _ = fs::remove_file(&efi);
     let failed = failed.into_inner().unwrap();
     println!("{} passed, {} failed", cases.len() - failed.len(), failed.len());
     if !failed.is_empty() {

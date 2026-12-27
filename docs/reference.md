@@ -112,15 +112,15 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 
 `./os check` runs a test program only if it isn't, byte for byte, the one that
 passed last time in this checkout. Seeds are fixed, so the same program does the
-same. The tests of a crate whose code or tests use files, the clock, the network
-or other programs always run, and so does everything when `CHAOS_RUNS` or `SEED`
-is set. `./os e2e` skips a case that passed with the same kernel and the same
-`./os`, except `internet`. To repeat a case, name it. To repeat everything,
+same. Always run are tests that encrypt, since their keys are new every time, the
+tests of a crate that uses files, the clock, the network or other programs, and
+everything when `CHAOS_RUNS` or `SEED` is set. `./os e2e` skips a case that passed with the same kernel and the same
+`./os`, except `internet`. A failure makes it run again until it passes. To repeat a case, name it. To repeat everything,
 delete `target/passed`.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
-wait, and say so. Building isn't limited, but goes behind everything else on the
-computer, like the tests.
+wait, and say so. What `check` builds and runs goes behind everything else on the
+computer.
 
 ## Layers
 

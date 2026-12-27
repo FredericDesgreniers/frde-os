@@ -31,6 +31,10 @@ impl Passed {
         fs::create_dir_all(&self.0).unwrap();
         fs::write(self.0.join(name), hash).unwrap();
     }
+    /// It failed. Then an earlier pass of the same thing says nothing either.
+    pub fn remove(&self, name: &str) {
+        let _ = fs::remove_file(self.0.join(name));
+    }
 }
 
 /// Wait until no other checkout on this computer does the same. It's over when
@@ -76,6 +80,9 @@ mod tests {
         for other in [of("12", "4"), of("1", "23"), of("3", "12"), of("", "")] {
             assert!(!passed.has("t", &other));
         }
+        passed.remove("t");
+        passed.remove("u");
+        assert!(!passed.has("t", &first), "it failed later");
         fs::remove_dir_all(&dir).unwrap();
     }
 

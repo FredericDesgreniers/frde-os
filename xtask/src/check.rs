@@ -157,6 +157,11 @@ fn looks_outside(code: &str) -> bool {
         .any(|word| code.contains(word))
 }
 
+/// Whether this code encrypts, for which both sides choose new keys in every run.
+fn uses_chance(code: &str) -> bool {
+    ["fos_net", "net::", "net}", "net,"].iter().any(|word| code.contains(word))
+}
+
 fn code(folder: &Path) -> String {
     let Ok(all) = fs::read_dir(folder) else { return String::new() };
     all.map(|e| e.unwrap().path())
@@ -164,19 +169,26 @@ fn code(folder: &Path) -> String {
         .collect()
 }
 
-/// Run the test programs that haven't passed exactly as they are now. Their
-/// seeds are always the same, so running one again wouldn't tell anything new.
+/// Whether running this program again can't tell anything new: its seeds are
+/// always the same, and it sees nothing else that changes.
+fn repeats(p: &Program) -> bool {
+    let of = |folder: &str| code(&root().join(folder));
+    let own = fs::read_to_string(root().join(&p.file)).unwrap();
+    // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
+    !["crates/sim/src", "crates/web/src", &format!("{}src", p.folder), &format!("{}tests", p.folder)].iter().map(|f| of(f)).any(|c| looks_outside(&c)) && !uses_chance(&own)
+}
+
+/// Run the test programs that haven't passed exactly as they are now, and those
+/// that can end differently.
 fn test(programs: &[Program]) -> bool {
     let passed = Passed::open();
-    // What the tests share is in `sim`. These two ask for other runs than usual.
-    let usual = !looks_outside(&code(&root().join("crates/sim/src"))) && ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none());
+    // These ask for other runs than usual.
+    let usual = ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none());
     let left: Vec<_> = programs
         .iter()
         .filter_map(|p| {
-            let folder = root().join(&p.folder);
-            let remember = usual && !looks_outside(&[code(&folder.join("src")), code(&folder.join("tests"))].concat());
             let name = p.file.replace('/', "-");
-            let hash = remember.then(|| hash(&[p.path.as_ref()]));
+            let hash = (usual && repeats(p)).then(|| hash(&[p.path.as_ref()]));
             let known = hash.as_ref().is_some_and(|h| passed.has(&name, h));
             (!known).then_some((p, name, hash))
         })
@@ -184,13 +196,15 @@ fn test(programs: &[Program]) -> bool {
     let mut ok = true;
     if !left.is_empty() {
         let _turn = turn("tests");
-        for (p, name, hash) in &left {
+        for (p, name, before) in &left {
             let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
             if !out.status.success() {
                 ok = false;
+                passed.remove(name);
                 println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            } else if let Some(hash) = hash {
-                passed.add(name, hash);
+            } else if let Some(before) = before.as_ref().filter(|h| **h == hash(&[p.path.as_ref()])) {
+                // Someone can build another one while we wait or run, and then it's not known which one passed.
+                passed.add(name, before);
             }
         }
     }
@@ -350,10 +364,10 @@ mod tests {
     /// These may be remembered as passed, and our own tests never.
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
-        let sees = |folder: &str| looks_outside(&code(&root().join(folder)));
-        assert!(sees("xtask/src"));
-        for closed in ["crates/sim/src", "crates/sim/tests", "crates/app/tests"] {
-            assert!(!sees(closed), "{closed} looks at files, the clock or the network, so all its tests run every time. Test that in xtask.");
+        let again = |folder: &str, file: &str| repeats(&Program { file: format!("{folder}{file}"), folder: folder.into(), path: String::new() });
+        assert!(!again("xtask/", "src/main.rs"));
+        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("net", false), ("effects", false)] {
+            assert_eq!(again("crates/sim/", &format!("tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
         }
     }
 
