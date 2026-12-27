@@ -155,8 +155,11 @@ test = "crates/sim/tests/screen.rs undo_keeps_a_view_that_changed_since"
 [[rule]]
 rule = "What someone does in an app is theirs, so undo leaves it alone"
 file = "crates/harness/src/state.rs"
-code = "_ => true,\n                };\n                self.change_view"
-without = "_ => false,\n                };\n                self.change_view"
+code = '''
+if used {
+                        v.event = events;
+                    }'''
+without = "if used && ev.for_turn().is_some() { v.event = events; }"
 test = "crates/sim/tests/screen.rs undo_is_offered_when_it_works"
 
 [[rule]]
