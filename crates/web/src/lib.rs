@@ -16,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, Status, To};
+use fos_shell::{Edit, Key, Outside, Status, To};
 use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
@@ -41,8 +41,6 @@ pub enum Event {
     Drag(i32, i32),
     /// Pixels, downwards.
     Wheel(i32),
-    /// One of the requests that the page suggests.
-    Ask(String),
     Size(i32, i32),
     Online(bool),
     /// The answer to a request. Its body comes separately.
@@ -59,6 +57,11 @@ pub enum Event {
     Gone(String),
     /// The visitor signed in to Google, and this proves it for so many seconds.
     Google { token: String, seconds: u64 },
+    /// The page can connect a Google account.
+    #[serde(rename = "can_connect")]
+    CanConnect,
+    /// Whether that worked, for someone who just tried.
+    Connected(bool),
 }
 
 /// The key we know for a browser's name of it.
@@ -112,8 +115,12 @@ pub struct Step {
     pub requests: Vec<(u64, Request)>,
     /// The part of the picture that changed.
     pub drawn: Option<Rect>,
+    /// Where the texts are that can be typed in, if that changed.
+    pub texts: Option<Vec<Rect>>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
+    /// What only the page can do for someone who asks for it.
+    pub outside: Option<Outside>,
     /// Turn off, or on again.
     pub power: Option<bool>,
     /// The tab that should have the machine from now on.
@@ -183,6 +190,10 @@ impl<D: BlockDevice> Machine<D> {
     pub fn notify(&mut self, text: String) {
         self.surface.notify(text);
     }
+    /// Where the texts are that can be typed in.
+    pub fn texts(&self) -> &[Rect] {
+        &self.surface.texts
+    }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
         self.surface.frame()
@@ -193,7 +204,7 @@ impl<D: BlockDevice> Machine<D> {
         let screen = wanted.filter(|s| self.state().screens.contains_key(s)).unwrap_or(self.screen);
         if screen != self.screen {
             self.screen = screen;
-            self.surface = Surface::new(screen, self.rt.state());
+            self.surface.restart(screen, self.rt.state());
         }
         self.borrowed = (wanted != Some(screen)).then_some(self.fetches.now);
         self.rt.screen(now, screen, true).map(drop)
@@ -213,9 +224,7 @@ impl<D: BlockDevice> Machine<D> {
         let screen = self.seat(None);
         if self.rt.screen(now, screen, true)? {
             self.screen = screen;
-            let size = self.surface.size;
-            self.surface = Surface::new(screen, self.rt.state());
-            self.surface.size = size;
+            self.surface.restart(screen, self.rt.state());
         }
         Ok(())
     }
@@ -251,6 +260,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
             Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
+            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor()),
             Event::Note => {
                 if let Ok(note) = serde_json::from_slice(body) {
                     self.hear(now, note)?;
@@ -302,7 +312,6 @@ impl<D: BlockDevice> Machine<D> {
                     return Ok(());
                 };
                 let refused = self.carry_out(screen, now, wanted)?;
-                self.tell();
                 self.out.push(Note::Did { tab, n, refused });
             }
             Note::Ask { tab, about } => {
@@ -353,7 +362,7 @@ impl<D: BlockDevice> Machine<D> {
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step { copied: self.surface.shell.take_copied(), ..Step::default() };
+        let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         if let Some(c) = self.surface.shell.left(self.rt.state()) {
             self.rt.submit_on(self.screen, now, Actor::User, c)?;
         }
@@ -383,6 +392,7 @@ impl<D: BlockDevice> Machine<D> {
             let status = Status { durable: self.durable, saying: self.rt.saying() };
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
+        out.texts = self.surface.take_texts();
         Ok(out)
     }
 }

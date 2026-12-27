@@ -1,4 +1,4 @@
-use crate::types::*;
+use crate::{tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -222,6 +222,8 @@ pub struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
     pub theme: String,
+    /// While someone new is shown around: what comes next.
+    pub tour: Option<Tour>,
     /// Our address, while there is a network.
     pub network: Option<String>,
     pub turns: BTreeMap<u64, Turn>,
@@ -268,6 +270,7 @@ impl Default for State {
             last_screen: 0,
             open_view: None,
             theme: "dark".into(),
+            tour: None,
             network: None,
             turns: BTreeMap::new(),
             effects: BTreeMap::new(),
@@ -438,7 +441,7 @@ impl State {
         };
         let what = match &ev.body {
             // The chat has these.
-            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
+            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } | Body::Tour { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
                 let typed = matches!((input, &ev.by), (Input::Key(_), Actor::User));
                 self.typing = typed.then(|| name.clone());
@@ -516,6 +519,7 @@ impl State {
             self.last_screen = ev.screen;
         }
         let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
+        self.tour = self.tour.map(|t| t.after(ev));
         match &ev.body {
             Body::Booted => {
                 self.boots = self.boots.saturating_add(1);
@@ -650,6 +654,12 @@ impl State {
             Body::ThemeChanged { name } => {
                 self.theme = name.clone();
                 self.signal(json!({"type": "theme", "name": name}));
+            }
+            Body::Tour { on } => {
+                let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
+                if !on && before == Some(Tour::Look) {
+                    self.say(Chat::Agent, crate::tour::goodbye());
+                }
             }
             Body::NetworkChanged { address } => {
                 self.network = address.clone();
@@ -879,6 +889,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::Tour { on: true } => "the tour started".to_string(),
+        Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),

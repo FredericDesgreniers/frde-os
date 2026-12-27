@@ -295,6 +295,9 @@ fn scrolling_glides_to_its_place() {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
         px.clone()
     };
+    picture(&mut shell);
+    // The greeting for someone new fades in first.
+    while shell.glide(100) {}
     let start = picture(&mut shell);
     assert!(!shell.glide(8));
     shell.wheel(400);
@@ -1647,4 +1650,57 @@ fn long_lists_of_files_end() {
     let told = request["files"].as_array().unwrap();
     assert_eq!(told.len(), 60);
     assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));
+}
+
+/// What the agent did by pressing buttons can be undone too, without losing the app.
+#[test]
+fn undo_takes_back_what_the_agent_pressed() {
+    let mut d = Desk::new("Count", "let state = {n: 0}; function view() { return {type: \"button\", label: \"More\", action: () => state.n++} }");
+    d.press("call");
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "one more".into() }).unwrap();
+    let id = d.rt.pump(d.now).unwrap()[0].id;
+    let reply = r#"{"commands": [{"do": "app.press", "name": "Count", "button": "More"}], "done": true}"#;
+    d.rt.effect_done(d.now, id, EffectResult::Ok(reply.into())).unwrap();
+    assert_eq!(d.data("Count")["n"], 2);
+    d.rt.submit(d.now, Actor::User, Command::Undo { turn: None }).unwrap();
+    assert_eq!(d.data("Count")["n"], 1);
+}
+
+/// An idea on Home goes to the prompt, and only Enter sends it.
+#[test]
+fn an_idea_goes_to_the_prompt_first() {
+    let rt = runtime();
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut shell = Shell::new(rt.state());
+    shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    assert_eq!(shell.key(Key::Tab, rt.state()), None);
+    assert_eq!(shell.key(Key::Enter, rt.state()), None);
+    assert_eq!(shell.key(Key::Char('!'), rt.state()), None);
+    let Some(Intent::User(Command::Prompt { text })) = shell.key(Key::Enter, rt.state()) else { panic!("nothing was asked") };
+    assert!(text.starts_with("Make a grocery list") && text.ends_with('!'), "{text}");
+}
+
+/// What the tour suggests is where it's drawn, and goes to the prompt too.
+#[test]
+fn a_click_on_what_the_tour_suggests() {
+    let mut rt = runtime();
+    let saved = r#"{"commands": [{"do": "view.save", "name": "Groceries", "code": "let state = {n: 0}; function view() { return {type: \"button\", label: \"Milk\", action: () => state.n++} }"}, {"do": "view.open", "name": "Groceries"}], "done": true}"#;
+    rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Ok(saved.into())).unwrap();
+    let press = Press { button: Some("Milk".into()), n: Some(0), at: None, form: Default::default() };
+    rt.submit(1000, Actor::User, Command::AppPress { name: "Groceries".into(), press }).unwrap();
+    assert_eq!(rt.state().tour, Some(Tour::Share));
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut shell = Shell::new(rt.state());
+    for _ in 0..2 {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+        while shell.glide(50) {}
+    }
+    shell.click(580, 685, rt.state());
+    let asked = shell.key(Key::Enter, rt.state());
+    assert_eq!(asked, Some(Intent::User(Command::Prompt { text: "Add what's missing for pancakes".into() })));
+    // And beside it is the way out.
+    shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    assert_eq!(shell.click(770, 685, rt.state()), Some(Intent::User(Command::Tour { on: false })));
 }

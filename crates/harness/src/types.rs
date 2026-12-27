@@ -180,6 +180,9 @@ pub enum Command {
     AppInstall { name: String },
     #[serde(rename = "theme.set")]
     ThemeSet { name: String },
+    /// Show the person around, from the start, or stop that.
+    #[serde(rename = "tour")]
+    Tour { on: bool },
     /// Hand a message to the outside world. Can't be undone or safely repeated.
     #[serde(rename = "message.send")]
     MessageSend { to: String, body: String },
@@ -255,6 +258,8 @@ impl Command {
             ViewOpen { name, .. } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
             ThemeSet { name } => format!("Use the {name} theme"),
+            Tour { on: true } => "Start the tour".into(),
+            Tour { on: false } => "End the tour".into(),
             MessageSend { to, body } => format!("Send a message to {to}: {body}"),
             Web(w) => w.describe(),
             Power { reboot: true } => "Restart the computer".into(),
@@ -388,6 +393,8 @@ pub enum Body {
     ScreenClosed,
     ViewDeleted { name: String },
     ThemeChanged { name: String },
+    /// Someone new is shown around from the start, or that is over.
+    Tour { on: bool },
     /// We got an address on the network, or lost it.
     NetworkChanged { address: Option<String> },
     /// The command may have been malformed, so it is kept as raw data.

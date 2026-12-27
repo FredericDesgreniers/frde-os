@@ -124,9 +124,7 @@ impl Follower {
                 self.past.forget();
                 self.saying = saying;
                 if self.state.is_none() {
-                    let size = self.surface.size;
-                    self.surface = Surface::new(screen, &state);
-                    self.surface.size = size;
+                    self.surface.restart(screen, &state);
                 } else {
                     self.surface.move_to(screen);
                 }
@@ -157,7 +155,7 @@ impl Follower {
     }
 
     fn step(&mut self, now: u64, up: u64, me: &str, seen: bool, out: &mut Vec<Note>) -> Step {
-        let mut step = Step { copied: self.surface.shell.take_copied(), ..Step::default() };
+        let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         if !self.joined && self.asked.is_none_or(|at| up >= at + ASK_MS) {
             self.asked = Some(up);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
@@ -181,6 +179,7 @@ impl Follower {
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
             let status = Status { durable: self.durable, saying: self.saying.as_deref() };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
+            step.texts = self.surface.take_texts();
         }
         step
     }
@@ -248,10 +247,10 @@ impl<D: BlockDevice> Tab<D> {
         let mut mine = std::mem::replace(&mut f.surface, Surface::new(0, &State::default()));
         if f.state.is_some() {
             mine.move_to(m.screen);
-            m.surface = mine;
         } else {
-            m.surface.size = mine.size;
+            mine.restart(m.screen, m.state());
         }
+        m.surface = mine;
         if let Some((token, until)) = &self.google {
             m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
         }
@@ -302,12 +301,13 @@ impl<D: BlockDevice> Tab<D> {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }
-            // Before the first state there is nothing to do anything with, but one can already ask.
+            Event::Connected(all) => f.surface.connected(all && self.google.as_ref().is_some_and(|(_, until)| self.up < *until)),
+            // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();
-                if let Event::Size(..) = event {
+                if let Event::Size(..) | Event::CanConnect = event {
                     f.surface.input(event, &nothing);
-                } else if let Some(intent) = f.state.as_ref().or(matches!(event, Event::Ask(_)).then_some(&nothing)).and_then(|s| f.surface.input(event, s)) {
+                } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(intent.into(), &self.name, &mut self.out);
                 }
             }

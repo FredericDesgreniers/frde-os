@@ -101,8 +101,7 @@ impl Past for View<'_> {
             Moment::Event(n) => About::Event(n),
             Moment::Time(at) => About::Time(at),
         };
-        let Some(Answer::State(Some(mut s))) = self.ask(about) else { return None };
-        s.modernize();
+        let Some(Answer::State(Some(s))) = self.ask(about) else { return None };
         Some(*s)
     }
     fn oldest(&mut self) -> Option<(u64, u64)> {

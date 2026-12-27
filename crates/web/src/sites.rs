@@ -19,6 +19,10 @@ const ACCOUNT_SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
 #[derive(Deserialize)]
 struct Site {
     name: String,
+    link: String,
+    /// What it wants to read next to that link.
+    #[serde(default)]
+    credit: Option<String>,
     /// What its addresses start with.
     starts: Vec<String>,
     /// Milliseconds between the starts of two requests.
@@ -28,6 +32,15 @@ struct Site {
     /// The header in which it wants to know who we are.
     #[serde(default)]
     says: Option<String>,
+}
+
+fn sites() -> Vec<Site> {
+    serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
+}
+
+/// Many of them ask for a link to where their data is from: a text and an address.
+pub fn credits() -> Vec<(String, String)> {
+    sites().into_iter().map(|s| (s.credit.unwrap_or(s.name), s.link)).collect()
 }
 
 /// An address in full, written so that a browser can't read it as another.
@@ -75,7 +88,7 @@ pub struct Fetches {
 
 impl Default for Fetches {
     fn default() -> Self {
-        let sites: Vec<Site> = serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites");
+        let sites = sites();
         let lines = sites.iter().map(|_| Default::default()).collect();
         Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0, google: None }
     }
@@ -110,6 +123,11 @@ impl Fetches {
         std::mem::take(&mut self.new)
     }
 
+    /// Whether there is proof of who the visitor is at Google, that still counts.
+    pub fn knows_visitor(&self) -> bool {
+        self.google.as_ref().is_some_and(|(_, until)| self.now < *until)
+    }
+
     /// The visitor signed in to Google in the page, for this many seconds.
     pub fn signed_in(&mut self, token: String, seconds: u64) {
         // A little less, so that it doesn't expire on its way.
@@ -122,7 +140,7 @@ impl Fetches {
         let google = self.google.as_ref().filter(|(_, until)| account["account"] == "google" && now < *until);
         let (status, body) = match google {
             Some((token, _)) => (200, serde_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
-            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google, and then Refresh in the app".into()),
+            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google on Home, and then Refresh in the app".into()),
         };
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
     }

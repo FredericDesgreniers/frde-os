@@ -7,7 +7,7 @@ const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
-let wasm, context, file, timer, image, name, began, stepped = 0, shown = false;
+let wasm, context, file, timer, image, name, stepped = 0, shown = false;
 /** Whether this tab has the machine's lock, and what lets go of it or stops waiting for it. */
 let held = false, release = () => {}, quit = () => {};
 // Tabs with another version of this program may not understand each other, so those can't meet here.
@@ -83,9 +83,10 @@ const page = {
       image = new ImageData(new Uint8ClampedArray(pixels, at, w * h * 4), w, h);
     }
     context.putImageData(image, 0, 0, x, y, partW, partH);
-    if (!shown) postMessage({ shown: performance.now() - began, here: held });
+    if (!shown) postMessage({ shown: true });
     shown = true;
   },
+  texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
   power(reboot) {
     others.postMessage({ power: reboot === 1 });
@@ -107,6 +108,9 @@ const page = {
   },
   screen: (screen) => postMessage({ screen }),
   trouble: (at, n) => postMessage({ trouble: text(at, n) }),
+  open: (at, n) => postMessage({ open: text(at, n) }),
+  connect: () => postMessage({ connect: true }),
+  start_over: () => postMessage({ startOver: true }),
 };
 
 function send(event, body = new Uint8Array()) {
@@ -176,7 +180,6 @@ async function take(opening) {
   file = found?.handle;
   if (!timer) return close();
   run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0));
-  postMessage({ here: true });
 }
 
 /** Holds the machine's lock until `release`. */
@@ -184,7 +187,6 @@ const hold = () => new Promise((done) => {
   held = true;
   release = () => {
     held = false;
-    postMessage({ here: false });
     done();
   };
 });
@@ -236,7 +238,6 @@ onmessage = async ({ data }) => {
     console.error(e);
     return off({ crashed: true });
   }
-  began = performance.now();
   run(() => {
     const me = new TextEncoder().encode(name);
     bytes(wasm.inbox(me.length), me.length).set(me);

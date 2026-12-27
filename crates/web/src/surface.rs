@@ -1,13 +1,22 @@
 //! What one tab shows and hears: the shell with its picture. The same whether
 //! the machine is here or in another tab, because it only needs the state.
-use crate::{key, Event};
+use crate::{key, sites, Event};
 use fos_harness::State;
-use fos_shell::{Intent, Shell, Status};
+use fos_shell::{Demo, Intent, Shell, Status};
 use fos_ui::{Canvas, Fonts, Rect};
+use serde::Deserialize;
 
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
+
+/// The model that the website's server asks.
+#[derive(Deserialize)]
+struct Model {
+    name: String,
+    maker: String,
+    id: String,
+}
 
 pub struct Surface {
     pub shell: Shell,
@@ -19,12 +28,26 @@ pub struct Surface {
     said: Option<String>,
     glided: u64,
     drawn_second: u64,
+    /// Where the page knows that texts are.
+    pub texts: Vec<Rect>,
+    can_connect: bool,
+}
+
+fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
+    let Model { name, maker, id } = serde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
+    Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits(), can_connect })
 }
 
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
-        let shell = Shell::on(screen, state);
-        Surface { shell, fonts: Fonts::new(), size: (1280, 800), frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        let shell = shell(screen, state, false);
+        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+    }
+
+    /// Begin with this screen, as nobody has seen it here yet.
+    pub fn restart(&mut self, screen: u64, state: &State) {
+        self.shell = shell(screen, state, self.can_connect);
+        self.dirty = true;
     }
 
     /// Go on with this screen of a machine that may be another one than before.
@@ -36,6 +59,17 @@ impl Surface {
     pub fn notify(&mut self, text: String) {
         self.shell.notify(text);
         self.dirty = true;
+    }
+
+    /// Someone tried to connect Google. The page may say that it worked, but only proof counts.
+    pub fn connected(&mut self, proven: bool) {
+        self.notify(if proven { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
+    }
+
+    /// Where the texts are that can be typed in, if that changed.
+    pub fn take_texts(&mut self) -> Option<Vec<Rect>> {
+        let texts = self.shell.texts();
+        (texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
     }
 
     pub fn frame(&self) -> (&[u32], i32) {
@@ -58,7 +92,10 @@ impl Surface {
                 self.shell.drag(x, y);
             }
             Event::Wheel(d) => self.shell.wheel(d),
-            Event::Ask(text) => return self.shell.say(&text, state),
+            Event::CanConnect => {
+                self.can_connect = true;
+                self.shell.can_connect();
+            }
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             _ => {}
         }

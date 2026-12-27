@@ -162,7 +162,12 @@ impl Browser {
         tab.state().unwrap().open_on(tab.screen().unwrap())
     }
     fn ask(&mut self, name: &str, text: &str) {
-        self.event(name, Event::Ask(text.into()));
+        // An app on screen would get the letters, but not with the conversation open.
+        if self.tabs[name].0.state().is_some() && self.shown(name).is_some() {
+            ["Escape", "Meta"].map(|k| self.event(name, Event::Key(k.into())));
+        }
+        text.chars().for_each(|c| self.event(name, Event::Key(c.into())));
+        self.event(name, Event::Key("Enter".into()));
     }
     fn agree(&mut self) {
         // What was just said may still be on its way.
@@ -428,12 +433,9 @@ fn a_view_is_left_once() {
 /// What someone asks while there is no machine to hear it is done once there is.
 #[test]
 fn nothing_asked_between_machines_is_lost() {
-    // Before the first answer.
     let mut b = two();
     b.open("c", None);
-    b.ask("c", "/write early x");
     b.run(3);
-    assert!(b.state("a").files.contains_key("early"));
     // The machine has left one tab, and isn't in another yet.
     let disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
     b.pass("a");

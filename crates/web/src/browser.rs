@@ -5,6 +5,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 use crate::{Event, Machine, Tab};
 use fos_harness::Fatal;
+use fos_shell::Outside;
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use std::cell::RefCell;
 
@@ -21,8 +22,16 @@ extern "C" {
     fn request(json: *const u8, len: usize);
     /// Show part of the picture: its pixels, size, and the part.
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
+    /// Where the texts are that can be typed in, as a list of [x, y, w, h] in JSON.
+    fn texts(json: *const u8, len: usize);
     /// Text for the clipboard.
     fn copied(text: *const u8, len: usize);
+    /// Open an address in a new tab.
+    fn open(url: *const u8, len: usize);
+    /// Connect the visitor's Google account, once they've read what that means.
+    fn connect();
+    /// Erase the disk, if the person is sure.
+    fn start_over();
     fn power(reboot: i32);
     /// Tell the other tabs, in JSON.
     fn tell(json: *const u8, len: usize);
@@ -188,20 +197,25 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
                 notice = match e {
-                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
-                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
+                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                 };
             }
         }
     }
+    let saved = opened.is_some();
     let m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
-        let mut m = Machine::open(disk, now as u64, salt as u64, false).expect("memory disk");
-        m.notify(notice.into());
-        m
+        Machine::open(disk, now as u64, salt as u64, false).expect("memory disk")
     });
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
-    tab(|t| t.take(now as u64, m));
+    tab(|t| {
+        t.take(now as u64, m)?;
+        if let (Some(m), false) = (t.machine(), saved) {
+            m.notify(notice.into());
+        }
+        Ok(())
+    });
 }
 
 /// Something happened. The inbox has `json` bytes that say what, and then a body.
@@ -225,9 +239,23 @@ extern "C" fn step(now: f64, up: f64) {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
     }
+    if let Some(texts) = out.texts {
+        let json = serde_json::json!(texts.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { self::texts(json.as_ptr(), json.len()) }
+    }
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { copied(text.as_ptr(), text.len()) }
+    }
+    match out.outside {
+        // SAFETY: JavaScript only reads the text during the call.
+        Some(Outside::Open(url)) => unsafe { open(url.as_ptr(), url.len()) },
+        // SAFETY: it takes nothing.
+        Some(Outside::Connect) => unsafe { connect() },
+        // SAFETY: it takes nothing.
+        Some(Outside::StartOver) => unsafe { start_over() },
+        None => {}
     }
     if let Some(r) = out.drawn {
         TAB.with_borrow(|t| {

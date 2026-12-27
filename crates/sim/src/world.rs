@@ -51,7 +51,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 30;
+pub const COMMANDS: usize = 31;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -86,6 +86,7 @@ fn number(c: &Command) -> usize {
         Command::Resolve { .. } => 27,
         Command::AppRun { .. } => 28,
         Command::AppInstall { .. } => 29,
+        Command::Tour { .. } => 30,
     }
 }
 
@@ -186,7 +187,12 @@ impl World {
                         for (i, &at) in tried.iter().enumerate() {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
+                                let new = s.events == 0;
                                 s.apply(&Event { at, by: Actor::System, cause: None, screen: 0, body: Body::Booted });
+                                // Never one without the other.
+                                if new {
+                                    s.apply(&Event { at, by: Actor::System, cause: None, screen: 0, body: Body::Tour { on: true } });
+                                }
                             }
                         }
                         s

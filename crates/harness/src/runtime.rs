@@ -130,7 +130,11 @@ impl<D: BlockDevice> Runtime<D> {
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
+        let new = rt.state.events == 0;
         rt.emit(&Actor::System, Body::Booted);
+        if new {
+            rt.emit(&Actor::System, Body::Tour { on: true });
+        }
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
@@ -387,7 +391,9 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 match &ev.body {
                     Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => files.push(path.clone()),
-                    Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } => views.push(name.clone()),
+                    Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } | Body::AppRan { name, .. } => {
+                        views.push(name.clone())
+                    }
                     _ => {}
                 }
             }
@@ -831,7 +837,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ViewClose { screen: Some(n) } | Command::ViewOpen { screen: Some(n), .. } if !s.screens.contains_key(n) => {
                 Err(format!("there's no screen {n}"))
             }
-            Command::ViewClose { .. } => Ok(()),
+            Command::ViewClose { .. } | Command::Tour { .. } => Ok(()),
             Command::ViewOpen { name, .. } | Command::ViewDelete { name } | Command::ViewRead { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
@@ -979,6 +985,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
+            Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
