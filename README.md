@@ -19,6 +19,9 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   log. All state is a reduction of it: files, chats, timers, and the variables
   inside apps. A restart loads the last snapshot, replays the events after it, and
   continues where it was.
+- **The past is kept.** Older events move to a compressed history on the same
+  disk. You and the agent can look at any past moment, search it, and bring a file,
+  an app or everything back as it was. When the disk is full, the oldest goes first.
 - **Durable first.** An event is flushed to disk before anything goes out into the
   world. The log is checksummed and kept in two mirrors, and a damaged one is
   repaired from the other.
@@ -58,7 +61,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
-| **Evals** | Real models get 38 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 42 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 

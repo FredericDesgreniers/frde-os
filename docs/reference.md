@@ -25,7 +25,8 @@ and messages and web requests that aren't settled.
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
 `write a note`, `delete a file` and `make a game`. The network is real: `/get news.ycombinator.com` downloads a
-page. `/help` lists the commands that work without a model. Stop it at any
+page. `/help` lists the commands that work without a model, `/undo` and `/back 60`
+among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
@@ -48,7 +49,9 @@ publishes `main`, and needs the right to push to the website.
   for the page. Only one tab can have it, so the machine runs in that one.
   In front of it is a map of which parts were ever written (`log/src/sparse.rs`), because
   the log looks at its whole disk to start, and each read is slow in a browser.
-  A disk from before the map is a file with another name, and works as it did.
+  A disk from before the map is a file with another name.
+  A disk from before there was history isn't converted here: it's left alone until
+  the user starts over.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
@@ -64,6 +67,9 @@ publishes `main`, and needs the right to push to the website.
   or stop hidden tabs. If one was stopped before it could move, the others say so.
 - A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
+- The past is only on the disk, so a tab asks the machine for what its History page shows.
+  Two apps that tick at the same time take more room in old history than one after
+  the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so the older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own.
 - The display sets the pace: the machine goes around once for each picture it
@@ -72,6 +78,12 @@ publishes `main`, and needs the right to push to the website.
   `random_input` compares it with drawing everything.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
+- The website passes the model's answer on as it comes, and the pill shows what it
+  says before the rest is there. That is only on the screen: the log gets an
+  answer once it's whole, and one that breaks off is asked for again. On its own
+  kernel the machine still waits for the whole answer.
+- When you start typing, at most once a minute, the page asks the website to
+  connect to the model already.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
@@ -86,9 +98,10 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 38 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 42 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
+~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
 ```
 
 A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
@@ -220,12 +233,52 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
 
+## History
+
+When the log is compacted, old events move to history, and
+any moment in it can be looked at and brought back:
+
+- The **History** page (F3) has a line to press, arrow keys to step through time,
+  the app that was open as it looked then, search, and buttons that bring back a
+  file, an app or everything.
+- `/undo` takes back what the agent changed in its last request. `/back 60` puts
+  everything back as it was a minute ago. An agent has `undo`, `rewind`,
+  `history.read` and `history.find`.
+- Going back is a new event, so it can be undone too. It doesn't unsend messages.
+- `/erase name` deletes a file and removes its content from history, for good, also
+  where an agent read it. Copies elsewhere stay, such as in the chat, in other
+  files, under a name it had before, and in what was sent to a model.
+
+How it works: history is three rings on each copy of the disk. Records are
+compressed, and a whole state is kept now and then, so any moment is a few dozen
+reads away. As records move from ring to ring, ticks of apps are joined: first
+those within a second, then whole runs. Their result stays exact, and everything
+you, an agent or the system did is kept as it was. When the last ring is full,
+the oldest goes first. All of it happens in small steps between other work.
+
+Measured with Snake running all the time, on a PC:
+
+| | 1 million events | 10 million events |
+|---|---|---|
+| History, per copy | 13 MB | 78 MB |
+| Start, without the firmware | 13 ms | 26 ms |
+| Longest pause, on a quiet PC | 6 ms | not measured |
+| Any past moment | about 0.15 s | about 0.25 s |
+
+`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from
+before there was history is converted at the next start, and the old one is kept
+next to it as `disk-before-history.img`.
+
 ## Rules the tests enforce
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.
 - Damage to one mirror is repaired. Damage to both is refused, never hidden,
   except when it hits only the very last batch: that looks like a torn write.
+- Any moment in history is exactly the state as it was, also after ticks were joined.
+- Damage to both copies of an old record loses that part of history. The closest
+  moment before it is shown instead, never something that wasn't so.
+- The content of an erased file is gone from the disk once the system says so.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
 - Work that needs the network waits for it, also across restarts.
@@ -243,4 +296,5 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter, and don't tick in
   the background.
-- **Full history.** Compaction keeps the state and drops old events.
+- **Endless history.** When the disk is full, the oldest moments go. After ticks
+  were joined, the moments between them can't be seen any more.

@@ -187,7 +187,10 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
-                notice = "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.";
+                notice = match e {
+                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                };
             }
         }
     }

@@ -255,7 +255,7 @@ fn closing_the_tab_with_the_machine_moves_it() {
     }
     b.event("b", Event::Key("Enter".into()));
     b.run(3);
-    assert_eq!(b.state("b").files["note"].content, "x");
+    assert_eq!(b.state("b").files["note"].content.as_ref(), "x");
     // Nobody looks at the other screen any more.
     assert_eq!(b.state("b").screens.len(), 2);
     b.run(700);
@@ -321,7 +321,85 @@ fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
     }
     b.run(3);
     assert!(b.trouble.is_empty());
-    assert_eq!(b.state("b").files["late"].content, "x");
+    assert_eq!(b.state("b").files["late"].content.as_ref(), "x");
+}
+
+/// The past is on the disk, but every tab can look at it and bring it back.
+#[test]
+fn every_tab_can_look_back() {
+    let mut b = two();
+    b.ask("a", "/write plan first");
+    b.run(3);
+    b.ask("a", "/write plan second");
+    b.run(3);
+    b.ask("b", "history");
+    b.run(3);
+    let picture = |b: &Browser| b.tabs["b"].0.frame().0.to_vec();
+    let mut before = picture(&b);
+    for _ in 0..3 {
+        b.event("b", Event::Key("ArrowLeft".into()));
+        b.run(6);
+        let now = picture(&b);
+        assert!(now != before, "nothing new to see");
+        before = now;
+    }
+    // A machine that moves while a tab waits for an answer is asked again.
+    b.event("b", Event::Key("ArrowLeft".into()));
+    b.up += 16;
+    b.step("b");
+    b.open("c", None);
+    b.run(3);
+    b.close("a");
+    b.run(10);
+    assert!(b.trouble.is_empty());
+    b.ask("b", "/back 100000");
+    b.run(3);
+    assert!(b.state("c").files.is_empty());
+    b.agree();
+}
+
+/// What the agent says shows in every tab while its answer is still coming.
+#[test]
+fn every_tab_hears_the_agent_speak() {
+    let mut b = two();
+    b.slow = true;
+    b.ask("b", "hello");
+    b.run(4);
+    let id = b.late[0].1;
+    // Still, so that only the words can change the picture.
+    b.run(80);
+    // Above the pill, where the light in it doesn't reach.
+    let above = |b: &Browser| {
+        let (frame, w) = b.tabs["b"].0.frame();
+        frame[..frame.len() - (90 * w) as usize].to_vec()
+    };
+    let quiet = above(&b);
+    b.run(5);
+    assert!(above(&b) == quiet);
+    b.tabs.get_mut("a").unwrap().0.event(NOW + b.up, Event::Part { id }, br#"{"say": "These are the first words"#).unwrap();
+    b.run(20);
+    assert!(above(&b) != quiet);
+}
+
+/// Two apps that run at once don't push everything else out of what just happened.
+#[test]
+fn two_games_keep_two_lines() {
+    let mut b = two();
+    let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    for (tab, name) in [("a", "one"), ("b", "two")] {
+        let save = serde_json::json!({"do": "view.save", "name": name, "code": code});
+        let wanted = Wanted::User(serde_json::from_value(save).unwrap());
+        let note = Note::Do { tab: "b".into(), n: 1000, wanted };
+        b.tabs.get_mut("a").unwrap().1.push_back(serde_json::to_string(&note).unwrap());
+        b.run(2);
+        b.ask(tab, &format!("/open {name}"));
+    }
+    b.run(3);
+    let lines = b.state("a").recent.len();
+    b.run(300);
+    assert!(b.state("a").recent.len() <= lines + 2, "{:?}", b.state("a").recent);
+    assert!(b.state("b").views.values().all(|v| v.vars["n"].as_u64() > Some(100)));
+    b.agree();
 }
 
 #[test]
@@ -434,13 +512,13 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = serde_json::to_string(b.state("a")).unwrap();
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), beat: 0, durable: true };
+    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), beat: 0, saying: None, durable: true };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
         serde_json::to_string(&fake).unwrap(),
         serde_json::to_string(&stranger).unwrap(),
-        r#"{"events":{"after":0,"events":[],"beat":1}}"#.into(),
+        r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into(),
         r#"{"seen":{"tab":"x","seen":true}}"#.into(),
         r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
         r#"{"do":{"tab":"b","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),
@@ -456,7 +534,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
     // One that missed something starts from the state again.
-    b.tabs.get_mut("b").unwrap().1.push_back(r#"{"events":{"after":3,"events":[],"beat":1}}"#.into());
+    b.tabs.get_mut("b").unwrap().1.push_back(r#"{"events":{"after":3,"events":[],"beat":1,"saying":null}}"#.into());
     b.run(3);
     b.agree();
 }

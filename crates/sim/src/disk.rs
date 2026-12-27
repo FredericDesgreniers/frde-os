@@ -1,6 +1,6 @@
 //! A disk that behaves as badly as real ones are allowed to.
 use crate::Rng;
-use fos_log::{BlockDevice, IoError, BLOCK};
+use fos_log::{history::content_at, BlockDevice, IoError, BLOCK};
 use std::collections::BTreeMap;
 
 const SECTOR: usize = 512;
@@ -65,6 +65,20 @@ impl SimDisk {
         let sector = block * (BLOCK / SECTOR) as u64 + (byte / SECTOR) as u64;
         let bit = self.rng.below(8);
         self.media.entry(sector).or_insert([0; SECTOR])[byte % SECTOR] ^= 1 << bit;
+    }
+
+    pub fn block(&mut self, block: u64) -> Vec<u8> {
+        let mut b = vec![0; BLOCK];
+        self.read(block, &mut b).expect("a working disk");
+        b
+    }
+
+    /// Whether some text can still be found anywhere, also inside packed history.
+    pub fn holds(&mut self, text: &str) -> bool {
+        let has = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());
+        let mut all = vec![0; self.blocks as usize * BLOCK];
+        self.read(0, &mut all).expect("a working disk");
+        has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))
     }
 
     fn op(&mut self) -> Result<(), IoError> {

@@ -2,9 +2,12 @@
 //! outbox for messages. Things fail at any point, and the rules are checked throughout.
 use crate::{disk::SimDisk, model, Rng};
 use fos_harness::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-const BLOCKS: u64 = 1024;
+/// Small, so that history fills up. The smaller ones have to thin it out and drop some.
+fn blocks(seed: u64) -> u64 {
+    if seed.is_multiple_of(3) { 640 } else { 1024 }
+}
 
 struct Work {
     due: u64,
@@ -21,8 +24,65 @@ pub struct Stats {
     pub fetched: u64,
     pub outages: u64,
     pub compactions: u64,
+    /// How often a batch didn't fit while the other area still had to go to history.
+    pub squeezed: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
+    pub looks_back: u64,
+    pub rewinds: u64,
+    pub thinned: u64,
+    pub erased: u64,
+    /// How often text was added at the start of a file that was erased later.
+    pub fronted: u64,
+    /// How often an agent erased one.
+    pub regretted: u64,
+    /// How often it wrote it in the same batch, and that didn't fit in the live area.
+    pub spilled: u64,
+    /// How often an agent wrote such a file.
+    pub confided: u64,
+    /// How often an agent read something that was erased later.
+    pub quoted: u64,
+    /// How often one tried to while it was being erased.
+    pub peeked: u64,
+    /// Which commands agents gave. They can do all that a user can, so they must try it.
+    pub commands: BTreeSet<usize>,
+}
+
+/// How many commands there are. Raise it with every number that you add below.
+pub const COMMANDS: usize = 28;
+/// By name, so that a new command doesn't compile until it has a number here.
+/// After that, the chaos tests fail until they use it.
+fn number(c: &Command) -> usize {
+    match c {
+        Command::Prompt { .. } => 0,
+        Command::CancelTurn { .. } => 1,
+        Command::FileWrite { .. } => 2,
+        Command::FileRead { .. } => 3,
+        Command::FileDelete { .. } => 4,
+        Command::FileMove { .. } => 5,
+        Command::FileFind { .. } => 6,
+        Command::FileErase { .. } => 7,
+        Command::HistoryRead { .. } => 8,
+        Command::HistoryFind { .. } => 9,
+        Command::Rewind { .. } => 10,
+        Command::Undo { .. } => 11,
+        Command::TimerSet { .. } => 12,
+        Command::TimerCancel { .. } => 13,
+        Command::ViewSave { .. } => 14,
+        Command::ViewRead { .. } => 15,
+        Command::ViewOpen { .. } => 16,
+        Command::ViewClose { .. } => 17,
+        Command::ViewDelete { .. } => 18,
+        Command::AppKey { .. } => 19,
+        Command::AppPress { .. } => 20,
+        Command::AppSet { .. } => 21,
+        Command::AppRestart { .. } => 22,
+        Command::ThemeSet { .. } => 23,
+        Command::MessageSend { .. } => 24,
+        Command::Web { .. } => 25,
+        Command::Power { .. } => 26,
+        Command::Resolve { .. } => 27,
+    }
 }
 
 pub struct World {
@@ -38,12 +98,45 @@ pub struct World {
     /// Extra deliveries that the user or an agent explicitly asked for.
     repeats: BTreeMap<u64, u64>,
     faults: bool,
+    /// States that were certainly durable, by the number of their last event.
+    seen: BTreeMap<u64, String>,
+    /// Files that will be erased, each with a word that only it has.
+    hidden: Vec<(String, String)>,
+    /// The words of those that were.
+    secrets: Vec<String>,
     pub stats: Stats,
+}
+
+fn print(s: &State) -> String {
+    // What erased files held is the one thing that may go from the past.
+    let mut s = s.clone();
+    s.files.iter_mut().filter(|(p, _)| p.starts_with("secret")).for_each(|(_, f)| f.content = "".into());
+    let sizeless = |l: &mut String| {
+        if l.contains("wrote secret") {
+            l.truncate(l.find(" (").unwrap_or(l.len()));
+        }
+    };
+    s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
+    // Neither may what an agent read in them.
+    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
+    let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
+    lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
+    serde_json::to_string(&s).expect("a state is JSON")
+}
+
+/// Whether only ticks happened after event `shown`, up to the moment that this
+/// state is from. Those may be joined. If anything else did, history has lost it.
+pub fn only_ticks_since(shown: u64, state: &str) -> bool {
+    let s: serde_json::Value = serde_json::from_str(state).expect("a state");
+    let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
+    // Ticks in a row have the number of the first.
+    let ticks = !s["ticks"].as_object().expect("a map").is_empty();
+    shown + ticks as u64 >= last
 }
 
 impl World {
     pub fn new(seed: u64) -> Self {
-        let disk = Runtime::format(SimDisk::new(BLOCKS, seed), seed | 1).expect("format");
+        let disk = Runtime::format(SimDisk::new(blocks(seed), seed), seed | 1).expect("format");
         let mut w = World {
             seed,
             rng: Rng::new(seed ^ 0x77),
@@ -54,6 +147,9 @@ impl World {
             outbox: BTreeMap::new(),
             repeats: BTreeMap::new(),
             faults: true,
+            seen: BTreeMap::new(),
+            hidden: vec![],
+            secrets: vec![],
             stats: Stats::default(),
         };
         w.boot(disk, State::default());
@@ -127,7 +223,34 @@ impl World {
                 *self.repeats.entry(*id).or_default() += 1;
             }
         }
+        self.seen.insert(new.events, print(&new));
         self.acked = new;
+    }
+
+    /// What we can still see of the past is what happened then.
+    fn look_back(&mut self, times: u64) {
+        let seen = std::mem::take(&mut self.seen);
+        // A disk that can't be read right now shows less, so look without that.
+        let disk = self.rt().device();
+        let faults = (disk.io_error_permille, disk.crash_in.take());
+        disk.io_error_permille = 0;
+        let numbers: Vec<u64> = seen.keys().copied().collect();
+        for _ in 0..times {
+            let n = *self.rng.pick(&numbers);
+            let Some(past) = self.rt().past(Moment::Event(n)) else { continue };
+            assert!(past.events <= n, "seed {}: asked for event {n}, got {}", self.seed, past.events);
+            assert!(only_ticks_since(past.events, &seen[&n]), "seed {}: asked for event {n}, got {}, and something happened in between", self.seed, past.events);
+            if let Some(was) = seen.get(&past.events) {
+                let is = print(&past);
+                let at = is.bytes().zip(was.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(100);
+                let near = |s: &str| s.chars().skip(at).take(300).collect::<String>();
+                assert!(is == *was, "seed {}: event {} isn't as it was:\n{}\n{}", self.seed, past.events, near(&is), near(was));
+                self.stats.looks_back += 1;
+            }
+        }
+        let disk = self.rt().device();
+        (disk.io_error_permille, disk.crash_in) = faults;
+        self.seen = seen;
     }
 
     /// Unwrap a harness call; a disk failure means a restart.
@@ -168,7 +291,7 @@ impl World {
 
     fn user_action(&mut self) {
         let path = format!("f{}", self.rng.below(6));
-        match self.rng.below(16) {
+        match self.rng.below(19) {
             0..=2 => {
                 self.stats.turns += 1;
                 self.submit(Command::Prompt { text: "do things".into() });
@@ -203,11 +326,63 @@ impl World {
                     self.submit(Command::CancelTurn { turn });
                 }
             }
+            16 => {
+                let now = self.rt().state().events;
+                let event = now.saturating_sub(self.rng.below(400));
+                let point = When { event: Some(event), ..Default::default() };
+                let (file, view) = match self.rng.below(3) {
+                    0 => (Some(path), None),
+                    1 => (None, Some("app".to_string())),
+                    _ => (None, None),
+                };
+                let was = self.rt().past(Moment::Event(event));
+                let all = file.is_none() && view.is_none();
+                let had = self.rt().state().timers.clone();
+                if let Some(Outcome::Done(_)) = self.submit(Command::Rewind { point, file, view }) {
+                    self.stats.rewinds += 1;
+                    let (was, is) = (was.expect("it was there"), &self.acked);
+                    if all {
+                        // What is being erased doesn't come back.
+                        let files = |s: &State| -> Vec<_> {
+                            let kept = s.files.iter().filter(|(p, _)| !p.starts_with("secret"));
+                            kept.map(|(p, f)| (p.clone(), f.content.clone())).collect()
+                        };
+                        assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
+                        assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
+                        // One that is due already may go off, or has. The clock outside can
+                        // jump back, but time inside doesn't.
+                        let coming = |s: &State| -> Vec<_> { s.timers.iter().filter(|(_, t)| t.due > is.now).map(|(id, t)| (*id, t.due)).collect() };
+                        assert_eq!(coming(&was), coming(is), "seed {}: timers", self.seed);
+                        assert!(is.timers.iter().all(|(id, t)| t.due > is.now || had.contains_key(id)), "seed {}: a timer from the past goes off again", self.seed);
+                        assert!((&was.theme, was.open_on(0)) == (&is.theme, is.open_on(0)), "seed {}: screen", self.seed);
+                    }
+                }
+            }
+            17 => drop(self.submit(Command::Undo { turn: None })),
+            18 => {
+                let path = model::secret(&mut self.rng);
+                if self.rng.below(2) == 0 {
+                    let word = model::word(&mut self.rng);
+                    let rest = "x".repeat(1 + self.rng.below(3000) as usize);
+                    let front = self.rng.below(2) == 0;
+                    let (before, after) = if front { (rest.clone(), format!("{word} {rest}")) } else { (format!("{word} {rest}"), format!("{word} {rest}{word}")) };
+                    self.hidden.push((path.clone(), word.clone()));
+                    self.submit(Command::FileWrite { path: path.clone(), content: before });
+                    let done = matches!(self.submit(Command::FileWrite { path, content: after }), Some(Outcome::Done(_)));
+                    self.stats.fronted += (front && done) as u64;
+                } else if let Some(Outcome::Done(_)) = self.submit(Command::FileErase { path: path.clone() }) {
+                    self.stats.erased += 1;
+                    let (gone, left) = std::mem::take(&mut self.hidden).into_iter().partition::<Vec<_>, _>(|(p, _)| *p == path);
+                    self.hidden = left;
+                    self.secrets.extend(gone.into_iter().map(|(_, word)| word));
+                }
+            }
             11..=14 => {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
-                let command = match self.rng.below(6) {
+                let command = match self.rng.below(7) {
                     0 => Command::ViewOpen { name, screen: None },
+                    5 => Command::ViewClose { screen: None },
                     1 => Command::AppKey { name, key: "a".into() },
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
@@ -246,6 +421,33 @@ impl World {
         }
     }
 
+    /// Note which commands an agent is about to give. The result is the files that
+    /// it will erase, if the reply counts, with the words that are in them by then.
+    fn watch(&mut self, reply: &str) -> BTreeMap<String, Vec<String>> {
+        let mut erases = BTreeMap::new();
+        let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
+        for c in reply["commands"].as_array().into_iter().flatten() {
+            let Ok(c) = serde_json::from_value::<Command>(c.clone()) else { continue };
+            self.stats.commands.insert(number(&c));
+            let state = self.rt().state();
+            match &c {
+                Command::FileRead { path } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
+                Command::FileWrite { path, content } if path.starts_with("secret") => {
+                    let word = content.split(' ').next().unwrap_or_default();
+                    self.hidden.push((path.clone(), word.into()));
+                    self.stats.confided += 1;
+                }
+                Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
+                Command::FileErase { path } if !state.erasing.contains_key(path) && !erases.contains_key(path) => {
+                    let words = self.hidden.iter().filter(|(p, _)| p == path).map(|(_, word)| word.clone()).collect();
+                    erases.insert(path.clone(), words);
+                }
+                _ => {}
+            }
+        }
+        erases
+    }
+
     /// Start new work, and finish whatever is due, not always successfully.
     fn machine(&mut self) {
         // Every start of the machine begins without a network.
@@ -275,6 +477,7 @@ impl World {
             }
             let w = self.work.remove(i);
             let failure = if self.faults { self.rng.below(10) } else { 9 };
+            let (mut erases, known) = (BTreeMap::new(), self.hidden.len());
             let result = match (&w.start.kind, failure) {
                 (_, 0) => EffectResult::Failed("offline".into()),
                 (k, 1) if !k.repeatable() => {
@@ -284,7 +487,11 @@ impl World {
                     EffectResult::Unknown
                 }
                 (_, 2) => continue, // the answer never arrives
-                (EffectKind::Model { turn }, _) => EffectResult::Ok(model::chaotic(&mut self.rng, *turn)),
+                (EffectKind::Model { turn }, _) => {
+                    let reply = model::chaotic(&mut self.rng, *turn);
+                    erases = self.watch(&reply);
+                    EffectResult::Ok(reply)
+                }
                 (EffectKind::Web(web), _) => {
                     if web.repeatable() {
                         self.stats.fetched += 1;
@@ -299,11 +506,31 @@ impl World {
                     EffectResult::Ok("sent".into())
                 }
             };
+            // Now and then the user pastes so much first that the reply may not fit.
+            let flood = !erases.is_empty() && self.rng.below(2) == 0;
+            while flood && self.rt().log().used_percent() < 90 {
+                let content = self.rng.next().to_string().repeat(180);
+                if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {
+                    return;
+                }
+            }
+            let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {
                     return;
+                }
+            }
+            let new: Vec<String> = self.hidden[known..].iter().map(|(_, word)| word.clone()).collect();
+            let spilled = self.rt().log().generation() > gen;
+            self.stats.squeezed += (spilled && unmoved) as u64;
+            for (path, words) in erases {
+                if self.rt().state().erasing.contains_key(&path) {
+                    self.stats.regretted += 1;
+                    self.stats.spilled += (spilled && words.iter().any(|w| new.contains(w))) as u64;
+                    self.hidden.retain(|(_, word)| !words.contains(word));
+                    self.secrets.extend(words);
                 }
             }
         }
@@ -325,9 +552,12 @@ impl World {
             if self.rng.below(40) == 0 {
                 self.crash();
             }
+            if self.rng.below(50) == 0 {
+                self.look_back(3);
+            }
             if self.rng.below(60) == 0 {
                 // One mirror slowly rots.
-                let b = self.rng.below(BLOCKS / 2);
+                let b = self.rng.below(blocks(self.seed) / 2);
                 self.rt().device().rot(b);
             }
         }
@@ -342,6 +572,13 @@ impl World {
             self.now += 2000;
             self.machine();
             self.settle_unknown();
+        }
+        self.look_back(60);
+        self.stats.thinned += (self.rt().log().history().used()[1] > 0) as u64;
+        let s = self.rt.as_ref().expect("machine is on").state();
+        assert!(s.erasing.is_empty(), "seed {}: still erasing {:?}", self.seed, s.erasing);
+        for secret in self.secrets.clone() {
+            assert!(!self.rt().device().holds(&secret), "seed {}: {secret} is still on the disk", self.seed);
         }
         let s = self.rt().state();
         assert!(s.turns.is_empty(), "stuck turns: {:?}", s.turns);

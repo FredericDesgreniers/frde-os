@@ -19,7 +19,6 @@ use std::{
 pub const TARGET: &str = "x86_64-unknown-uefi";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
-pub const DISK_BYTES: u64 = 64 << 20;
 
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into()
@@ -117,13 +116,14 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn create(dir: PathBuf, efi: &Path) -> Self {
+    /// `disk_bytes` is the size of a new disk.
+    pub fn create(dir: PathBuf, efi: &Path, disk_bytes: u64) -> Self {
         fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
         fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
         fs::copy(FIRMWARE_VARS, dir.join("vars.fd")).expect("OVMF firmware (apt install ovmf)");
         let disk = dir.join("disk.img");
         if !disk.exists() {
-            fs::File::create(&disk).unwrap().set_len(DISK_BYTES).unwrap();
+            fs::File::create(&disk).unwrap().set_len(disk_bytes).unwrap();
         }
         let outside = Outside::default();
         let services = dir.join("services");

@@ -7,6 +7,7 @@
 //! Distrusts: what the page passes on: names of keys, places, sizes, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod distant;
 mod sites;
 mod surface;
 mod tabs;
@@ -15,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, To};
+use fos_shell::{Edit, Key, Status, To};
 use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
@@ -44,6 +45,8 @@ pub enum Event {
     Online(bool),
     /// The answer to a request. Its body comes separately.
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
+    /// More of an answer that is still coming, as the body.
+    Part { id: u64 },
     /// A request got no answer, so nobody knows whether it arrived.
     Failed { id: u64, reason: String },
     /// Whether anyone can see this tab.
@@ -135,6 +138,8 @@ pub struct Machine<D> {
     /// Since when nobody looks at a screen.
     empty: BTreeMap<u64, u64>,
     beat: u64,
+    /// What the other tabs last heard that the agent is saying.
+    said: Option<String>,
     out: Vec<Note>,
     joined: Vec<String>,
 }
@@ -158,7 +163,7 @@ impl<D: BlockDevice> Machine<D> {
         let screen = rt.state().place(0);
         Ok(Machine {
             surface: Surface::new(screen, rt.state()), rt, screen, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
-            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, out: vec![], joined: vec![],
+            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, out: vec![], joined: vec![],
         })
     }
 
@@ -222,6 +227,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Answer { id, status, headers, truncated } => {
                 self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
             }
+            Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
             Event::Note => {
                 if let Ok(note) = serde_json::from_slice(body) {
@@ -257,7 +263,7 @@ impl<D: BlockDevice> Machine<D> {
                 }
                 self.guests.insert(tab.clone(), Guest { screen, seen });
                 let state = Box::new(self.rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, beat: self.rt.beat(), durable: self.durable });
+                self.out.push(Note::Welcome { tab, screen, state, beat: self.rt.beat(), saying: self.rt.saying().map(String::from), durable: self.durable });
             }
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {
@@ -274,8 +280,12 @@ impl<D: BlockDevice> Machine<D> {
                 self.tell();
                 self.out.push(Note::Did { tab, n, refused });
             }
+            Note::Ask { tab, about } => {
+                let answer = about.answer(&mut self.rt);
+                self.out.push(Note::Told { tab, about, answer });
+            }
             // Only the tab with the machine says these.
-            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } => {}
+            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } => {}
         }
         Ok(())
     }
@@ -283,11 +293,14 @@ impl<D: BlockDevice> Machine<D> {
     /// Tell the other tabs what happened.
     fn tell(&mut self) {
         let (events, beat) = (self.rt.news(), self.rt.beat());
-        if !self.guests.is_empty() && (!events.is_empty() || beat != self.beat) {
-            let after = self.rt.state().events - events.len() as u64;
-            self.out.push(Note::Events { after, events, beat });
+        let new = !events.is_empty() || beat != self.beat || self.rt.saying() != self.said.as_deref();
+        if new {
+            (self.beat, self.said) = (beat, self.rt.saying().map(String::from));
         }
-        self.beat = beat;
+        if new && !self.guests.is_empty() {
+            let after = self.rt.state().events - events.len() as u64;
+            self.out.push(Note::Events { after, events, beat, saying: self.said.clone() });
+        }
     }
 
     /// Close screens that nobody has looked at for a while.
@@ -320,6 +333,9 @@ impl<D: BlockDevice> Machine<D> {
             self.rt.submit_on(self.screen, now, Actor::User, c)?;
         }
         self.rt.network(now, self.online.then(|| "through your browser".into()))?;
+        for (id, text) in self.carrier.growing(&mut self.fetches) {
+            self.rt.answering(id, &text);
+        }
         for (id, result) in self.carrier.finished(&mut self.fetches) {
             self.rt.effect_done(now, id, result)?;
         }
@@ -336,7 +352,11 @@ impl<D: BlockDevice> Machine<D> {
         self.tidy(now, up)?;
         self.tell();
         out.give = self.heir();
-        out.drawn = self.surface.draw(self.rt.state(), now, up, self.rt.beat(), self.durable);
+        out.drawn = {
+            let fresh = self.surface.shell.recall(&mut self.rt);
+            let status = Status { durable: self.durable, saying: self.rt.saying() };
+            self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
+        };
         Ok(out)
     }
 }

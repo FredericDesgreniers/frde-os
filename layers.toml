@@ -14,8 +14,11 @@
 
 [fos-log]
 pure = true
-uses = []
-attacks = ["crates/sim/tests/log_chaos.rs fuzz_open_garbage"]
+uses = ["miniz_oxide"]
+attacks = [
+    "crates/sim/tests/history.rs a_damaged_old_disk_is_never_trusted",
+    "crates/sim/tests/log_chaos.rs fuzz_open_garbage",
+]
 
 [fos-net]
 pure = true
@@ -78,5 +81,5 @@ uses = [
 ]
 
 [xtask]
-uses = ["fos-app", "fos-harness", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
+uses = ["fos-app", "fos-harness", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
 attacks = ["xtask/src/main.rs web::junk_from_visitors_is_harmless"]

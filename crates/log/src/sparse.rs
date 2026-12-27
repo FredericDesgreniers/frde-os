@@ -38,7 +38,7 @@ impl<D: BlockDevice> Sparse<D> {
                 return Err((OpenError::Io, dev));
             }
         }
-        if copies[0].starts_with(&crate::MAGIC[..7]) {
+        if [crate::LAYOUT_MAGIC, crate::old::MAGIC].iter().any(|m| copies[0].starts_with(*m)) {
             return Err((OpenError::Foreign, dev));
         }
         let mut s = Sparse { dev, written: [0; MAP] };

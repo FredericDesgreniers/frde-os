@@ -664,6 +664,9 @@ dependencies = [
 [[package]]
 name = "fos-log"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "fos-net"
@@ -1897,6 +1900,7 @@ version = "0.1.0"
 dependencies = [
  "fos-app",
  "fos-harness",
+ "fos-log",
  "fos-sim",
  "fos-ui",
  "lz4_flex",

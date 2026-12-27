@@ -5,10 +5,10 @@
 //!
 //! The browser gives the disk to the next tab when the one with the machine is
 //! gone. To the machine, that is a power cut.
-use crate::{surface::Surface, Event, Machine, Step};
+use crate::{distant::{About, Answer, Distant}, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
-use fos_shell::Intent;
+use fos_shell::{Intent, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -26,15 +26,18 @@ pub enum Note {
     Here { tab: Option<String> },
     /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, beat: u64, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, beat: u64, saying: Option<String>, durable: bool },
     /// There are too many already.
     Full { tab: String },
     /// What happened after the state had `after` events.
-    Events { after: u64, events: Vec<Happened>, beat: u64 },
+    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String> },
     Seen { tab: String, seen: bool },
     Do { tab: String, n: u64, wanted: Wanted },
     /// The machine took what `Do` asked, or says why not.
     Did { tab: String, n: u64, refused: Option<String> },
+    /// The past is only on the disk, so the other tabs ask about it.
+    Ask { tab: String, about: About },
+    Told { tab: String, about: About, answer: Answer },
 }
 
 /// What a person wants from the machine, as in `Intent`.
@@ -71,6 +74,8 @@ struct Follower {
     screen: Option<u64>,
     state: Option<State>,
     beat: u64,
+    saying: Option<String>,
+    past: Distant,
     durable: bool,
     joined: bool,
     /// When we last asked to join.
@@ -88,7 +93,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, durable: true, joined: false,
+            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
             asked: None, waiting: None, full: false, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -114,7 +119,10 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, state, beat, durable } if tab == me => {
+            Note::Welcome { tab, screen, mut state, beat, saying, durable } if tab == me => {
+                state.modernize();
+                self.past.forget();
+                self.saying = saying;
                 if self.state.is_none() {
                     let size = self.surface.size;
                     self.surface = Surface::new(screen, &state);
@@ -129,15 +137,16 @@ impl Follower {
                 }
             }
             Note::Full { tab } if tab == me => self.full = true,
-            Note::Events { after, events, beat } if self.joined => {
+            Note::Events { after, events, beat, saying } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
                     // We missed something, so start from the state again.
                     (self.joined, self.asked) = (false, None);
                     return;
                 };
                 events.iter().for_each(|e| state.apply(e));
-                self.beat = beat;
+                (self.beat, self.saying) = (beat, saying);
             }
+            Note::Told { tab, about, answer } if tab == me => self.past.hear(about, answer),
             Note::Did { tab, n, refused } if tab == me => {
                 self.sent.remove(&n);
                 if let Some(why) = refused {
@@ -154,7 +163,7 @@ impl Follower {
             self.asked = Some(up);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
         }
-        if self.joined && self.sent.is_empty() {
+        if self.joined && self.sent.is_empty() && !self.past.asking() {
             self.waiting = None;
         } else if up >= *self.waiting.get_or_insert(up) + STUCK_MS {
             step.trouble = Some(if self.full {
@@ -169,7 +178,10 @@ impl Follower {
             }
         }
         if let Some(state) = &self.state {
-            step.drawn = self.surface.draw(state, now, up, self.beat, self.durable);
+            let found = self.joined && self.past.show(state, |all| self.surface.shell.recall(all));
+            out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
+            let status = Status { durable: self.durable, saying: self.saying.as_deref() };
+            step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
         }
         step
     }

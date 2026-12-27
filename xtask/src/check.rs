@@ -118,6 +118,9 @@ fn running() -> BTreeSet<String> {
     let mut all: BTreeSet<String> = e2e::CASES.iter().map(|c| format!("e2e {}", c.0)).collect();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
+        if v["profile"]["test"] != true {
+            continue; // an example, which has no tests to list
+        }
         let (Some(program), Some(file)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) else { continue };
         let file = file.strip_prefix(root().to_str().unwrap()).unwrap_or(file).trim_start_matches('/');
         all.extend(not_ignored(program).iter().map(|test| format!("{file} {test}")));

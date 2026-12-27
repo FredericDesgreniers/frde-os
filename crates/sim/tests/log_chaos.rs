@@ -1,8 +1,8 @@
 //! The log against a hostile disk: crash at every operation, bit rot, I/O errors.
-use fos_log::*;
+use fos_log::{history::*, *};
 use fos_sim::{disk::SimDisk, Rng};
 
-const BLOCKS: u64 = 64; // 16-block areas, so compaction happens constantly
+const BLOCKS: u64 = 128; // 15-block areas, so checkpoints happen constantly
 
 /// Reference state: the full list of events. The snapshot is that list.
 fn encode(events: &[Vec<u8>]) -> Vec<u8> {
@@ -29,6 +29,10 @@ struct Run {
     /// The batch being written when power failed, if any.
     in_flight: Vec<Vec<u8>>,
     formatted: bool,
+    /// How much was in history for certain.
+    archived: u64,
+    /// An area was overwritten before it was in history, so there may be gaps.
+    gaps: bool,
 }
 
 fn random_event(rng: &mut Rng) -> Vec<u8> {
@@ -36,35 +40,134 @@ fn random_event(rng: &mut Rng) -> Vec<u8> {
     (0..len).map(|_| rng.next() as u8).collect()
 }
 
+/// Move the area that was left to history. In every record, `first` is the
+/// number of its first event and the content is the events.
+fn archive(log: &mut Log<SimDisk>, rng: &mut Rng) -> Result<(), AppendError> {
+    let Some(mut at) = log.unarchived() else { return Ok(()) };
+    let mut chapter = None;
+    let mut damaged = false;
+    while let Some(piece) = log.read(&mut at)? {
+        let Piece::Events { first, events } = piece else {
+            if piece == Piece::Damaged {
+                damaged = true;
+            }
+            continue;
+        };
+        let last = first + events.len() as u64 - 1;
+        if last <= log.history().through() {
+            continue; // From before an interruption.
+        }
+        let content = Packed::of(&encode(&events));
+        let mut marks = [0; MARKS];
+        for n in first..=last {
+            mark(&mut marks, &n.to_string());
+        }
+        let note = Note { kind: Kind::Events, first, last, from: first * 10, to: last * 10, chapter, ends: true, marks };
+        let pos = loop {
+            if let Some(pos) = log.put_history(0, note, &content)? {
+                break pos;
+            }
+            // Out of room: the oldest goes. That must count before it is reused.
+            let Some(old) = log.history_start(0) else { break 0 };
+            log.drop_history(0, old.end());
+            if log.commit_history() == Err(AppendError::Full) {
+                return Ok(());
+            }
+        };
+        log.archived(last);
+        if rng.below(4) > 0 {
+            chapter = chapter.or(Some(pos));
+        }
+    }
+    if damaged {
+        log.archived(log.base() - 1);
+    }
+    match log.commit_history() {
+        Err(AppendError::Full) if rng.below(2) == 0 => {
+            log.revert_history();
+            Ok(())
+        }
+        Err(AppendError::Full) => Ok(()),
+        r => r,
+    }
+}
+
 /// Run a workload until it finishes or the disk fails.
 fn workload(disk: SimDisk, seed: u64, steps: u64) -> Run {
     let mut rng = Rng::new(seed);
-    let mut acked: Vec<Vec<u8>> = vec![];
+    let mut run = Run { disk: SimDisk::new(BLOCKS, 0), acked: vec![], in_flight: vec![], formatted: false, archived: 0, gaps: false };
     let mut log = match Log::format(disk.clone(), seed | 1, &[]) {
         Ok(l) => l,
         Err(_) => {
             // `format` consumes the device; replay the same operations to get it back.
             let mut d = disk;
             let _ = Log::format(&mut Borrowed(&mut d), seed | 1, &[]);
-            return Run { disk: d, acked, in_flight: vec![], formatted: false };
+            run.disk = d;
+            return run;
         }
     };
+    run.formatted = true;
+    let mut frozen: Vec<u8> = vec![];
     for _ in 0..steps {
         let batch: Vec<_> = (0..1 + rng.below(3)).map(|_| random_event(&mut rng)).collect();
         let mut r = log.append(&batch);
         if r == Err(AppendError::Full) {
             // Keep the reference state small enough to fit in one area.
-            if encode(&acked).len() > 20_000 {
+            if encode(&run.acked).len() > 20_000 {
                 break;
             }
-            r = log.compact(&encode(&acked)).and_then(|_| log.append(&batch));
+            if rng.below(8) > 0 {
+                log.abandon_checkpoint();
+                if archive(&mut log, &mut rng) == Err(AppendError::Failed) {
+                    run.in_flight = batch;
+                    break;
+                }
+            }
+            run.gaps |= log.unarchived().is_some() || log.history().pending();
+            r = if rng.below(2) == 0 {
+                // What didn't fit goes along with the snapshot.
+                let mut all = run.acked.clone();
+                all.extend(batch.iter().cloned());
+                log.checkpoint(&encode(&all), &batch).map(|_| 0)
+            } else {
+                log.checkpoint(&encode(&run.acked), &[]).and_then(|_| log.append(&batch))
+            };
         }
         match r {
-            Ok(_) => acked.extend(batch),
-            Err(_) => return Run { disk: log.into_device(), acked, in_flight: batch, formatted: true },
+            Ok(_) => run.acked.extend(batch),
+            Err(_) => {
+                run.in_flight = batch;
+                break;
+            }
+        }
+        // Sometimes a checkpoint is written bit by bit while events keep coming.
+        let r = if log.checkpointing() {
+            let n = frozen.len().min(1 + rng.below(9000) as usize);
+            match log.write_checkpoint(&frozen[..n]) {
+                Ok(()) => {
+                    frozen.drain(..n);
+                    if frozen.is_empty() { log.finish_checkpoint() } else { Ok(()) }
+                }
+                r => r,
+            }
+        } else if rng.below(6) == 0 && (rng.below(9) == 0 || log.unarchived().is_none()) {
+            frozen = encode(&run.acked);
+            run.gaps |= log.unarchived().is_some() || log.history().pending();
+            log.begin_checkpoint()
+        } else if rng.below(3) == 0 {
+            archive(&mut log, &mut rng)
+        } else {
+            Ok(())
+        };
+        if r.is_ok() && !log.history().pending() {
+            run.archived = log.history().through();
+        }
+        if r == Err(AppendError::Failed) {
+            break;
         }
     }
-    Run { disk: log.into_device(), acked, in_flight: vec![], formatted: true }
+    run.disk = log.into_device();
+    run
 }
 
 struct Borrowed<'a>(&'a mut SimDisk);
@@ -89,14 +192,59 @@ fn check(got: &[Vec<u8>], run: &Run, what: &str) {
     assert!(extra.is_empty() || extra == &run.in_flight[..], "{what}: partial or invented batch");
 }
 
+/// What is in history is exactly what happened, and what is not in it yet is
+/// still in the area before. With `whole`, nothing may be missing.
+fn check_history(log: &mut Log<SimDisk>, all: &[Vec<u8>], whole: bool, what: &str) {
+    let through = log.history().through();
+    let mut at = log.history_start(0);
+    let mut next = at.map_or(through + 1, |e| e.first);
+    while let Some(e) = at {
+        let content = log.content(&e);
+        assert!(content.is_some() || !whole, "{what}: unreadable history");
+        if let Some(c) = content {
+            assert!(decode(&c) == all[e.first as usize - 1..e.last as usize], "{what}: history changed");
+        }
+        assert!(e.first == next || !whole, "{what}: gap in history at {next}");
+        if whole {
+            for n in [e.first, (e.first + e.last) / 2, e.last] {
+                assert!(marked(&e.marks, &n.to_string()));
+                assert_eq!(log.find_history(Moment::Event(n)), Some(e), "{what}: finding event {n}");
+                assert_eq!(log.find_history(Moment::Time(n * 10 + 1)), Some(e), "{what}: finding time {n}");
+            }
+        }
+        next = e.last + 1;
+        at = log.history_from(0, e.end());
+    }
+    if whole {
+        assert_eq!(next, through + 1, "{what}: end of history");
+        let mut seen = through + 1;
+        for mut at in log.unarchived().into_iter().chain([log.live()]) {
+            while let Some(p) = log.read(&mut at).unwrap() {
+                match p {
+                    Piece::Snapshot { seq, bytes } => {
+                        assert!(seq <= seen, "{what}: gap before event {seq}");
+                        assert!(decode(&bytes) == all[..seq as usize - 1], "{what}: snapshot");
+                    }
+                    Piece::Events { first, events } => {
+                        assert!(events[..] == all[first as usize - 1..][..events.len()], "{what}: area");
+                        seen = first + events.len() as u64;
+                    }
+                    Piece::Damaged => panic!("{what}: damaged area"),
+                }
+            }
+        }
+        assert_eq!(seen, all.len() as u64 + 1, "{what}: areas");
+    }
+}
+
 fn crash_at_every_op(seeds: std::ops::Range<u64>) {
-    let mut crashes = 0;
+    let (mut crashes, mut whole) = (0, 0);
     for seed in seeds {
-        let total = workload(SimDisk::new(BLOCKS, seed), seed, 40).disk.ops;
+        let total = workload(SimDisk::new(BLOCKS, seed), seed, 60).disk.ops;
         for at in 0..total {
             let mut disk = SimDisk::new(BLOCKS, seed ^ (at << 20));
             disk.crash_in = Some(at);
-            let mut run = workload(disk, seed, 40);
+            let mut run = workload(disk, seed, 60);
             let what = format!("seed {seed} op {at}");
             run.disk.power_cycle();
             // Crash again during recovery itself, sometimes.
@@ -108,17 +256,22 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
                 };
                 run.disk.power_cycle();
             }
-            match Log::open(run.disk.clone()) {
+            match Log::open(std::mem::replace(&mut run.disk, SimDisk::new(1, 0))) {
                 Ok(mut o) => {
-                    let got = recovered(&o);
+                    let mut got = recovered(&o);
                     check(&got, &run, &what);
+                    assert!(o.log.history().through() >= run.archived, "{what}: history went back");
+                    check_history(&mut o.log, &got, !run.gaps, &what);
                     // It must still be usable, and what it recovered must be stable.
+                    archive(&mut o.log, &mut Rng::new(at)).unwrap();
+                    got.push(b"after".to_vec());
                     if o.log.append(&[b"after"]) == Err(AppendError::Full) {
-                        o.log.compact(&encode(&got)).unwrap();
-                        o.log.append(&[b"after"]).unwrap();
+                        run.gaps |= o.log.unarchived().is_some() || o.log.history().pending();
+                        o.log.checkpoint(&encode(&got), &[b"after".to_vec()]).unwrap();
                     }
-                    let again = recovered(&Log::open(o.log.into_device()).unwrap());
-                    assert!(again[..got.len()] == got[..] && again.last().unwrap() == b"after", "{what}: unstable");
+                    let mut again = Log::open(o.log.into_device()).unwrap();
+                    assert!(recovered(&again) == got, "{what}: unstable");
+                    check_history(&mut again.log, &got, !run.gaps, &what);
                 }
                 Err((OpenError::Blank, _)) if !run.formatted => {}
                 // A garbage sector can land on the header of a device being formatted.
@@ -126,19 +279,21 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
                 Err((e, _)) => panic!("{what}: {e:?}"),
             }
             crashes += 1;
+            whole += !run.gaps as u64;
         }
     }
-    assert!(crashes > 500);
+    println!("{crashes} crashes, {whole} of them without gaps");
+    assert!(crashes > 500 && whole > crashes / 2);
 }
-#[test] fn crash_at_every_op_a() { crash_at_every_op(0..30) }
-#[test] fn crash_at_every_op_b() { crash_at_every_op(30..60) }
-#[test] fn crash_at_every_op_c() { crash_at_every_op(60..90) }
-#[test] fn crash_at_every_op_d() { crash_at_every_op(90..120) }
+#[test] fn crash_at_every_op_a() { crash_at_every_op(0..25) }
+#[test] fn crash_at_every_op_b() { crash_at_every_op(25..50) }
+#[test] fn crash_at_every_op_c() { crash_at_every_op(50..75) }
+#[test] fn crash_at_every_op_d() { crash_at_every_op(75..100) }
 
 #[test]
 fn single_mirror_rot_is_always_repaired() {
     for seed in 0..300 {
-        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 25);
+        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 50);
         let mut rng = Rng::new(seed ^ 0xabc);
         let mirror = rng.below(2) * (BLOCKS / 2);
         for b in 0..BLOCKS / 2 {
@@ -146,8 +301,9 @@ fn single_mirror_rot_is_always_repaired() {
                 run.disk.rot(mirror + b);
             }
         }
-        let o = Log::open(run.disk.clone()).unwrap_or_else(|e| panic!("seed {seed}: {:?}", e.0));
+        let mut o = Log::open(run.disk.clone()).unwrap_or_else(|e| panic!("seed {seed}: {:?}", e.0));
         check(&recovered(&o), &run, "rot");
+        check_history(&mut o.log, &run.acked, !run.gaps, &format!("rot {seed}"));
         let o = Log::open(o.log.into_device()).unwrap();
         assert_eq!(o.report.repaired, 0, "repairs should have stuck");
     }
@@ -155,23 +311,31 @@ fn single_mirror_rot_is_always_repaired() {
 
 /// Damage both copies of one block. The log may refuse to open, or open with
 /// everything intact. The only undetectable loss is the very last batch, which
-/// looks exactly like a torn write.
+/// looks exactly like a torn write. Damaged history never stops it, and is
+/// never mistaken for the truth.
 #[test]
 fn double_rot_is_never_silent() {
     let (mut refused, mut intact, mut tail) = (0, 0, 0);
-    for seed in 0..600 {
-        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 25);
+    for seed in 0..900 {
+        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 40);
         let mut rng = Rng::new(seed ^ 0xdef);
         let (block, byte) = (rng.below(BLOCKS / 2), rng.below(200) as usize);
         run.disk.rot_at(block, byte);
         run.disk.rot_at(block + BLOCKS / 2, byte);
         match Log::open(run.disk.clone()) {
-            Err(_) => refused += 1,
-            Ok(o) => {
+            Err(_) => {
+                assert!(!history::blocks(BLOCKS).unwrap().contains(&block), "seed {seed}: refused because of history");
+                refused += 1
+            }
+            Ok(mut o) => {
                 let got = recovered(&o);
                 assert!(run.acked.starts_with(&got), "seed {seed}: invented data");
                 let lost = run.acked.len() - got.len();
                 assert!(lost <= 3, "seed {seed}: silently lost {lost} events");
+                check_history(&mut o.log, &run.acked, false, "double rot");
+                for n in 0..got.len() as u64 {
+                    let _ = o.log.find_history(Moment::Event(n));
+                }
                 if lost > 0 { tail += 1 } else { intact += 1 }
             }
         }
@@ -189,7 +353,11 @@ fn transient_io_errors_never_lose_acknowledged_events() {
         run.disk.io_error_permille = 0;
         run.disk.power_cycle();
         match Log::open(run.disk.clone()) {
-            Ok(o) => check(&recovered(&o), &run, &format!("seed {seed}")),
+            Ok(mut o) => {
+                let got = recovered(&o);
+                check(&got, &run, &format!("seed {seed}"));
+                check_history(&mut o.log, &got, false, &format!("seed {seed}"));
+            }
             Err((OpenError::Blank | OpenError::Foreign, _)) if !run.formatted => {}
             Err((e, _)) => panic!("seed {seed}: {e:?}"),
         }
@@ -200,12 +368,18 @@ fn transient_io_errors_never_lose_acknowledged_events() {
 #[test]
 fn fuzz_open_garbage() {
     for seed in 0..2000u64 {
-        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 6);
+        let mut run = workload(SimDisk::new(BLOCKS, seed), seed, 30);
         for _ in 0..1 + run.disk.rng.below(40) {
             let b = run.disk.rng.below(BLOCKS);
             run.disk.rot(b);
         }
-        let _ = Log::open(run.disk);
+        if let Ok(mut o) = Log::open(run.disk) {
+            let mut at = o.log.history_start(0);
+            while let Some(e) = at {
+                let _ = (o.log.content(&e), o.log.find_history(Moment::Time(e.from)));
+                at = o.log.history_from(0, e.end());
+            }
+        }
     }
     // The same with a map in front, which may be damaged too.
     for seed in 0..2000u64 {
@@ -263,6 +437,51 @@ fn a_map_goes_by_what_is_on_the_disk() {
         log = Log::open(disk).unwrap().log;
         assert_eq!(log.next_seq(), 2);
     }
+    // Nor has one from before there was history.
+    let mut old = SimDisk::new(BLOCKS, 1);
+    let mut first = [0; BLOCK];
+    first[..8].copy_from_slice(b"FRDELOG1");
+    old.write(0, &first).unwrap();
+    for new in [false, true] {
+        let Err((e, mut disk)) = Sparse::open(old, new) else { panic!("took an old log for a map") };
+        assert_eq!(e, OpenError::Foreign);
+        assert!(disk.block(0) == first, "it was changed");
+        old = disk;
+    }
+}
+
+/// Any moment in a long history is a few reads away.
+#[test]
+fn finds_any_moment_quickly() {
+    let mut log = Log::format(Counted { inner: SimDisk::new(40_000, 1), reads: 0 }, 1, &[]).unwrap();
+    let note = |n: u64| Note { kind: Kind::Events, first: n * 5, last: n * 5 + 4, from: n * 100, to: n * 100 + 99, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut n = 1;
+    while log.put_history(0, note(n), &Packed::of(b"x")).unwrap().is_some() {
+        n += 1;
+    }
+    log.commit_history().unwrap();
+    assert!(n > 5000);
+    let mut rng = Rng::new(3);
+    let mut worst = 0;
+    for _ in 0..2000 {
+        let k = 1 + rng.below(n - 1);
+        log.device().reads = 0;
+        assert_eq!(log.find_history(Moment::Event(k * 5 + 3)).unwrap().first, k * 5);
+        assert_eq!(log.find_history(Moment::Time(k * 100 + 50)).unwrap().first, k * 5);
+        worst = worst.max(log.device().reads);
+    }
+    println!("{n} records, at most {worst} reads for two searches");
+    assert!(worst < 120);
+}
+struct Counted {
+    inner: SimDisk,
+    reads: u64,
+}
+impl BlockDevice for Counted {
+    fn blocks(&self) -> u64 { self.inner.blocks() }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.reads += 1; self.inner.read(b, buf) }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.inner.write(b, buf) }
+    fn flush(&mut self) -> Result<(), IoError> { self.inner.flush() }
 }
 
 #[test]
@@ -270,7 +489,108 @@ fn refuses_someone_elses_disk() {
     let mut d = SimDisk::new(BLOCKS, 1);
     d.write(0, &[7u8; BLOCK]).unwrap();
     assert_eq!(Log::open(d).unwrap_err().0, OpenError::Foreign);
+    let mut d = SimDisk::new(BLOCKS, 1);
+    let mut b = [0u8; BLOCK];
+    b[..8].copy_from_slice(b"FRDELOG1");
+    d.write(0, &b).unwrap();
+    assert_eq!(Log::open(d).unwrap_err().0, OpenError::Old);
     assert_eq!(Log::open(SimDisk::new(BLOCKS, 1)).unwrap_err().0, OpenError::Blank);
+}
+
+/// The power fails at every point while a record of history is rewritten. It's
+/// always the old or the new one, and doing it again leaves nothing of the old.
+#[test]
+fn rewriting_history_survives_anything() {
+    let (mut old, mut new) = (0, 0);
+    for seed in 0..60 {
+        for at in 0.. {
+            let mut log = Log::format(SimDisk::new(BLOCKS, seed * 100 + at), 1, &[]).unwrap();
+            let long = |word: &str| (0..900).map(|n| format!("{word} {n} ")).collect::<String>().into_bytes();
+            let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+            let pos = log.put_history(0, note, &Packed::of(&long("secret"))).unwrap().unwrap();
+            log.commit_history().unwrap();
+            let e = log.entry(0, pos).unwrap();
+            log.device().crash_in = Some(at);
+            let done = log.rewrite_history(&e, &Packed::of(b"public")).is_ok();
+            let mut disk = log.into_device();
+            disk.power_cycle();
+            let mut log = Log::open(disk).unwrap().log;
+            let e = log.entry(0, pos).expect("a record");
+            let is = log.content(&e).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
+            assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
+            if is == b"public" { new += 1 } else { old += 1 }
+            if is != b"public" {
+                assert!(log.rewrite_history(&e, &Packed::of(b"public")).unwrap());
+            }
+            assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
+            // The new content is short, so nothing may be left after the first sector.
+            let start = blocks(BLOCKS).unwrap().start;
+            let records: Vec<_> = (start..BLOCKS).map(|b| log.device().block(b)).filter(|b| content_at(b).is_some()).collect();
+            assert_eq!(records.len(), 2, "one in each mirror");
+            assert!(records.iter().all(|b| b[512..].iter().all(|b| *b == 0)), "seed {seed}, cut {at}: old content behind the new");
+            if done {
+                break;
+            }
+        }
+    }
+    println!("{old} old, {new} new");
+    assert!(old > 20 && new > 60);
+}
+
+/// A record is whole when its last sector is still the old one, if the record
+/// ends before it. What was there must go all the same.
+#[test]
+fn nothing_old_stays_behind_a_record() {
+    let mut whole = 0;
+    for seed in 0..300 {
+        let mut log = Log::format(SimDisk::new(BLOCKS, seed), 1, &[]).unwrap();
+        let old = b"secret ".repeat(BLOCK / 7 + 1);
+        let end = blocks(BLOCKS).unwrap().end; // rounding leaves a block or two that nothing uses
+        for block in (0..BLOCKS).filter(|b| b % (BLOCKS / 2) < end) {
+            if log.device().block(block).iter().all(|b| *b == 0) {
+                log.device().write(block, &old[..BLOCK]).unwrap();
+            }
+        }
+        log.device().flush().unwrap();
+        log.device().crash_in = Some(2); // both copies are written, but not flushed
+        assert!(log.append(&[b"new"]).is_err());
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        let opened = Log::open(disk).unwrap();
+        whole += opened.events.len();
+        let (mut log, mut wipe) = (opened.log, Wipe::default());
+        while !log.wipe_unused(&mut wipe).unwrap() {}
+        assert!(!log.device().holds("secret"), "seed {seed}");
+    }
+    println!("{whole} whole");
+    assert!(whole > 100);
+}
+
+/// Dropped history is only free once that is committed. Clearing the disk must
+/// not skip it, or say that it's done before.
+#[test]
+fn dropped_history_is_cleared_too() {
+    for full in [false, true] {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+        log.put_history(0, note, &Packed::of(b"secret")).unwrap().unwrap();
+        log.commit_history().unwrap();
+        log.drop_history(0, u64::MAX);
+        if full {
+            while log.commit_history() != Err(AppendError::Full) {
+                // Back and forth, so that there is always something to commit.
+                let end = log.put_history(1, note, &Packed::of(b"other")).unwrap();
+                log.drop_history(1, end.expect("room"));
+            }
+            let mut wipe = Wipe::default();
+            assert!((0..100).all(|_| !log.wipe_unused(&mut wipe).unwrap()), "it isn't clear yet");
+            assert!(log.device().holds("secret"));
+            log.checkpoint(&[], &[]).unwrap();
+        }
+        let mut wipe = Wipe::default();
+        while !log.wipe_unused(&mut wipe).unwrap() {}
+        assert!(!log.device().holds("secret"), "full: {full}");
+    }
 }
 
 /// Until it works, as a page does.

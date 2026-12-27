@@ -17,6 +17,7 @@ mod agent;
 mod apps;
 mod ease;
 mod edit;
+mod history;
 
 use alloc::{
     collections::BTreeMap,
@@ -29,8 +30,9 @@ use agent::{nearest, Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, State, Web};
+use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Web, When, FILES_LISTED};
 use fos_ui::{fill_action, layout, wallpaper, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
+use history::{History, Look};
 use serde_json::{json, Value};
 
 /// Height of the status line.
@@ -77,16 +79,18 @@ pub enum Intent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Status {
+pub struct Status<'a> {
     /// False when running from memory because there's no usable disk.
     pub durable: bool,
+    /// What the agent is saying, while its answer is still coming.
+    pub saying: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Files,
-    Events,
+    History,
     Help,
     /// One file's contents.
     Show(String),
@@ -143,6 +147,7 @@ pub struct Shell {
     tree: Node,
     /// Typing goes to the app instead of the prompt.
     playing: bool,
+    history: History,
 }
 
 impl Shell {
@@ -185,6 +190,7 @@ impl Shell {
             content: Rect::default(),
             app: None,
             playing: false,
+            history: History::default(),
             tree: Node::Divider,
         }
     }
@@ -198,7 +204,28 @@ impl Shell {
         (self.screen, self.left) = (screen, None);
     }
 
+    /// What pressing Enter would do, if a button has the focus.
+    pub fn focused(&self) -> Option<&Value> {
+        match &self.scene.hits.get(self.focus?)?.target {
+            Target::Button { action } | Target::Canvas { action, .. } => Some(action),
+            Target::Input { .. } => None,
+        }
+    }
+
+    /// The event that the history page is at, if it's in the past.
+    pub fn moment(&self) -> Option<u64> {
+        self.history.state().map(|s| s.events)
+    }
+
+    /// Fetch what the history page wants to show. True if there's something new to draw.
+    pub fn recall(&mut self, all: &mut dyn Past) -> bool {
+        self.history.recall(all, self.screen)
+    }
+
     fn show(&mut self, page: Page) {
+        if page == Page::History || self.page == Page::History {
+            self.history.see(Look::Now);
+        }
         if self.page != page {
             self.fields.clear();
         }
@@ -319,9 +346,11 @@ impl Shell {
             Key::PageDown => self.scroll_by(400),
             Key::F(1) => return self.go(Page::Home),
             Key::F(2) => return self.go(Page::Files),
-            Key::F(3) => return self.go(Page::Events),
+            Key::F(3) => return self.go(Page::History),
             Key::F(4) => return self.go(Page::Help),
             Key::F(_) => {}
+            Key::Left if self.walks_through_time() => self.history.see(Look::Earlier),
+            Key::Right if self.walks_through_time() => self.history.see(Look::Later),
             Key::Left => self.edit(Edit::Move(To::Left)),
             Key::Right => self.edit(Edit::Move(To::Right)),
             Key::Char(c) => self.edit(Edit::Insert(c)),
@@ -330,6 +359,15 @@ impl Shell {
             Key::Enter => return self.enter(state),
         }
         None
+    }
+
+    /// Whether the arrows are for the History page, and not for text that is being typed.
+    fn walks_through_time(&self) -> bool {
+        let typing = match self.focus.and_then(|i| self.scene.hits.get(i)) {
+            Some(hit) => matches!(hit.target, Target::Input { .. }),
+            None => !self.prompt.is_empty(),
+        };
+        self.page == Page::History && !self.agent.is_open() && !typing
     }
 
     fn edit(&mut self, edit: Edit) {
@@ -353,7 +391,7 @@ impl Shell {
 
     fn enter(&mut self, state: &State) -> Option<Intent> {
         match self.focus {
-            Some(i) => self.press(i, None),
+            Some(i) => self.press(i, None, state),
             None => {
                 let text = core::mem::take(&mut self.prompt);
                 self.say(&text, state)
@@ -380,7 +418,7 @@ impl Shell {
         view.map(|v| Page::View(v.clone())).or(match name.to_ascii_lowercase().as_str() {
             "home" => Some(Page::Home),
             "files" => Some(Page::Files),
-            "events" => Some(Page::Events),
+            "history" | "events" => Some(Page::History),
             "help" => Some(Page::Help),
             _ => None,
         })
@@ -399,11 +437,11 @@ impl Shell {
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         let command = match word {
-            "home" | "files" | "events" | "help" => {
+            "home" | "files" | "history" | "events" | "help" => {
                 let page = match word {
                     "home" => Page::Home,
                     "files" => Page::Files,
-                    "events" => Page::Events,
+                    "history" | "events" => Page::History,
                     _ => Page::Help,
                 };
                 return self.go(page);
@@ -411,6 +449,13 @@ impl Shell {
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),
+            "erase" if !rest.is_empty() => Some(Command::FileErase { path: rest.into() }),
+            "undo" => Some(Command::Undo { turn: None }),
+            "back" => rest.parse().ok().map(|secs| Command::Rewind {
+                point: When { ago: Some(secs), ..Default::default() },
+                file: None,
+                view: None,
+            }),
             "show" if !rest.is_empty() => {
                 return self.go(Page::Show(rest.into()));
             }
@@ -445,7 +490,7 @@ impl Shell {
     }
 
     /// `at` is where on the control the pointer was.
-    fn press(&mut self, i: usize, at: Option<(i32, i32)>) -> Option<Intent> {
+    fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
         let hit = self.scene.hits.get(i)?;
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
@@ -467,6 +512,14 @@ impl Shell {
                         self.fields.clear();
                         return Some(Intent::User(c));
                     }
+                }
+                if self.scene_page == Page::History {
+                    let field = |name: &str| self.fields.get(name).cloned().unwrap_or_default();
+                    if self.history.action(action, place, state.events, field) {
+                        return None;
+                    }
+                    // After bringing something back, show how things are.
+                    self.history.see(Look::Now);
                 }
                 let action = fill_action(action, &self.fields);
                 self.fields.clear();
@@ -511,7 +564,7 @@ impl Shell {
                 return None;
             };
             let r = self.scene.hits[i].rect;
-            let intent = self.press(i, Some((px - r.x, py - r.y)));
+            let intent = self.press(i, Some((px - r.x, py - r.y)), state);
             if matches!(self.scene.hits[i].target, Target::Input { .. }) {
                 self.point(x, y);
                 self.double(before);
@@ -622,6 +675,7 @@ impl Shell {
             self.wall = (state.theme.clone(), c.size, wallpaper(&t, c.size.w, c.size.h));
             self.forget();
         }
+        self.agent.hear(status.saying);
         let line = status_line(state, now, status, c.size.w, fonts, &t);
         if self.line != line {
             self.line = line;
@@ -681,6 +735,7 @@ impl Shell {
 
     /// Work out what the page shows now, and which part of it that changes.
     fn lay_out(&mut self, state: &State, now: u64, full: Rect, fonts: &mut Fonts, t: &Theme) {
+        let widest = (full.w - 2 * PAD).min(WIDEST);
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
@@ -688,10 +743,16 @@ impl Shell {
                 (None, Some(v)) => v.tree.clone(),
                 _ => Node::Column { children: Vec::new() },
             },
+            Page::History => self.history.page(state, widest),
             page => built_in_page(page, state),
         };
+        // The past shows its own files and timers.
+        let live = match self.history.state().filter(|_| self.page == Page::History) {
+            Some(then) => Live(then, then.now),
+            None => live,
+        };
         let old = core::mem::replace(&mut self.tree, tree);
-        let w = (full.w - 2 * PAD).min(WIDEST).min(self.tree.snug().unwrap_or(WIDEST));
+        let w = widest.min(self.tree.snug().unwrap_or(widest));
         let before = (self.content, self.around_content());
         self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
         let mut scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
@@ -829,13 +890,11 @@ fn built_in_page(page: &Page, s: &State) -> Node {
     match page {
         Page::Files => {
             children.push(Node::Heading { text: "Files".into() });
+            if s.files.len() > FILES_LISTED {
+                let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
+                children.push(text(note, Tone::Muted));
+            }
             children.push(card("", vec![Node::Files]));
-        }
-        Page::Events => {
-            children.push(Node::Heading { text: "Latest events".into() });
-            children.push(text("Everything the system did, newest first.", Tone::Muted));
-            let lines: Vec<&str> = s.recent.iter().rev().take(60).map(|l| l.as_str()).collect();
-            children.push(Node::Text { text: lines.join("\n"), tone: Tone::Normal, mono: true });
         }
         Page::Help => {
             children.push(Node::Heading { text: "Help".into() });
@@ -853,6 +912,9 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("/show name", "Read a file"),
                         cmd("/mv name newname", "Rename a file"),
                         cmd("/rm name", "Delete a file"),
+                        cmd("/undo", "Undo what the agent changed in its last request"),
+                        cmd("/back seconds", "Put everything back as it was that long ago"),
+                        cmd("/erase name", "Delete a file and remove its content from history too"),
                         cmd("/get address [name]", "Download a web page into a file and show it"),
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
@@ -869,7 +931,8 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                     items: vec![
                         cmd("Super", "Talk to the agent. Press it again for the whole conversation"),
                         cmd("The name of a screen", "Type it and press Enter to go there"),
-                        cmd("F1 to F4", "Home, Files, Events, Help"),
+                        cmd("F1 to F4", "Home, Files, History, Help"),
+                        cmd("Left and Right, in History", "Go back and forward in time"),
                         cmd("Tab and Shift+Tab", "Move between controls. Esc returns to the prompt"),
                         cmd("Up, Down, Page Up, Page Down", "Scroll"),
                         cmd("Left, Right, Home, End", "Move in what you type. With Shift they select, and with Ctrl they go by word"),
@@ -889,7 +952,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                 text("There's no file with this name.", Tone::Muted)
             });
         }
-        Page::Home | Page::View(_) => {
+        Page::Home | Page::History | Page::View(_) => {
             for (id, e) in &s.effects {
                 if e.state != EffectState::Unknown {
                     continue;

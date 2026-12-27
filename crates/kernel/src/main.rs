@@ -45,7 +45,7 @@ use fos_ui::Fonts;
 use ps2::Input;
 use nic::Network;
 
-const MEMORY_DISK: usize = 16 << 20;
+const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.
 const WHEEL: i32 = 40;
 const FRAME_MS: u64 = 16;
@@ -111,6 +111,9 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
                     notice = Some(match e {
                         Fatal::Open(OpenError::Foreign) => {
                             "The disk belongs to another system, so I left it alone. Nothing will be saved.".to_string()
+                        }
+                        Fatal::Open(OpenError::Old) => {
+                            "The disk is from an older version. `./os run` on your computer converts it. Nothing will be saved.".to_string()
                         }
                         e => format!("The disk's data is damaged, so I left it alone. Nothing will be saved. ({e:?})"),
                     });
@@ -210,6 +213,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             busy = true;
         }
 
+        dirty |= shell.recall(&mut rt);
         let events = rt.state().events;
         if (events, rt.beat()) != seen {
             seen = (events, rt.beat());
@@ -222,7 +226,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
             logged = events;
         }
-        let status = Status { durable };
+        // `net` only hands over whole answers.
+        let status = Status { durable, saying: None };
         let up = cpu::uptime();
         // While something moves, draw it at most this often.
         let mut moved = false;

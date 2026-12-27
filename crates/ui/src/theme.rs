@@ -108,6 +108,7 @@ impl Theme {
             "warn" => self.warn,
             "bad" => self.bad,
             "background" => self.bg,
+            "clear" | "transparent" => see_through(self.bg, 100),
             "surface" => self.surface,
             "raised" => self.raised,
             "border" => self.border,

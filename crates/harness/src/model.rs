@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PREVIEW: usize = 400;
+/// Files to show the model. Of more, those that changed last.
+const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
 const MAX_TREE: usize = 16 * 1024;
 
@@ -32,6 +34,11 @@ pub struct Reply {
 pub fn model_request(state: &State, turn_id: u64) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
+    let mut files: Vec<_> = state.files.iter().collect();
+    if files.len() > MAX_LISTED {
+        files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
+        files.truncate(MAX_LISTED);
+    }
     let ago = |at: u64| state.now.saturating_sub(at) / 1000;
     let here = state.place(turn.map_or(0, |t| t.screen));
     let open_view = state.open_on(here);
@@ -49,8 +56,10 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
-        "files": state.files.iter()
+        "files": files.iter()
             .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
+        // More than are shown: `file.find` searches them all.
+        "files_in_total": state.files.len(),
         "timers": state.timers.iter()
             .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
         "views": state.views.keys().collect::<Vec<_>>(),
@@ -78,6 +87,22 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         _ => return Err("the reply wasn't a JSON object".into()),
     };
     serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+}
+
+/// What an answer says, as far as it has come. Only if that is the first thing
+/// in it, which is what we ask for: anything else could be part of a command.
+pub(crate) fn said_so_far(text: &str) -> Option<String> {
+    let (_, body) = text.split_once('{')?;
+    let said = body.trim_start().strip_prefix("\"say\"")?.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let mut escaped = false;
+    let end = said.find(|c| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    let said = &said[..end.unwrap_or(said.len())];
+    // It may break off inside an escape. The longest is a pair of `\u1234`.
+    (0..12).find_map(|cut| serde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
 }
 
 /// Check a command from an untrusted source.

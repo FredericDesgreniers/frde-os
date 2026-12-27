@@ -16,6 +16,7 @@ pub struct Surface {
     frame: Vec<u32>,
     dirty: bool,
     seen: (u64, u64),
+    said: Option<String>,
     glided: u64,
     drawn_second: u64,
 }
@@ -23,7 +24,7 @@ pub struct Surface {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = Shell::on(screen, state);
-        Surface { shell, fonts: Fonts::new(), size: (1280, 800), frame: vec![], dirty: true, seen: (0, 0), glided: 0, drawn_second: 0 }
+        Surface { shell, fonts: Fonts::new(), size: (1280, 800), frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Go on with this screen of a machine that may be another one than before.
@@ -65,10 +66,13 @@ impl Surface {
     }
 
     /// Draw what is new, and say which part of the picture that is. `beat`
-    /// changes when apps may look different though the state is the same.
-    pub fn draw(&mut self, state: &State, now: u64, up: u64, beat: u64, durable: bool) -> Option<Rect> {
-        self.dirty |= (state.events, beat) != self.seen;
-        self.seen = (state.events, beat);
+    /// changes when apps may look different though the state is the same, and
+    /// comes with whether the shell found something to show in the past.
+    pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Option<Rect> {
+        self.dirty |= found || (state.events, beat) != self.seen || status.saying != self.said.as_deref();
+        if self.dirty {
+            (self.seen, self.said) = ((state.events, beat), status.saying.map(String::from));
+        }
         // The page calls this once for every picture that the display shows.
         let moved = self.shell.glide(up.saturating_sub(self.glided));
         self.glided = up;
@@ -77,7 +81,7 @@ impl Surface {
         let mut canvas = Canvas::new(&mut self.frame, w, h, w as usize);
         let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
-            self.shell.draw(state, now, Status { durable }, &mut canvas, &mut self.fonts)
+            self.shell.draw(state, now, status, &mut canvas, &mut self.fonts)
         } else if moved {
             self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
         } else {

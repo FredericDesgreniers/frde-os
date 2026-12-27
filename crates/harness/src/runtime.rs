@@ -1,6 +1,8 @@
 use crate::{
-    model::{model_request, parse_command, parse_reply},
-    state::{clip, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
+    archive::{read_state, write_state, Erasing, Keeper},
+    model::{model_request, parse_command, parse_reply, said_so_far},
+    past::{self, Hit, Loaded, Past},
+    state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
     types::*,
 };
 use alloc::{
@@ -8,10 +10,11 @@ use alloc::{
     format,
     rc::Rc,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use fos_app::{Did, Fault, Input, Program};
-use fos_log::{AppendError, BlockDevice, Log, OpenError, Report};
+use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
 use fos_ui::Theme;
 use serde_json::Value;
 
@@ -73,8 +76,21 @@ pub struct Runtime<D> {
     urgent: bool,
     /// When the oldest tick in the batch happened.
     since: u64,
+    keeper: Keeper,
+    /// Files that have just gone from history.
+    erased: Vec<String>,
+    /// The part of the past that was looked at last, and when.
+    loaded: Option<Loaded>,
+    looked: u64,
+    /// The first moment that is kept, and what the log was like when we found it.
+    oldest: Option<((u64, u64), (u64, u64))>,
+    /// What an unfinished answer says so far, and to which effect. It's only for
+    /// the screen: the log gets the answer once it's whole.
+    saying: Option<(u64, String)>,
 }
 
+/// How long the past stays in memory after someone looked at it.
+const LOOKED_MS: u64 = 60_000;
 /// How long ticks may wait to be written together. A power cut loses at most
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
@@ -83,8 +99,7 @@ const MAX_RUNS: u32 = 32;
 impl<D: BlockDevice> Runtime<D> {
     /// Set up an empty system on a blank device.
     pub fn format(dev: D, salt: u64) -> Result<D, Fatal> {
-        let snapshot = serde_json::to_vec(&State::default()).map_err(|_| Fatal::Disk)?;
-        Log::format(dev, salt, &snapshot).map(Log::into_device).map_err(|_| Fatal::Disk)
+        Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
     }
 
     /// Replay the log and record this boot.
@@ -92,17 +107,19 @@ impl<D: BlockDevice> Runtime<D> {
         let opened = Log::open(dev).map_err(|(e, d)| (Fatal::Open(e), Some(d)))?;
         let first = opened.log.next_seq() - opened.events.len() as u64;
         let unreadable = |seq| (Fatal::Unreadable { seq }, None);
-        let mut state: State = serde_json::from_slice(&opened.snapshot).map_err(|_| unreadable(first))?;
-        state.modernize();
+        let mut state = read_state(&opened.snapshot).ok_or(unreadable(first))?;
+        let keeper = Keeper::new(opened.snapshot.len());
         for (i, raw) in opened.events.iter().enumerate() {
             let ev: Event = serde_json::from_slice(raw).map_err(|_| unreadable(first + i as u64))?;
             state.apply(&ev);
         }
-        state.modernize();
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
-        let budget = (opened_area_bytes(&opened.log) / 8).min(2 << 20);
+        let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
-        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), ticking: BTreeMap::new(), screen: 0, news: None, beat: 0, runs: 0, urgent: false, since: 0 };
+        let mut rt = Runtime {
+            log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), ticking: BTreeMap::new(), screen: 0, news: None, beat: 0, runs: 0,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None,
+        };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
         match rt.commit() {
@@ -130,6 +147,11 @@ impl<D: BlockDevice> Runtime<D> {
     /// What happened since the last time. Only an app's own ticks may be in here before they are durable.
     pub fn news(&mut self) -> Vec<Event> {
         self.news.as_mut().map(core::mem::take).unwrap_or_default()
+    }
+    /// What the agent is saying right now, before it has finished.
+    pub fn saying(&self) -> Option<&str> {
+        let (id, text) = self.saying.as_ref()?;
+        self.state.effects.contains_key(id).then_some(text)
     }
     pub fn log(&self) -> &Log<D> {
         &self.log
@@ -193,17 +215,252 @@ impl<D: BlockDevice> Runtime<D> {
         match self.log.append(&raw) {
             Ok(_) => Ok(()),
             // The state already includes this batch, so a snapshot of it is the commit.
-            Err(AppendError::Full) => {
-                self.log.skip(raw.len() as u64);
-                self.compact()
-            }
+            Err(AppendError::Full) => self.keeper.overflow(&mut self.log, &self.state, &raw).map_err(|_| Fatal::Disk),
             Err(AppendError::Failed) => Err(Fatal::Disk),
         }
     }
 
-    fn compact(&mut self) -> Result<(), Fatal> {
-        let snapshot = serde_json::to_vec(&self.state).map_err(|_| Fatal::Disk)?;
-        self.log.compact(&snapshot).map_err(|_| Fatal::Disk)
+    /// One small step of looking after the log, or more when it's getting full.
+    fn keep(&mut self) -> Result<(), Fatal> {
+        let steps = if self.log.used_percent() >= 80 { 8 } else { 1 };
+        for _ in 0..steps {
+            if let Some(erased) = self.keeper.step(&mut self.log, &self.state, self.now).map_err(|_| Fatal::Disk)? {
+                self.loaded = None;
+                // This step has been written already, so it becomes known in the next.
+                self.erased = erased;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether everything is where it should be, so there's nothing to do in between.
+    pub fn tidy(&self) -> bool {
+        self.keeper.idle() && self.log.unarchived().is_none()
+    }
+
+    // The past.
+
+    fn moment(&self, p: When) -> Result<Moment, String> {
+        match (p.event, p.ago, p.time) {
+            (Some(n), ..) => Ok(Moment::Event(n)),
+            (_, Some(secs), _) => Ok(Moment::Time(self.now.saturating_sub(secs.saturating_mul(1000)))),
+            (.., Some(at)) => Ok(Moment::Time(at)),
+            _ => Err("say when: with event, ago (in seconds) or time".into()),
+        }
+    }
+
+    fn state_at(&mut self, p: When) -> Result<State, String> {
+        let when = self.moment(p)?;
+        self.past(when).ok_or_else(|| match self.oldest() {
+            Some((n, at)) => format!("history starts at event {n}, on {}", date(at)),
+            None => "there's no history yet".into(),
+        })
+    }
+
+    fn read_history(&mut self, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
+        let s = self.state_at(p)?;
+        let when = format!("event {}, on {}", s.events, date(s.now));
+        if let Some(path) = file {
+            let f = s.files.get(&path).ok_or(format!("{path} didn't exist at {when}"))?;
+            return Ok(format!("{path} at {when} contained:\n{}", f.content));
+        }
+        if let Some(name) = view {
+            s.views.get(&name).ok_or(format!("there was no view called {name} at {when}"))?;
+            return Ok(format!("{name} at {when} was:\n{}", crate::apps::describe(&s, &name, s.now, usize::MAX)));
+        }
+        let files: Vec<_> = s.files.keys().take(100).collect();
+        let views: Vec<_> = s.views.keys().collect();
+        let mut out = format!("At {when}, there were {} files: {files:?}, and the views {views:?}, with {:?} open. What had just happened:", s.files.len(), s.open_on(s.place(self.screen)));
+        for (n, line) in s.news(0).collect::<Vec<_>>().into_iter().rev().take(20) {
+            out += &format!("\n{n} {line}");
+        }
+        Ok(out)
+    }
+
+    fn search_history(&mut self, text: &str, before: Option<u64>) -> String {
+        let (hits, more) = self.find(text, before, 20);
+        let mut out = format!("Found {} events, newest first:", hits.len());
+        for h in &hits {
+            out += &format!("\n{} on {}: {}", h.event, date(h.at), h.line);
+        }
+        if let Some(n) = more {
+            out += &format!("\nThere may be more: use \"before\": {n}");
+        }
+        out
+    }
+
+    /// Make files and views as they were in another state. `None` is all of them.
+    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<Vec<String>, String> {
+        let (mut files, mut views) = then.differs(&self.state);
+        files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
+        views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
+        let size = |s: &State| {
+            let of_files: usize = files.iter().filter_map(|p| Some(p.len() + s.files.get(p)?.content.len())).sum();
+            of_files + views.iter().filter_map(|n| Some(s.views.get(n)?.size)).sum::<usize>()
+        };
+        if self.state.stored_bytes() - size(&self.state) + size(then) > self.budget {
+            return Err("storage is too full for that".into());
+        }
+        for path in &files {
+            match then.files.get(path) {
+                Some(f) => self.write_file(by, path.clone(), &f.content),
+                None => self.emit(by, Body::FileDeleted { path: path.clone() }),
+            }
+        }
+        for name in &views {
+            match then.views.get(name) {
+                Some(v) => {
+                    let (tree, code, vars) = (v.tree.clone(), v.code.clone(), v.vars.clone());
+                    self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null })
+                }
+                None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
+            }
+        }
+        Ok(files.into_iter().chain(views).collect())
+    }
+
+    /// Bring something back as it was. The past itself stays as it is.
+    fn rewind(&mut self, by: &Actor, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
+        let then = self.state_at(p)?;
+        let when = format!("event {}, on {}", then.events, date(then.now));
+        let one = file.is_some() || view.is_some();
+        if let Some(missing) = file.iter().find(|f| !then.files.contains_key(*f)).or(view.iter().find(|v| !then.views.contains_key(*v))) {
+            return Err(format!("there was no {missing} at {when}"));
+        }
+        if let Some(path) = file.as_ref().filter(|p| self.state.erasing.contains_key(*p)) {
+            return Err(format!("{path} is being erased for good"));
+        }
+        let changed = if one {
+            self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
+        } else {
+            let changed = self.restore(by, &then, None, None)?;
+            if self.state.theme != then.theme {
+                self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
+            }
+            let timers: Vec<u64> = self.state.timers.keys().filter(|id| !then.timers.contains_key(id)).copied().collect();
+            for id in timers {
+                self.emit(by, Body::TimerCancelled { id });
+            }
+            // One that has gone off since can't go off in the past.
+            for (id, t) in &then.timers {
+                if t.due > self.now && !self.state.timers.contains_key(id) {
+                    self.emit(by, Body::TimerSet { id: *id, due: t.due, label: t.label.clone() });
+                }
+            }
+            // Every screen there is shows what it did, and this one what someone saw then.
+            for n in self.state.screens.keys().copied().collect::<Vec<_>>() {
+                let was = if n == self.screen { then.place(n) } else { n };
+                let open = then.open_on(was).map(String::from);
+                if then.screens.contains_key(&was) && self.state.open_on(n) != open.as_deref() {
+                    self.emit_on(Some(n), by, open.map_or(Body::ViewClosed, |name| Body::ViewOpened { name }));
+                }
+            }
+            changed
+        };
+        let what = file.or(view);
+        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone() });
+        Ok(format!("{} is as it was at {when}. Changed: {changed:?}", what.as_deref().unwrap_or("Everything")))
+    }
+
+    /// The files and views that a turn changed, by looking through its events.
+    fn touched(&mut self, turn: u64, first: u64, last: u64) -> (Vec<String>, Vec<String>) {
+        let (mut files, mut views) = (vec![], vec![]);
+        let by = Actor::Agent { turn };
+        let mut end = last;
+        while end >= first {
+            let Some(l) = past::load(&mut self.log, &mut self.loaded, Moment::Event(end)) else { break };
+            for (n, ev) in l.numbers.iter().zip(&l.events) {
+                if ev.by != by || !(first..=last).contains(n) {
+                    continue;
+                }
+                match &ev.body {
+                    Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => files.push(path.clone()),
+                    Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } => views.push(name.clone()),
+                    _ => {}
+                }
+            }
+            // What came before is in the stretch before this one.
+            if l.start().events >= end {
+                break;
+            }
+            end = l.start().events;
+        }
+        for names in [&mut files, &mut views] {
+            names.sort();
+            names.dedup();
+        }
+        (files, views)
+    }
+
+    fn undo(&mut self, by: &Actor, turn: Option<u64>) -> Result<String, String> {
+        let me = if let Actor::Agent { turn } = by { *turn } else { 0 };
+        let mut turns: Vec<(u64, u64, u64)> = self.state.finished.iter().map(|f| (f.turn, f.first, f.last)).collect();
+        turns.extend(self.state.turns.iter().filter(|(id, _)| **id != me).map(|(id, t)| (*id, t.first, self.state.events)));
+        turns.retain(|(id, first, _)| turn.is_none_or(|t| t == *id) && *first > 0);
+        if turns.is_empty() {
+            return Err("that request isn't known any more. Use rewind to go back to a moment".into());
+        }
+        for (turn, first, last) in turns.into_iter().rev().take(10) {
+            let (files, views) = self.touched(turn, first, last);
+            if files.is_empty() && views.is_empty() {
+                continue;
+            }
+            let gone = || format!("what was there before request {turn} isn't kept any more");
+            let before = self.past(Moment::Event(first - 1)).ok_or_else(gone)?;
+            let after = self.past(Moment::Event(last)).ok_or_else(gone)?;
+            // What was changed again since then isn't the agent's any more.
+            let now = &self.state;
+            let (files, newer): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|p| after.files.get(p).map(|f| &f.content) == now.files.get(p).map(|f| &f.content));
+            let same = |a: Option<&Rc<crate::View>>, b: Option<&Rc<crate::View>>| match (a, b) {
+                // An app moves on by itself.
+                (Some(a), Some(b)) => a.code == b.code && a.tree == b.tree,
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            let (views, newer_views): (Vec<_>, Vec<_>) = views.into_iter().partition(|n| same(after.views.get(n), now.views.get(n)));
+            let changed = self.restore(by, &before, Some(&files), Some(&views))?;
+            let left: Vec<String> = newer.into_iter().chain(newer_views).collect();
+            let note = if left.is_empty() { String::new() } else { format!(" Left alone, because it changed since: {left:?}") };
+            if changed.is_empty() {
+                return Err(format!("nothing that request {turn} changed can be undone.{note}"));
+            }
+            self.emit(by, Body::Rewound { to: first - 1, time: before.now, what: Some(clip(&changed.join(", "))) });
+            return Ok(format!("Undid request {turn}: {changed:?} as before.{note}"));
+        }
+        Err("no recent request changed a file or a view".into())
+    }
+
+    /// Record a file's new content, or only what changed if that is much shorter.
+    fn write_file(&mut self, by: &Actor, path: String, content: &str) {
+        let old = self.state.files.get(&path).map_or("", |f| &*f.content);
+        let start = old.bytes().zip(content.bytes()).take_while(|(a, b)| a == b).count();
+        let start = old.floor_char_boundary(start).min(content.floor_char_boundary(start));
+        let same = old[start..].bytes().rev().zip(content[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
+        let end = old.ceil_char_boundary(old.len() - same).max(old.len() + content.ceil_char_boundary(content.len() - same) - content.len());
+        let text = &content[start..content.len() + end - old.len()];
+        let body = if text.len() + 100 < content.len() {
+            Body::FileEdited { path, start, end, text: text.into() }
+        } else {
+            Body::FileWritten { path, content: content.into() }
+        };
+        self.emit(by, body);
+    }
+
+    fn find_files(&self, text: &str) -> String {
+        let low = text.to_lowercase();
+        let mut found = 0;
+        let mut out = String::new();
+        for (path, f) in &self.state.files {
+            let line = f.content.lines().find(|l| l.to_lowercase().contains(&low));
+            if line.is_none() && !path.to_lowercase().contains(&low) {
+                continue;
+            }
+            found += 1;
+            if found <= 40 {
+                out += &format!("\n{path} ({} bytes): {}", f.content.len(), clip(line.unwrap_or("")));
+            }
+        }
+        format!("{found} files have \"{}\" in their name or content{}{out}", clip(text), if found > 40 { ". The first 40:" } else { ":" })
     }
 
     /// Run a command from the user, or from a view the user is looking at, on the machine's own screen.
@@ -328,7 +585,7 @@ impl<D: BlockDevice> Runtime<D> {
                     None => format!("{what}. Nothing changed."),
                 };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
-                self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave });
+                self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 Outcome::Done(done)
             }
@@ -442,6 +699,17 @@ impl<D: BlockDevice> Runtime<D> {
                 need(!s.files.contains_key(to), &format!("{} already exists", clip(to)))?;
                 need(s.stored_bytes() - path.len() + to.len() <= self.budget, "storage is full")
             }
+            Command::FileFind { text } | Command::HistoryFind { text, .. } => {
+                need(!text.trim().is_empty() && text.len() <= 200, "say what to look for")
+            }
+            Command::FileErase { path } => {
+                check_name(path)?;
+                need(!s.erasing.contains_key(path), "that is being erased already")
+            }
+            Command::HistoryRead { file, view, .. } | Command::Rewind { file, view, .. } => {
+                need(file.is_none() || view.is_none(), "give a file or a view, not both")
+            }
+            Command::Undo { .. } => Ok(()),
             Command::TimerSet { secs, label } => {
                 need((1..=31_536_000).contains(secs), "timers run from 1 second to 1 year")?;
                 need(label.len() <= 200 && clean(label), "that label can't be used")?;
@@ -525,15 +793,37 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 self.emit(by, Body::TurnEnded { turn, error: Some("Stopped.".into()) })
             }
-            Command::FileWrite { path, content } => self.emit(by, Body::FileWritten { path, content }),
+            Command::FileWrite { path, content } => self.write_file(by, path, &content),
+            Command::FileFind { text } => return Outcome::Done(self.find_files(&text)),
+            Command::FileErase { path } => {
+                if self.state.files.contains_key(&path) {
+                    self.emit(by, Body::FileDeleted { path: path.clone() });
+                }
+                self.emit(by, Body::EraseStarted { path });
+            }
+            Command::HistoryFind { text, before } => return Outcome::Done(self.search_history(&text, before)),
+            Command::HistoryRead { point, file, view } => {
+                return match self.read_history(point, file, view) {
+                    Ok(text) => Outcome::Done(text),
+                    Err(why) => self.reject(by, &done, why),
+                }
+            }
+            Command::Rewind { point, file, view } => match self.rewind(by, point, file, view) {
+                Ok(text) => done = text,
+                Err(why) => return self.reject(by, &done, why),
+            },
+            Command::Undo { turn } => match self.undo(by, turn) {
+                Ok(text) => done = text,
+                Err(why) => return self.reject(by, &done, why),
+            },
             Command::FileRead { path } => {
-                let content = self.state.files.get(&path).map_or("", |f| f.content.as_str());
+                let content = self.state.files.get(&path).map_or("", |f| &*f.content);
                 return Outcome::Done(format!("{path} contains:\n{content}"));
             }
             Command::FileDelete { path } => self.emit(by, Body::FileDeleted { path }),
             Command::FileMove { path, to } => {
                 // Both events are in one batch, so a crash can't lose or double the file.
-                let content = self.state.files.get(&path).map(|f| f.content.clone()).unwrap_or_default();
+                let content = self.state.files.get(&path).map_or(String::new(), |f| f.content.to_string());
                 self.emit(by, Body::FileWritten { path: to, content });
                 self.emit(by, Body::FileDeleted { path });
             }
@@ -611,7 +901,18 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
+    /// The start of an answer has arrived, up to and including `text`.
+    pub fn answering(&mut self, id: u64, text: &str) {
+        let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
+        // With two at once, the words of the last question stay, instead of taking turns.
+        let newer = self.saying().is_some() && self.saying.as_ref().is_some_and(|(of, _)| *of > id);
+        if !newer && self.state.effects.get(&id).is_some_and(running) {
+            self.saying = said_so_far(text).map(|s| (id, speakable(&s))).filter(|(_, s)| !s.is_empty());
+        }
+    }
+
     fn finish(&mut self, id: u64, result: EffectResult) {
+        self.saying.take_if(|(of, _)| *of == id);
         let Some(effect) = self.state.effects.get(&id).cloned() else { return };
         if effect.attempts > 0 {
             self.led_by(effect.cause, |rt| rt.take_result(id, effect, result));
@@ -678,9 +979,8 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
-                let said = reply.say.trim();
-                if !said.is_empty() {
-                    let text = said.chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect();
+                let text = speakable(&reply.say);
+                if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
@@ -735,6 +1035,11 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn pump(&mut self, now: u64) -> Result<Vec<Start>, Fatal> {
         self.tick(now);
         let now = self.now;
+        for path in core::mem::take(&mut self.erased) {
+            if self.state.erasing.contains_key(&path) {
+                self.emit(&Actor::System, Body::Erased { path });
+            }
+        }
         let due: Vec<u64> = self.state.timers.iter().filter(|(_, t)| t.due <= now).map(|(id, _)| *id).collect();
         for id in due {
             self.emit(&Actor::System, Body::TimerFired { id });
@@ -776,8 +1081,12 @@ impl<D: BlockDevice> Runtime<D> {
         if self.urgent || self.now >= self.since + TICKS_WAIT_MS {
             self.commit()?;
         }
-        if self.batch.is_empty() && self.log.used_percent() >= 60 && self.log.used_percent() > 2 * self.compacted_percent() {
-            self.compact()?;
+        // A snapshot must not be ahead of the events that led to it.
+        if self.batch.is_empty() {
+            self.keep()?;
+        }
+        if self.loaded.is_some() && now > self.looked + LOOKED_MS {
+            self.loaded = None;
         }
         Ok(ready
             .into_iter()
@@ -791,15 +1100,11 @@ impl<D: BlockDevice> Runtime<D> {
             })
             .collect())
     }
-
-    /// Roughly how full the log would be right after compacting.
-    fn compacted_percent(&self) -> u64 {
-        (self.state.stored_bytes() * 100 / opened_area_bytes(&self.log)) as u64
-    }
 }
 
-fn opened_area_bytes<D: BlockDevice>(log: &Log<D>) -> usize {
-    log.capacity_bytes() as usize
+/// What an agent says, as we keep and show it.
+fn speakable(said: &str) -> String {
+    said.trim().chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect()
 }
 
 fn printable(c: char) -> bool {
@@ -813,4 +1118,53 @@ fn clean(s: &str) -> bool {
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.trim().is_empty() && name.len() <= MAX_PATH && !name.chars().any(char::is_control);
     if ok { Ok(()) } else { Err("names must be 1 to 120 visible characters".into()) }
+}
+
+impl<D: BlockDevice> Past for Runtime<D> {
+    fn present(&self) -> &State {
+        &self.state
+    }
+
+    fn past(&mut self, when: Moment) -> Option<State> {
+        self.looked = self.now;
+        if match when {
+            Moment::Event(n) => n >= self.state.events,
+            Moment::Time(at) => at >= self.state.now,
+        } {
+            return Some(self.state.clone());
+        }
+        let mut s = past::load(&mut self.log, &mut self.loaded, when)?.state(when);
+        // Some may not be in the log yet.
+        for (n, ev) in (self.log.next_seq()..).zip(&self.batch) {
+            if match when {
+                Moment::Event(to) => n <= to,
+                Moment::Time(to) => ev.at <= to,
+            } {
+                s.apply(ev);
+            }
+        }
+        // Whoever looks, what is being erased is gone already. Seeing it now would
+        // make a copy that nobody erases.
+        let next = s.events + 1;
+        Erasing::of(&self.state).state(&mut s, next);
+        Some(s)
+    }
+
+    fn after(&mut self, n: u64) -> Option<u64> {
+        // Starting one later finds the next stretch when this one ends here.
+        let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
+        l.after(n)
+    }
+
+    fn oldest(&mut self) -> Option<(u64, u64)> {
+        let key = (self.log.generation(), self.keeper.moved);
+        if self.oldest.is_none_or(|(k, _)| k != key) {
+            self.oldest = Some((key, past::oldest(&mut self.log)?));
+        }
+        self.oldest.map(|(_, o)| o)
+    }
+
+    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
+        past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+    }
 }

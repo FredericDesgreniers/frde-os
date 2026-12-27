@@ -1,0 +1,437 @@
+//! The past must be exactly what happened: through snapshots, archiving,
+//! thinning, restarts and power cuts. And it must stay quick and small.
+use fos_harness::*;
+use fos_log::{history, old, BlockDevice, IoError, BLOCK};
+use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
+use std::collections::BTreeMap;
+
+/// A disk that never fails, for long runs.
+struct Mem {
+    bytes: Vec<u8>,
+    writes: u64,
+}
+impl Mem {
+    fn new(blocks: usize) -> Mem {
+        Mem { bytes: vec![0; blocks * BLOCK], writes: 0 }
+    }
+}
+impl BlockDevice for Mem {
+    fn blocks(&self) -> u64 {
+        (self.bytes.len() / BLOCK) as u64
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let at = b as usize * BLOCK;
+        buf.copy_from_slice(&self.bytes[at..at + buf.len()]);
+        Ok(())
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        let at = b as usize * BLOCK;
+        self.bytes[at..at + buf.len()].copy_from_slice(buf);
+        self.writes += buf.len() as u64;
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        Ok(())
+    }
+}
+
+const GAME: &str = "let state = {best: 0, seen: []}; let every = 100, x = 0, trail = [];
+function tick() { x = (x * 7 + 3) % 1000; trail.push(x); if (trail.length > 12) trail.shift(); if (x === 5) os({do: 'theme.set', name: 'light'}) }
+function key(k) { state.best++; if (state.best % 5 === 0) os({do: 'file.write', path: 'best', content: `${state.best}`}) }
+function event(e) { state.seen.push(e.type); if (state.seen.length > 5) state.seen.shift() }
+function view() { return {type: 'text', text: `${x}`} }";
+
+type Seen = BTreeMap<u64, String>;
+
+fn text(s: &State) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+fn open(disk: Mem, now: u64) -> Runtime<Mem> {
+    Runtime::open(disk, now).ok().unwrap().0
+}
+
+/// A day at this computer: mostly a game that ticks, and now and then something else.
+fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &mut Seen) {
+    for _ in 0..steps {
+        *now += 1 + rng.below(110);
+        let path = format!("note {}", rng.below(12));
+        match rng.below(120) {
+            0 => {
+                let content = (0..rng.below(400)).map(|_| format!("line {}\n", rng.below(9999))).collect();
+                rt.submit(*now, Actor::User, Command::FileWrite { path, content }).unwrap();
+            }
+            1..=3 => {
+                // A small change to a file that may be large.
+                let old = rt.state().files.get(&path).map_or(String::new(), |f| f.content.to_string());
+                let mut lines: Vec<&str> = old.lines().collect();
+                let at = rng.below(lines.len() as u64 + 1) as usize;
+                lines.insert(at, "changed é");
+                rt.submit(*now, Actor::User, Command::FileWrite { path, content: lines.join("\n") }).unwrap();
+            }
+            4 => drop(rt.submit(*now, Actor::User, Command::FileDelete { path }).unwrap()),
+            5 => drop(rt.submit(*now, Actor::User, Command::TimerSet { secs: 1 + rng.below(90), label: "tea".into() }).unwrap()),
+            6..=9 => drop(rt.submit(*now, Actor::User, Command::AppKey { name: "game".into(), key: "a".into() }).unwrap()),
+            10 if rng.below(8) == 0 => drop(rt.submit(*now, Actor::User, Command::ViewClose { screen: None }).unwrap()),
+            11 => drop(rt.submit(*now, Actor::User, Command::ViewOpen { name: "game".into(), screen: None }).unwrap()),
+            _ => {}
+        }
+        rt.pump(*now).unwrap();
+        if rt.settled() && rng.below(6) == 0 {
+            seen.insert(rt.state().events, text(rt.state()));
+        }
+    }
+}
+
+fn start(blocks: usize, now: u64) -> Runtime<Mem> {
+    let disk = Runtime::format(Mem::new(blocks), 1).unwrap();
+    let mut rt = open(disk, now);
+    let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()) };
+    assert!(matches!(rt.submit(now, Actor::User, save).unwrap(), Outcome::Done(_)));
+    rt.submit(now, Actor::User, Command::ViewOpen { name: "game".into(), screen: None }).unwrap();
+    rt
+}
+
+/// Every remembered moment is either exactly as it was, or, where ticks were
+/// merged, a moment shortly before it that was.
+fn check(rt: &mut Runtime<Mem>, seen: &Seen, what: &str) -> (usize, usize) {
+    let (first, _) = rt.oldest().expect("some history");
+    let (mut exact, mut merged) = (0, 0);
+    for (n, was) in seen.range(first..) {
+        let past = rt.past(Moment::Event(*n)).unwrap_or_else(|| panic!("{what}: event {n} is missing, history starts at {first}"));
+        assert!(past.events <= *n, "{what}: event {n} gave a later one");
+        if past.events == *n {
+            assert!(text(&past) == *was, "{what}: event {n} isn't as it was:\n{}\n{was}", text(&past));
+            exact += 1;
+        } else {
+            assert!(only_ticks_since(past.events, was), "{what}: asked for event {n}, got {}, and something happened in between", past.events);
+            merged += 1;
+            if let Some(was) = seen.get(&past.events) {
+                assert!(text(&past) == *was, "{what}: event {} isn't as it was", past.events);
+            }
+        }
+    }
+    (exact, merged)
+}
+
+fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
+    let mut thinned = 0;
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut now = 1_800_000_000_000;
+        // Small, so that everything moves through all of history.
+        let mut rt = start(if seed % 2 == 0 { 1200 } else { 2048 }, now);
+        let mut seen = Seen::new();
+        for part in 0..5 {
+            live(&mut rt, &mut rng, &mut now, 12_000, &mut seen);
+            let (exact, merged) = check(&mut rt, &seen, &format!("seed {seed} part {part}"));
+            let (used, oldest) = (rt.log().history().used(), rt.oldest());
+            println!("seed {seed}: {} events, gen {}, oldest {:?}, exact {exact}, merged {merged}, history {used:?}", rt.state().events, rt.log().generation(), oldest);
+            assert!(exact > 100, "seed {seed}: only {exact} exact moments");
+            thinned += (merged > 0) as u32;
+            now += 1000;
+            rt = open(rt.into_device(), now);
+        }
+        assert!(rt.log().history().used()[1] > 0, "nothing was thinned");
+    }
+    assert!(thinned > 0);
+}
+#[test] fn the_past_is_what_happened_a() { the_past_is_what_happened(0..1) }
+#[test] fn the_past_is_what_happened_b() { the_past_is_what_happened(1..2) }
+#[test] fn the_past_is_what_happened_c() { the_past_is_what_happened(2..3) }
+#[test] fn the_past_is_what_happened_d() { the_past_is_what_happened(3..4) }
+
+/// Both copies of some old records rot. That part of the past is gone, but what
+/// is still shown is a true moment, and the system goes on.
+fn damaged_history(seeds: std::ops::Range<u64>) {
+    let (mut lost, mut kept) = (0, 0);
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut now = 1_800_000_000_000;
+        let blocks = 1200;
+        let mut rt = start(blocks, now);
+        let mut seen = Seen::new();
+        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        for _ in 0..3 {
+            let state = text(rt.state());
+            let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(12) == 0).collect();
+            let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
+            let mut disk = rt.into_device();
+            let rings = history::blocks(blocks as u64).unwrap();
+            for _ in 0..10 + rng.below(30) {
+                let b = (rings.start + rng.below(rings.end - rings.start)) as usize;
+                let byte = rng.below(BLOCK as u64) as usize;
+                for copy in [b, b + blocks / 2] {
+                    disk.bytes[copy * BLOCK + byte] ^= 1 << rng.below(8);
+                }
+            }
+            rt = open(disk, now);
+            let is = rt.state().clone();
+            assert_eq!(is.files, serde_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
+            let mut shown = false;
+            for (n, right) in asked.iter().zip(right) {
+                // Where something is lost, the closest moment before it is shown.
+                let past = rt.past(Moment::Event(*n));
+                let at = past.as_ref().map(|s| s.events);
+                assert!(at <= right, "seed {seed}: asked for {n}, got {at:?}, was {right:?}");
+                assert!(at.is_some() || !shown, "seed {seed}: nothing for {n}, though an earlier moment is there");
+                shown |= at.is_some();
+                if at == right { kept += 1 } else { lost += 1 }
+                if let Some((past, was)) = past.as_ref().and_then(|p| Some((p, seen.get(&p.events)?))) {
+                    assert!(text(past) == *was, "seed {seed}: event {at:?} isn't as it was");
+                }
+            }
+            let mut before = None;
+            for _ in 0..200 {
+                before = rt.find("best", before, 20).1;
+                if before.is_none() {
+                    break;
+                }
+            }
+            rt.submit(now, Actor::User, Command::Rewind { point: When { ago: Some(rng.below(600)), ..Default::default() }, file: None, view: None }).unwrap();
+            rt.submit(now, Actor::User, Command::FileErase { path: format!("note {}", rng.below(12)) }).unwrap();
+            live(&mut rt, &mut rng, &mut now, 6_000, &mut BTreeMap::new());
+            assert!(rt.state().erasing.is_empty(), "seed {seed}: erasing never ends");
+            // Erasing changes the past, so remember it from here.
+            seen.clear();
+            live(&mut rt, &mut rng, &mut now, 6_000, &mut seen);
+        }
+    }
+    println!("{lost} lost, {kept} right");
+    assert!(lost > 5 && kept > 100, "{lost} lost, {kept} right");
+}
+#[test] fn damaged_history_a() { damaged_history(100..102) }
+
+/// A record in the middle is gone, header and all. What came after it means
+/// nothing without it, now and also after more thinning.
+#[test]
+fn a_hole_is_never_bridged() {
+    let (mut lost, mut later) = (0, 0);
+    for seed in 200..202 {
+        let (mut rng, mut now, blocks) = (Rng::new(seed), 1_800_000_000_000, 1200);
+        let mut rt = start(blocks, now);
+        let mut seen = Seen::new();
+        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(6) == 0).collect();
+        let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
+        let mut disk = rt.into_device();
+        for b in history::blocks(blocks as u64).unwrap() {
+            let b = b as usize;
+            if history::content_at(&disk.bytes[b * BLOCK..]).is_some() && rng.below(12) == 0 {
+                let byte = 16 + rng.below(100) as usize;
+                for copy in [b, b + blocks / 2] {
+                    disk.bytes[copy * BLOCK + byte] ^= 1;
+                }
+            }
+        }
+        rt = open(disk, now);
+        let look = |rt: &mut Runtime<Mem>, when: &str| {
+            let mut gone = 0;
+            for (n, right) in asked.iter().zip(&right) {
+                let Some(past) = rt.past(Moment::Event(*n)) else { continue };
+                assert!(past.events <= *n);
+                gone += (Some(past.events) < *right) as u32;
+                assert!(seen.get(&past.events).is_none_or(|w| *w == text(&past)), "seed {seed}, {when}: event {} never was like this", past.events);
+            }
+            gone
+        };
+        lost += look(&mut rt, "at once");
+        for _ in 0..4 {
+            live(&mut rt, &mut rng, &mut now, 4_000, &mut Seen::new());
+            later += look(&mut rt, "later");
+        }
+    }
+    println!("{lost} lost, {later} later");
+    assert!(lost > 50 && later > 50, "{lost} lost, {later} later");
+}
+
+/// One copy of old records rots, and later the other. In between, it was repaired.
+#[test]
+fn slow_rot_is_repaired_in_time() {
+    let (mut rng, mut now, blocks) = (Rng::new(7), 1_800_000_000_000, 1200);
+    let mut rt = start(blocks, now);
+    let mut seen = Seen::new();
+    live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+    rt.submit(now, Actor::User, Command::ViewClose { screen: None }).unwrap();
+    for copy in [0, blocks / 2] {
+        let mut disk = rt.into_device();
+        for b in history::blocks(blocks as u64).unwrap().step_by(3) {
+            disk.bytes[(b as usize + copy) * BLOCK + 300] ^= 1;
+        }
+        rt = open(disk, now);
+        // Some hours pass, with nothing to do.
+        for _ in 0..2000 {
+            now += 10_000;
+            rt.pump(now).unwrap();
+        }
+    }
+    let (exact, _) = check(&mut rt, &seen, "slow rot");
+    assert!(exact > 100, "{exact}");
+}
+
+/// Search finds everything that ever happened, however far it has moved.
+#[test]
+fn search_goes_through_all_of_history() {
+    let (mut rng, mut now) = (Rng::new(8), 1_800_000_000_000);
+    let mut rt = start(1200, now);
+    let mut wrote = vec![];
+    for n in 0..300 {
+        rt.submit(now, Actor::User, Command::FileWrite { path: "letter".into(), content: format!("{n}") }).unwrap();
+        wrote.push(rt.state().events);
+        live(&mut rt, &mut rng, &mut now, 100, &mut Seen::new());
+    }
+    let (mut found, mut before, mut calls) = (vec![], None, 0);
+    loop {
+        let (hits, more) = rt.find("wrote letter", before, 7);
+        found.extend(hits.iter().map(|h| h.event));
+        (before, calls) = (more, calls + 1);
+        if more.is_none() {
+            break;
+        }
+    }
+    let (first, _) = rt.oldest().unwrap();
+    wrote.retain(|n| *n > first);
+    wrote.reverse();
+    assert_eq!(found, wrote);
+    let (base, used) = (rt.log().base(), rt.log().history().used());
+    let old = wrote.iter().filter(|n| **n < base).count();
+    println!("{calls} calls, {old} of {} from history, which is {used:?}", wrote.len());
+    assert!(calls > 5 && old > 100 && used[1] > 0);
+}
+
+#[test] fn damaged_history_b() { damaged_history(102..104) }
+
+/// A disk from before there was history is converted, with the power cut at every
+/// point. The old disk stays as it was, so trying again always works.
+fn old_event(n: u64) -> Event {
+    Event { at: 1000 * n, by: Actor::User, cause: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+}
+
+/// The state after 900 events, a disk from before there was history that holds
+/// it, and which blocks of that are in use.
+fn old_disk() -> (State, SimDisk, Vec<u64>) {
+    let mut state = State::default();
+    (1..=300).for_each(|n| state.apply(&old_event(n)));
+    let snapshot = serde_json::to_vec(&state).unwrap();
+    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&old_event(n)).unwrap()).collect();
+    (301..=900).for_each(|n| state.apply(&old_event(n)));
+    let (mut old, mut used) = (SimDisk::new(4096, 1), vec![]);
+    for (at, block) in old::write(4096, &snapshot, 301, &raw) {
+        old.write(at, &block).unwrap();
+        used.extend(at..at + (block.len() / BLOCK) as u64);
+    }
+    old.flush().unwrap();
+    (state, old, used)
+}
+
+#[test]
+fn converting_an_old_disk_survives_anything() {
+    let (state, mut old, _) = old_disk();
+    let before = old.ops;
+    let (mut cut, mut half, mut whole) = (0, 0, false);
+    for at in 0.. {
+        let mut new = SimDisk::new(4096, at);
+        new.crash_in = Some(at);
+        // `convert` keeps the disk when it fails, so lend it.
+        let done = convert(&mut old, Loan(&mut new), 5).is_ok();
+        let crashed = new.crashed;
+        assert!(!(done && crashed), "cut {at}: said yes without power");
+        new.power_cycle();
+        match Runtime::open(new, 2_000_000) {
+            Ok((mut rt, _)) if done => {
+                assert_eq!((rt.state().events, &rt.state().files), (901, &state.files));
+                let past = rt.past(Moment::Event(400)).unwrap();
+                assert_eq!(&*past.files["f1"].content, "content 400");
+                whole = true;
+            }
+            // Only a part of it. That's why the old disk is still needed.
+            Ok((rt, _)) => half += (rt.state().files != state.files) as u32,
+            Err(_) => assert!(!done, "cut {at}: done, but it doesn't open"),
+        }
+        cut += crashed as u32;
+        if !crashed {
+            break;
+        }
+    }
+    assert!(whole && cut > 5 && half > 0, "{cut} cuts, {half} left a part, whole: {whole}");
+    assert_eq!(old.ops, before, "the old disk was written to");
+}
+
+struct Loan<'a>(&'a mut SimDisk);
+impl BlockDevice for Loan<'_> {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read(b, buf)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(b, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}
+
+/// An agent has read a file in every way there is. Erasing it takes those copies along,
+/// whether the agent is still at it or not.
+#[test]
+fn erasing_takes_what_an_agent_read() {
+    for still_working in [false, true] {
+        let disk = Runtime::format(SimDisk::new(2048, 1), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+        rt.network(1000, Some("10.0.0.7".into())).unwrap();
+        let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
+        let write = |path: &str, content: &str| Command::FileWrite { path: path.into(), content: content.into() };
+        user(&mut rt, write("diary", "hunter2 is it"));
+        user(&mut rt, write("other", "keep me"));
+        user(&mut rt, Command::Prompt { text: "look".into() });
+        let s = rt.pump(3000).unwrap().remove(0);
+        let reply = serde_json::json!({"done": !still_working, "commands": [
+            {"do": "file.read", "path": "diary"}, {"do": "history.read", "ago": 0, "file": "diary"},
+            {"do": "file.find", "text": "it"}, {"do": "file.read", "path": "other"}]});
+        rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
+        assert_eq!(rt.state().turns.is_empty(), !still_working);
+        assert!(rt.device().holds("hunter2 is it"));
+        user(&mut rt, Command::FileErase { path: "diary".into() });
+        for n in 0..20_000 {
+            rt.pump(4000 + n).unwrap();
+            if rt.state().erasing.is_empty() && rt.tidy() {
+                break;
+            }
+        }
+        assert!(rt.state().erasing.is_empty());
+        assert!(!rt.device().holds("hunter2"), "still working: {still_working}");
+        assert!(rt.device().holds("keep me"));
+    }
+}
+
+/// An old disk that is damaged gives everything it held, or is refused. Only its
+/// very last event can be missing, since that looks like a torn write.
+#[test]
+fn a_damaged_old_disk_is_never_trusted() {
+    let (_, old, used) = old_disk();
+    let (mut whole, mut refused) = (0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed);
+        let mut old = old.clone();
+        for _ in 0..1 + rng.below(100) {
+            // An event takes about this much of its block.
+            old.rot_at(*rng.pick(&used), rng.below(150) as usize);
+        }
+        match convert(&mut old, SimDisk::new(4096, seed), 5) {
+            Ok(new) => {
+                let (rt, _) = Runtime::open(new, 2_000_000).ok().unwrap();
+                let n = rt.state().events - 1; // this start is one too
+                assert!(n >= 899, "seed {seed}: only {n} events");
+                let mut state = State::default();
+                (1..=n).for_each(|n| state.apply(&old_event(n)));
+                assert!(rt.state().files == state.files, "seed {seed}: the files aren't as they were");
+                whole += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    println!("{whole} whole, {refused} refused");
+    assert!(whole > 20 && refused > 20);
+}
