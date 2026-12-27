@@ -70,9 +70,10 @@ fn https_works_and_rejects_impostors() {
 fn https_resists_quantum_computers() {
     let mut i = internet(5, CLEAN);
     assert_eq!(body(fetch(&mut i, "https://quantum.test/bytes/70000")), pattern(70_000));
-    // Where a site can do both, it has to be what we choose. An old one still works.
-    assert_eq!(body(fetch(&mut i, "https://both.test/exchange")), "X25519MLKEM768");
-    assert_eq!(body(fetch(&mut i, "https://good.test/exchange")), "secp384r1");
+    // It has to be our first choice, sent without being asked for: many sites
+    // take whatever comes first. An old one still gets what it prefers.
+    assert_eq!(body(fetch(&mut i, "https://both.test/exchange")), "X25519MLKEM768, Full");
+    assert_eq!(body(fetch(&mut i, "https://good.test/exchange")), "secp384r1, FullWithHelloRetryRequest");
 }
 
 #[test]

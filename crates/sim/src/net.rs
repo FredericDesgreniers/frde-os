@@ -55,7 +55,7 @@ fn keys() -> &'static Keys {
             if ["quantum.test", "both.test"].contains(&name) {
                 use rustls::crypto::aws_lc_rs::{default_provider, kx_group::*};
                 provider = default_provider();
-                // The first takes nothing else, and the second leaves the choice to us.
+                // The first takes nothing else, and the second also takes X25519.
                 provider.kx_groups = if name == "both.test" { vec![X25519, X25519MLKEM768] } else { vec![X25519MLKEM768] };
             }
             let config = ServerConfig::builder_with_provider(Arc::new(provider))
@@ -471,7 +471,7 @@ fn answer(request: &[u8], tls: Option<&ServerConnection>, posted: &mut BTreeMap<
     } else if path == "/secure" {
         plain("200 OK", if tls.is_some() { "yes" } else { "no" })
     } else if path == "/exchange" {
-        plain("200 OK", &format!("{:?}", tls?.negotiated_key_exchange_group()?.name()))
+        plain("200 OK", &format!("{:?}, {:?}", tls?.negotiated_key_exchange_group()?.name(), tls?.handshake_kind()?))
     } else if path == "/hang" {
         return None;
     } else {
