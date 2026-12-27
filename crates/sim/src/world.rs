@@ -23,6 +23,9 @@ pub struct Stats {
     pub turns: u64,
     pub fetched: u64,
     pub outages: u64,
+    /// How often a request was undone, and how many files of the user were there then.
+    pub undone: u64,
+    pub spared: u64,
     pub compactions: u64,
     /// How often a batch didn't fit while the other area still had to go to history.
     pub squeezed: u64,
@@ -117,6 +120,10 @@ pub struct World {
     hidden: Vec<(String, String)>,
     /// The words of those that were.
     secrets: Vec<String>,
+    /// Files that the user wrote, and in which event.
+    mine: BTreeMap<String, u64>,
+    /// Requests that brought something back themselves, maybe to what the user wrote.
+    went_back: BTreeSet<u64>,
     pub stats: Stats,
 }
 
@@ -169,6 +176,8 @@ impl World {
             seen: BTreeMap::new(),
             hidden: vec![],
             secrets: vec![],
+            mine: BTreeMap::new(),
+            went_back: BTreeSet::new(),
             stats: Stats::default(),
         };
         w.boot(disk, State::default());
@@ -322,7 +331,10 @@ impl World {
             }
             3 => {
                 let content = "u".repeat(self.rng.below(6000) as usize);
-                self.submit(Command::FileWrite { path, content });
+                if let Some(Outcome::Done(_)) = self.submit(Command::FileWrite { path: path.clone(), content }) {
+                    let event = self.rt().state().files[&path].event;
+                    self.mine.insert(path, event);
+                }
             }
             4 => {
                 self.submit(Command::FileDelete { path });
@@ -382,7 +394,7 @@ impl World {
                     }
                 }
             }
-            17 => drop(self.submit(Command::Undo { turn: None })),
+            17 => self.undo(),
             18 => {
                 let path = model::secret(&mut self.rng);
                 if self.rng.below(2) == 0 {
@@ -434,6 +446,35 @@ impl World {
         let now = self.now;
         let r = self.rt().network(now, address);
         self.settle(r);
+    }
+
+    /// What is offered to undo is what can be undone, and it leaves alone what the user wrote.
+    fn undo(&mut self) {
+        let s = self.rt().state();
+        let mut turns: Vec<u64> = s.finished.iter().map(|f| f.turn).chain(s.turns.keys().copied()).collect();
+        turns.sort();
+        let turn = (!turns.is_empty()).then(|| *self.rng.pick(&turns));
+        let s = self.rt().state().clone();
+        let offered = turn.is_some_and(|t| s.undoable(t));
+        match self.submit(Command::Undo { turn }) {
+            Some(Outcome::Done(_)) => {
+                assert!(offered, "seed {}: undid request {turn:?}, which wasn't offered", self.seed);
+                self.stats.undone += 1;
+                let now = self.acked.clone();
+                assert!(!turn.is_some_and(|t| now.undoable(t)), "seed {}: still offered", self.seed);
+                let went_back = turn.is_some_and(|t| self.went_back.contains(&t));
+                for (path, _) in self.mine.iter().filter(|(p, event)| !went_back && s.files.get(*p).is_some_and(|f| f.event == **event)) {
+                    let content = |s: &State| s.files.get(path).map(|f| f.content.clone());
+                    assert_eq!(content(&s), content(&now), "seed {}: undo changed {path}, which the user wrote", self.seed);
+                    self.stats.spared += 1;
+                }
+            }
+            Some(Outcome::Rejected(why)) => {
+                let reason = ["too full", "isn't kept"].iter().any(|r| why.contains(r));
+                assert!(!offered || reason, "seed {}: offered to undo {turn:?}, but {why}", self.seed);
+            }
+            None => {}
+        }
     }
 
     fn settle_unknown(&mut self) {
@@ -520,6 +561,9 @@ impl World {
                 (EffectKind::Model { turn }, _) => {
                     let reply = model::chaotic(&mut self.rng, *turn);
                     erases = self.watch(&reply);
+                    if reply.contains("rewind") || reply.contains("undo") {
+                        self.went_back.insert(*turn);
+                    }
                     EffectResult::Ok(reply)
                 }
                 (EffectKind::Web(web), _) => {

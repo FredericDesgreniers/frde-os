@@ -227,6 +227,30 @@ fn a_script_does_many_things_at_once() {
     assert!(many[0]["result"].as_str().unwrap().contains("It printed:\n1") && many[31]["result"].as_str().unwrap().contains("too much at once"));
 }
 
+/// An edit, what a script did and an app from files are undone like everything else.
+#[test]
+fn all_of_this_can_be_undone() {
+    let long = "a line\n".repeat(2000);
+    let mut d = Desk::new(&[("long", &long), ("b", "mine")]);
+    let app = "function view() { return [{type: \"text\", text: \"hi\"}] }";
+    d.step(json!([
+        {"do": "file.edit", "path": "long", "old": "", "new": "another line"},
+        {"do": "run", "code": "os({do: 'file.write', path: 'b', content: 'its'}); os({do: 'file.write', path: 'c', content: 'its'})"},
+        {"do": "file.write", "path": "apps/hi.js", "content": app},
+        {"do": "view.save", "name": "Hi", "file": "apps/hi.js"},
+        {"do": "view.save", "name": "Bad", "code": "nope"},
+    ]));
+    assert!(d.file("long").contains("another line") && d.file("b") == "its" && d.rt.state().views.contains_key("Hi"));
+    assert!(d.rt.state().files.contains_key("apps/Bad.js"));
+    let mut rt = d.restart();
+    let turn = *rt.state().turns.keys().next().unwrap();
+    let done = rt.submit(2000, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
+    assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    let s = rt.state();
+    assert_eq!(s.files.keys().collect::<Vec<_>>(), ["b", "long"]);
+    assert!(*s.files["long"].content == *long && &*s.files["b"].content == "mine" && s.views.is_empty());
+}
+
 /// Whatever quoted a file goes when the file is erased.
 #[test]
 fn erasing_a_file_takes_every_quote_along() {

@@ -189,8 +189,14 @@ The page fills the screen, and the agent is a layer on top of it.
   are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
 - An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
-- Cards that an agent changed glow for a moment. That comes from who saved the
-  view in the log. In an app, only new code counts, not a changed variable.
+- Cards that an agent changed glow for a moment, in apps too. That comes from who
+  caused the event in the log.
+- Below each request is what it changed. Undo, there or beside what the agent
+  just said, brings its files and views back, except what someone else has changed
+  since, and an app that someone used since. If nothing is left of it, it isn't
+  offered. If more arrives later, such as a file, that can be undone too.
+  Timers and sent messages stay. Up to 500 names are known of one request, and
+  1000 of the last ones together.
 - A new machine shows its person around: a line above the pill says what to try
   next, and goes on once that has happened, in whatever way (`harness/src/tour.rs`). Ask for
   something, use it by hand, let the agent go on from there, take that back, and open the
@@ -370,10 +376,10 @@ any moment in it can be looked at and brought back:
 - The **History** page (F3) has a line to press, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
   file, an app or everything.
-- `/undo` takes back what the agent changed in its last request. `/back 60` puts
-  everything back as it was a minute ago. An agent has `undo`, `rewind`,
+- `/undo` takes back what the agent changed in its last request, and again the one
+  before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
   `history.read` and `history.find`.
-- Going back is a new event, so it can be undone too. It doesn't unsend messages.
+- Going back is a new event, so History can take that back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
   files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model.

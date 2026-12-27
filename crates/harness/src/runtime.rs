@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, cut, date, forget_result, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
+    state::{clip, cut, date, forget_result, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     tools,
     types::*,
 };
@@ -301,7 +301,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<Vec<String>, String> {
+    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -312,6 +312,8 @@ impl<D: BlockDevice> Runtime<D> {
         if self.state.stored_bytes() - size(&self.state) + size(then) > self.budget {
             return Err("storage is too full for that".into());
         }
+        let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
+        let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
         for path in &files {
             match then.files.get(path) {
                 Some(f) => self.write_file(by, path.clone(), &f.content),
@@ -327,7 +329,7 @@ impl<D: BlockDevice> Runtime<D> {
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
             }
         }
-        Ok(files.into_iter().chain(views).collect())
+        Ok((files.into_iter().chain(views).collect(), back))
     }
 
     /// Bring something back as it was. The past itself stays as it is.
@@ -341,10 +343,10 @@ impl<D: BlockDevice> Runtime<D> {
         if let Some(path) = file.as_ref().filter(|p| self.state.erasing.contains_key(*p)) {
             return Err(format!("{path} is being erased for good"));
         }
-        let changed = if one {
+        let (changed, back) = if one {
             self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
         } else {
-            let changed = self.restore(by, &then, None, None)?;
+            let restored = self.restore(by, &then, None, None)?;
             if self.state.theme != then.theme {
                 self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
             }
@@ -361,81 +363,67 @@ impl<D: BlockDevice> Runtime<D> {
             if self.state.open_view != then.open_view {
                 self.emit(by, then.open_view.clone().map_or(Body::ViewClosed, |name| Body::ViewOpened { name }));
             }
-            changed
+            restored
         };
         let what = file.or(view);
-        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone() });
+        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone(), back, turn: None });
         Ok(format!("{} is as it was at {when}. Changed: {changed:?}", what.as_deref().unwrap_or("Everything")))
     }
 
-    /// The files and views that a turn changed, by looking through its events.
-    fn touched(&mut self, turn: u64, first: u64, last: u64) -> (Vec<String>, Vec<String>) {
-        let (mut files, mut views) = (vec![], vec![]);
-        let by = Actor::Agent { turn };
-        let mut end = last;
-        while end >= first {
-            let Some(l) = past::load(&mut self.log, &mut self.loaded, Moment::Event(end)) else { break };
-            for (n, ev) in l.numbers.iter().zip(&l.events) {
-                if ev.by != by || !(first..=last).contains(n) {
-                    continue;
-                }
-                match &ev.body {
-                    Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => files.push(path.clone()),
-                    Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } | Body::AppRan { name, .. } => {
-                        views.push(name.clone())
-                    }
-                    _ => {}
-                }
-            }
-            // What came before is in the stretch before this one.
-            if l.start().events >= end {
-                break;
-            }
-            end = l.start().events;
-        }
-        for names in [&mut files, &mut views] {
-            names.sort();
-            names.dedup();
-        }
-        (files, views)
+    /// The state after an event that isn't the latest. Unlike `past`, this never gives
+    /// an earlier one where something is damaged, though ticks in a row can be joined.
+    fn exactly(&mut self, n: u64) -> Option<State> {
+        let state = self.past(Moment::Event(n))?;
+        let saved = n.min(self.log.next_seq() - 1);
+        self.loaded.as_ref().is_some_and(|l| l.reaches(saved)).then_some(state)
     }
 
+    /// Bring back what a request changed, except what someone else has changed since.
     fn undo(&mut self, by: &Actor, turn: Option<u64>) -> Result<String, String> {
         let me = if let Actor::Agent { turn } = by { *turn } else { 0 };
-        let mut turns: Vec<(u64, u64, u64)> = self.state.finished.iter().map(|f| (f.turn, f.first, f.last)).collect();
-        turns.extend(self.state.turns.iter().filter(|(id, _)| **id != me).map(|(id, t)| (*id, t.first, self.state.events)));
-        turns.retain(|(id, first, _)| turn.is_none_or(|t| t == *id) && *first > 0);
+        let s = &self.state;
+        let over = s.finished.iter().map(|f| (f.turn, f.first));
+        let mut turns: Vec<(u64, u64)> = over.chain(s.turns.iter().filter(|(id, _)| **id != me).map(|(id, t)| (*id, t.first))).collect();
+        turns.retain(|(id, _)| turn.is_none_or(|t| t == *id));
         if turns.is_empty() {
             return Err("that request isn't known any more. Use rewind to go back to a moment".into());
         }
-        for (turn, first, last) in turns.into_iter().rev().take(10) {
-            let (files, views) = self.touched(turn, first, last);
-            if files.is_empty() && views.is_empty() {
-                continue;
-            }
-            let gone = || format!("what was there before request {turn} isn't kept any more");
-            let before = self.past(Moment::Event(first - 1)).ok_or_else(gone)?;
-            let after = self.past(Moment::Event(last)).ok_or_else(gone)?;
-            // What was changed again since then isn't the agent's any more.
-            let now = &self.state;
-            let (files, newer): (Vec<_>, Vec<_>) =
-                files.into_iter().partition(|p| after.files.get(p).map(|f| &f.content) == now.files.get(p).map(|f| &f.content));
-            let same = |a: Option<&Rc<crate::View>>, b: Option<&Rc<crate::View>>| match (a, b) {
-                // An app moves on by itself.
-                (Some(a), Some(b)) => a.code == b.code && a.tree == b.tree,
-                (a, b) => a.is_none() && b.is_none(),
-            };
-            let (views, newer_views): (Vec<_>, Vec<_>) = views.into_iter().partition(|n| same(after.views.get(n), now.views.get(n)));
-            let changed = self.restore(by, &before, Some(&files), Some(&views))?;
-            let left: Vec<String> = newer.into_iter().chain(newer_views).collect();
-            let note = if left.is_empty() { String::new() } else { format!(" Left alone, because it changed since: {left:?}") };
-            if changed.is_empty() {
-                return Err(format!("nothing that request {turn} changed can be undone.{note}"));
-            }
-            self.emit(by, Body::Rewound { to: first - 1, time: before.now, what: Some(clip(&changed.join(", "))) });
-            return Ok(format!("Undid request {turn}: {changed:?} as before.{note}"));
+        let (turn, first) = turns.into_iter().rfind(|(id, _)| s.undoable(*id)).ok_or("there's nothing left to undo in what was asked for")?;
+        let did = s.did(turn).cloned().unwrap_or_default();
+        let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.as_left(c));
+        let gone = || format!("what was there before request {turn} isn't kept any more");
+        let to = first.saturating_sub(1);
+        let time = self.past(Moment::Event(to)).ok_or_else(gone)?.now;
+
+        // Everything as it is, except for what goes back.
+        let mut then = self.state.clone();
+        for c in &its {
+            if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
         }
-        Err("no recent request changed a file or a view".into())
+        let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
+        for at in moments {
+            let old = self.exactly(at).ok_or_else(gone)?;
+            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+                if *view {
+                    then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
+                } else {
+                    then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
+                }
+            }
+        }
+        self.restore(by, &then, None, None)?;
+        // Also what the request wrote just as it was already.
+        let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
+        let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
+        self.emit(by, Body::Rewound { to, time, what: Some(clip(&names(&its))), back, turn: Some(turn) });
+        let mut done = format!("Undid request {turn}. As before: {}.", clip(&names(&its)));
+        if !newer.is_empty() {
+            done += &format!(" Left alone, because it changed since: {}.", clip(&names(&newer)));
+        }
+        if did.more {
+            done += " It changed more than could be remembered, so look at the rest.";
+        }
+        Ok(done)
     }
 
     /// Record a file's new content, or only what changed if that is much shorter.
@@ -1437,5 +1425,51 @@ impl<D: BlockDevice> Past for Runtime<D> {
 
     fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
         past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use fos_log::{IoError, BLOCK};
+
+    struct Mem(Vec<u8>);
+    impl BlockDevice for Mem {
+        fn blocks(&self) -> u64 {
+            (self.0.len() / BLOCK) as u64
+        }
+        fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+            let at = b as usize * BLOCK;
+            buf.copy_from_slice(&self.0[at..at + buf.len()]);
+            Ok(())
+        }
+        fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+            let at = b as usize * BLOCK;
+            self.0[at..at + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+
+    /// A snapshot from before files knew which event made them has none, while the
+    /// events before it say which it was. Such a file can be brought back too.
+    #[test]
+    fn undo_works_after_an_upgrade() {
+        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        rt.network(1000, Some("10.0.0.7".into())).unwrap();
+        rt.submit(1000, Actor::User, Command::FileWrite { path: "a".into(), content: "mine".into() }).unwrap();
+        rt.state.files.get_mut("a").unwrap().event = 0;
+        rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let id = rt.pump(1000).unwrap()[0].id;
+        let reply = r#"{"commands": [{"do": "file.write", "path": "a", "content": "the agent's"}], "done": true}"#;
+        rt.effect_done(1000, id, EffectResult::Ok(reply.into())).unwrap();
+        assert_eq!(&*rt.state.files["a"].content, "the agent's");
+        let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        assert_eq!(&*rt.state.files["a"].content, "mine");
     }
 }
