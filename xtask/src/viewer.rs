@@ -14,7 +14,8 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream, UdpSocket},
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, OpenOptionsExt},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Arc, Mutex,
@@ -41,13 +42,15 @@ struct Viewer {
     mouse: Mutex<Option<(i32, i32)>>,
 }
 
-/// Start serving, and return the address to open.
-pub fn start(m: &Machine) -> String {
-    let listener = TcpListener::bind(("0.0.0.0", PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0")).expect("open a port");
-    let mut random = [0u8; 12];
-    fs::File::open("/dev/urandom").unwrap().read_exact(&mut random).unwrap();
-    let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let address = format!("http://{}:{}/{key}/", host(), listener.local_addr().unwrap().port());
+/// Start serving, and return the address to open. With a `port`, that address
+/// stays the same, and only this computer can reach it: what passes it on to
+/// others decides who they are.
+pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
+    let (listener, host, key) = match port {
+        Some(port) => (TcpListener::bind(("127.0.0.1", port))?, "localhost".into(), kept_key(&m.dir.join("viewer-key"))?),
+        None => (TcpListener::bind(("0.0.0.0", PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0"))?, host(), new_key()?),
+    };
+    let address = format!("http://{host}:{}/{key}/", listener.local_addr()?.port());
     let v = Arc::new(Viewer {
         qmp: m.qmp.clone().expect("machine is on"),
         key,
@@ -61,7 +64,24 @@ pub fn start(m: &Machine) -> String {
             thread::spawn(move || v.serve(s));
         }
     });
-    address
+    Ok(address)
+}
+
+fn new_key() -> std::io::Result<String> {
+    let mut random = [0u8; 12];
+    fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The key in this file, which gets a new one if it has none.
+fn kept_key(file: &Path) -> std::io::Result<String> {
+    if let Some(key) = fs::read_to_string(file).ok().filter(|k| k.len() == 24 && k.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Ok(key);
+    }
+    let key = new_key()?;
+    let _ = fs::remove_file(file);
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(key.as_bytes())?;
+    Ok(key)
 }
 
 /// The address the user reached this computer by, or else its main one.
@@ -219,4 +239,23 @@ impl Viewer {
         }
         *at = Some(to);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_address_that_stays_is_still_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let file = std::env::temp_dir().join(format!("fos-viewer-{}", std::process::id()));
+    let _ = fs::remove_file(&file);
+    let key = kept_key(&file).unwrap();
+    assert_eq!(key.len(), 24);
+    assert_eq!(kept_key(&file).unwrap(), key);
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    // Half a key, as after a power cut, would be easy to guess.
+    for broken in ["", "ab", "/../../../../../../../../"] {
+        fs::write(&file, broken).unwrap();
+        assert_eq!(kept_key(&file).unwrap().len(), 24);
+        assert_ne!(fs::read_to_string(&file).unwrap(), broken);
+    }
+    fs::remove_file(&file).unwrap();
 }
