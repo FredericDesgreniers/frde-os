@@ -1151,6 +1151,9 @@ impl<D: BlockDevice> Past for Runtime<D> {
     }
 
     fn after(&mut self, n: u64) -> Option<u64> {
+        if n >= self.state.events {
+            return None;
+        }
         // Starting one later finds the next stretch when this one ends here.
         let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
         l.after(n)

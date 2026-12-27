@@ -242,13 +242,14 @@ fn a_hostile_page_changes_nothing() {
         p.event(Event::Size(0, 0), b"").unwrap();
         p.event(Event::Ask("look at api.tvmaze.com/shows/1".into()), b"").unwrap();
         let mut answered = 0;
+        let mut noted = 0;
         for _ in 0..150 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(10) {
+            let e = match rng.below(12) {
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
@@ -274,6 +275,27 @@ fn a_hostile_page_changes_nothing() {
                     Event::Part { id }
                 }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
+                10 => {
+                    // What another tab says, which may be anything, also cut short.
+                    let notes = [
+                        r#"{"hello":{"tab":"x","screen":18446744073709551615,"seen":true}}"#,
+                        r#"{"do":{"tab":"y","n":0,"wanted":{"user":{"do":"file.write","path":"stolen","content":"x"}}}}"#,
+                        r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
+                        r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"event":18446744073709551615}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"after":18446744073709551615}}}"#,
+                        r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
+                        r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
+                        r#"{"here":{"tab":null}}"#,
+                    ];
+                    let note = rng.pick(&notes).as_bytes();
+                    let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
+                    p.event(Event::Note, &note[..end]).unwrap();
+                    p.event(Event::Note, &body).unwrap();
+                    noted += 1;
+                    Event::Seen(rng.below(2) == 0)
+                }
+                11 => Event::Gone(rng.pick(&["x", "nobody"]).to_string()),
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
                     Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
@@ -294,7 +316,10 @@ fn a_hostile_page_changes_nothing() {
             }
             p.step().unwrap();
         }
-        assert!(answered > 0, "seed {seed}: nothing was ever answered");
+        assert!(answered > 0 && noted > 0, "seed {seed}: nothing was ever answered or said");
+        // Only a tab that joined can ask for something, and only the machine says what happened.
+        assert!(!p.m().state().files.contains_key("stolen"), "seed {seed}");
+        assert!(p.m().state().screens.keys().all(|n| *n < 2), "seed {seed}");
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
