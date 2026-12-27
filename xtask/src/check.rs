@@ -100,6 +100,16 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
         .collect()
 }
 
+/// The tests that a test program runs, without those it skips.
+fn not_ignored(program: &str) -> BTreeSet<String> {
+    let list = |more: &[&str]| -> BTreeSet<String> {
+        let out = Command::new(program).args(["--list", "--format=terse"]).args(more).output().expect("ask a test program");
+        assert!(out.status.success(), "{program} can't list its tests");
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_suffix(": test")).map(String::from).collect()
+    };
+    &list(&[]) - &list(&["--ignored"])
+}
+
 /// Every test that really runs, as the file of its program and its name, and
 /// every e2e case. The programs say so themselves, so nothing can hide it.
 fn running() -> BTreeSet<String> {
@@ -109,13 +119,8 @@ fn running() -> BTreeSet<String> {
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         let (Some(program), Some(file)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) else { continue };
-        let list = |more: &[&str]| -> BTreeSet<String> {
-            let out = Command::new(program).args(["--list", "--format=terse"]).args(more).output().expect("ask a test program");
-            assert!(out.status.success(), "{program} can't list its tests");
-            String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_suffix(": test")).map(String::from).collect()
-        };
         let file = file.strip_prefix(root().to_str().unwrap()).unwrap_or(file).trim_start_matches('/');
-        all.extend(list(&[]).difference(&list(&["--ignored"])).map(|test| format!("{file} {test}")));
+        all.extend(not_ignored(program).iter().map(|test| format!("{file} {test}")));
     }
     all
 }
@@ -246,6 +251,17 @@ mod tests {
         assert_eq!(uses(b(serde_json::json!(["x"])), serde_json::json!({})), "b b/x");
         assert_eq!(uses(b(none.clone()), serde_json::json!({"y": ["b?/x"]})), "b b/x");
         assert_eq!(uses(b(none), serde_json::json!({"default": ["y"], "y": []})), "a/y b");
+    }
+
+    #[test]
+    #[ignore = "it is here to be skipped, for the test below"]
+    fn skipped() {}
+
+    #[test]
+    fn a_skipped_attack_does_not_count() {
+        let all = not_ignored(std::env::current_exe().unwrap().to_str().unwrap());
+        assert!(all.contains("check::tests::a_skipped_attack_does_not_count"), "{all:?}");
+        assert!(!all.contains("check::tests::skipped"), "{all:?}");
     }
 
     #[test]
