@@ -105,7 +105,10 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
         return Err("Main moved in the meantime. Landing that puts it online too.".into());
     }
     let what = git(dir, &["log", "-1", "--format=%h: %s"])?;
-    git(copy, &["commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
+    // By whoever made this version, because the copy doesn't know who works here.
+    let who = |format| git(dir, &["log", "-1", format]);
+    let (name, email) = (format!("user.name={}", who("--format=%an")?), format!("user.email={}", who("--format=%ae")?));
+    git(copy, &["-c", &name, "-c", &email, "commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
     // Refused if the website changed meanwhile, because then this wasn't tested with it.
     git(copy, &["push", "--quiet", "origin", "main"]).map(drop)
 }
@@ -130,8 +133,6 @@ fn only_main_goes_online() {
     let shown = || git(&online, &["ls-tree", "-r", "--name-only", "main"]).unwrap();
     let count = || git(&online, &["rev-list", "--count", "main"]).unwrap();
     let make = |site: &Path| {
-        git(site, &["config", "user.name", "t"])?;
-        git(site, &["config", "user.email", "t@localhost"])?;
         fs::remove_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("src/os")).unwrap();
@@ -164,6 +165,7 @@ fn only_main_goes_online() {
 
     push(&os, url, &copy, &make).unwrap();
     assert_eq!((shown(), count()), ("public/os/new\nsrc/os/new".into(), "3".into()));
+    assert_eq!(git(&online, &["log", "-1", "--format=%an %ae", "main"]).unwrap(), "t t@localhost");
     // The same again changes nothing.
     push(&os, url, &copy, &make).unwrap();
     assert_eq!(count(), "3");
