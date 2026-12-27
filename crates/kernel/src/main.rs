@@ -40,7 +40,7 @@ use display::Display;
 use efi::Boot;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime};
 use fos_log::OpenError;
-use fos_shell::{Intent, Moved, Shell, Status};
+use fos_shell::{Intent, Shell, Status};
 use fos_ui::Fonts;
 use ps2::Input;
 use nic::Network;
@@ -225,21 +225,18 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         let status = Status { durable };
         let up = cpu::uptime();
         // While something moves, draw it at most this often.
-        let mut moved = Moved::Nothing;
+        let mut moved = false;
         if up >= glided + FRAME_MS {
             moved = shell.glide(up - glided);
             glided = up;
         }
-        if dirty || moved == Moved::Everything || now / 1000 != drawn_second || status != drawn_status {
+        if dirty || now / 1000 != drawn_second || status != drawn_status {
             if let Some(d) = &mut display {
-                d.draw(|c| {
-                    shell.draw(rt.state(), now, status, c, &mut fonts);
-                    c.size
-                });
+                d.draw(|c| shell.draw(rt.state(), now, status, c, &mut fonts));
             }
             (dirty, drawn_second, drawn_status) = (false, now / 1000, status);
-        } else if let (Moved::Agent, Some(d)) = (moved, &mut display) {
-            d.draw(|c| shell.draw_agent(rt.state(), c, &mut fonts));
+        } else if let (true, Some(d)) = (moved, &mut display) {
+            d.draw(|c| shell.draw_moved(rt.state(), c, &mut fonts));
         }
         if let Some(d) = &mut display {
             d.show(mouse);

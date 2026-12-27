@@ -113,23 +113,28 @@ fn random_input(seeds: std::ops::Range<u64>) {
                     rt.effect_done(now, s.id, EffectResult::Ok(model::chaotic(&mut rng, turn))).unwrap();
                 }
             }
-            if rng.below(6) == 0 {
-                shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-                // Drawing only the agent again must look like drawing everything.
-                if shell.glide(30) == Moved::Agent {
-                    partial += 1;
-                    let before = px.clone();
-                    let r = shell.draw_agent(rt.state(), &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-                    let same = |i: usize| r.contains(i as i32 % W, i as i32 / W) || px[i] == before[i];
-                    assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
-                    let mut whole = px.clone();
-                    shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut whole, W, H, W as usize), &mut fonts);
-                    assert!(px == whole, "seed {seed}: the agent left something behind");
-                }
+            // Drawing only what is new must look like drawing everything.
+            for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
+                let before = px.clone();
+                let mut c = Canvas::new(&mut px, W, H, W as usize);
+                let r = if moving == 0 {
+                    shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
+                } else if shell.glide(rng.below(60)) {
+                    shell.draw_moved(rt.state(), &mut c, &mut fonts)
+                } else {
+                    break;
+                };
+                partial += (r.w * r.h < W * H / 2) as u32;
+                let same = |i: usize| r.contains(i as i32 % W, i as i32 / W) || px[i] == before[i];
+                assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
+                let mut whole = vec![0; px.len()];
+                shell.forget();
+                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, W, H, W as usize), &mut fonts);
+                assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
             }
         }
     }
-    assert!(partial > 50, "only {partial} partial frames");
+    assert!(partial > 500, "only {partial} partial frames");
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
@@ -267,23 +272,23 @@ fn scrolling_glides_to_its_place() {
         px.clone()
     };
     let start = picture(&mut shell);
-    assert_eq!(shell.glide(8), Moved::Nothing);
+    assert!(!shell.glide(8));
     shell.wheel(400);
-    assert_eq!(shell.glide(8), Moved::Everything);
+    assert!(shell.glide(8));
     let mut last = picture(&mut shell);
     assert!(last != start);
     let mut frames = 1;
-    while shell.glide(8) != Moved::Nothing {
+    while shell.glide(8) {
         last = picture(&mut shell);
         frames += 1;
     }
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
     shell.wheel(-400);
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert!(picture(&mut shell) == start);
     shell.wheel(400);
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert!(picture(&mut shell) == last);
 }
 
@@ -635,7 +640,7 @@ fn the_pill_opens_and_leads_everywhere() {
     let mut d = Desk::new("Walk", WALKER);
     let settle = |d: &mut Desk| {
         d.draw();
-        while d.shell.glide(100) != Moved::Nothing {}
+        while d.shell.glide(100) {}
         d.draw()
     };
     let closed = settle(&mut d);
@@ -683,7 +688,7 @@ fn asking_closes_the_conversation() {
     let mut d = Desk::new("Walk", WALKER);
     let look = |d: &mut Desk| {
         d.draw();
-        while d.shell.glide(100) != Moved::Nothing {}
+        while d.shell.glide(100) {}
         d.draw()
     };
     d.key(Key::Esc);
@@ -849,6 +854,6 @@ fn what_the_agent_changed_glows() {
     let reply = serde_json::json!({"commands": [{"do": "view.save", "name": "a", "tree": tree("3", "4")}], "done": true});
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, true));
-    while shell.glide(100) != Moved::Nothing {}
+    while shell.glide(100) {}
     assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
 }

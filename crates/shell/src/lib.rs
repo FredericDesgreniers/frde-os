@@ -30,7 +30,7 @@ use apps::Shown;
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, State, Web};
-use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
+use fos_ui::{fill_action, layout, wallpaper, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
 use serde_json::{json, Value};
 
 /// Height of the status line.
@@ -65,15 +65,6 @@ pub enum Key {
     Edit(Edit),
     /// The key that always reaches the agent.
     Agent,
-}
-
-/// What looks different after some time has passed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Moved {
-    Nothing,
-    /// Only the agent, so `draw_agent` is enough.
-    Agent,
-    Everything,
 }
 
 /// What the user asked for, and whether it came through a view an agent wrote.
@@ -127,9 +118,14 @@ pub struct Shell {
     touch: Ease,
     /// When the code of the app that was last drawn was started.
     born: u64,
-    /// The wallpaper, and the page drawn on it.
-    wall: (String, Vec<u32>),
+    /// The wallpaper with its theme and size, and the page drawn on it.
+    wall: (String, Rect, Vec<u32>),
     drawn: Vec<u32>,
+    /// What `drawn` shows of the light in the room, the touched cards and the scroll.
+    look: (i32, i32, i32),
+    /// The part of `drawn` that has to be painted again.
+    stale: Rect,
+    line: Vec<Word>,
     scene: Scene,
     /// The page `scene` was laid out for: clicks act on what was on screen.
     scene_page: Page,
@@ -165,6 +161,9 @@ impl Shell {
             born: 0,
             wall: Default::default(),
             drawn: Vec::new(),
+            look: Default::default(),
+            stale: Rect::default(),
+            line: Vec::new(),
             scene: Scene::default(),
             scene_page: page,
             content: Rect::default(),
@@ -537,16 +536,12 @@ impl Shell {
         }
     }
 
-    /// Let `ms` milliseconds pass for everything that moves.
-    pub fn glide(&mut self, ms: u64) -> Moved {
+    /// Let `ms` milliseconds pass for everything that moves. True if something
+    /// did, so that `draw_moved` has something to do.
+    pub fn glide(&mut self, ms: u64) -> bool {
         self.clicked_ms = self.clicked_ms.saturating_add(ms);
         let agent = self.agent.step(ms, self.playing);
-        let page = self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS);
-        match (page, agent) {
-            (true, _) => Moved::Everything,
-            (_, true) => Moved::Agent,
-            _ => Moved::Nothing,
-        }
+        agent | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS)
     }
 
     /// The mouse wheel turned, by this many pixels.
@@ -574,30 +569,47 @@ impl Shell {
         }
     }
 
-    /// Draw everything.
-    pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) {
+    /// Draw what is new since the last time, on the same canvas. Returns the
+    /// part of the screen that may have changed.
+    pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         self.sync(state);
         let t = Theme::named(&state.theme);
-        let full = c.size;
-        if self.wall.0 != state.theme || self.wall.1.len() != (full.w * full.h) as usize {
-            self.wall = (state.theme.clone(), wallpaper(&t, full.w, full.h));
+        if self.wall.0 != state.theme || self.wall.1 != c.size {
+            self.wall = (state.theme.clone(), c.size, wallpaper(&t, c.size.w, c.size.h));
+            self.forget();
         }
-        let mut drawn = core::mem::take(&mut self.drawn);
-        drawn.clear();
-        drawn.extend_from_slice(&self.wall.1);
-        let mut page = Canvas::new(&mut drawn, full.w, full.h, full.w as usize);
-        self.draw_page(state, now, status, &mut page, fonts, &t);
-        let far = self.agent.is_open() || self.agent.opened.get() > 0;
-        self.agent.far = far.then(|| Blur::of(&page, full, 2).tint(t.bg, 80));
-        self.drawn = drawn;
-        self.agent.everywhere();
-        self.draw_agent(state, c, fonts);
+        let line = status_line(state, now, status, c.size.w, fonts, &t);
+        if self.line != line {
+            self.line = line;
+            self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));
+        }
+        let working = !state.turns.is_empty() && state.network.is_some();
+        self.glow.aim(if working { 256 } else { 0 });
+        self.lay_out(state, now, c.size, fonts, &t);
+        self.draw_moved(state, c, fonts)
     }
 
-    /// Draw only the agent again, over the page as it was. Returns the part of
-    /// the screen that may have changed.
-    pub fn draw_agent(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
+    /// The canvas is a new one, so the next time draw all of it.
+    pub fn forget(&mut self) {
+        self.stale = self.wall.1;
+    }
+
+    /// Draw again what `glide` moved, when nothing else is new.
+    pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         let t = Theme::named(&state.theme);
+        let look = (self.glow.get(), self.touch.get().min(256), self.scroll.get());
+        if look.0 != self.look.0 {
+            self.stale = self.stale.around(&light(c.size));
+        }
+        if (look.1, look.2) != (self.look.1, self.look.2) {
+            self.stale = self.stale.around(&self.around_content());
+        }
+        self.look = look;
+        let stale = core::mem::take(&mut self.stale).intersect(&c.size);
+        let mut drawn = core::mem::take(&mut self.drawn);
+        drawn.resize(self.wall.2.len(), 0);
+        Canvas::new(&mut drawn, c.size.w, c.size.h, c.size.w as usize).clipped(stale, |c| self.paint(stale, c, fonts, &t));
+        self.drawn = drawn;
         let talk = Talk {
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),
@@ -606,48 +618,69 @@ impl Shell {
             playing: self.playing,
             page: &self.page,
         };
-        self.agent.draw(state, &talk, &self.drawn, c, fonts, &t)
+        self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t)
     }
 
-    fn draw_page(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-        let full = c.size;
-        let working = !state.turns.is_empty() && state.network.is_some();
-        self.glow.aim(if working { 256 } else { 0 });
-        if self.glow.get() > 0 {
-            let (w, h) = (full.w * 9 / 10, full.h * 9 / 10);
-            c.glow(Rect::new((full.w - w) / 2, full.h - h / 2, w, h), t.lamp, t.glow() * self.glow.get() as u32 / 256);
-        }
+    /// The content, and the light around its cards.
+    fn around_content(&self) -> Rect {
+        let size = self.wall.1;
+        self.content.inset(-PAD).intersect(&Rect::new(0, TOP, size.w, size.h - TOP))
+    }
 
+    /// Work out what the page shows now, and which part of it that changes.
+    fn lay_out(&mut self, state: &State, now: u64, full: Rect, fonts: &mut Fonts, t: &Theme) {
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
-                _ => return,
+                _ => Node::Column { children: Vec::new() },
             },
             page => built_in_page(page, state),
         };
         let old = core::mem::replace(&mut self.tree, tree);
         let w = (full.w - 2 * PAD).min(WIDEST).min(self.tree.snug().unwrap_or(WIDEST));
+        let before = (self.content, self.around_content());
         self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
-        self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
+        let scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
+        let old_scene = core::mem::replace(&mut self.scene, scene);
+        let changed = self.scene.changed(&old_scene);
+        self.stale = self.stale.around(&if self.content != before.0 {
+            before.1.around(&self.around_content())
+        } else {
+            Rect { x: changed.x + self.content.x, y: changed.y + self.content.y - self.look.2, ..changed }.intersect(&self.content)
+        });
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
         self.max_scroll = (self.scene.height + FOOT - self.content.h).max(0);
         self.scroll.clamp(0, self.max_scroll);
-        self.scene.draw(c, fonts, self.content, self.scroll.get());
-        if self.touch.get() > 0 {
-            self.draw_touched(c, t);
-        }
+    }
 
-        // What scrolls out at the top fades into the wallpaper.
-        for i in 0..self.scroll.get().min(16) {
-            let y = TOP + i;
-            let row = Rect::new(0, y, full.w, 1);
-            let page = c.read(row);
-            c.fade(0, y, &self.wall.1[(y * full.w) as usize..][..full.w as usize], &page, i as u32 * 16);
+    /// Paint the page and what is behind it. Nothing outside `r` changes.
+    fn paint(&self, r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+        let wall = |x: i32, y: i32, w: i32| &self.wall.2[(y * self.wall.1.w + x) as usize..][..w as usize];
+        for y in r.y..r.y + r.h {
+            c.copy(r.x, y, wall(r.x, y, r.w));
         }
-        draw_status(state, now, status, c, fonts, t);
+        let (glow, touch, scroll) = self.look;
+        if glow > 0 {
+            c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
+        }
+        self.scene.draw(c, fonts, self.content, scroll);
+        if touch > 0 {
+            c.clipped(self.around_content(), |c| {
+                self.scene.light_cards(c, (self.content.x, self.content.y - scroll), &self.touched, touch as u32, t);
+            });
+        }
+        // What scrolls out at the top fades into the wallpaper.
+        for i in 0..scroll.min(16) {
+            let row = Rect::new(r.x, TOP + i, r.w, 1);
+            let page = c.read(row);
+            c.fade(r.x, row.y, wall(r.x, row.y, r.w), &page, i as u32 * 16);
+        }
+        for (x, color, text) in &self.line {
+            c.text(fonts, Style::CAPTION, *x, 14, *color, text);
+        }
     }
 
     /// See which cards an agent has just changed.
@@ -677,26 +710,30 @@ impl Shell {
             // Starting above the brightest holds it there for a moment.
             self.touch = Ease::rest(1024);
             self.touch.aim(0);
+            self.stale = self.stale.around(&self.around_content());
         }
-    }
-
-    fn draw_touched(&self, c: &mut Canvas, t: &Theme) {
-        let light = self.touch.get().min(256) as u32;
-        let area = self.content.inset(-PAD).intersect(&Rect::new(0, TOP, c.size.w, c.size.h));
-        c.clipped(area, |c| {
-            self.scene.light_cards(c, (self.content.x, self.content.y - self.scroll.get()), &self.touched, light, t);
-        });
     }
 }
 
+/// Where the agent's light falls into the room while it works.
+fn light(full: Rect) -> Rect {
+    let (w, h) = (full.w * 9 / 10, full.h * 9 / 10);
+    Rect::new((full.w - w) / 2, full.h - h / 2, w, h)
+}
+
+/// Where a piece of text starts, its colour, and what it says.
+type Word = (i32, u32, String);
+
 /// One quiet line at the top: what the machine itself is doing.
-fn draw_status(state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Fonts, t: &Theme) -> Vec<Word> {
     let secs = now / 1000 % 86400;
     let clock = format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60);
-    let w = fonts.width(Style::CAPTION, &clock);
-    c.text(fonts, Style::CAPTION, c.size.w - PAD - w, 14, t.text, &clock);
+    let mut line = vec![(w - PAD - fonts.width(Style::CAPTION, &clock), t.text, clock)];
     let mut x = PAD;
-    let mut item = |color: u32, text: &str| x += c.text(fonts, Style::CAPTION, x, 14, color, text) + 24;
+    let mut item = |color: u32, text: &str| {
+        line.push((x, color, text.into()));
+        x += fonts.width(Style::CAPTION, text) + 24;
+    };
     match &state.network {
         Some(_) => item(t.muted, "Online"),
         None => item(t.warn, "No network"),
@@ -713,6 +750,7 @@ fn draw_status(state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &
     if unsure > 0 {
         item(t.warn, &format!("{unsure} to settle on Home"));
     }
+    line
 }
 
 fn text(s: impl Into<String>, tone: Tone) -> Node {

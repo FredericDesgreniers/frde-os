@@ -44,6 +44,20 @@ pub enum Op {
     Group { rect: Rect, ops: Vec<Op> },
 }
 
+impl Op {
+    /// Where it can draw. Letters may reach a little out of their line.
+    fn reach(&self) -> Rect {
+        match self {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
+            Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
+            Op::Line { from, to, width, .. } => {
+                let (x, y) = (from.0.min(to.0), from.1.min(to.1));
+                Rect::new(x, y, (from.0 - to.0).abs() + 1, (from.1 - to.1).abs() + 1).inset(-width - 1)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// `value` is the text in it, and `stops` the places on screen where the
@@ -77,6 +91,18 @@ impl Scene {
             Some(Op::Panel { rect, .. }) => Some(*rect),
             _ => None,
         })
+    }
+
+    /// The part to draw again when this takes the place of `old`.
+    pub fn changed(&self, old: &Scene) -> Rect {
+        let mut out = Rect::default();
+        for i in 0..self.ops.len().max(old.ops.len()) {
+            let (a, b) = (self.ops.get(i), old.ops.get(i));
+            if a != b {
+                out = [a, b].into_iter().flatten().fold(out, |out, op| out.around(&op.reach()));
+            }
+        }
+        out
     }
 
     /// Light up these cards, by their place in `cards`. `light` goes up to 256.

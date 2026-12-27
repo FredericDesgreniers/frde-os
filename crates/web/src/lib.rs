@@ -13,13 +13,12 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Intent, Key, Moved, Shell, Status, To};
+use fos_shell::{Edit, Intent, Key, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
-const FRAME_MS: u64 = 16;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
@@ -225,21 +224,22 @@ impl<D: BlockDevice> Machine<D> {
         let seen = (self.rt.state().events, self.rt.beat());
         self.dirty |= seen != self.seen;
         self.seen = seen;
-        let mut moved = Moved::Nothing;
-        if up >= self.glided + FRAME_MS {
-            moved = self.shell.glide(up - self.glided);
-            self.glided = up;
-        }
+        // The page calls this once for every picture that the display shows.
+        let moved = self.shell.glide(up.saturating_sub(self.glided));
+        self.glided = up;
         let (w, h) = self.size;
         self.frame.resize((w * h) as usize, 0);
         let mut canvas = Canvas::new(&mut self.frame, w, h, w as usize);
-        if self.dirty || moved == Moved::Everything || now / 1000 != self.drawn_second {
-            self.shell.draw(self.rt.state(), now, Status { durable: self.durable }, &mut canvas, &mut self.fonts);
-            out.drawn = Some(canvas.size);
+        let state = self.rt.state();
+        let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
-        } else if moved == Moved::Agent {
-            out.drawn = Some(self.shell.draw_agent(self.rt.state(), &mut canvas, &mut self.fonts).intersect(&Rect::new(0, 0, w, h)));
-        }
+            self.shell.draw(state, now, Status { durable: self.durable }, &mut canvas, &mut self.fonts)
+        } else if moved {
+            self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
+        } else {
+            Rect::default()
+        };
+        out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
     }
 }
