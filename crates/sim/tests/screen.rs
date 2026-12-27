@@ -836,3 +836,21 @@ fn what_the_agent_changed_glows() {
     while shell.glide(100) != Moved::Nothing {}
     assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
 }
+
+/// Of very many files, lists show the ones that changed last.
+#[test]
+fn long_lists_of_files_end() {
+    let mut s = State::default();
+    for n in 0..500u64 {
+        // The last ones by name are the oldest.
+        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into() };
+        s.apply(&Event { at: n, by: Actor::User, body });
+    }
+    let name = |n: usize| format!("{n:03}");
+    let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
+    assert_eq!(listed, (0..FILES_LISTED).map(name).collect::<Vec<_>>());
+    let request = model_request(&s, 1);
+    let told = request["files"].as_array().unwrap();
+    assert_eq!(told.len(), 60);
+    assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));
+}

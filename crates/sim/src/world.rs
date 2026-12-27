@@ -128,7 +128,7 @@ fn print(s: &State) -> String {
 /// state is from. Those may be joined. If anything else did, history has lost it.
 pub fn only_ticks_since(shown: u64, state: &str) -> bool {
     let s: serde_json::Value = serde_json::from_str(state).expect("a state");
-    let last = s["recent_at"].as_array().and_then(|r| r.last()).and_then(|n| n.as_u64()).unwrap_or(0);
+    let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
     // Ticks in a row have the number of the first.
     let ticks = s["ticked"].as_u64().expect("a number") > 0;
     shown + ticks as u64 >= last
@@ -348,6 +348,10 @@ impl World {
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
                         assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
+                        let now = self.now;
+                        let timers = was.timers.iter().filter(|(_, t)| t.due > now).map(|(id, t)| (id, t.due));
+                        let set: Vec<_> = is.timers.iter().map(|(id, t)| (id, t.due)).collect();
+                        assert!(timers.eq(set), "seed {}: timers", self.seed);
                         assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
                     }
                 }
