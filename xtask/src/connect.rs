@@ -85,8 +85,9 @@ fn client(path: Option<&str>) -> Result<(String, String), String> {
     let at = path.map_or_else(file, PathBuf::from);
     let help = "First make Google let this program ask, once:\n\n\
         1. On https://console.cloud.google.com make a project, and enable the Google Calendar API and the Gmail API.\n\
-        2. Under \"Google Auth Platform\", set it up with the audience Personal, which is for an app that only you use.\n   \
-        With External, Google ends the sign-in after 7 days until you publish it, and that needs a home page.\n\
+        2. Under \"Google Auth Platform\", set it up with the audience Personal if Google offers it.\n   \
+        Otherwise take External and add your own address as a test user. Google then ends the sign-in after 7 days,\n   \
+        until you publish it, and that needs a home page.\n\
         3. Under Clients, make one of the type \"Desktop app\" and download its JSON file.\n\
         4. Run: ./os connect google path/to/that/file.json";
     let text = fs::read_to_string(&at).map_err(|e| if path.is_some() { format!("{}: {e}", at.display()) } else { help.into() })?;
