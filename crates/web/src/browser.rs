@@ -1,0 +1,179 @@
+//! The border with the page's worker, `page/worker.js`. JavaScript writes into
+//! `INBOX` and calls us, and we call the functions it gave us.
+//!
+//! A panic stops the machine. The worker then starts it again from its disk.
+use crate::{Event, Machine};
+use fos_harness::Fatal;
+use fos_log::{BlockDevice, IoError, OpenError, BLOCK};
+use std::cell::RefCell;
+
+const MEMORY_DISK: usize = 16 << 20;
+
+#[link(wasm_import_module = "page")]
+extern "C" {
+    fn log(text: *const u8, len: usize);
+    /// These answer 1 if it worked.
+    fn disk_read(at: f64, to: *mut u8, len: usize) -> i32;
+    fn disk_write(at: f64, from: *const u8, len: usize) -> i32;
+    fn disk_flush() -> i32;
+    /// Carry out a request, described in JSON.
+    fn request(json: *const u8, len: usize);
+    /// Show part of the picture: its pixels, size, and the part.
+    fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
+    fn power(reboot: i32);
+}
+
+enum Disk {
+    /// The page's own file, with its size in blocks.
+    File(u64),
+    Memory(Vec<u8>),
+}
+
+fn done(ok: i32) -> Result<(), IoError> {
+    if ok == 1 { Ok(()) } else { Err(IoError) }
+}
+
+impl BlockDevice for Disk {
+    fn blocks(&self) -> u64 {
+        match self {
+            Disk::File(blocks) => *blocks,
+            Disk::Memory(m) => (m.len() / BLOCK) as u64,
+        }
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let at = block as usize * BLOCK;
+        match self {
+            // SAFETY: JavaScript writes exactly `len` bytes, into a slice that we hold.
+            Disk::File(_) => done(unsafe { disk_read(at as f64, buf.as_mut_ptr(), buf.len()) }),
+            Disk::Memory(m) => {
+                buf.copy_from_slice(m.get(at..at + buf.len()).ok_or(IoError)?);
+                Ok(())
+            }
+        }
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        let at = block as usize * BLOCK;
+        match self {
+            // SAFETY: JavaScript only reads `len` bytes, from a slice that we hold.
+            Disk::File(_) => done(unsafe { disk_write(at as f64, buf.as_ptr(), buf.len()) }),
+            Disk::Memory(m) => {
+                m.get_mut(at..at + buf.len()).ok_or(IoError)?.copy_from_slice(buf);
+                Ok(())
+            }
+        }
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        match self {
+            // SAFETY: it takes nothing and gives a number.
+            Disk::File(_) => done(unsafe { disk_flush() }),
+            Disk::Memory(_) => Ok(()),
+        }
+    }
+}
+
+thread_local! {
+    static INBOX: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static MACHINE: RefCell<Option<Machine<Disk>>> = const { RefCell::new(None) };
+    /// The picture as a browser wants it: red first, and opaque.
+    static PIXELS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+fn say(text: &str) {
+    // SAFETY: JavaScript only reads the text during the call.
+    unsafe { log(text.as_ptr(), text.len()) }
+}
+
+// Nothing here encrypts: that is the browser's work. So `net`, which would,
+// must never get anything that looks like a random number.
+fn no_random(_: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
+getrandom::register_custom_getrandom!(no_random);
+
+fn machine<T>(f: impl FnOnce(&mut Machine<Disk>) -> Result<T, Fatal>) -> T {
+    MACHINE.with_borrow_mut(|m| match f(m.as_mut().expect("the machine is on")) {
+        Ok(v) => v,
+        // We no longer know what is on the disk. Starting again finds out.
+        Err(e) => panic!("{e:?}"),
+    })
+}
+
+/// Make room for `len` bytes from JavaScript, and say where.
+#[no_mangle]
+extern "C" fn inbox(len: usize) -> *mut u8 {
+    INBOX.with_borrow_mut(|i| {
+        i.resize(len, 0);
+        i.as_mut_ptr()
+    })
+}
+
+/// Turn on. Without a disk (`bytes` is 0), run from memory.
+#[no_mangle]
+extern "C" fn start(now: f64, salt: u32, bytes: f64) {
+    std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
+    let blocks = bytes as u64 / BLOCK as u64;
+    let mut notice = "This browser doesn't let the page keep a disk, or it's open in another tab. Nothing will be saved.";
+    let mut opened = None;
+    if blocks > 0 {
+        match Machine::open(Disk::File(blocks), now as u64, salt as u64, true) {
+            Ok(m) => opened = Some(m),
+            // It may work the next time, so let the worker start us again.
+            Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),
+            Err(e) => {
+                say(&format!("REFUSED {e:?}"));
+                notice = "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.";
+            }
+        }
+    }
+    let m = opened.unwrap_or_else(|| {
+        let disk = Disk::Memory(vec![0; MEMORY_DISK]);
+        let mut m = Machine::open(disk, now as u64, salt as u64, false).expect("memory disk");
+        m.notify(notice.into());
+        m
+    });
+    say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
+    MACHINE.set(Some(m));
+}
+
+/// Something happened. The inbox has `json` bytes that say what, and then a body.
+#[no_mangle]
+extern "C" fn event(now: f64, json: usize) {
+    INBOX.with_borrow(|inbox| {
+        let (what, body) = inbox.split_at(json);
+        match serde_json::from_slice::<Event>(what) {
+            Ok(e) => machine(|m| m.event(now as u64, e, body)),
+            Err(e) => say(&format!("an event that isn't one: {e}")),
+        }
+    })
+}
+
+#[no_mangle]
+extern "C" fn step(now: f64, up: f64) {
+    let out = machine(|m| m.step(now as u64, up as u64));
+    for (id, r) in out.requests {
+        let body = String::from_utf8_lossy(&r.body);
+        let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { request(json.as_ptr(), json.len()) }
+    }
+    if let Some(r) = out.drawn {
+        MACHINE.with_borrow(|m| {
+            let (frame, w) = m.as_ref().expect("the machine is on").frame();
+            PIXELS.with_borrow_mut(|p| {
+                p.resize(frame.len(), 0);
+                for y in r.y..r.y + r.h {
+                    let row = (y * w + r.x) as usize..(y * w + r.x + r.w) as usize;
+                    for (to, from) in p[row.clone()].iter_mut().zip(&frame[row]) {
+                        *to = from.swap_bytes() >> 8 | 0xff00_0000;
+                    }
+                }
+                // SAFETY: JavaScript only reads the picture during the call, and it has this size.
+                unsafe { show(p.as_ptr(), w, frame.len() as i32 / w, r.x, r.y, r.w, r.h) }
+            })
+        });
+    }
+    if let Some(reboot) = out.power {
+        // SAFETY: it only takes a number.
+        unsafe { power(reboot as i32) }
+    }
+}

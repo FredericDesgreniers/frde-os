@@ -19,8 +19,29 @@ use alloc::{
     vec::Vec,
 };
 use fos_harness::{EffectKind, EffectResult, Start};
-use fos_net::{readable, Net, Request, Response};
+use fos_net::{readable, Failure, Net, Request, Response};
 use serde_json::json;
+
+/// Whatever moves requests: our own network stack, or a web page's.
+pub trait Wire {
+    /// Begin a request. It replaces an earlier one with the same id.
+    fn start(&mut self, now: u64, id: u64, request: Request);
+    /// Drop requests nobody is waiting for any more.
+    fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool);
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)>;
+}
+
+impl Wire for Net {
+    fn start(&mut self, now: u64, id: u64, request: Request) {
+        Net::start(self, now, id, request);
+    }
+    fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
+        Net::keep(self, now, wanted);
+    }
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
+        Net::finished(self)
+    }
+}
 
 /// The effects that are on their way.
 pub struct Carrier {
@@ -41,7 +62,7 @@ impl Carrier {
     }
 
     /// Start an effect. False if it isn't one for the network.
-    pub fn start(&mut self, net: &mut Net, now: u64, s: &Start) -> bool {
+    pub fn start(&mut self, net: &mut impl Wire, now: u64, s: &Start) -> bool {
         let service = |path: &str, body: String| Request {
             method: "POST".into(),
             url: format!("{}{path}", self.services),
@@ -71,12 +92,12 @@ impl Carrier {
     }
 
     /// Forget requests the harness no longer waits for.
-    pub fn keep(&mut self, net: &mut Net, now: u64, wanted: impl Fn(u64) -> bool) {
+    pub fn keep(&mut self, net: &mut impl Wire, now: u64, wanted: impl Fn(u64) -> bool) {
         self.pending.retain(|(id, _)| wanted(*id));
         net.keep(now, wanted);
     }
 
-    pub fn finished(&mut self, net: &mut Net) -> Vec<(u64, EffectResult)> {
+    pub fn finished(&mut self, net: &mut impl Wire) -> Vec<(u64, EffectResult)> {
         let done = net.finished();
         done.into_iter()
             .filter_map(|(id, r)| {

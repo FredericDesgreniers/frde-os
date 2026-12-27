@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "xtask"]
+members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "crates/web", "xtask"]
 # The kernel only builds for UEFI; `cargo xtask build` handles it.
-default-members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "xtask"]
+default-members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/web", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ fos-effects = { path = "crates/effects" }
 fos-ui = { path = "crates/ui" }
 fos-app = { path = "crates/app" }
 fos-shell = { path = "crates/shell" }
+fos-web = { path = "crates/web" }
 fos-sim = { path = "crates/sim" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip", "preserve_order"] }

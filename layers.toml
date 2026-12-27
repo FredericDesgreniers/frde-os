@@ -39,10 +39,16 @@ uses = ["fos-app", "fos-harness", "fos-ui", "serde_json"]
 [fos-kernel]
 uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
 
+# The kernel's place when the machine runs in a web page.
+[fos-web]
+uses = [
+    "fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom", "serde", "serde_json",
+]
+
 [fos-sim]
 uses = [
     "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-log", "fos-net", "fos-shell", "fos-ui",
-    "rcgen", "rustls", "serde_json", "smoltcp",
+    "fos-web", "rcgen", "rustls", "serde_json", "smoltcp",
 ]
 
 [xtask]

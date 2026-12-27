@@ -75,7 +75,7 @@ The system checks every action of the model before carrying it out:
 A layer uses only what is below it.
 
 ```text
-kernel      hardware and the main loop
+kernel      hardware and the main loop, or `web` in a browser
 shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         the language of apps
@@ -97,7 +97,10 @@ broken. A problem that shows up in two reviews becomes a check, a test or a type
 
 ## Try it
 
-Needs Linux, `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust
+The quickest way is [frde.me/os](https://frde.me/os), which runs it in your browser.
+A web page takes the place of the kernel there, and the rest is the same code.
+
+To boot the real thing, you need Linux, `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust
 through `rustup`.
 
 ```sh
