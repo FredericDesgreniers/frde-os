@@ -22,6 +22,7 @@ mod eval;
 mod land;
 mod migrate;
 mod model;
+mod passed;
 mod picture;
 mod site;
 mod viewer;
@@ -32,6 +33,13 @@ mod web;
 const DISK_BYTES: u64 = 4 << 30;
 
 fn main() {
+    // `cargo run` says which package this is. The cargo that we start would pass that
+    // on, and then build `ring`, and all that uses it, again after every `cargo test`.
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|n| n.starts_with("CARGO_MANIFEST_") || n.starts_with("CARGO_PKG_")) {
+            std::env::remove_var(name);
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     // Which extensions to offer: a file like `extensions/computer.rs`, also from outside this repo.

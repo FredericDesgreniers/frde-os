@@ -1,5 +1,5 @@
 //! The way into main: up to date, reviewed, checked, and only then moved.
-use crate::{check, e2e, site, vm::root};
+use crate::{check, e2e, passed::turn, site, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -51,7 +51,7 @@ fn review_file(dir: &Path) -> Res<PathBuf> {
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/passed.rs", "xtask/src/review.md",
     ];
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
@@ -139,11 +139,17 @@ pub fn review() {
 pub fn land(owner_said_yes: bool) {
     let dir = root();
     let before = or_stop(head(&dir));
+    // Say what is missing before waiting for the others.
+    or_stop(prepare(&dir, owner_said_yes));
+    // One after another, or main moves during the checks and they were for nothing.
+    const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
+    let _turn = std::env::var_os(HAS_TURN).is_none().then(|| turn("landing"));
     let commit = or_stop(prepare(&dir, owner_said_yes));
     if commit != before {
         // Main may have brought new checks, and this program still has the old ones.
         println!("merged main, starting again with its checks");
-        let again = Command::new(dir.join("os")).args(std::env::args().skip(1)).status().expect("run ./os");
+        // It's still our turn, or whoever lands next would make us start again and again.
+        let again = Command::new(dir.join("os")).args(std::env::args().skip(1)).env(HAS_TURN, "1").status().expect("run ./os");
         exit(again.code().unwrap_or(1));
     }
     check::run();

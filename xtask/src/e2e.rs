@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, migrate::Image, vm::{self, Machine}};
+use crate::{connect::Google, migrate::Image, passed::{hash, turn, Passed}, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -43,8 +43,18 @@ const DISK_BYTES: u64 = 64 << 20;
 pub fn run(only: &[String]) {
     let efi = vm::build(None);
     no_vector_registers(&efi);
-    let cases: Vec<Case> =
-        CASES.iter().filter(|c| only.is_empty() || only.iter().any(|o| c.0.starts_with(o.as_str()))).copied().collect();
+    // Without names, only what hasn't passed yet with exactly this kernel and these cases.
+    let passed = Passed::open();
+    let hash = hash(&[&efi, "/proc/self/exe".as_ref()]);
+    let wanted = |name: &str| match only {
+        [] => !passed.has(&format!("e2e-{name}"), &hash),
+        some => some.iter().any(|o| name.starts_with(o.as_str())),
+    };
+    let cases: Vec<Case> = CASES.iter().filter(|c| wanted(c.0)).copied().collect();
+    if only.is_empty() && cases.len() < CASES.len() {
+        println!("{} cases passed before with this same system. To repeat one, name it.", CASES.len() - cases.len());
+    }
+    let _turn = (!cases.is_empty()).then(|| turn("e2e"));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed = std::sync::Mutex::new(vec![]);
     thread::scope(|s| {
@@ -59,6 +69,9 @@ pub fn run(only: &[String]) {
                     println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
                     if !ok {
                         failed.lock().unwrap().push(*name);
+                    } else if *name != "internet" {
+                        // That one also depends on the sites of others.
+                        passed.add(&format!("e2e-{name}"), &hash);
                     }
                 }
             });
