@@ -586,9 +586,9 @@ impl<D: BlockDevice> Runtime<D> {
     /// that asked for it, also when that is over.
     fn answer<T>(&mut self, to: &Effect, what: impl FnOnce(&mut Self) -> T) -> T {
         self.asker = to.asker.or(to.turn);
-        self.shared = match (to.asker, &to.by) {
-            (Some(turn), Actor::View { name }) => self.state.used_since(name, turn, to.cause),
-            _ => true,
+        self.shared = match (to.asker, &to.by, &to.kind) {
+            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. })) => self.state.used_since(name, turn, to.cause),
+            (asker, ..) => asker.is_none(),
         };
         let out = what(self);
         (self.asker, self.shared) = (None, false);
@@ -1006,7 +1006,11 @@ impl<D: BlockDevice> Runtime<D> {
                 let kind = EffectKind::Web(w.clone());
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
-                if w.tag.is_some() && w.repeatable() && self.state.effects.values().any(same) {
+                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.asker));
+                if let Some((id, asker)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
+                    if asker.is_some() && asker != self.asker.filter(|_| !self.shared) {
+                        self.emit(by, Body::EffectShared { id });
+                    }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
                 self.request(by, kind)

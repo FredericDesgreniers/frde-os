@@ -801,6 +801,11 @@ impl State {
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
+            Body::EffectShared { id } => {
+                if let Some(e) = self.effects.get_mut(id) {
+                    e.asker = None;
+                }
+            }
             Body::UndoLost { turn, gone } => {
                 if let Some(d) = self.did_mut(*turn) {
                     d.changed.retain(|c| !gone.iter().any(|g| (g.view, &g.name) == (c.view, &c.name)));
@@ -851,7 +856,7 @@ impl State {
     }
 
     /// Whether someone else has used an app since event `cause`, in which a turn asked it for
-    /// something. An answer is theirs too then, because the same request is only sent once.
+    /// something. Taking back the answer alone could leave what they did waiting for it.
     pub(crate) fn used_since(&self, name: &str, turn: u64, cause: u64) -> bool {
         let now = self.changed_in(true, name);
         let own = self.did(turn).and_then(|d| d.changed.iter().find(|c| c.view && c.name == name && c.event == now));
@@ -1189,6 +1194,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} finished: {r}")
         }
         Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
+        Body::EffectShared { id } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::Erased { path } => format!("erased {path} from history"),

@@ -427,6 +427,8 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    /// Someone else asked for the same as this effect of a turn, so it's no longer only the turn's.
+    EffectShared { id: u64 },
     /// A request can't be undone for these, because what was there before isn't kept.
     UndoLost { turn: u64, gone: Vec<Back> },
     /// This file is to disappear from history too.

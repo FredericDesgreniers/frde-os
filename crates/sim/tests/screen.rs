@@ -2034,6 +2034,7 @@ fn what_an_app_does_belongs_to_whoever_asked() {
             {type: 'button', label: 'Keep', action: () => ask('keep')},
             {type: 'button', label: 'Chain', action: () => ask('chain')},
             {type: 'button', label: 'Nothing', action: () => {}},
+            {type: 'button', label: 'Save', action: () => os({do: 'web.request', url: 'https://a.test/', save: 'note'})},
             {type: 'button', label: 'Note', action: () => os({do: 'file.write', path: 'note', content: 'from the app'})},
             {type: 'button', label: 'Twice', action: () => { state.waiting = !state.waiting }}] }";
     let press = |button: &str| serde_json::json!({"do": "app.press", "name": "App", "button": button});
@@ -2123,6 +2124,30 @@ fn what_an_app_does_belongs_to_whoever_asked() {
         assert!(!undo(&mut rt, turn));
         assert_eq!(app(&rt)["got"][0], "for both");
     }
+
+    // That is still so when the app went back to before both.
+    let mut rt = new();
+    let before = rt.state().events;
+    let turn = ask(&mut rt, serde_json::json!([press("Keep")]));
+    let web = start(&mut rt, 3500).id;
+    let button = serde_json::from_value(serde_json::json!({"button": "Keep"})).unwrap();
+    rt.submit(4000, Actor::User, Command::AppPress { name: "App".into(), press: button }).unwrap();
+    ask(&mut rt, serde_json::json!([{"do": "rewind", "view": "App", "event": before}]));
+    assert_eq!(app(&rt)["waiting"], false);
+    answer(&mut rt, web, "for both");
+    assert!(!undo(&mut rt, turn));
+    assert_eq!(app(&rt)["got"][0], "for both");
+
+    // A file that the app gets for the agent is the agent's, whatever else happens in the app.
+    let mut rt = new();
+    let turn = ask(&mut rt, serde_json::json!([press("Save")]));
+    let web = start(&mut rt, 3500).id;
+    let button = serde_json::from_value(serde_json::json!({"button": "Nothing"})).unwrap();
+    rt.submit(4000, Actor::User, Command::AppPress { name: "App".into(), press: button }).unwrap();
+    answer(&mut rt, web, "from the web");
+    assert_eq!(&*rt.state().files["note"].content, "from the web");
+    assert!(undo(&mut rt, turn));
+    assert_eq!(&*rt.state().files["note"].content, "mine");
 
     // An answer that makes the app ask for more is still part of the request, though that is over.
     let mut rt = new();
