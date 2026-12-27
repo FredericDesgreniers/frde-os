@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{model::Model, web};
+use crate::{connect::Google, model::Model, web};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -24,10 +24,17 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into()
 }
 
-pub fn build() -> PathBuf {
+/// The kernel, with the extensions in this list, or else those that everyone gets.
+pub fn build(edition: Option<&str>) -> PathBuf {
+    let file = edition.map_or(root().join("extensions/computer.rs"), PathBuf::from);
+    let file = file.canonicalize().unwrap_or_else(|e| {
+        eprintln!("{}: {e}", file.display());
+        std::process::exit(2);
+    });
     let ok = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args(["build", "--quiet", "--release", "-p", "fos-kernel", "--target", TARGET])
+        .env("FRDE_OS_EDITION", file)
         .status()
         .expect("run cargo")
         .success();
@@ -45,6 +52,8 @@ pub struct Outside {
     pub model_calls: Arc<AtomicU32>,
     /// A real model. Without one, a script answers.
     pub model: Arc<OnceLock<Model>>,
+    /// The person's Google account, if they signed in to it.
+    pub google: Arc<OnceLock<Google>>,
 }
 
 /// QEMU's control connection.
@@ -415,6 +424,19 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                     println!("MODEL {why}");
                     web::answer(&s, "502 Bad Gateway", "text/plain", why.as_bytes());
                 }
+            }
+        }
+        // The one answer that holds a secret. It's for the machine's network code, which keeps it from everyone else.
+        "/sign-in" => {
+            let account = v["account"].as_str().unwrap_or("");
+            let pass = match (account, outside.google.get()) {
+                ("google", Some(google)) => google.pass(),
+                ("google", None) => Err("nobody has signed in to Google. Run `./os connect google` on the computer that runs this one, and start this one again".into()),
+                _ => Err(format!("there's no account called {account}, only google")),
+            };
+            match pass {
+                Ok(pass) => web::answer(&s, "200 OK", "application/json", pass.to_string().as_bytes()),
+                Err(why) => web::answer(&s, "403 Forbidden", "text/plain", why.as_bytes()),
             }
         }
         "/send" => {

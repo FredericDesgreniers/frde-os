@@ -16,6 +16,8 @@ pub struct Demo {
     pub id: String,
     /// The services it can read from, as many of them ask: a text and a link.
     pub credits: Vec<(String, String)>,
+    /// Whether the page can connect someone's Google account.
+    pub can_connect: bool,
 }
 
 /// Something that only the web page around the machine can do.
@@ -23,16 +25,19 @@ pub struct Demo {
 pub enum Outside {
     /// Open this address in a new tab.
     Open(String),
+    /// Connect a Google account. The page warns what that means first.
+    Connect,
     /// Erase the disk, if the person is sure.
     StartOver,
 }
 
 impl Outside {
-    /// What a button on the page below means.
+    /// What a button below means.
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
-            None => (action["start_over"] == true).then_some(Outside::StartOver),
+            _ if action["connect"] == true => Some(Outside::Connect),
+            _ => (action["start_over"] == true).then_some(Outside::StartOver),
         }
     }
 }
@@ -55,11 +60,15 @@ impl Demo {
     /// For Home, where people find it later.
     pub(crate) fn card(&self) -> Node {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
-        card("This is a demo", vec![text(note, Tone::Muted), button("About this demo", json!({"about": true}))])
+        let mut buttons = vec![button("About this demo", json!({"about": true}))];
+        if self.can_connect {
+            buttons.push(button("Connect Google", json!({"connect": true})));
+        }
+        card("This is a demo", vec![text(note, Tone::Muted), Node::Row { children: buttons }])
     }
 
     pub(crate) fn page(&self) -> Vec<Node> {
-        let Demo { model, maker, id, credits } = self;
+        let Demo { model, maker, id, credits, .. } = self;
         let row = |children| Node::Row { children };
         let say = |s: &str| text(s, Tone::Normal);
         vec![

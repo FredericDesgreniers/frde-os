@@ -34,6 +34,8 @@ pub struct Agent {
     said: Option<ChatItem>,
     said_ms: u64,
     bubble: Ease,
+    /// What it's saying while its answer is still coming.
+    saying: Option<ChatItem>,
     /// The last thing in the conversation when we last looked.
     seen: Option<ChatItem>,
     angle: i32,
@@ -184,6 +186,7 @@ impl Agent {
             said: None,
             said_ms: 0,
             bubble: Ease::default(),
+            saying: None,
             seen: state.chat.back().cloned(),
             // Lit from the top left, like everything else.
             angle: 0xa000,
@@ -224,6 +227,13 @@ impl Agent {
     pub fn read(&mut self) {
         if self.said_ms != u64::MAX {
             self.said_ms = 0;
+        }
+    }
+
+    /// What it's saying now, if it hasn't finished.
+    pub fn hear(&mut self, saying: Option<&str>) {
+        if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0 });
         }
     }
 
@@ -346,7 +356,7 @@ impl Agent {
 
         // What it said, just above the pill.
         let most = 480.min(full.w - 72);
-        let said = self.said.as_ref().filter(|_| self.said_ms > 0);
+        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0));
         let (text, color) = match (talk.notice, said) {
             (Some(n), _) => (Some(n), t.warn),
             (_, Some(item)) => (Some(item.text.as_str()), if item.from == Chat::Error { t.bad } else { t.text }),
@@ -472,7 +482,8 @@ impl Agent {
 
     /// Break what is new in the conversation into lines. True if anything changed.
     fn listen_again(&mut self, state: &State, w: i32, fonts: &mut Fonts) -> bool {
-        if self.told_w == w && self.told.iter().map(|o| &o.item).eq(&state.chat) {
+        let items = || state.chat.iter().chain(&self.saying);
+        if self.told_w == w && self.told.iter().map(|o| &o.item).eq(items()) {
             return false;
         }
         let body = Style::BODY;
@@ -481,7 +492,12 @@ impl Agent {
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
             Told { item: item.clone(), lines, w: widest }
         };
-        self.told = state.chat.iter().map(tell).collect();
+        // While an answer is coming, only its last lines are new.
+        let mut told = core::mem::take(&mut self.told);
+        let same = told.iter().zip(items()).take_while(|(o, item)| self.told_w == w && o.item == **item).count();
+        told.truncate(same);
+        told.extend(items().skip(same).map(tell));
+        self.told = told;
         self.told_w = w;
         true
     }

@@ -261,8 +261,8 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(44) {
-        43 => json!({"do": "tour", "on": rng.below(3) > 0}),
+    match rng.below(49) {
+        48 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})
@@ -283,6 +283,12 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
         31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
         32 => json!({"do": "view.delete", "name": "v"}),
+        43..=45 => json!({"do": "app.run", "name": *rng.pick(&["v", "app", "Mail"]), "action": *rng.pick(&["ask", "ask", "inbox", "no"]), "with": {"n": rng.below(9)}}),
+        46 => json!({"do": "app.install", "name": *rng.pick(&["Calendar", "Mail"])}),
+        47 => {
+            let code = "let state = {n: 0, heard: 0}; let every = 60000; function ask(n) { state.n++; os({do: 'web.request', method: n % 2 ? 'POST' : 'GET', url: 'c.test/' + n, tag: 't' + n}) } function tick() { ask(0) } function event(e) { if (e.type == 'web') { state.heard++; return e.status } } const actions = {ask: {about: 'ask', run(w) { ask(w.n) }}}";
+            json!({"do": "view.save", "name": "app", "code": code})
+        }
         0..=2 => json!({"do": "file.write", "path": path, "content": "x".repeat(rng.below(3000) as usize)}),
         3 => json!({"do": "file.delete", "path": path}),
         4 => json!({"do": "file.read", "path": path}),

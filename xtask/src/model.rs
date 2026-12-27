@@ -48,20 +48,7 @@ impl Model {
 
     pub fn ask(&self, request: &Value) -> Result<Answer, String> {
         let (name, effort) = self.name.split_once('@').unwrap_or((&self.name, ""));
-        let mut body = json!({
-            "model": name,
-            "messages": [
-                {"role": "system", "content": fos_harness::INSTRUCTIONS},
-                {"role": "user", "content": request.to_string()},
-            ],
-            "response_format": {"type": "json_object"},
-            // Only services that take the options above, and that don't keep what we send.
-            "provider": {"require_parameters": true, "data_collection": "deny"},
-            "max_tokens": 8000,
-        });
-        if !effort.is_empty() {
-            body["reasoning"] = json!({"effort": effort});
-        }
+        let body = question(name, effort, request);
         let start = Instant::now();
         let sent = self
             .agent
@@ -96,4 +83,31 @@ impl Model {
             cost: usage["cost"].as_f64().unwrap_or(0.0),
         })
     }
+}
+
+/// What OpenRouter is asked.
+fn question(name: &str, effort: &str, request: &Value) -> Value {
+    let mut body = json!({
+        "model": name,
+        "messages": [
+            {"role": "system", "content": fos_harness::INSTRUCTIONS},
+            {"role": "user", "content": request.to_string()},
+        ],
+        "response_format": {"type": "json_object"},
+        // Only services that take the options above, and that promise to keep nothing:
+        // what we send can hold someone's mail.
+        "provider": {"require_parameters": true, "data_collection": "deny", "zdr": true},
+        "max_tokens": 8000,
+    });
+    if !effort.is_empty() {
+        body["reasoning"] = json!({"effort": effort});
+    }
+    body
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_keeps_what_the_model_is_asked() {
+    let asked = question("a/b", "", &json!({}));
+    assert_eq!((&asked["provider"]["zdr"], &asked["provider"]["data_collection"]), (&json!(true), &json!("deny")));
 }

@@ -45,6 +45,8 @@ use fos_ui::Fonts;
 use ps2::Input;
 use nic::Network;
 
+/// The list that `./os run --edition` names, or else `extensions/computer.rs`.
+const EXTENSIONS: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
 const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.
 const WHEEL: i32 = 40;
@@ -86,7 +88,7 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     if let Some(mut dev) = disk::find() {
         // A disk can fail for a moment, so try again before giving up on it.
         for attempt in 0..3 {
-            match Runtime::open(dev, now) {
+            match Runtime::open(dev, now, EXTENSIONS) {
                 Ok((rt, r)) => {
                     log!(
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
@@ -126,7 +128,7 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     }
     log!("running from memory");
     let disk = Runtime::format(Disk::Memory(vec![0; MEMORY_DISK]), 1).expect("memory disk");
-    match Runtime::open(disk, now) {
+    match Runtime::open(disk, now, EXTENSIONS) {
         Ok((rt, _)) => (rt, false, notice),
         Err((e, _)) => panic!("memory disk: {e:?}"),
     }
@@ -196,7 +198,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         if let Some(n) = &mut network {
             busy = n.poll(cpu::uptime(), now);
             must(rt.network(now, n.address()));
-            for (id, result) in n.finished() {
+            for (id, result) in n.finished(cpu::uptime()) {
                 must(rt.effect_done(now, id, result));
             }
             n.keep(cpu::uptime(), |id| rt.state().effects.contains_key(&id));
@@ -226,7 +228,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
             logged = events;
         }
-        let status = Status { durable };
+        // `net` only hands over whole answers.
+        let status = Status { durable, saying: None };
         let up = cpu::uptime();
         // While something moves, draw it at most this often.
         let mut moved = false;

@@ -5,6 +5,10 @@
 //! this says about a failure must be true. The kernel and the simulator both
 //! run this code.
 //!
+//! A request can be signed in with an account. The harness only knows its name.
+//! What proves it comes from the services, once for each request, goes only to
+//! the sites that it is for, and is never in a result.
+//!
 //! Owns: which request an effect becomes, and what its outcome means. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
@@ -19,9 +23,9 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{EffectKind, EffectResult, Start};
-use fos_net::{readable, Failure, Net, Request, Response};
-use serde_json::json;
+use fos_harness::{EffectKind, EffectResult, Start, Web};
+use fos_net::{readable, Failure, Net, Request, Response, Url};
+use serde_json::{json, Value};
 
 /// Who chose the address of a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +34,8 @@ pub enum To {
     Service,
     /// The agent, an app or a visitor did, so it can be anything.
     Site,
+    /// They did too, but it's a site that our sign-in is for, and the request carries proof of who asks.
+    Account,
 }
 
 /// Whatever moves requests: our own network stack, or a web page's.
@@ -39,6 +45,11 @@ pub trait Wire {
     /// Drop requests nobody is waiting for any more.
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool);
     fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)>;
+    /// All there is so far of the answers that have grown since the last time.
+    /// Not every way out can tell.
+    fn growing(&mut self) -> Vec<(u64, Vec<u8>)> {
+        Vec::new()
+    }
 }
 
 impl Wire for Net {
@@ -60,10 +71,12 @@ pub struct Carrier {
     /// How to read each answer: for the harness itself, or as a web page.
     pending: Vec<(u64, Kind)>,
 }
-#[derive(Clone, Copy)]
 enum Kind {
     Service,
-    Web { raw: bool },
+    /// Still finding out how to sign in. This is what to ask for then.
+    SignIn(Web),
+    /// `secret` is what it was signed in with.
+    Web { raw: bool, secret: Option<String> },
 }
 
 impl Carrier {
@@ -84,23 +97,18 @@ impl Carrier {
             EffectKind::Send { to, body } => {
                 (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
             }
-            EffectKind::Web(w) => {
-                let r = Request {
-                    method: w.method.clone(),
-                    url: w.url.clone(),
-                    headers: w.headers.clone().into_iter().collect(),
-                    body: w.body.clone().into_bytes(),
-                };
-                (r, Kind::Web { raw: w.raw })
-            }
+            EffectKind::Web(w) => match &w.sign_in {
+                Some(account) => (service("/sign-in", json!({"account": account}).to_string()), Kind::SignIn(w.clone())),
+                None => (plain(w), Kind::Web { raw: w.raw, secret: None }),
+            },
             EffectKind::Power { .. } => return false,
         };
         self.pending.retain(|(id, _)| *id != s.id);
-        self.pending.push((s.id, kind));
         let to = match kind {
-            Kind::Service => To::Service,
+            Kind::Service | Kind::SignIn(_) => To::Service,
             Kind::Web { .. } => To::Site,
         };
+        self.pending.push((s.id, kind));
         net.start(now, s.id, to, request);
         true
     }
@@ -111,36 +119,101 @@ impl Carrier {
         net.keep(now, wanted);
     }
 
-    pub fn finished(&mut self, net: &mut impl Wire) -> Vec<(u64, EffectResult)> {
-        let done = net.finished();
-        done.into_iter()
-            .filter_map(|(id, r)| {
-                let i = self.pending.iter().position(|(p, _)| *p == id)?;
-                let (_, kind) = self.pending.swap_remove(i);
-                let result = match r {
-                    Ok(r) => answer(&r, kind),
-                    Err(f) if f.maybe => EffectResult::Unknown,
-                    Err(f) => EffectResult::Failed(f.reason),
-                };
-                Some((id, result))
-            })
-            .collect()
+    /// The start of answers from our own services that are still coming.
+    pub fn growing(&self, net: &mut impl Wire) -> Vec<(u64, String)> {
+        let ours = |id: u64| self.pending.iter().any(|(p, kind)| *p == id && matches!(kind, Kind::Service));
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).trim_end_matches('\u{fffd}').to_string();
+        net.growing().into_iter().filter(|(id, _)| ours(*id)).map(|(id, b)| (id, text(b))).collect()
     }
+
+    pub fn finished(&mut self, net: &mut impl Wire, now: u64) -> Vec<(u64, EffectResult)> {
+        let mut out = vec![];
+        for (id, r) in net.finished() {
+            let Some(i) = self.pending.iter().position(|(p, _)| *p == id) else { continue };
+            let (_, kind) = self.pending.swap_remove(i);
+            let result = match (r, kind) {
+                // Whatever went wrong, the request itself was never sent.
+                (Err(f), Kind::SignIn(_)) => EffectResult::Failed(f.reason),
+                (Ok(r), Kind::SignIn(w)) => match signed_in(&w, &r) {
+                    Ok((request, secret)) => {
+                        self.pending.push((id, Kind::Web { raw: w.raw, secret: Some(secret) }));
+                        net.start(now, id, To::Account, request);
+                        continue;
+                    }
+                    Err(why) => EffectResult::Failed(why),
+                },
+                (Ok(r), kind) => answer(&r, kind),
+                (Err(f), _) if f.maybe => EffectResult::Unknown,
+                // A site can lead us to an address made of what it was sent.
+                (Err(f), Kind::Web { secret: Some(s), .. }) => EffectResult::Failed(without(&f.reason, &s)),
+                (Err(f), _) => EffectResult::Failed(f.reason),
+            };
+            out.push((id, result));
+        }
+        out
+    }
+}
+
+fn plain(w: &Web) -> Request {
+    Request {
+        method: w.method.clone(),
+        url: w.url.clone(),
+        headers: w.headers.clone().into_iter().collect(),
+        body: w.body.clone().into_bytes(),
+    }
+}
+
+/// The request with proof of who asks, and that proof. The services answer with
+/// the proof and with the sites that may see it.
+fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
+    if r.status != 200 {
+        return Err(String::from_utf8_lossy(&r.body).trim().into());
+    }
+    let account = w.sign_in.as_deref().unwrap_or("");
+    let pass: Value = serde_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
+    // Anything but plain letters and signs could add to the request.
+    let plain_text = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());
+    let secret = pass["token"].as_str().filter(plain_text).ok_or(format!("signing in to {account} went wrong"))?;
+    let url = Url::parse(&w.url)?;
+    let allowed = pass["sites"].as_array().is_some_and(|all| all.iter().any(|s| s.as_str() == Some(&url.host)));
+    if !allowed || !url.secure || url.port != 443 {
+        return Err(format!("the {account} account can't be used with {}", url.host));
+    }
+    let mut request = plain(w);
+    request.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+    request.headers.push(("Authorization".into(), format!("Bearer {secret}")));
+    Ok((request, secret.into()))
+}
+
+/// A text without the secret, however it's capitalized: names of sites lose that.
+fn without(text: &str, secret: &str) -> String {
+    // These have the same length, and a secret is plain letters and signs.
+    let (low, secret) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, found) in low.match_indices(&secret) {
+        out += &text[from..at];
+        out += "(secret)";
+        from = at + found.len();
+    }
+    out + &text[from..]
 }
 
 fn answer(r: &Response, kind: Kind) -> EffectResult {
     match kind {
         Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
-        Kind::Service => {
+        Kind::Service | Kind::SignIn(_) => {
             let why = String::from_utf8_lossy(&r.body);
             EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
         }
-        Kind::Web { raw } => {
+        Kind::Web { raw, secret } => {
             let body = readable(r, raw).unwrap_or_else(|| {
                 let kind = r.header("content-type").unwrap_or("unknown type");
                 format!("({} bytes that aren't text, {kind})", r.body.len())
             });
-            EffectResult::Answer { status: r.status, body: body.to_string(), truncated: r.truncated }
+            // A site can send back what it was sent.
+            let body = secret.map_or(body.to_string(), |s| without(&body, &s));
+            EffectResult::Answer { status: r.status, body, truncated: r.truncated }
         }
     }
 }

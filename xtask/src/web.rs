@@ -125,7 +125,7 @@ fn junk_from_visitors_is_harmless() {
     let endless = std::io::repeat(b'a');
     assert!(read(endless).is_none(), "a line without an end");
     assert!(read(&b"GET / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n"[..]).is_none());
-    let good = b"POST /live HTTP/1.1\r\nContent-Length: 4\r\nSec-WebSocket-Key: a\r\n\r\nbody";
+    let good = b"POST /live?state=a&code=%41 HTTP/1.1\r\nContent-Length: 4\r\nSec-WebSocket-Key: a\r\n\r\nbody";
     assert_eq!(read(&good[..]).unwrap().body, b"body");
     let mut rng = fos_sim::Rng::new(1);
     for _ in 0..50_000 {
@@ -135,7 +135,10 @@ fn junk_from_visitors_is_harmless() {
             b[i] = *rng.pick(&[0, b'\n', b':', b' ', b'9', 0x7f, 0x80, 0x81, 0xff]);
         }
         b.truncate(rng.below(b.len() as u64 + 1) as usize);
-        let _ = read(&b[..]);
+        // Nor can they sign in for the person, without knowing our question.
+        if let Some(r) = read(&b[..]) {
+            assert!(crate::connect::code(&r.path, "the question").is_err());
+        }
         let mut m = &b[rng.below(b.len() as u64 + 1) as usize..];
         while read_message(&mut m).is_some() {}
     }

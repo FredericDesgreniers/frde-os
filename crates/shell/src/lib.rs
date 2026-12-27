@@ -81,9 +81,11 @@ pub enum Intent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Status {
+pub struct Status<'a> {
     /// False when running from memory because there's no usable disk.
     pub durable: bool,
+    /// What the agent is saying, while its answer is still coming.
+    pub saying: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +198,13 @@ impl Shell {
     /// This machine is a demo, and says so.
     pub fn demo(self, demo: Demo) -> Self {
         Shell { demo: Some(demo), welcomed: false, ..self }
+    }
+
+    /// The page around this demo can connect a Google account, so offer that.
+    pub fn can_connect(&mut self) {
+        if let Some(demo) = &mut self.demo {
+            demo.can_connect = true;
+        }
     }
 
     /// What was asked of the web page around this since the last time.
@@ -503,6 +512,7 @@ impl Shell {
                 turn.map(|turn| Command::CancelTurn { turn })
             }
             "timer" => pair().and_then(|(s, label)| Some(Command::TimerSet { secs: s.parse().ok()?, label })),
+            "install" if !rest.is_empty() => Some(Command::AppInstall { name: rest.into() }),
             "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into() }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
@@ -560,6 +570,10 @@ impl Shell {
                 match self.scene_page {
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
+                    Page::Home if action["connect"] == true => {
+                        self.outside = Outside::from(action);
+                        return None;
+                    }
                     Page::About => {
                         self.outside = Outside::from(action);
                         return None;
@@ -734,6 +748,7 @@ impl Shell {
             self.wall = (state.theme.clone(), c.size, wallpaper(&t, c.size.w, c.size.h));
             self.forget();
         }
+        self.agent.hear(status.saying);
         let line = status_line(state, now, status, c.size.w, fonts, &t);
         if self.line != line {
             self.line = line;
@@ -1001,6 +1016,7 @@ fn built_in_page(page: &Page, s: &State, demo: Option<&Demo>) -> Node {
                         cmd("/get address [name]", "Download a web page into a file and show it"),
                         cmd("/timer seconds label", "Start a timer"),
                         cmd("/open view", "Open a saved view"),
+                        cmd("/install name", "Add an app that comes with the system"),
                         cmd("/send person text", "Send a message"),
                         cmd("/tour", "Be shown around again"),
                         cmd("/theme dark or /theme light", "Change the theme"),

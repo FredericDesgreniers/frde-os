@@ -28,6 +28,8 @@ pub struct Stats {
     pub squeezed: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
+    /// How often an app heard an answer from the web.
+    pub told: u64,
     pub looks_back: u64,
     pub rewinds: u64,
     pub thinned: u64,
@@ -49,7 +51,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 29;
+pub const COMMANDS: usize = 31;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -82,7 +84,9 @@ fn number(c: &Command) -> usize {
         Command::Web { .. } => 25,
         Command::Power { .. } => 26,
         Command::Resolve { .. } => 27,
-        Command::Tour { .. } => 28,
+        Command::AppRun { .. } => 28,
+        Command::AppInstall { .. } => 29,
+        Command::Tour { .. } => 30,
     }
 }
 
@@ -173,7 +177,7 @@ impl World {
             if self.faults && self.rng.below(5) == 0 {
                 disk.crash_in = Some(self.rng.below(6));
             }
-            match Runtime::open(disk, clock) {
+            match Runtime::open(disk, clock, crate::EXTENSIONS) {
                 Ok((mut rt, _)) => {
                     self.now = clock;
                     let got = rt.state().clone();
@@ -184,10 +188,10 @@ impl World {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
                                 let new = s.events == 0;
-                                s.apply(&Event { at, by: Actor::System, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, body: Body::Booted });
                                 // Never one without the other.
                                 if new {
-                                    s.apply(&Event { at, by: Actor::System, body: Body::Tour { on: true } });
+                                    s.apply(&Event { at, by: Actor::System, cause: None, body: Body::Tour { on: true } });
                                 }
                             }
                         }
@@ -343,6 +347,7 @@ impl World {
                 };
                 let was = self.rt().past(Moment::Event(event));
                 let all = file.is_none() && view.is_none();
+                let had = self.rt().state().timers.clone();
                 if let Some(Outcome::Done(_)) = self.submit(Command::Rewind { point, file, view }) {
                     self.stats.rewinds += 1;
                     let (was, is) = (was.expect("it was there"), &self.acked);
@@ -358,6 +363,7 @@ impl World {
                         // jump back, but time inside doesn't.
                         let coming = |s: &State| -> Vec<_> { s.timers.iter().filter(|(_, t)| t.due > is.now).map(|(id, t)| (*id, t.due)).collect() };
                         assert_eq!(coming(&was), coming(is), "seed {}: timers", self.seed);
+                        assert!(is.timers.iter().all(|(id, t)| t.due > is.now || had.contains_key(id)), "seed {}: a timer from the past goes off again", self.seed);
                         assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
                     }
                 }
@@ -520,6 +526,7 @@ impl World {
             }
             let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
+            self.stats.told += self.rt().state().listener(w.start.id).is_some() as u64;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {
@@ -572,7 +579,12 @@ impl World {
     fn heal(&mut self) {
         self.faults = false;
         self.crash();
-        for _ in 0..600 {
+        for i in 0..600 {
+            if i == 500 {
+                // Some apps never stop asking by themselves.
+                let names: Vec<String> = self.rt().state().views.keys().cloned().collect();
+                names.into_iter().for_each(|name| drop(self.submit(Command::ViewDelete { name })));
+            }
             self.now += 2000;
             self.machine();
             self.settle_unknown();

@@ -29,6 +29,7 @@ fn runs(first: u64) {
         t.squeezed += s.squeezed;
         t.unwritten += s.unwritten;
         t.app_inputs += s.app_inputs;
+        t.told += s.told;
         t.looks_back += s.looks_back;
         t.rewinds += s.rewinds;
         t.thinned += s.thinned;
@@ -43,7 +44,7 @@ fn runs(first: u64) {
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.peeked].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.peeked].iter().all(|&n| n > 0));
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.squeezed > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();
@@ -72,14 +73,70 @@ fn replay() {
 fn renaming_a_file() {
     use fos_harness::*;
     let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, 1).ok().unwrap().0;
+    let mut rt = Runtime::open(disk, 1, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut run = |c| matches!(rt.submit(1, Actor::User, c).unwrap(), Outcome::Done(_));
     let write = |path: &str| Command::FileWrite { path: path.into(), content: path.into() };
     let mv = |path: &str, to: &str| Command::FileMove { path: path.into(), to: to.into() };
     assert!(run(write("a")) && run(write("b")));
     assert!(!run(mv("a", "b")) && !run(mv("a", "a")) && !run(mv("missing", "c")) && !run(mv("a", "")));
     assert!(run(mv("a", "c")));
-    let rt = Runtime::open(rt.into_device(), 1).ok().unwrap().0;
+    let rt = Runtime::open(rt.into_device(), 1, fos_sim::EXTENSIONS).ok().unwrap().0;
     let files: Vec<_> = rt.state().files.iter().map(|(p, f)| (p.as_str(), &*f.content)).collect();
     assert_eq!(files, [("b", "b"), ("c", "a")]);
+}
+
+/// An answer can be cut off anywhere, also inside an escape. What it says so
+/// far is then the start of what it says in the end, and never part of a command.
+#[test]
+fn an_unfinished_answer_only_says_what_the_whole_one_will() {
+    use fos_harness::{Actor, Command, EffectResult, Runtime};
+    let said = "Voilà \u{1f642} \"quoted\" \\ back\nand on";
+    let plain = serde_json::json!({"say": said, "commands": [{"do": "file.write", "path": "a", "content": "\"say\": \"no\""}]}).to_string();
+    let coded = r#"Sure! {"say" : "Voil\u00e0 \ud83d\ude42 \"quoted\" \\ back\nand on", "done": true}"#.to_string();
+    let hidden = r#"{"commands":[{"do":"file.write","path":"a","content":"x"}],"say":"late"}"#.to_string();
+    let junk = r#"{"say":"a\qb\u12zz"}"#.to_string();
+    for (reply, last) in [(plain, Some(said)), (coded, Some(said)), (hidden, None), (junk, Some("a"))] {
+        let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1, fos_sim::EXTENSIONS).ok().unwrap().0;
+        rt.network(1, Some("x".into())).unwrap();
+        rt.submit(1, Actor::User, Command::Prompt { text: "hi".into() }).unwrap();
+        let id = rt.pump(1).unwrap()[0].id;
+        let events = rt.state().events;
+        let mut longest = String::new();
+        for end in (0..=reply.len()).filter(|i| reply.is_char_boundary(*i)) {
+            rt.answering(id, &reply[..end]);
+            rt.answering(id + 1, "{\"say\":\"someone else\"}");
+            if let Some(so_far) = rt.saying() {
+                assert!(last.is_some_and(|l| l.starts_with(so_far)), "{so_far:?} of {reply}");
+                longest = longest.max(so_far.to_string());
+            }
+        }
+        assert_eq!(longest, last.unwrap_or_default());
+        assert_eq!(rt.state().events, events);
+        rt.effect_done(1, id, EffectResult::Ok(reply)).unwrap();
+        assert_eq!(rt.saying(), None);
+    }
+}
+
+/// Answers to two questions can come at once. The screen shows one of them, and
+/// doesn't jump between the two.
+#[test]
+fn the_last_question_is_the_one_you_hear() {
+    use fos_harness::{Actor, Command, EffectResult, Runtime};
+    let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
+    let mut rt = Runtime::open(disk, 1, fos_sim::EXTENSIONS).ok().unwrap().0;
+    rt.network(1, Some("x".into())).unwrap();
+    let ask = |rt: &mut Runtime<_>| {
+        rt.submit(1, Actor::User, Command::Prompt { text: "hi".into() }).unwrap();
+        rt.pump(1).unwrap()[0].id
+    };
+    let (one, two) = (ask(&mut rt), ask(&mut rt));
+    rt.answering(one, r#"{"say":"one"#);
+    assert_eq!(rt.saying(), Some("one"));
+    rt.answering(two, r#"{"say":"two"#);
+    rt.answering(one, r#"{"say":"one more"#);
+    assert_eq!(rt.saying(), Some("two"));
+    rt.effect_done(1, two, EffectResult::Ok(r#"{"say":"two"}"#.into())).unwrap();
+    rt.answering(one, r#"{"say":"one more"#);
+    assert_eq!(rt.saying(), Some("one more"));
 }

@@ -42,14 +42,17 @@ pub fn build(site: &Path) -> Res<()> {
     // From the package `binaryen`.
     run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(root().join("target").join(TARGET).join("release/fos_web.wasm")))?;
 
-    let files = ["index.html", "worker.js"].map(|name| (name, page(name)));
+    // The public name of the website at Google. Without it, nobody can sign in there.
+    let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
+    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
     // Browsers keep files for good, so every change needs new addresses.
     let mut hash = Sha1::new();
     hash.update(fs::read(&machine).unwrap());
     files.iter().for_each(|(_, text)| hash.update(text));
+    hash.update(&google);
     let version: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
     for (name, text) in &files {
-        fs::write(public.join(name), text.replace("VERSION", &version)).unwrap();
+        fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", google.trim())).unwrap();
     }
     // The server puts these in front of every question, where nobody can change them.
     fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();
@@ -113,6 +116,18 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
     git(copy, &["commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
     // Refused if the website changed meanwhile, because then this wasn't tested with it.
     git(copy, &["push", "--quiet", "origin", "main"]).map(drop)
+}
+
+/// Everyone can download the machine, so only extensions from this repo are in it.
+#[cfg(test)]
+#[test]
+fn nothing_private_goes_online() {
+    let web = fs::read_to_string(root().join("extensions/web.rs")).unwrap();
+    for file in web.split("include").skip(1) {
+        let name = file.strip_prefix("_str!(\"").and_then(|f| f.split_once('"')).expect("only `include_str!(\"name.js\")`").0;
+        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo");
+        assert!(!name.contains('/'), "{name} isn't in `extensions`");
+    }
 }
 
 #[cfg(test)]

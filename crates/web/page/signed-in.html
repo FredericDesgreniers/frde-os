@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Signed in</title>
+<p>You can close this window.</p>
+<script>
+// Google sends the visitor here. The page that asked checks whether it's an answer to its question.
+new BroadcastChannel("signed-in").postMessage(location.hash.slice(1));
+history.replaceState(null, "", location.pathname);
+close();
+</script>

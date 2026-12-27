@@ -67,7 +67,7 @@ fn an_old_disk_becomes_a_new_one() {
     let mut state = State::default();
     let event = |n: u64| {
         let body = Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") };
-        Event { at: 1000 * n, by: Actor::User, body }
+        Event { at: 1000 * n, by: Actor::User, cause: None, body }
     };
     (1..=50).for_each(|n| state.apply(&event(n)));
     let snapshot = serde_json::to_vec(&state).unwrap();
@@ -87,7 +87,7 @@ fn an_old_disk_becomes_a_new_one() {
     fs::hard_link(&path, dir.join("disk-before-history.img")).unwrap();
     migrate(&path, 64 << 20).unwrap();
     assert!(fs::read(dir.join("disk-before-history.img")).unwrap() == bytes, "the old disk was changed");
-    let mut rt = Runtime::open(Image(open()), 100_000).ok().unwrap().0;
+    let mut rt = Runtime::open(Image(open()), 100_000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!((rt.state().events, &rt.state().files), (91, &state.files));
     assert_eq!(&*rt.past(Moment::Event(60)).unwrap().files["f4"].content, "content 60");
     // Doing it again changes nothing.

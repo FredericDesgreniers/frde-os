@@ -2,7 +2,7 @@
 //! with a simulated disk, page and model.
 use fos_harness::{EffectKind, Fatal, Tour};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::Outside;
 use fos_web::{Event, Machine, SERVICES};
@@ -156,6 +156,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     function view() { return state.n > 4 ? {type: "column", children: [
         {type: "button", label: "a", action: {open: "https://evil.example"}},
         {type: "button", label: "b", action: {start_over: true}},
+        {type: "button", label: "c", action: {connect: true}},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
@@ -164,6 +165,31 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     assert_eq!(p.m().state().open_view.as_deref(), Some("Trap"));
     assert_eq!(press_all(&mut p), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
+}
+
+/// Home only offers to connect Google where the page can, and then only asks the page, which warns first.
+#[test]
+fn google_is_offered_only_where_the_page_can() {
+    let mut p = Page::new(6);
+    p.run(2);
+    // The last button there is.
+    let press = |p: &mut Page| {
+        p.event(Event::Key("Escape".into()), b"").unwrap();
+        p.event(Event::Key("BackTab".into()), b"").unwrap();
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(2);
+        p.event(Event::Key("F1".into()), b"").unwrap();
+        p.run(2);
+        std::mem::take(&mut p.outside)
+    };
+    assert_eq!(press(&mut p), []);
+    p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
+    p.run(2);
+    assert_eq!(press(&mut p), [Outside::Connect]);
+    for all in [true, false] {
+        p.event(serde_json::from_value(json!({"connected": all})).unwrap(), b"").unwrap();
+        p.run(2);
+    }
 }
 
 /// What is copied goes to the page once, and only if there was something.
@@ -290,7 +316,8 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(9) {
+            let e = match rng.below(10) {
+                9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
@@ -308,6 +335,13 @@ fn a_hostile_page_changes_nothing() {
                     let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
                     Event::Key(format!("{way}{to}"))
                 }
+                7 => {
+                    if rng.below(2) == 0 {
+                        let start = *rng.pick(&["{\"say\":\"", "{\"say\":\"a\\u12", "{\"say\":\"\u{202e}\\n\\", "{\"commands\":[{\"say\":\""]);
+                        p.event(Event::Part { id }, start.as_bytes()).unwrap();
+                    }
+                    Event::Part { id }
+                }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
@@ -315,8 +349,12 @@ fn a_hostile_page_changes_nothing() {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
+            let part = matches!(e, Event::Part { .. });
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
+            if part {
+                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer did something");
+            }
             if answer && known {
                 p.waiting.retain(|(w, _)| *w != id);
                 answered += 1;
@@ -329,6 +367,48 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
+}
+
+/// Once the visitor signs in, the calendar comes straight from Google, for as
+/// long as that lasts. What proves who they are goes nowhere else.
+#[test]
+fn a_visitor_connects_their_calendar() {
+    const TOKEN: &str = "ya29.very-secret";
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    let mut p = Page::new(4);
+    let run = |p: &mut Page| {
+        let mut sent = vec![];
+        for _ in 0..20 {
+            p.step().unwrap();
+            for (id, r) in std::mem::take(&mut p.waiting) {
+                let body = google.answer(&r.url).1;
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+                sent.push(r);
+            }
+        }
+        sent
+    };
+    p.ask("/install Calendar");
+    assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
+    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
+
+    p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
+    // The app looks again every 10 minutes.
+    p.up += 600_000;
+    let sent = run(&mut p);
+    assert!(sent.len() >= 2);
+    for r in &sent {
+        assert!(r.url.starts_with("https://www.googleapis.com/calendar/v3/"), "{}", r.url);
+        assert_eq!(r.headers, [("Authorization".to_string(), format!("Bearer {TOKEN}"))]);
+    }
+    assert!(p.m().state().files["calendar.txt"].content.contains("Dentist"));
+    assert!(!serde_json::to_string(p.m().state()).unwrap().contains(TOKEN));
+
+    // An hour later, it asks to sign in again.
+    p.up += 3_600_000;
+    assert!(run(&mut p).is_empty());
+    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the
@@ -468,4 +548,90 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(p.m().state().tour, None, "it only comes by itself once");
     ask(&mut p, "tour");
     assert_eq!(p.m().state().tour, Some(Tour::Ask));
+}
+
+fn above_the_pill(p: &mut Page) -> Vec<u32> {
+    let (frame, w) = p.m().frame();
+    frame[frame.len() - 200 * w as usize..frame.len() - 80 * w as usize].to_vec()
+}
+
+/// What the agent says is on the screen before the rest of its answer is there,
+/// in the pill's bubble and in the conversation, and stays the same after.
+#[test]
+fn words_show_while_the_answer_is_coming() {
+    for open in [false, true] {
+        let mut p = Page::new(1);
+        p.ask("make a game");
+        if open {
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+        }
+        for _ in 0..100 {
+            p.step().unwrap();
+        }
+        let (id, r) = p.waiting.remove(0);
+        let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
+        assert!(reply.contains("\"say\""), "{reply}");
+        // Half of a character, and then the rest.
+        let whole = "{\"say\":\"Voilà\",\"commands\":[".as_bytes();
+        let (one, two) = whole.split_at(13);
+        assert!(std::str::from_utf8(one).is_err());
+        let events = p.m().state().events;
+        let mut seen = vec![];
+        for part in [&b""[..], one, two] {
+            p.event(Event::Part { id }, part).unwrap();
+            // Until nothing moves but the light in the pill.
+            for _ in 0..100 {
+                p.step().unwrap();
+            }
+            seen.push(above_the_pill(&mut p));
+        }
+        assert!(seen[0] != seen[1] && seen[1] != seen[2], "open: {open}");
+        assert_eq!(p.m().state().events, events, "only a whole answer goes in the log");
+        // If it breaks off, what it said goes too, and it's asked again.
+        p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+        for _ in 0..100 {
+            p.step().unwrap();
+        }
+        assert!(above_the_pill(&mut p) == seen[0], "open: {open}");
+        p.run(400);
+        assert!(p.m().state().turns.is_empty() && p.m().state().open_view.is_some());
+    }
+}
+
+/// While words that broke off fade out, nothing said before them comes back.
+#[test]
+fn what_broke_off_fades_as_it_was() {
+    let mut pages = ["one thing", "other"].map(|before| {
+        let mut p = Page::new(1);
+        for (n, ask) in ["first", "second"].into_iter().enumerate() {
+            p.ask(ask);
+            // Long enough for what was said to go away.
+            for _ in 0..600 {
+                p.step().unwrap();
+            }
+            let (id, _) = p.waiting.remove(0);
+            if n == 0 {
+                let reply = json!({"say": before}).to_string();
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            } else {
+                p.event(Event::Part { id }, br#"{"say":"Half"#).unwrap();
+                for _ in 0..50 {
+                    p.step().unwrap();
+                }
+                p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+            }
+        }
+        p
+    });
+    let mut looks = vec![];
+    for step in 0..30 {
+        let [a, b] = pages.each_mut().map(|p| {
+            p.step().unwrap();
+            above_the_pill(p)
+        });
+        assert!(a == b, "step {step} shows what was said before");
+        looks.push(a);
+    }
+    looks.dedup();
+    assert!(looks.len() > 3, "it doesn't fade");
 }

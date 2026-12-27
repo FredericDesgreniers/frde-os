@@ -26,6 +26,8 @@ extern "C" {
     fn copied(text: *const u8, len: usize);
     /// Open an address in a new tab.
     fn open(url: *const u8, len: usize);
+    /// Connect the visitor's Google account, once they've read what that means.
+    fn connect();
     /// Erase the disk, if the person is sure.
     fn start_over();
     fn power(reboot: i32);
@@ -197,6 +199,8 @@ extern "C" fn step(now: f64, up: f64) {
     match out.outside {
         // SAFETY: JavaScript only reads the text during the call.
         Some(Outside::Open(url)) => unsafe { open(url.as_ptr(), url.len()) },
+        // SAFETY: it takes nothing.
+        Some(Outside::Connect) => unsafe { connect() },
         // SAFETY: it takes nothing.
         Some(Outside::StartOver) => unsafe { start_over() },
         None => {}

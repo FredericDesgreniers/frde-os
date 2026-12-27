@@ -27,13 +27,16 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   repaired from the other.
 - **One path for everyone.** You, an app and the agent all give the same commands,
   and the agent can read and change everything you can. Every event records who
-  caused it.
+  caused it and what led to it, also when an answer from the web comes much later.
 - **Effects are explicit.** A model call, message or web request is logged before
   it starts and again when it ends. If a message or a POST is interrupted, the
   system says so, and you or the agent decide whether to send it again.
 - **The agent answers with software.** A reply can be a screen, or a small app
   written on the spot. The app runs by itself, reacts to keys, clicks and events,
   and keeps its variables in the log like everything else.
+- **It extends itself.** An app can also work in the background, talk to outside
+  services such as your calendar, and offer actions that the agent uses from then
+  on. The agent writes and changes these too. It never sees your keys.
 
 ## Agents scale with verification
 
@@ -61,7 +64,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
-| **Evals** | Real models get 42 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 48 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 
