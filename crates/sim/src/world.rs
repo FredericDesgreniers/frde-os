@@ -30,6 +30,10 @@ pub struct Stats {
     pub rewinds: u64,
     pub thinned: u64,
     pub erased: u64,
+    /// How often text was added at the start of a file that was erased later.
+    pub fronted: u64,
+    /// How often an agent wrote such a file.
+    pub confided: u64,
     /// How often an agent read something that was erased later.
     pub quoted: u64,
     /// How often one tried to while it was being erased.
@@ -330,11 +334,14 @@ impl World {
             18 => {
                 let path = model::secret(&mut self.rng);
                 if self.rng.below(2) == 0 {
-                    let word = format!("s{:x}s", self.rng.next());
-                    let content = format!("{word} {}", "x".repeat(self.rng.below(3000) as usize));
+                    let word = model::word(&mut self.rng);
+                    let rest = "x".repeat(1 + self.rng.below(3000) as usize);
+                    let front = self.rng.below(2) == 0;
+                    let (before, after) = if front { (rest.clone(), format!("{word} {rest}")) } else { (format!("{word} {rest}"), format!("{word} {rest}{word}")) };
                     self.hidden.push((path.clone(), word.clone()));
-                    self.submit(Command::FileWrite { path: path.clone(), content: content.clone() });
-                    self.submit(Command::FileWrite { path, content: content + &word });
+                    self.submit(Command::FileWrite { path: path.clone(), content: before });
+                    let done = matches!(self.submit(Command::FileWrite { path, content: after }), Some(Outcome::Done(_)));
+                    self.stats.fronted += (front && done) as u64;
                 } else if let Some(Outcome::Done(_)) = self.submit(Command::FileErase { path: path.clone() }) {
                     self.stats.erased += 1;
                     let (gone, left) = std::mem::take(&mut self.hidden).into_iter().partition::<Vec<_>, _>(|(p, _)| *p == path);
@@ -395,6 +402,11 @@ impl World {
             let state = self.rt().state();
             match &c {
                 Command::FileRead { path } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
+                Command::FileWrite { path, content } if path.starts_with("secret") => {
+                    let word = content.split(' ').next().unwrap_or_default();
+                    self.hidden.push((path.clone(), word.into()));
+                    self.stats.confided += 1;
+                }
                 Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
                 _ => {}
             }

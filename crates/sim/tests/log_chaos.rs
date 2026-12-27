@@ -458,11 +458,9 @@ fn rewriting_history_survives_anything() {
             assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
             // The new content is short, so nothing may be left after the first sector.
             let start = blocks(BLOCKS).unwrap().start;
-            for block in start..BLOCKS {
-                let b = log.device().block(block);
-                let clean = !b.starts_with(b"FRDEHIST") || b[512..].iter().all(|b| *b == 0);
-                assert!(clean, "seed {seed}, cut {at}: old content behind the new");
-            }
+            let records: Vec<_> = (start..BLOCKS).map(|b| log.device().block(b)).filter(|b| content_at(b).is_some()).collect();
+            assert_eq!(records.len(), 2, "one in each mirror");
+            assert!(records.iter().all(|b| b[512..].iter().all(|b| *b == 0)), "seed {seed}, cut {at}: old content behind the new");
             if done {
                 break;
             }
@@ -499,4 +497,31 @@ fn nothing_old_stays_behind_a_record() {
     }
     println!("{whole} whole");
     assert!(whole > 100);
+}
+
+/// Dropped history is only free once that is committed. Clearing the disk must
+/// not skip it, or say that it's done before.
+#[test]
+fn dropped_history_is_cleared_too() {
+    for full in [false, true] {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+        log.put_history(0, note, &Packed::of(b"secret")).unwrap().unwrap();
+        log.commit_history().unwrap();
+        log.drop_history(0, u64::MAX);
+        if full {
+            while log.commit_history() != Err(AppendError::Full) {
+                // Back and forth, so that there is always something to commit.
+                let end = log.put_history(1, note, &Packed::of(b"other")).unwrap();
+                log.drop_history(1, end.expect("room"));
+            }
+            let mut wipe = Wipe::default();
+            assert!((0..100).all(|_| !log.wipe_unused(&mut wipe).unwrap()), "it isn't clear yet");
+            assert!(log.device().holds("secret"));
+            log.checkpoint(&[], &[]).unwrap();
+        }
+        let mut wipe = Wipe::default();
+        while !log.wipe_unused(&mut wipe).unwrap() {}
+        assert!(!log.device().holds("secret"), "full: {full}");
+    }
 }

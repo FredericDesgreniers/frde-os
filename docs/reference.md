@@ -150,7 +150,7 @@ any moment in it can be looked at and brought back:
 - Going back is a new event, so it can be undone too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it. Copies elsewhere stay, such as in the chat, in other
-  files, and in what was sent to a model.
+  files, under a name it had before, and in what was sent to a model.
 
 How it works: history is three rings on each copy of the disk. Records are
 compressed, and a whole state is kept now and then, so any moment is a few dozen

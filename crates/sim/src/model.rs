@@ -191,9 +191,15 @@ pub fn secret(rng: &mut Rng) -> String {
     format!("secret {}", rng.below(3))
 }
 
+/// Something to look for on the disk later. There is only one of each.
+pub fn word(rng: &mut Rng) -> String {
+    format!("s{:x}s", rng.next())
+}
+
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(33) {
+    match rng.below(35) {
+        33 | 34 => json!({"do": "file.write", "path": secret(rng), "content": format!("{} {}", word(rng), "x".repeat(rng.below(900) as usize))}),
         23 | 24 => json!({"do": "file.read", "path": secret(rng)}),
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
         27 => json!({"do": "file.find", "text": "s"}),
