@@ -95,6 +95,10 @@ impl View {
     }
 }
 
+fn made_in(files: &BTreeMap<String, File>, views: &BTreeMap<String, Rc<View>>, view: bool, name: &str) -> Option<u64> {
+    if view { views.get(name).map(|v| v.event) } else { files.get(name).map(|f| f.event) }
+}
+
 fn old_data(data: &Value) -> Value {
     if data.is_null() { Value::Null } else { json!({"state": data}) }
 }
@@ -147,7 +151,7 @@ pub struct Changed {
     /// The event that made it what the turn left, or `None` if it's gone. Whatever
     /// has another one by now was changed by someone else, or brought back.
     pub event: Option<u64>,
-    /// A person has undone it.
+    /// It was undone.
     #[serde(default)]
     pub over: bool,
 }
@@ -628,7 +632,8 @@ impl State {
             }
             Body::AppRan { name, input, changes, heard, gave, .. } => {
                 let events = self.events;
-                let used = !matches!(ev.by, Actor::View { .. } | Actor::System) && !matches!(input, Input::Tick | Input::Event(_));
+                // Also when another app does it, because a person may have pressed something there.
+                let used = !matches!(input, Input::Tick | Input::Event(_));
                 self.change_view(name, |v| {
                     if used {
                         v.event = events;
@@ -720,14 +725,10 @@ impl State {
             }
             Body::EffectFinished { id, result } => self.finish(*id, result),
             Body::Rewound { time, what, back, turn, .. } => {
-                // An agent's undo is a request too, and undoing that would bring this one
-                // back. After a person's, it's over, or undo would go back and forth.
-                if let Some(did) = turn.filter(|_| !matches!(ev.by, Actor::Agent { .. })).and_then(|t| self.did_mut(t)) {
-                    did.changed.iter_mut().for_each(|c| c.over = true);
-                }
                 for Back { name, view, event } in back {
                     self.bring_back(&ev.by, *view, name, *event);
                 }
+                self.settle_undone(*turn);
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
@@ -837,9 +838,27 @@ impl State {
         }
     }
 
+    /// After an undo of `turn`, or after going back to a moment.
+    fn settle_undone(&mut self, turn: Option<u64>) {
+        let (files, views) = (&self.files, &self.views);
+        let now = |c: &Changed| made_in(files, views, c.view, &c.name);
+        let over = self.finished.iter_mut().map(|f| (f.turn, &mut f.did));
+        for (id, did) in over.chain(self.turns.iter_mut().map(|(id, t)| (*id, &mut t.did))) {
+            for c in &mut did.changed {
+                if turn == Some(id) {
+                    c.over |= now(c) == c.was;
+                } else if turn.is_none_or(|t| id < t) && now(c) == c.event {
+                    // It's there again. If that also went for later requests, an undo
+                    // and the undo of that could go back and forth forever.
+                    c.over = false;
+                }
+            }
+        }
+    }
+
     /// The event that made a file or view what it is, if there is one.
     pub(crate) fn changed_in(&self, view: bool, name: &str) -> Option<u64> {
-        if view { self.views.get(name).map(|v| v.event) } else { self.files.get(name).map(|f| f.event) }
+        made_in(&self.files, &self.views, view, name)
     }
 
     /// Whether this is still as the request left it, so that it can be undone.
@@ -858,9 +877,9 @@ impl State {
         self.turns.get_mut(&turn).map(|t| &mut t.did).or(over)
     }
 
-    /// Whether all that this request changed is again as it was before.
+    /// Whether all that this request changed was undone, or is as it was before.
     pub fn undone(&self, turn: u64) -> bool {
-        let as_before = |c: &Changed| c.was != c.event && self.changed_in(c.view, &c.name) == c.was;
+        let as_before = |c: &Changed| c.over || c.was != c.event && self.changed_in(c.view, &c.name) == c.was;
         self.did(turn).is_some_and(|d| !d.changed.is_empty() && !d.more && d.changed.iter().all(as_before))
     }
 

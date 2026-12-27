@@ -1350,6 +1350,12 @@ fn undo_is_offered_when_it_works() {
     assert!(rt.state().undoable(1) && !rt.state().undone(1) && rt.state().undone(last));
     user(&mut rt, Command::Undo { turn: None });
     assert_eq!(&*rt.state().files["a"].content, "before");
+    // It stays undone when life goes on, but not when going back to what it was.
+    user(&mut rt, Command::FileWrite { path: "a".into(), content: "mine".into() });
+    assert!(rt.state().undone(1) && !rt.state().undoable(1));
+    let point = When { event: Some(rt.state().finished[0].last), ..Default::default() };
+    user(&mut rt, Command::Rewind { point, file: Some("a".into()), view: None });
+    assert!(!rt.state().undone(1) && rt.state().undoable(1));
 
     // A file that is erased for good doesn't come back, not even empty.
     let mut rt = ask(serde_json::json!([{"do": "file.delete", "path": "a"}]), true);
@@ -1362,15 +1368,19 @@ fn undo_is_offered_when_it_works() {
     let code = "let state = {n: 0, items: []}; let every = 100; function tick() { state.n++ }
         function view() { return [{type: 'button', label: 'Add', action: () => state.items.push('milk')}] }";
     let app = serde_json::json!({"do": "view.save", "name": "Todo", "code": code});
-    for used in [false, true] {
+    let other = "function view() { return [{type: 'button', label: 'Go', action: () => os({do: 'app.press', name: 'Todo', button: 'Add', n: 0})}] }";
+    for by in [None, Some(("Todo", "Add")), Some(("Other", "Go"))] {
+        let used = by.is_some();
         let mut rt = ask(serde_json::json!([app, {"do": "view.open", "name": "Todo"}]), true);
         for n in 0..50 {
             rt.pump(5000 + n * 100).unwrap();
         }
         assert!(rt.state().views["Todo"].vars["state"]["n"].as_u64() > Some(5));
-        if used {
-            let press = serde_json::from_value(serde_json::json!({"button": "Add"})).unwrap();
-            user(&mut rt, Command::AppPress { name: "Todo".into(), press });
+        if let Some((name, button)) = by {
+            user(&mut rt, Command::ViewSave { name: "Other".into(), tree: None, code: Some(other.into()) });
+            let press = serde_json::from_value(serde_json::json!({"button": button})).unwrap();
+            user(&mut rt, Command::AppPress { name: name.into(), press });
+            assert_eq!(rt.state().views["Todo"].vars["state"]["items"][0], "milk");
         }
         assert_eq!((rt.state().undoable(1), undo(&mut rt)), (!used, !used));
         assert_eq!(rt.state().views.contains_key("Todo"), used);
@@ -1449,8 +1459,15 @@ fn undoing_everything_ends_at_the_start() {
             }
         }
         let mut times = 0;
-        while rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)) {
-            assert!(user(&mut rt, Command::Undo { turn: None }), "seed {seed}");
+        // From last to first, or in any order.
+        let last_first = rng.below(2) == 0;
+        loop {
+            let offered: Vec<u64> = rt.state().finished.iter().map(|f| f.turn).filter(|t| rt.state().undoable(*t)).collect();
+            if offered.is_empty() {
+                break;
+            }
+            let turn = (!last_first).then(|| *rng.pick(&offered));
+            assert!(user(&mut rt, Command::Undo { turn }), "seed {seed}");
             times += 1;
             assert!(times < 100, "seed {seed}: it never ends");
         }
