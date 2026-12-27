@@ -43,10 +43,10 @@ It needs `wasm-opt`, from the package `binaryen`.
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
-  have an API for this and allow it. `page/web.js` keeps to the pace that they ask
+  have an API for this and allow it. `sites.rs` keeps to the pace that they ask
   for, and the page credits them. No other site is contacted, and no message delivered.
-- The website tests `web.js`. The page and `worker.js` have no automatic test. The
-  rest is tested in `crates/sim/tests/browser.rs`.
+- The page and `worker.js` have no automatic test. The rest is tested in
+  `crates/web` and `crates/sim/tests/browser.rs`.
 
 ## Test it
 

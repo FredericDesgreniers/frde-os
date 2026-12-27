@@ -1,12 +1,9 @@
 // The machine's hardware, in a worker: its disk, clock, screen and way out.
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
-import { way } from "./web.js?v=VERSION";
-
 const FILE = "frde_os.img", BYTES = 64 << 20;
-const AS_JSON = { "content-type": "application/json" };
 
-let wasm, context, file, timer, image, other;
+let wasm, context, file, timer, image;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
@@ -69,20 +66,16 @@ function send(event, body = new Uint8Array()) {
   });
 }
 
-/** Our own services are on the server. Everything else goes straight to the site. */
-async function carry({ id, method, url, body }) {
-  const own = url.startsWith("/os/api/");
+/** Which requests may go out, and when, was decided before they come here. */
+async function carry({ id, method, url, headers, body }) {
   try {
-    if (!own) {
-      const { site, status, type, body } = await other(method, url);
-      postMessage({ used: site.name });
-      return send({ answer: { id, status, headers: [["content-type", type]], truncated: false } }, body);
-    }
-    const r = await fetch(url, { method, headers: AS_JSON, body, signal: AbortSignal.timeout(100_000) });
-    send({ answer: { id, status: r.status, headers: [], truncated: false } }, new Uint8Array(await r.arrayBuffer()));
-  } catch (e) {
-    const reason = e.refused ? e.message : own ? "the demo's server can't be reached" : "the site can't be reached";
-    send({ failed: { id, reason, refused: e.refused === true } });
+    const signal = AbortSignal.timeout(100_000);
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials: "omit", signal });
+    const type = r.headers.get("content-type") ?? "";
+    const answer = new Uint8Array(await r.arrayBuffer());
+    send({ answer: { id, status: r.status, headers: [["content-type", type]], truncated: false } }, answer);
+  } catch {
+    send({ failed: { id, reason: "it can't be reached" } });
   }
 }
 
@@ -103,8 +96,7 @@ async function disk() {
 
 onmessage = async ({ data }) => {
   if (!data.start) return send(data);
-  const { canvas, code, sites, size, online } = data.start;
-  other = way(sites);
+  const { canvas, code, size, online } = data.start;
   context = canvas.getContext("2d", { alpha: false });
   try {
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));

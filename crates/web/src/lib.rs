@@ -1,24 +1,24 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, and the border with JavaScript.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, and which sites the page may reach.
 //! Never: decides what a command, an effect or its result means, or lays out the screen.
-//! Instead: rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money or reaches other sites on the server.
+//! Instead: rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod sites;
 
-use fos_effects::{Carrier, Wire};
+use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
-use fos_net::{Failure, Request, Response, MAX_BODY};
+use fos_net::{Request, Response};
 use fos_shell::{Edit, Intent, Key, Moved, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use sites::Fetches;
 
-/// Where the page finds the model and the way to other sites.
-pub const SERVICES: &str = "/os/api";
+pub use sites::SERVICES;
 const FRAME_MS: u64 = 16;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
@@ -41,8 +41,8 @@ pub enum Event {
     Online(bool),
     /// The answer to a request. Its body comes separately.
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
-    /// `refused` means that it certainly didn't happen.
-    Failed { id: u64, reason: String, refused: bool },
+    /// A request got no answer, so nobody knows whether it arrived.
+    Failed { id: u64, reason: String },
 }
 
 /// The key we know for a browser's name of it.
@@ -88,28 +88,6 @@ fn edit(name: &str) -> Option<Key> {
         "Select" => Edit::Select(to),
         _ => Edit::Erase(to),
     }))
-}
-
-/// Requests that the page carries out.
-#[derive(Default)]
-struct Fetches {
-    new: Vec<(u64, Request)>,
-    /// Those the page is busy with.
-    busy: BTreeMap<u64, Request>,
-    done: Vec<(u64, Result<Response, Failure>)>,
-}
-
-impl Wire for Fetches {
-    fn start(&mut self, _: u64, id: u64, request: Request) {
-        self.busy.insert(id, request.clone());
-        self.new.push((id, request));
-    }
-    fn keep(&mut self, _: u64, wanted: impl Fn(u64) -> bool) {
-        self.busy.retain(|id, _| wanted(*id));
-    }
-    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
-        std::mem::take(&mut self.done)
-    }
 }
 
 /// What the page has to do after a step.
@@ -204,13 +182,11 @@ impl<D: BlockDevice> Machine<D> {
                 None
             }
             Event::Answer { id, status, headers, truncated } => {
-                let cut = &body[..body.len().min(MAX_BODY)];
-                let truncated = truncated || cut.len() < body.len();
-                self.answered(id, |_| Ok(Response { status, headers, body: cut.to_vec(), truncated }));
+                self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
                 None
             }
-            Event::Failed { id, reason, refused } => {
-                self.answered(id, |request| Err(Failure::of(request, !refused, reason)));
+            Event::Failed { id, reason } => {
+                self.fetches.failed(id, reason);
                 None
             }
         };
@@ -223,12 +199,6 @@ impl<D: BlockDevice> Machine<D> {
             self.shell.notify(why);
         }
         Ok(())
-    }
-
-    fn answered(&mut self, id: u64, result: impl FnOnce(&Request) -> Result<Response, Failure>) {
-        if let Some(request) = self.fetches.busy.remove(&id) {
-            self.fetches.done.push((id, result(&request)));
-        }
     }
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
@@ -250,7 +220,7 @@ impl<D: BlockDevice> Machine<D> {
                 self.rt.effect_done(now, start.id, EffectResult::Failed("that can't be done".into()))?;
             }
         }
-        out.requests = std::mem::take(&mut self.fetches.new);
+        out.requests = self.fetches.due(up);
 
         let seen = (self.rt.state().events, self.rt.beat());
         self.dirty |= seen != self.seen;

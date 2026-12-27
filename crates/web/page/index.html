@@ -50,7 +50,7 @@
 </div>
 <footer>
   <span>What you ask goes to an AI model through OpenRouter. Don't type secrets.</span>
-  <span id="credits"></span>
+  <span id="credits">CREDITS</span>
   <span id="boot" role="status"></span>
 </footer>
 <dialog>
@@ -68,7 +68,6 @@ const [sign, on] = off.children;
 const IDEAS = ["make a snake game", "plan my day", "show the top stories on Hacker News", "make a tic-tac-toe game", "make a pomodoro timer"];
 const LARGEST = [5120, 2880];
 
-const sites = fetch("/os/sites.json?v=VERSION").then((r) => r.json());
 const code = WebAssembly.compileStreaming(fetch("/os/os.wasm?v=VERSION"));
 let worker, canvas, crashes = [];
 
@@ -91,9 +90,9 @@ function stop(why, canStart) {
 }
 
 async function start(after = "") {
-  let compiled, services;
+  let compiled;
   try {
-    [compiled, services] = await Promise.all([code, sites]);
+    compiled = await code;
   } catch {
     return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
   }
@@ -102,7 +101,7 @@ async function start(after = "") {
   canvas = document.createElement("canvas");
   screen.prepend(canvas);
   const drawing = canvas.transferControlToOffscreen();
-  worker = new Worker("/os/worker.js?v=VERSION", { type: "module" });
+  worker = new Worker("/os/worker.js?v=VERSION");
   const mine = worker;
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
@@ -110,36 +109,13 @@ async function start(after = "") {
       off.hidden = true;
       $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
     } else if (data.copied !== undefined) copied(data.copied);
-    else if (data.used) credit(data.used);
     else if (data.power === false) stop("The machine is off.", true);
     else if (data.power) again("Restarting…");
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
-  worker.postMessage({ start: { canvas: drawing, code: compiled, sites: services, size: size(), online: navigator.onLine } }, [drawing]);
+  worker.postMessage({ start: { canvas: drawing, code: compiled, size: size(), online: navigator.onLine } }, [drawing]);
 }
-
-// Whose data the machine has. It keeps what it made from it, so the credit stays too.
-let used = new Set();
-try {
-  used = new Set(JSON.parse(localStorage.getItem("used") ?? "[]"));
-} catch {}
-async function credit(name) {
-  if (name && used.has(name)) return;
-  if (name) used.add(name);
-  try {
-    localStorage.setItem("used", JSON.stringify([...used]));
-  } catch {}
-  const links = (await sites).filter((s) => used.has(s.name)).map((s) => {
-    const a = document.createElement("a");
-    a.href = s.link;
-    a.target = "_blank";
-    a.textContent = s.credit ?? `Data from ${s.name}`;
-    return a;
-  });
-  $("#credits").replaceChildren(...links);
-}
-credit();
 
 function crashed() {
   crashes = crashes.filter((t) => t > Date.now() - 20_000).concat(Date.now());
@@ -176,8 +152,6 @@ $("#over").onclick = async (e) => {
     }
   }
   crashes = [];
-  used.clear();
-  credit();
   start();
 };
 $("#about").onclick = () => about.showModal();
