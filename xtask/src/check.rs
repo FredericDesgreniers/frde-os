@@ -2,7 +2,7 @@
 use crate::{
     e2e,
     passed::{hash, turn, Passed},
-    site,
+    rules, site,
     vm::{root, TARGET},
 };
 use serde_json::Value;
@@ -54,7 +54,7 @@ impl Crate {
 }
 
 /// Whatever a person does on this computer goes first.
-fn nice(program: &str) -> Command {
+pub fn nice(program: &str) -> Command {
     let mut c = Command::new("nice");
     c.args(["-n10", program]).current_dir(root());
     c
@@ -169,26 +169,31 @@ fn code(folder: &Path) -> String {
         .collect()
 }
 
-/// Whether running this program again can't tell anything new: its seeds are
-/// always the same, and it sees nothing else that changes.
-fn repeats(p: &Program) -> bool {
+/// Whether running the test program with this source again can't tell anything new:
+/// its seeds are always the same, and it sees nothing else that changes.
+pub fn repeats(file: &str) -> bool {
     let of = |folder: &str| code(&root().join(folder));
-    let own = fs::read_to_string(root().join(&p.file)).unwrap();
+    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
+    let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
     // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
-    !["crates/sim/src", "crates/web/src", &format!("{}src", p.folder), &format!("{}tests", p.folder)].iter().map(|f| of(f)).any(|c| looks_outside(&c)) && !uses_chance(&own)
+    let all = ["crates/sim/src", "crates/web/src", &format!("{its}/src"), &format!("{its}/tests")].map(of);
+    !all.iter().any(|c| looks_outside(c)) && !uses_chance(&own)
+}
+
+/// Without these, which ask for other runs than usual.
+pub fn usual() -> bool {
+    ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none())
 }
 
 /// Run the test programs that haven't passed exactly as they are now, and those
 /// that can end differently.
 fn test(programs: &[Program]) -> bool {
-    let passed = Passed::open();
-    // These ask for other runs than usual.
-    let usual = ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none());
+    let passed = Passed::at(root().join("target/passed"));
     let left: Vec<_> = programs
         .iter()
         .filter_map(|p| {
             let name = p.file.replace('/', "-");
-            let hash = (usual && repeats(p)).then(|| hash(&[p.path.as_ref()]));
+            let hash = (usual() && repeats(&p.file)).then(|| hash(&[p.path.as_ref()]));
             let known = hash.as_ref().is_some_and(|h| passed.has(&name, h));
             (!known).then_some((p, name, hash))
         })
@@ -197,14 +202,20 @@ fn test(programs: &[Program]) -> bool {
     if !left.is_empty() {
         let _turn = turn("tests");
         for (p, name, before) in &left {
+            // Also when someone stops us, an earlier pass says nothing any more.
+            passed.remove(name);
             let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
             if !out.status.success() {
                 ok = false;
-                passed.remove(name);
                 println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            } else if let Some(before) = before.as_ref().filter(|h| **h == hash(&[p.path.as_ref()])) {
+            } else if let Some(before) = before {
                 // Someone can build another one while we wait or run, and then it's not known which one passed.
-                passed.add(name, before);
+                if hash(&[p.path.as_ref()]) == *before {
+                    passed.add(name, before);
+                } else {
+                    ok = false;
+                    println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+                }
             }
         }
     }
@@ -308,6 +319,12 @@ pub fn run() {
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
     stop_if("attacks", &missing(&layers(), &running(&programs)));
+    rules_only();
+}
+
+/// Only the last part, for whoever works on a rule or its test.
+pub fn rules_only() {
+    stop_if("rules", &rules::problems(&root()));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
@@ -364,10 +381,9 @@ mod tests {
     /// These may be remembered as passed, and our own tests never.
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
-        let again = |folder: &str, file: &str| repeats(&Program { file: format!("{folder}{file}"), folder: folder.into(), path: String::new() });
-        assert!(!again("xtask/", "src/main.rs"));
-        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("net", false), ("effects", false)] {
-            assert_eq!(again("crates/sim/", &format!("tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!repeats("xtask/src/main.rs"));
+        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("extensions", true), ("browser", false), ("net", false), ("effects", false)] {
+            assert_eq!(repeats(&format!("crates/sim/tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
         }
     }
 

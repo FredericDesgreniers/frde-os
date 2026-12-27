@@ -47,7 +47,7 @@ pub fn run(only: &[String]) {
     fs::copy(vm::build(None), &efi).unwrap();
     no_vector_registers(&efi);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
-    let passed = Passed::open();
+    let passed = Passed::at(vm::root().join("target/passed"));
     let hash = hash(&[&efi, "/proc/self/exe".as_ref()]);
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
@@ -66,13 +66,13 @@ pub fn run(only: &[String]) {
                 while let Some((name, case)) = cases.get(next.fetch_add(1, SeqCst)) {
                     let dir = vm::root().join("run/e2e").join(name);
                     let _ = fs::remove_dir_all(&dir);
+                    passed.remove(&format!("e2e-{name}"));
                     let mut m = Machine::create(dir, &efi, DISK_BYTES);
                     let t = Instant::now();
                     let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
                     println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
                     if !ok {
                         failed.lock().unwrap().push(*name);
-                        passed.remove(&format!("e2e-{name}"));
                     } else if *name != "internet" {
                         // That one also depends on the sites of others.
                         passed.add(&format!("e2e-{name}"), &hash);

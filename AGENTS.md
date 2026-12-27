@@ -31,6 +31,9 @@ the limits and the rules that the tests enforce.
 - Put a rule where it's strongest: a type that makes the mistake impossible, then
   `./os check`, then a test, and a review only for what needs judgement. When a
   review finds the same kind of problem twice, move it up.
+- `rules.toml` lists the rules that matter most, each with the test that guards it.
+  `./os check` takes them out one at a time and fails if a test doesn't notice. When a
+  review finds a rule that nothing guards, add it there. Removing one is the owner's decision.
 - Every layer that distrusts something has a test under `attacks` in `layers.toml`
   that plays the enemy. A new way in from outside needs one too, in the same change.
 - `deny.toml` refuses dependencies with known holes. Update or replace the
@@ -54,6 +57,7 @@ the limits and the rules that the tests enforce.
 
 ```sh
 ./os check     # layers, clippy (warnings fail), dependencies with known holes and everything simulated. Run it often.
+./os rules     # only its last part, when you work on a rule in rules.toml or its test
 ./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
 ./os land      # merges main, runs all of the above, moves main to your branch, and puts it on frde.me/os

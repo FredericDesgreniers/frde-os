@@ -1,5 +1,5 @@
 //! The way into main: up to date, reviewed, checked, and only then moved.
-use crate::{check, e2e, passed::turn, site, vm::root};
+use crate::{check, e2e, passed::turn, rules, site, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -51,14 +51,18 @@ fn review_file(dir: &Path) -> Res<PathBuf> {
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/passed.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
     for f in changed(dir)? {
-        // The file may be new or gone, and then it has no contract there.
-        let at = |commit: &str| check::contract(&git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default());
-        let (old, new) = (at(&base), at("HEAD"));
+        // The file may be new or gone, and then it has nothing there.
+        let text = |commit: &str| git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default();
+        if f == "rules.toml" {
+            out.extend(rules::gone(&text(&base), &text("HEAD")).iter().map(|r| format!("{f}, without the rule \"{r}\"")));
+            continue;
+        }
+        let (old, new) = (check::contract(&text(&base)), check::contract(&text("HEAD")));
         let (old, new) = (check::rules(&old), check::rules(&new));
         if RULES.contains(&f.as_str()) {
             out.push(f);
@@ -123,6 +127,12 @@ pub fn review() {
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
     if changed.iter().any(|f| f == "layers.toml") {
         println!("It changes layers.toml, which says who may use what. Say whether each change there is needed.");
+    }
+    let rules = |commit: &str| git(&dir, &["show", &format!("{commit}:rules.toml")]).unwrap_or_default();
+    let base = or_stop(git(&dir, &["merge-base", "main", "HEAD"]));
+    let entries = rules::changed(&rules(&base), &rules("HEAD"));
+    if !entries.is_empty() {
+        println!("It adds or changes these rules in rules.toml. For each, say whether `without` takes out exactly that rule, and whether its test then fails because of that:\n- {}", entries.join("\n- "));
     }
     println!("Earlier reviews, if any: {}", file.parent().unwrap().display());
     for c in check::crates() {

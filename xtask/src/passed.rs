@@ -21,8 +21,8 @@ pub fn hash(files: &[&Path]) -> String {
 /// Only the last one, so a change that is taken back needs nothing new.
 pub struct Passed(PathBuf);
 impl Passed {
-    pub fn open() -> Passed {
-        Passed(root().join("target/passed"))
+    pub fn at(folder: PathBuf) -> Passed {
+        Passed(folder)
     }
     pub fn has(&self, name: &str, hash: &str) -> bool {
         fs::read_to_string(self.0.join(name)).is_ok_and(|h| h == hash)
@@ -31,7 +31,7 @@ impl Passed {
         fs::create_dir_all(&self.0).unwrap();
         fs::write(self.0.join(name), hash).unwrap();
     }
-    /// It failed. Then an earlier pass of the same thing says nothing either.
+    /// It runs again. If it fails now, an earlier pass of the same thing says nothing either.
     pub fn remove(&self, name: &str) {
         let _ = fs::remove_file(self.0.join(name));
     }
@@ -72,7 +72,7 @@ mod tests {
             fs::write(&b, y).unwrap();
             hash(&[&a, &b])
         };
-        let passed = Passed(dir.join("passed"));
+        let passed = Passed::at(dir.join("passed"));
         let first = of("12", "3");
         assert!(!passed.has("t", &first));
         passed.add("t", &first);

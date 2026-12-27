@@ -114,13 +114,14 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 passed last time in this checkout. Seeds are fixed, so the same program does the
 same. Always run are tests that encrypt, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS` or `SEED` is set. `./os e2e` skips a case that passed with the same kernel and the same
+everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
+that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel and the same
 `./os`, except `internet`. A failure makes it run again until it passes. To repeat a case, name it. To repeat everything,
-delete `target/passed`.
+delete `target/passed` and `target/rules/passed`.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
 wait, and say so. What `check` builds and runs goes behind everything else on the
-computer.
+computer, except for the tests of the rules, which have a time limit.
 
 ## Layers
 
@@ -130,10 +131,11 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. Any edit needs a new review,
-and so does a change on `main` to the same files. Two things are taken on trust:
-that someone else wrote the review, and that `--owner-said-yes` is true. It is
+and so does a change on `main` to the same files. Three things are taken on trust:
+that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
+`rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`passed`, `review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
+`passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -372,6 +374,12 @@ before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
 ## Rules the tests enforce
+
+`rules.toml` names the most important of these, the code that sees to each and the
+test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
+rule has a switch, and runs each test with its rule off. If it still passes, the
+rule could be lost without anyone noticing, so the check fails. The same goes for a test
+that fails with every rule in place, that is gone, or that takes over a minute.
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.
