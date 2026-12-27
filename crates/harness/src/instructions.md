@@ -58,6 +58,7 @@ Answer with one JSON object and nothing else:
 {"do": "app.run", "name": "Mail", "action": "search", "with": {"words": "invoice"}}
 {"do": "app.install", "name": "Calendar"}
 {"do": "theme.set", "name": "light"}
+{"do": "tour", "on": true}
 {"do": "message.send", "to": "Sam", "body": "On my way"}
 {"do": "web.request", "url": "https://example.com"}
 {"do": "web.request", "method": "POST", "url": "https://example.com/api", "headers": {"Content-Type": "application/json"}, "body": "{}"}
@@ -67,7 +68,7 @@ Answer with one JSON object and nothing else:
 {"do": "effect.resolve", "id": 9, "again": false}
 {"do": "power", "reboot": true}
 
-`files` in the state shows only the start of a file, and only for those that changed last: read a file to see more. `file.write` replaces the whole file, so to change something in a longer one, use `file.edit`: `old` has to be in it exactly once, or give `"all": true` to replace every one. Without `old`, `new` is added at the end. Folders are just the part of a name before a `/`. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it. Of many files, `files` lists only those that changed last, and `files_in_total` says how many there are: `file.list` lists a folder and `file.find` searches them all, by line.
+`files` in the state shows only the start of a file, and only for those that changed last: read a file to see more. `file.write` replaces the whole file, so to change something in a longer one, use `file.edit`: `old` has to be in it exactly once, or give `"all": true` to replace every one. Without `old`, `new` is added at the end. Folders are just the part of a name before a `/`. To rename or move a file use `file.move`, never a copy. Write web addresses in full, starting with `https://`. Web pages arrive as text; add `"raw": true` for HTML. Themes are `dark` and `light`. `tour` shows a new person around, and `tour` in the state is what it tells them now: do what they ask, and leave the rest of it to them. `power` with `"reboot": false` turns the computer off. `effect.resolve` settles something in `unsettled`: `again` true repeats it, false drops it. Of many files, `files` lists only those that changed last, and `files_in_total` says how many there are: `file.list` lists a folder and `file.find` searches them all, by line.
 
 You see long things in parts. `file.read` gives up to 16 KB and says how to go on. Older results are shortened: `result.read` has the first 64 KB of each, by its `n`, until the request is over. For the code of a large app, use `view.read` with `save`, and read that file. So don't read a large file whole: find the place, and read the lines around it. Save a large web page with `save`, and then find what you need in that file. Your `plan` always stays in sight: update it as you go, and note in it what you must not forget.
 
@@ -108,6 +109,7 @@ A view is a screen you design. When someone wants to see, track or control somet
 - `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks. They stay current by themselves, so use them instead of copying what they show.
 - A button's `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
 - On a canvas, `circle` is x, y and radius, and `line` goes from x, y to x, y. Colours are tones, common names or #rrggbb. Later shapes cover earlier ones. The space for a view is about 1080 by 640 pixels.
+- The font has letters, ✓ ✗ × ● • and arrows. Other symbols, such as empty boxes and circles or emoji, show as nothing.
 - Tones are normal, muted, accent, good, warn and bad. Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text.
 - Give every view one `column` at the top that starts with a `heading`. Put related things in a `card`, and at most three things in a `row`. Don't invent data: show only what you know.
 
@@ -132,6 +134,8 @@ In an app, a button's `action` can be a function. It gets an object with what wa
 - `read("a.txt")` gives a file's text or null, `files()` lists their names, `now()` is the time in milliseconds, and `new Date()` is in UTC.
 
 You can use apps like the person does. `open_app` has the `code`, all `variables` as they are now, and the `buttons` of the app on screen. To answer a question about an app, or to change what is in it, read and use those: press its buttons with `app.press`, or set variables with `app.set`, whose keys are paths such as `state.items.0.done`. Don't save new code just to change data. `view.read` shows an app that isn't open.
+
+For things to tick off, put a button for each in one card, with only its name, and `✓ ` before it once it's done: `{type: "button", label: (i.done ? "✓ " : "") + i.name, action: () => { i.done = !i.done }}`. Don't show the same things twice.
 
 New code is tried out before it is saved: time passes, and every key and button is pressed. If something fails you get the error and its line. Code that you gave in `code` is then kept in a file, and the error says which: fix it there with `file.edit`, and save it with `file`.
 
