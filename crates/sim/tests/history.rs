@@ -1,7 +1,7 @@
 //! The past must be exactly what happened: through snapshots, archiving,
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
-use fos_log::{history, old, BlockDevice, IoError, BLOCK};
+use fos_log::{history::{self, Kind}, old, BlockDevice, IoError, Log, Packed, BLOCK};
 use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
@@ -267,6 +267,39 @@ fn undo_never_guesses_from_a_damaged_past() {
     }
     println!("{right} right, {refused} refused");
     assert!(right > 5 && refused > 5, "{right} right, {refused} refused");
+}
+
+/// Erasing empties a record if what's left of it doesn't fit there. The events
+/// after it keep their numbers, so that is where the past ends.
+#[test]
+fn an_emptied_record_shifts_no_numbers() {
+    let mut rt = Runtime::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut was = BTreeMap::new();
+    for n in 0..6000 {
+        let content = format!("{n} {}", n * 7919 % 1_000_003);
+        rt.submit(1000 + n, Actor::User, Command::FileWrite { path: "a".into(), content: content.clone() }).unwrap();
+        was.insert(rt.state().events, content);
+        rt.pump(1000 + n).unwrap();
+    }
+    let mut log = Log::open(rt.into_device()).ok().unwrap().log;
+    let mut records = vec![];
+    for tier in 0..history::TIERS {
+        let mut at = log.history_start(tier);
+        while let Some(e) = at {
+            records.extend((e.kind == Kind::Events).then_some(e));
+            at = log.history_from(tier, e.end());
+        }
+    }
+    let e = records[records.len() / 2];
+    assert!(log.rewrite_history(&e, &Packed::default()).unwrap());
+    let mut rt = open(log.into_device(), 9000);
+    let (mut right, mut earlier) = (0, 0);
+    for n in was.keys().copied().filter(|n| *n >= e.first).step_by(50) {
+        let s = rt.past(Moment::Event(n)).unwrap();
+        assert_eq!(s.files["a"].content.to_string(), was[&s.events], "event {}", s.events);
+        if s.events == n { right += 1 } else { earlier += 1 }
+    }
+    assert!(right > 0 && earlier > 0, "{right} right, {earlier} earlier");
 }
 
 /// A record in the middle is gone, header and all. What came after it means

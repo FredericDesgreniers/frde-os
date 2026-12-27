@@ -1237,7 +1237,7 @@ impl<D: BlockDevice> Past for Runtime<D> {
 mod tests {
     use super::*;
     use alloc::vec;
-    use fos_log::{history::Kind, IoError, Packed, BLOCK};
+    use fos_log::{IoError, BLOCK};
 
     struct Mem(Vec<u8>);
     impl BlockDevice for Mem {
@@ -1276,42 +1276,5 @@ mod tests {
         let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         assert_eq!(&*rt.state.files["a"].content, "mine");
-    }
-
-    /// Erasing empties a record if what's left of it doesn't fit there. The events
-    /// after it keep their numbers, so that is where the past ends.
-    #[test]
-    fn an_emptied_record_shifts_no_numbers() {
-        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
-        let mut was = BTreeMap::new();
-        for n in 0..6000 {
-            let content = format!("{n} {}", n * 7919 % 1_000_003);
-            rt.submit(1000 + n, Actor::User, Command::FileWrite { path: "a".into(), content: content.clone() }).unwrap();
-            was.insert(rt.state.events, content);
-            rt.pump(1000 + n).unwrap();
-        }
-        let mut records = vec![];
-        for tier in 0..fos_log::history::TIERS {
-            let mut at = rt.log.history_start(tier);
-            while let Some(e) = at {
-                records.extend((e.kind == Kind::Events).then_some(e));
-                at = rt.log.history_from(tier, e.end());
-            }
-        }
-        let e = records[records.len() / 2];
-        assert!(rt.log.rewrite_history(&e, &Packed::default()).unwrap());
-        rt.loaded = None;
-        let (mut right, mut lost) = (0, 0);
-        for (n, content) in was.range(e.first..).step_by(50) {
-            match rt.exactly(*n) {
-                Some(s) => {
-                    assert_eq!((s.events, &*s.files["a"].content), (*n, content.as_str()));
-                    right += 1;
-                }
-                None => lost += 1,
-            }
-        }
-        assert!(right > 0 && lost > 0, "{right} right, {lost} lost");
     }
 }

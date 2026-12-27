@@ -171,7 +171,7 @@ rule = "Every event of the past has its own number, also after a record was empt
 file = "crates/harness/src/past.rs"
 code = "events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first"
 without = "false"
-test = "crates/harness/src/runtime.rs an_emptied_record_shifts_no_numbers"
+test = "crates/sim/tests/history.rs an_emptied_record_shifts_no_numbers"
 
 [[rule]]
 rule = "Undo brings back exactly what was there, or nothing"
