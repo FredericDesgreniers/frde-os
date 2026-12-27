@@ -9,21 +9,21 @@ including its own network stack.
 ## How it works
 
 ```text
-you, timers, apps, the agent → command → events → flushed to disk ─┬→ state → screen
-                                  ▲                                └→ effects
-                                  └───────────── results ─────────────┘
+you, apps, the agent → command → events → flushed to disk ─┬→ state → screen
+                                   ▲                       └→ effects
+                                   └────────── results ───────┘
 ```
 
-- **The log is the system.** Everything that happens is an event in a durable,
-  append-only log. All state is a reduction of it: files, chats, timers, and the
-  variables inside apps. A restart loads the last snapshot, replays the events
-  after it, and continues where it was.
+- **The log is the system.** Whatever changes the system is an event in a durable
+  log. All state is a reduction of it: files, chats, timers, and the variables
+  inside apps. A restart loads the last snapshot, replays the events after it, and
+  continues where it was. Older events are dropped once a snapshot covers them.
 - **Durable first.** Nothing goes out into the world before its event is flushed to
   disk. The log is checksummed and kept in two mirrors, and a damaged one is
   repaired from the other.
-- **One path for everyone.** You, a timer, an app and the agent all give the same
-  commands. The agent can read and change everything you can, without approvals,
-  and every event records who caused it.
+- **One path for everyone.** You, an app and the agent all give the same commands. The
+  agent can read and change everything you can, without approvals, and every event
+  records who caused it.
 - **Effects are explicit.** A model call, message or web request is logged before
   it starts and again when it ends. If a message or a POST is interrupted, the
   system says it doesn't know what happened. It never quietly sends it twice.
@@ -44,22 +44,22 @@ write the OS, and around the agent that runs inside it.
 
 ### The agents that write it
 
-The OS is a set of `no_std` libraries that do no I/O of their own. Disk, network,
-clock and model are passed in, so a test can replace the whole world and run the
-same code that boots on the machine.
+Everything except the kernel is a `no_std` library that does no I/O of its own.
+Disk, network, clock and model are passed in, so a test can replace the whole
+world and run the same code that boots on the machine.
 
 | Technique | Here |
 |---|---|
-| **Deterministic simulation** | Disk, internet, clock, user and model are simulated from one seed. `SEED=n` replays a failure exactly. |
+| **Deterministic simulation** | Whole-system runs simulate disk, network, clock, user and model from one seed. `SEED=n` replays a failure exactly. |
 | **Chaos engineering** | Random runs with power cuts, disk errors, lost and damaged packets, pulled cables, and a clock that jumps back. |
 | **Crash consistency testing** | A disk workload is repeated with the power cut at every single write and flush, and sometimes again during recovery. |
 | **Fuzzing** | Corrupted disks, altered packets with valid checksums, broken model replies, random UI trees, keys and clicks. |
 | **Property-based testing** | Tests state rules that hold for every seed: a saved event is never lost, a message is never sent twice, a view never draws outside its area. |
-| **Differential testing** | Our TCP talks to smoltcp, and our TLS setup to one built on ring. |
+| **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to one built on ring. |
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
-| **Non-vacuity checks** | A chaos test fails if its faults never happened. A run without a power cut proves nothing about power cuts. |
+| **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and fail if any never happened. A run without a power cut proves nothing about power cuts. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
-| **Evals** | Real models get 36 everyday requests, scored by the state the system ends up in. |
+| **Evals** | Real models get 36 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 
@@ -117,5 +117,5 @@ start of each file go to OpenRouter.
 
 An experiment. It runs in QEMU but not on real hardware yet, everything shares
 one address space, and the agent has no safeguards. Don't trust it with anything
-important. Commands, the app language and all limits are in the
-[reference](docs/reference.md).
+important. The [reference](docs/reference.md) has more on running it, apps,
+the guarantees that the tests enforce, and the main limits.
