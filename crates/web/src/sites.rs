@@ -120,7 +120,7 @@ impl Fetches {
         let google = self.google.as_ref().filter(|(_, until)| account["account"] == "google" && now < *until);
         let (status, body) = match google {
             Some((token, _)) => (200, serde_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
-            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google".into()),
+            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google, and then Refresh in the app".into()),
         };
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
     }
