@@ -456,7 +456,9 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         }
         return Some(evil(rng));
     }
-    let r = if path == "/sign-in" {
+    let r = if path.starts_with("/hang") {
+        return None;
+    } else if path == "/sign-in" {
         // Our own service, which knows one account.
         let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);
         let known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
@@ -495,8 +497,6 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     } else if path == "/exchange" {
         let (tls, favourite) = tls?;
         plain("200 OK", &format!("{:?}, favourite {:?}", tls.negotiated_key_exchange_group()?.name(), favourite?))
-    } else if path == "/hang" {
-        return None;
     } else {
         plain("404 Not Found", "nothing here")
     };

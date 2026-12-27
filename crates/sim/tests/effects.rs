@@ -12,7 +12,9 @@ fn start(id: u64, kind: EffectKind) -> Start {
     Start { id, kind, request: serde_json::json!({"ask": 1}) }
 }
 fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
-    let mut c = Carrier::new(SERVICES);
+    carry_with(i, &mut Carrier::new(SERVICES), kind)
+}
+fn carry_with(i: &mut Internet, c: &mut Carrier, kind: EffectKind) -> EffectResult {
     let now = i.now();
     assert!(c.start(&mut i.net, now, &start(1, kind)));
     for _ in 0..50_000 {
@@ -71,26 +73,13 @@ fn signing_in() {
 /// Whatever happens while signing in, the request itself was never sent.
 #[test]
 fn cut_off_while_signing_in() {
-    for (services, wait) in [("http://a.test", 0), ("http://missing.test", 0), ("http://10.0.0.200", 0), ("http://a.test", 8)] {
-        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 40 });
+    // The last one is asked, and never answers.
+    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
+        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
         i.online();
         let mut c = Carrier::new(services);
         let post = Web { method: "POST".into(), url: "https://good.test/".into(), body: "x".into(), sign_in: Some("google".into()), ..Default::default() };
-        let now = i.now();
-        assert!(c.start(&mut i.net, now, &start(1, EffectKind::Web(post))));
-        // Our own service is asked, and then the cable falls out.
-        for _ in 0..wait {
-            i.step(4);
-        }
-        i.plugged = services != "http://a.test";
-        let result = loop {
-            i.step(4);
-            let now = i.now();
-            assert!(now < 400_000, "{services}: it never finished");
-            if let Some((1, r)) = c.finished(&mut i.net, now).pop() {
-                break r;
-            }
-        };
+        let result = carry_with(&mut i, &mut c, EffectKind::Web(post));
         assert!(matches!(result, EffectResult::Failed(_)) && i.posted.is_empty(), "{services}: {result:?}");
     }
 }
