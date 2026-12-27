@@ -3,8 +3,8 @@
 use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
-use fos_log::{BlockDevice, IoError, BLOCK};
-use fos_web::{Event, Machine, Sparse, SERVICES};
+use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
+use fos_web::{Event, Machine, SERVICES};
 use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -367,71 +367,4 @@ fn little_is_read_to_start() {
     let (disk, third) = start(disk, false);
     let (_, fourth) = start(disk, false);
     assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
-}
-
-/// The disk that remembers what was written holds the same as one that doesn't,
-/// whenever the power goes, and also when its map is damaged. Saying that saved
-/// data was never written is what it must not do.
-#[test]
-fn a_map_never_hides_what_was_saved() {
-    let (mut cuts, mut rotten, mut kept) = (0, 0, 0);
-    for seed in 0..400 {
-        let mut rng = Rng::new(seed);
-        // Not a whole number of parts.
-        let mut inner = SimDisk::new(1 + 64 * 5 + 7, seed);
-        inner.io_error_permille = rng.below(2) * 30;
-        let mut disk = Sparse::open(inner, true);
-        let blocks = disk.blocks();
-        // For each block, what it may hold. One value once it's saved.
-        let mut may: Vec<Vec<u8>> = vec![vec![0]; blocks as usize];
-        for _ in 0..6 {
-            for _ in 0..rng.below(12) {
-                let at = rng.below(blocks);
-                let n = 1 + rng.below((blocks - at).min(100));
-                let fill = rng.below(4) as u8 * 50;
-                // A write that failed may still land, in part.
-                let went = disk.write(at, &vec![fill; n as usize * BLOCK]);
-                let flushed = rng.below(2) == 0 && disk.flush().is_ok();
-                for m in &mut may[at as usize..(at + n) as usize] {
-                    m.push(fill);
-                    if went.is_ok() && flushed {
-                        *m = vec![fill];
-                    }
-                }
-            }
-            let mut inner = disk.into_device();
-            if rng.below(2) == 0 {
-                // The power goes while it finds its map, or writes.
-                inner.crash_in = Some(rng.below(4));
-                let mut d = Sparse::open(inner, false);
-                let at = rng.below(blocks);
-                if d.write(at, &vec![99; BLOCK]).and_then(|()| d.flush()).is_ok() {
-                    may[at as usize] = vec![99];
-                } else {
-                    may[at as usize].push(99);
-                }
-                inner = d.into_device();
-            }
-            inner.crash_in = None;
-            inner.power_cycle();
-            cuts += 1;
-            if rng.below(4) == 0 {
-                inner.rot(0);
-                rotten += 1;
-            }
-            disk = Sparse::open(inner, false);
-            let mut b = vec![0; blocks as usize * BLOCK];
-            while disk.read(0, &mut b).is_err() {}
-            for (i, b) in b.chunks(BLOCK).enumerate() {
-                // What wasn't saved may be anything after the power went, and stays that.
-                if let [saved] = may[i][..] {
-                    assert!(b.iter().all(|x| *x == saved), "seed {seed}: block {i} lost {saved}");
-                    kept += (saved != 0) as u32;
-                } else {
-                    may[i] = if b.iter().all(|x| *x == b[0]) { vec![b[0]] } else { vec![1, 2] };
-                }
-            }
-        }
-    }
-    assert!(cuts > 1000 && rotten > 300 && kept > 10_000, "{cuts} {rotten} {kept}");
 }

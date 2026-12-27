@@ -8,7 +8,6 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod sites;
-mod sparse;
 
 use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
@@ -20,7 +19,6 @@ use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
-pub use sparse::Sparse;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);

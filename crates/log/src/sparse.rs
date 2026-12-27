@@ -1,13 +1,14 @@
 //! A disk that remembers which parts of it were ever written.
 //!
-//! The log looks through all of its disk when it opens. In a browser, each read
-//! is a round trip to another process, and nearly all of them find zeros. This
-//! keeps a map of what was written, in a block before the rest, and answers for
+//! The log looks through all of its disk when it opens. Where each read takes
+//! long, such as in a browser, that adds up, and nearly all of them find zeros.
+//! This keeps a map of what was written, in a block before the rest, and answers for
 //! the other parts itself.
 //!
 //! A part gets on the map, and the map on the disk, before anything is written
 //! there. So the map may say too much after a power cut, but never too little.
-use fos_log::{crc32c, BlockDevice, IoError, BLOCK};
+use crate::{crc32c, BlockDevice, IoError, BLOCK};
+use alloc::vec;
 
 /// Blocks in a part: what the log reads at once.
 const PART: u64 = 64;
@@ -77,10 +78,10 @@ impl<D: BlockDevice> Sparse<D> {
 
 /// The pieces of `len` bytes from `block` on, each in one part: its part, its
 /// first block, and which of the bytes.
-fn pieces(block: u64, len: usize) -> impl Iterator<Item = (u64, u64, std::ops::Range<usize>)> {
+fn pieces(block: u64, len: usize) -> impl Iterator<Item = (u64, u64, core::ops::Range<usize>)> {
     let end = block + (len / BLOCK) as u64;
     let mut at = block;
-    std::iter::from_fn(move || {
+    core::iter::from_fn(move || {
         let (from, part) = (at, at / PART);
         at = end.min((part + 1) * PART);
         let byte = |b: u64| (b - block) as usize * BLOCK;

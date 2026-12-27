@@ -3,9 +3,9 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 #![warn(clippy::undocumented_unsafe_blocks)]
-use crate::{Event, Machine, Sparse};
+use crate::{Event, Machine};
 use fos_harness::Fatal;
-use fos_log::{BlockDevice, IoError, OpenError, BLOCK};
+use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use std::cell::RefCell;
 
 const MEMORY_DISK: usize = 16 << 20;
@@ -48,7 +48,7 @@ impl BlockDevice for File {
 }
 
 enum Disk {
-    File(Sparse<File>),
+    File(Box<Sparse<File>>),
     /// From before there was a map of what was written.
     Old(File),
     Memory(Vec<u8>),
@@ -136,7 +136,7 @@ extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
     let mut opened = None;
     if blocks > 0 {
         let file = File(blocks);
-        let disk = if old == 1 { Disk::Old(file) } else { Disk::File(Sparse::open(file, new == 1)) };
+        let disk = if old == 1 { Disk::Old(file) } else { Disk::File(Box::new(Sparse::open(file, new == 1))) };
         match Machine::open(disk, now as u64, salt as u64, true) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.
