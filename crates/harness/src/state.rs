@@ -108,6 +108,9 @@ pub enum EffectState {
 pub struct Effect {
     #[serde(default = "system")]
     pub by: Actor,
+    /// The event that led to it.
+    #[serde(default)]
+    pub cause: u64,
     pub kind: EffectKind,
     pub state: EffectState,
     pub attempts: u32,
@@ -137,6 +140,9 @@ pub struct ChatItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Act {
     pub at: u64,
+    /// The events in which they did it. Whatever has one of these as its cause belongs to it.
+    #[serde(default)]
+    events: Vec<u64>,
     pub what: String,
     /// What it changed in an app, and what the app then did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -194,9 +200,9 @@ pub struct State {
     /// The latest things the person did directly, for the agent to know about.
     #[serde(default)]
     pub acts: VecDeque<Act>,
-    /// Whether the last event was the person's, or an app's answer to it.
+    /// Whether the last act was a key, and the agent did nothing since.
     #[serde(default)]
-    answering: bool,
+    typing: bool,
 }
 
 impl Default for State {
@@ -221,7 +227,7 @@ impl Default for State {
             ticked: 0,
             signals: VecDeque::new(),
             acts: VecDeque::new(),
-            answering: false,
+            typing: false,
         }
     }
 }
@@ -280,15 +286,15 @@ impl State {
     /// Keep what the person did, in words. Comes before the event is folded in,
     /// because afterwards nobody can tell what was removed.
     fn witness(&mut self, ev: &Event) {
-        let answering = core::mem::take(&mut self.answering);
-        if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
-            // What apps do right after a press is what the press did, unless
-            // time passed or something else woke them.
-            let alone = matches!(ev.body, Body::AppRan { input: Input::Tick | Input::Event(_), .. } | Body::AppFailed { input: Input::Tick | Input::Event(_), .. });
-            if let (true, Actor::View { .. }, Some(last)) = (answering && !alone, &ev.by, self.acts.back_mut()) {
-                last.add(format!("Then: {}.", describe(&ev.body)));
-                self.answering = true;
+        self.typing &= !matches!(ev.by, Actor::Agent { .. });
+        if let Some(cause) = ev.cause {
+            if let Some(i) = self.acts.iter().position(|a| a.events.contains(&cause)) {
+                let then = format!("Then: {}.", self.tell(&ev.body));
+                self.acts[i].add(then);
             }
+            return;
+        }
+        if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
             return;
         }
         let changed = match &ev.body {
@@ -307,12 +313,13 @@ impl State {
             // The chat has these.
             Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
-                self.answering = true;
+                let typing = core::mem::replace(&mut self.typing, matches!(input, Input::Key(_)));
                 if let (Input::Key(_), Some(last)) = (input, self.acts.back_mut()) {
-                    let typing = last.what.starts_with(&format!("{name}: key ")) && ev.at.saturating_sub(last.at) < TYPING_MS;
+                    let typing = typing && last.what.starts_with(&format!("{name}: key ")) && ev.at.saturating_sub(last.at) < TYPING_MS;
                     if typing && last.what.len() < 300 {
                         last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));
                         last.at = ev.at;
+                        last.events.push(self.events);
                         last.add(changed);
                         return;
                     }
@@ -323,26 +330,32 @@ impl State {
                 };
                 format!("{name}: {}{}", clip(&input.describe()), cut(&form, 400))
             }
-            Body::TimerCancelled { id } => {
-                format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
-            }
-            // The activity on screen leaves out what a message says.
-            Body::EffectRequested { effect, .. } => format!("asked to {}", wanted(effect)),
-            Body::EffectResolved { id, .. } => {
-                format!("{}: {}", describe(&ev.body), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
-            }
-            body => describe(body),
+            body => self.tell(body),
         };
         let what = match &ev.by {
             Actor::Press { view } => format!("{view}: pressed a button: {what}"),
             _ => what,
         };
-        let mut act = Act { at: ev.at, what, changed: Vec::new() };
+        let mut act = Act { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
         act.add(changed);
         self.acts.push_back(act);
-        self.answering = true;
         while self.acts.len() > ACTS_KEPT {
             self.acts.pop_front();
+        }
+    }
+
+    /// An event for the agent, which wants to know more than the activity on
+    /// screen shows. Comes before the event is folded in.
+    fn tell(&self, body: &Body) -> String {
+        match body {
+            Body::TimerCancelled { id } => {
+                format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
+            }
+            Body::EffectRequested { effect, .. } => format!("asked to {}", wanted(effect)),
+            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => {
+                format!("{}: {}", describe(body), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
+            }
+            body => describe(body),
         }
     }
 
@@ -500,7 +513,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), kind: effect.clone(), state, attempts: 0 });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0 });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {

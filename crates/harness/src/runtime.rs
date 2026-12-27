@@ -50,6 +50,8 @@ pub struct Runtime<D> {
     log: Log<D>,
     state: State,
     batch: Vec<Event>,
+    /// The event that leads to what is happening now.
+    cause: Option<u64>,
     /// Keeps time moving forward if the hardware clock went back.
     skew: u64,
     now: u64,
@@ -96,7 +98,7 @@ impl<D: BlockDevice> Runtime<D> {
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
         let budget = (opened_area_bytes(&opened.log) / 8).min(2 << 20);
         let skew = state.now.saturating_sub(now);
-        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, urgent: false, since: 0 };
+        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, urgent: false, since: 0 };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
         match rt.commit() {
@@ -135,7 +137,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
-        let ev = Event { at: self.now, by: by.clone(), body };
+        let cause = self.cause.filter(|c| *c <= self.state.events);
+        let ev = Event { at: self.now, by: by.clone(), cause, body };
         self.state.apply(&ev);
         if self.batch.is_empty() {
             self.since = self.now;
@@ -189,6 +192,15 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(out)
     }
 
+    /// Do something that `cause` led to, unless all this began even earlier.
+    fn led_by<T>(&mut self, cause: u64, what: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.cause;
+        self.cause = outer.or(Some(cause));
+        let out = what(self);
+        self.cause = outer;
+        out
+    }
+
     fn run_raw(&mut self, actor: &Actor, command: &Value) -> Outcome {
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
@@ -206,7 +218,8 @@ impl<D: BlockDevice> Runtime<D> {
         if let Err(reason) = self.check(&command) {
             return self.reject(actor, &command.describe(), reason);
         }
-        self.perform(actor, command)
+        // The first event of a command leads to all others.
+        self.led_by(self.state.events + 1, |rt| rt.perform(actor, command))
     }
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
@@ -281,7 +294,7 @@ impl<D: BlockDevice> Runtime<D> {
                 };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave });
-                self.obey(name, did.commands);
+                self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 Outcome::Done(done)
             }
             Err(Fault::Refused(why)) => self.reject(by, &what, why),
@@ -559,9 +572,12 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn finish(&mut self, id: u64, result: EffectResult) {
         let Some(effect) = self.state.effects.get(&id).cloned() else { return };
-        if effect.attempts == 0 {
-            return;
+        if effect.attempts > 0 {
+            self.led_by(effect.cause, |rt| rt.take_result(id, effect, result));
         }
+    }
+
+    fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
             (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),

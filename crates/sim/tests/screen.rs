@@ -694,6 +694,91 @@ fn the_agent_knows_what_a_press_led_to() {
     assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
 }
 
+/// What led to what is in the log, so it doesn't matter what else happens at the
+/// same time, how long an answer takes, or whether the power fails before it.
+#[test]
+fn an_answer_belongs_to_what_asked_for_it() {
+    let code = "let state = {n: 0}; let every = 100; const get = f => os({do: 'web.request', url: 'https://a.test/' + f, save: f});
+        function tick() { if (++state.n === 3) get('own.txt') }
+        function key(k) { if (k === 'g') get('key.txt') }
+        function view() { return [{type: 'button', label: 'Get', action: () => get('press.txt')}, {type: 'button', label: 'Other', action: () => { state.other = 1 }}] }";
+    let mut d = Desk::new("Web", code);
+    // As `pass`, but returns what goes out.
+    let run = |d: &mut Desk| -> Vec<Start> {
+        let one = |_| {
+            d.now += 10;
+            d.rt.pump(d.now).unwrap()
+        };
+        (0..50).flat_map(one).collect()
+    };
+    let press = |b: &str| Command::AppPress { name: "Web".into(), press: serde_json::from_value(serde_json::json!({"button": b})).unwrap() };
+    let answer = || EffectResult::Answer { status: 200, body: "x".into(), truncated: false };
+    let mut waiting = run(&mut d);
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    d.rt.submit_raw(d.now, "Web", &serde_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
+    for key in ["a", "g", "b"] {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Web".into(), key: key.into() }).unwrap();
+    }
+    waiting.extend(run(&mut d));
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    assert_eq!(waiting.len(), 4);
+    // The answers come in another order, and right after an unrelated press.
+    for s in waiting.iter().rev() {
+        d.rt.effect_done(d.now, s.id, answer()).unwrap();
+    }
+    assert_eq!(d.rt.state().files.len(), 4);
+    let acts = d.rt.state().acts.clone();
+    let of = |file: &str| -> Vec<&str> {
+        let wrote = format!("Then: wrote {file} (1 B).");
+        acts.iter().filter(|a| a.changed.contains(&wrote)).map(|a| a.what.as_str()).collect()
+    };
+    assert_eq!(of("press.txt"), ["Web: pressed Get"]);
+    assert_eq!(of("plain.txt"), ["Web: pressed a button: asked to GET https://a.test/plain.txt"]);
+    assert_eq!(of("key.txt"), ["Web: key a, g, b"]);
+    assert!(!format!("{acts:?}").contains("own.txt"), "{acts:?}");
+    let last = acts.back().unwrap();
+    assert_eq!((last.what.as_str(), last.changed.len()), ("Web: pressed Other", 1));
+
+    // The power fails while a request is out. It goes out again, and is still known.
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    assert_eq!(run(&mut d).len(), 1);
+    let mut disk = d.rt.into_device();
+    disk.power_cycle();
+    d.rt = Runtime::open(disk, d.now).ok().unwrap().0;
+    d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    let again = run(&mut d);
+    d.rt.effect_done(d.now, again[0].id, answer()).unwrap();
+    let acts = &d.rt.state().acts;
+    let get = acts.iter().rfind(|a| a.what == "Web: pressed Get").unwrap();
+    assert!(get.changed.contains(&"Then: wrote press.txt (1 B).".into()), "{acts:?}");
+    assert_eq!(acts.back().unwrap().what, "Web: pressed Other");
+}
+
+/// One command is one act, and what the agent does comes between two.
+#[test]
+fn acts_are_neither_split_nor_merged() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
+    let before = d.rt.state().acts.len();
+    d.rt.submit_raw(d.now, "Walk", &serde_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
+    let moved = d.rt.state().acts.back().unwrap();
+    assert_eq!(d.rt.state().acts.len(), before + 1);
+    assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
+
+    let key = |d: &mut Desk| {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Walk".into(), key: "ArrowRight".into() }).unwrap();
+        d.pass(500);
+        d.rt.state().acts.back().unwrap().what.clone()
+    };
+    key(&mut d);
+    assert_eq!(key(&mut d), "Walk: key ArrowRight, ArrowRight");
+    let set = Command::AppSet { name: "Walk".into(), values: serde_json::from_str(r#"{"state.x": 50}"#).unwrap() };
+    d.rt.submit(d.now, Actor::Agent { turn: 9 }, set).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    assert_eq!(d.data("Walk")["x"], 60);
+}
+
 /// Clicks through the real screen: the agent can tell the person's button from
 /// what the app does by itself, also when both give the same command.
 #[test]
