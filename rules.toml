@@ -162,8 +162,8 @@ test = "crates/sim/tests/screen.rs undo_is_offered_when_it_works"
 [[rule]]
 rule = "Undo brings back exactly what was there, or nothing"
 file = "crates/harness/src/runtime.rs"
-code = "if *was == Some(0) { old.events == at } else { old.changed_in(*view, name) == *was }"
-without = "{ let _ = (was, at); true }"
+code = "self.loaded.as_ref().is_some_and(|l| l.reaches(saved)).then_some(state)"
+without = "{ let _ = saved; Some(state) }"
 test = "crates/sim/tests/history.rs undo_never_guesses_from_a_damaged_past"
 
 [[rule]]

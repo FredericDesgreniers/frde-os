@@ -343,6 +343,14 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(format!("{} is as it was at {when}. Changed: {changed:?}", what.as_deref().unwrap_or("Everything")))
     }
 
+    /// The state after an event that isn't the latest. Unlike `past`, this never gives
+    /// an earlier one where something is damaged, though ticks in a row can be joined.
+    fn exactly(&mut self, n: u64) -> Option<State> {
+        let state = self.past(Moment::Event(n))?;
+        let saved = n.min(self.log.next_seq() - 1);
+        self.loaded.as_ref().is_some_and(|l| l.reaches(saved)).then_some(state)
+    }
+
     /// Bring back what a request changed, except what someone else has changed since.
     fn undo(&mut self, by: &Actor, turn: Option<u64>) -> Result<String, String> {
         let me = if let Actor::Agent { turn } = by { *turn } else { 0 };
@@ -357,7 +365,8 @@ impl<D: BlockDevice> Runtime<D> {
         let did = s.did(turn).cloned().unwrap_or_default();
         let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.as_left(c));
         let gone = || format!("what was there before request {turn} isn't kept any more");
-        let time = self.past(Moment::Event(first - 1)).ok_or_else(gone)?.now;
+        let to = first.saturating_sub(1);
+        let time = self.past(Moment::Event(to)).ok_or_else(gone)?.now;
 
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
@@ -366,14 +375,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
         for at in moments {
-            let old = self.past(Moment::Event(at)).ok_or_else(gone)?;
-            for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
-                // Where the disk is damaged, this can be from an earlier moment. What is
-                // in a snapshot from before there were these numbers has 0.
-                let right = if *was == Some(0) { old.events == at } else { old.changed_in(*view, name) == *was };
-                if !right {
-                    return Err(gone());
-                }
+            let old = self.exactly(at).ok_or_else(gone)?;
+            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
                 if *view {
                     then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
                 } else {
@@ -385,7 +388,7 @@ impl<D: BlockDevice> Runtime<D> {
         // Also what the request wrote just as it was already.
         let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
         let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
-        self.emit(by, Body::Rewound { to: first - 1, time, what: Some(clip(&names(&its))), back, turn: Some(turn) });
+        self.emit(by, Body::Rewound { to, time, what: Some(clip(&names(&its))), back, turn: Some(turn) });
         let mut done = format!("Undid request {turn}. As before: {}.", clip(&names(&its)));
         if !newer.is_empty() {
             done += &format!(" Left alone, because it changed since: {}.", clip(&names(&newer)));

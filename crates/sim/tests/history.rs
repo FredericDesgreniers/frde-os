@@ -218,12 +218,24 @@ fn undo_never_guesses_from_a_damaged_past() {
                 rt.submit(now, Actor::User, Command::FileWrite { path: path.clone(), content: content.into() }).unwrap();
                 live(&mut rt, &mut rng, &mut now, 300, &mut Seen::new());
             }
+            // An app that goes on by itself, so that any other moment looks different.
+            let clock = format!("clock {n}");
+            let code = "let state = {n: 0, by: 'nobody'}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: 'x'}] }";
+            rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(code.into()) }).unwrap();
+            rt.submit(now, Actor::User, Command::ViewOpen { name: clock.clone() }).unwrap();
+            for _ in 0..100 {
+                live(&mut rt, &mut rng, &mut now, 1, &mut Seen::new());
+            }
             rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             let turn = *rt.state().turns.keys().last().unwrap();
             let step = rt.pump(now).unwrap().into_iter().find(|s| s.kind == EffectKind::Model { turn }).unwrap();
-            let reply = serde_json::json!({"done": true, "commands": [{"do": "file.write", "path": path, "content": "the agent's"}]});
+            let reply = serde_json::json!({"done": true, "commands": [
+                {"do": "file.write", "path": path, "content": "the agent's"},
+                {"do": "app.set", "name": clock, "values": {"state.by": "the agent"}},
+            ]});
+            let was = rt.state().views[&clock].vars.clone();
             rt.effect_done(now, step.id, EffectResult::Ok(reply.to_string())).unwrap();
-            asked.push((turn, path));
+            asked.push((turn, path, clock, was));
         }
         live(&mut rt, &mut rng, &mut now, 6_000, &mut Seen::new());
         let mut disk = rt.into_device();
@@ -233,14 +245,17 @@ fn undo_never_guesses_from_a_damaged_past() {
             }
         }
         rt = open(disk, now);
-        for (turn, path) in asked.into_iter().filter(|(t, _)| rt.state().undoable(*t)).collect::<Vec<_>>() {
+        for (turn, path, clock, was) in asked.into_iter().filter(|(t, ..)| rt.state().undoable(*t)).collect::<Vec<_>>() {
+            let changed = rt.state().views[&clock].vars.clone();
             let done = rt.submit(now, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
-            let is = &*rt.state().files[&path].content;
-            match done {
-                Outcome::Done(_) => right += 1,
-                Outcome::Rejected(_) => refused += 1,
+            let is = (&*rt.state().files[&path].content, &rt.state().views[&clock].vars);
+            if matches!(done, Outcome::Done(_)) {
+                assert_eq!(is, ("mine", &was), "seed {seed}: {done:?}");
+                right += 1;
+            } else {
+                assert_eq!(is, ("the agent's", &changed), "seed {seed}: {done:?}");
+                refused += 1;
             }
-            assert_eq!(is, if matches!(done, Outcome::Done(_)) { "mine" } else { "the agent's" }, "seed {seed}: {done:?}");
         }
     }
     println!("{right} right, {refused} refused");
