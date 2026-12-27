@@ -1961,12 +1961,22 @@ fn it_shows_what_happens_after_asking() {
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
     let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.accent).map(|i| i as i32 / W);
     assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
-    let mut tops = vec![];
-    while shell.glide(16) {
-        tops.extend(top(&look(&rt, &mut shell, None)));
+    // The upper edge of the card is the most amber line up there.
+    let edge = |px: &[u32]| {
+        let amber = |y: &i32| px[(y * W + W / 2) as usize] as i32;
+        (0..100).rev().max_by_key(|y| (amber(y) >> 16 & 0xff) - (amber(y) & 0xff)).unwrap()
+    };
+    let (mut tops, mut lit) = (vec![], false);
+    // Once it's there, it glows at its brightest.
+    while !lit && shell.glide(16) {
+        let px = look(&rt, &mut shell, None);
+        lit = top(&px).is_some();
+        tops.push(edge(&px));
     }
+    assert!(lit, "it doesn't glow");
+    while shell.glide(100) {}
     tops.dedup();
-    assert!(!tops.is_empty(), "nothing glows");
+    assert!(tops.len() > 2 && tops.is_sorted_by(|a, b| a > b), "it doesn't come up: {tops:?}");
 
     // Opened again later, it isn't new.
     shell.key(Key::F(1), rt.state());
@@ -1977,6 +1987,24 @@ fn it_shows_what_happens_after_asking() {
     while shell.glide(16) {
         assert_eq!(top(&look(&rt, &mut shell, None)), None);
     }
+}
+
+/// On a phone, a long answer leaves room for Undo beside it.
+#[test]
+fn undo_fits_on_a_phone() {
+    const PHONE: i32 = 412;
+    let mut rt = runtime();
+    let mut shell = Shell::new(rt.state());
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let reply = serde_json::json!({"say": "word ".repeat(30), "commands": [{"do": "file.write", "path": "a", "content": "b"}], "done": true});
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (PHONE * H) as usize]);
+    shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut fonts);
+    let mut undo = |x: i32| (H / 2..H - 80).step_by(8).any(|y| matches!(shell.click(x, y, rt.state()), Some(Intent::User(Command::Undo { .. }))));
+    // Right to left, because a click beside it opens the conversation.
+    let found = (0..PHONE).rev().step_by(4).find(|x| undo(*x));
+    assert!(found.is_some_and(|x| x < PHONE - 16), "{found:?}");
 }
 
 /// Of very many files, lists show the ones that changed last.
