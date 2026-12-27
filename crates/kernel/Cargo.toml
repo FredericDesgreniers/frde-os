@@ -1,0 +1,18 @@
+[package]
+name = "fos-kernel"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "fos-kernel"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+fos-log.workspace = true
+fos-harness.workspace = true
+fos-net.workspace = true
+fos-ui.workspace = true
+fos-shell.workspace = true
+serde_json.workspace = true
+getrandom = "0.2"

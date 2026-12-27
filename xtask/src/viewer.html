@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>frde_os</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-items: center; background: #0b0c0e; color: #c9ccd1; font: 15px system-ui, sans-serif; }
+  canvas { max-width: 100vw; max-height: 100vh; display: block; }
+  p { position: fixed; bottom: 12px; margin: 0; padding: 8px 14px; background: #22252b; border-radius: 6px; }
+  p:empty { display: none; }
+</style>
+<canvas width="1280" height="800" aria-label="The computer's screen"></canvas>
+<p role="status">Connecting…</p>
+<script>
+const canvas = document.querySelector("canvas"), status = document.querySelector("p");
+// Small updates are quickest when the picture is kept in ordinary memory.
+const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+
+let socket;
+function connect() {
+  socket = new WebSocket(location.href.replace(/^http/, "ws").replace(/[^/]*$/, "live"));
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => status.textContent = "";
+  socket.onmessage = e => {
+    draw(unpack(new Uint8Array(e.data)));
+    socket.send("");  // Ready for another.
+  };
+  socket.onclose = () => {
+    status.textContent = "The computer is off. Start it again with ./os run and open the new address.";
+    setTimeout(connect, 1000);
+  };
+}
+connect();
+
+// LZ4: runs of new bytes, each followed by a repeat of something earlier.
+let room = new Uint8Array(1 << 23);
+function unpack(from) {
+  const length = new DataView(from.buffer).getUint32(0, true);
+  if (room.length < length) room = new Uint8Array(length);
+  const to = room;
+  let i = 4, o = 0;
+  while (i < from.length) {
+    const token = from[i++];
+    let n = token >> 4;
+    if (n === 15) for (let b = 255; b === 255; n += b) b = from[i++];
+    if (n < 24) for (const end = o + n; o < end;) to[o++] = from[i++];
+    else { to.set(from.subarray(i, i + n), o); i += n; o += n; }
+    if (i >= from.length) break;
+    const back = from[i++] | from[i++] << 8;
+    n = token & 15;
+    if (n === 15) for (let b = 255; b === 255; n += b) b = from[i++];
+    n += 4;
+    if (back >= n) { to.copyWithin(o, o - back, o - back + n); o += n; }
+    else {
+      // The repeat overlaps itself, so copy what there is and double it.
+      const start = o - back, end = o + n;
+      while (o < end) { const step = Math.min(o - start, end - o); to.copyWithin(o, start, start + step); o += step; }
+    }
+  }
+  return to.subarray(0, length);
+}
+
+// See picture.rs for the format.
+function draw(data) {
+  const view = new DataView(data.buffer, data.byteOffset);
+  let at = 0;
+  const next = () => (at += 2, view.getUint16(at - 2, true));
+  const width = next(), height = next();
+  if (canvas.width !== width || canvas.height !== height) [canvas.width, canvas.height] = [width, height];
+  for (let n = next(); n > 0; n--) {
+    const x = next(), y = next(), w = next(), h = next(), from = next();
+    context.drawImage(canvas, x, from, w, h, x, y, w, h);
+  }
+  const areas = Array.from({ length: next() }, () => [next(), next(), next(), next()]);
+  const colours = new Uint32Array(next());
+  for (let i = 0; i < colours.length; i++, at += 4) colours[i] = view.getUint32(at, true);
+  for (const [x, y, w, h] of areas) {
+    const image = new ImageData(w, h), pixels = new Uint32Array(image.data.buffer);
+    if (colours.length) for (let i = 0; i < pixels.length; i++) pixels[i] = colours[data[at++]];
+    else image.data.set(data.subarray(at, at += pixels.length * 4));
+    context.putImageData(image, x, y);
+  }
+}
+
+const send = event => { if (socket.readyState === 1) socket.send(JSON.stringify([event])); };
+
+// The machine expects a US keyboard. Work out its keys from the character, so
+// that any keyboard works here.
+const plain = { " ": "spc", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", "\\": "backslash", ";": "semicolon", "'": "apostrophe", "`": "grave_accent", ",": "comma", ".": "dot", "/": "slash" };
+const shifted = { "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus", "+": "equal", "{": "bracket_left", "}": "bracket_right", "|": "backslash", ":": "semicolon", '"': "apostrophe", "~": "grave_accent", "<": "comma", ">": "dot", "?": "slash" };
+const named = { Enter: "ret", Backspace: "backspace", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pgup", PageDown: "pgdn", F1: "f1", F2: "f2", F3: "f3", F4: "f4" };
+function type(c) {
+  if (/^[a-z0-9]$/.test(c)) send({ keys: [c] });
+  else if (/^[A-Z]$/.test(c)) send({ keys: ["shift", c.toLowerCase()] });
+  else if (plain[c]) send({ keys: [plain[c]] });
+  else if (shifted[c]) send({ keys: ["shift", shifted[c]] });
+}
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey) return;
+  if (e.key === "Tab") send({ keys: e.shiftKey ? ["shift", "tab"] : ["tab"] });
+  else if (named[e.key]) send({ keys: [named[e.key]] });
+  else if (e.key.length === 1) type(e.key);
+  else return;
+  e.preventDefault();
+});
+addEventListener("paste", e => {
+  for (const c of e.clipboardData.getData("text").replace(/\s+/g, " ")) type(c);
+});
+
+const at = e => {
+  const r = canvas.getBoundingClientRect();
+  return { x: Math.round((e.clientX - r.left) * canvas.width / r.width), y: Math.round((e.clientY - r.top) * canvas.height / r.height) };
+};
+// The browser's own pointer is the pointer, so only clicks need to be sent.
+canvas.addEventListener("pointerdown", e => send({ ...at(e), down: true }));
+canvas.addEventListener("pointerup", e => send({ ...at(e), down: false }));
+
+// Wheels and touchpads report distances. The machine counts notches of 40 pixels.
+let turned = 0;
+addEventListener("wheel", e => {
+  turned += e.deltaY * [1, 20, 400][e.deltaMode] / 40;
+  const wheel = Math.trunc(turned);
+  turned -= wheel;
+  if (wheel) send({ wheel });
+}, { passive: true });
+</script>
+</html>

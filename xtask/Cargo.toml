@@ -1,0 +1,15 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-harness.workspace = true
+fos-sim.workspace = true
+fos-ui.workspace = true
+fos-app.workspace = true
+serde_json.workspace = true
+# The browser viewer: WebSocket handshakes and fast compression.
+lz4_flex = { version = "1", default-features = false, features = ["std"] }
+sha1 = "0.10"
+ureq = "3"

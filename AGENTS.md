@@ -1,0 +1,52 @@
+# Working on frde_os
+
+An operating system in Rust with an agent harness at its core. Read `README.md`
+first: it has the layers, the commands and the rules that the tests enforce.
+
+## Decisions that stand
+
+- **Our own kernel.** No Linux underneath, and no C in the kernel.
+- **Everything goes through the harness.** All state is a reduction of the event
+  log, also inside apps. Nothing may live only in memory, unless it's fine to
+  lose, such as half-typed text. An agent must be able to read and change all of it.
+- **Agents are unrestricted.** No approvals or permission checks. Every event
+  records who caused it, so that safeguards can be added later as their own layer.
+- **Durable first.** An effect starts only after its event is flushed to disk.
+- **Screens are built from the components in `crates/ui`**, also the system's own pages.
+
+## Working next to others
+
+- Work in your own worktree and branch, never in someone else's:
+  `git worktree add ../frde-os-<topic> -b <topic> main`. Its `target` can reach 11 GB.
+- Keep to one topic. Merge `main` into your branch before you hand it over, and
+  run the checks again after that. `main` must always build and pass.
+- Each checkout has its own virtual machines under `run/`. `run/main/disk.img` in
+  the main folder is the owner's own machine: never erase, open or change it. Use
+  `./os run --name=<topic>` for yours, and `--fresh` to start it over.
+- Changes to what is on disk (event types, the log's layout, snapshots) must still
+  open old disks. Two branches that both change these will clash, so do it in one.
+
+## Before you call it done
+
+```sh
+cargo test                                               # everything simulated
+cargo clippy --workspace --exclude fos-kernel --all-targets
+(cd crates/kernel && cargo clippy --target x86_64-unknown-uefi)
+./os e2e                                                 # real boots in QEMU, 4 at a time, 700 MB each
+```
+
+- Rust comes from `~/.cargo/bin`, in the version that `rust-toolchain.toml` pins.
+- New behaviour needs a test in its own layer. If it can be interrupted, add it
+  to a chaos test too, and check that the failure you fear really happens in it.
+- A chaos failure prints a seed, and `SEED=<n>` repeats it. Fix the cause, never the seed.
+- The e2e case `internet` uses real sites, so it can fail because of them. Try it again.
+- Tests use the simulated model. `./os eval` calls real ones and costs money: run
+  it only when you changed `instructions.md` or what the model is shown.
+- The model key is in `~/.config/frde-os/openrouter-key`. Never print, copy or commit it.
+
+## Style
+
+- The simplest thing that works. Little code, few dependencies, no unused options.
+- Comments say why, in plain words. Text on the screen is for people, not developers.
+- `log`, `harness`, `net`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.
+- Update `README.md` when behaviour or limits change.

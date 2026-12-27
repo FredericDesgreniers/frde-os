@@ -1,0 +1,15 @@
+[package]
+name = "fos-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["tls12", "alloc"] }
+webpki-roots = "1"
+
+# The kernel has no operating system to ask for random numbers and doesn't save
+# vector registers, so these use the CPU's generator and plain integer code.
+[target.x86_64-unknown-uefi.dependencies]
+getrandom = { version = "0.2", features = ["rdrand"] }
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }

@@ -1,0 +1,4 @@
+[package]
+name = "fos-log"
+version.workspace = true
+edition.workspace = true

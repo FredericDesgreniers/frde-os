@@ -1,0 +1,19 @@
+[package]
+name = "fos-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-log.workspace = true
+fos-harness.workspace = true
+fos-net.workspace = true
+fos-ui.workspace = true
+fos-app.workspace = true
+serde_json.workspace = true
+# The other end of the simulated network.
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rcgen = "0.14"
+
+[dev-dependencies]
+fos-shell.workspace = true

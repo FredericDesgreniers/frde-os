@@ -1,0 +1,10 @@
+[package]
+name = "fos-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libm = "0.2"

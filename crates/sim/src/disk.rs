@@ -1,0 +1,130 @@
+//! A disk that behaves as badly as real ones are allowed to.
+use crate::Rng;
+use fos_log::{BlockDevice, IoError, BLOCK};
+use std::collections::BTreeMap;
+
+const SECTOR: usize = 512;
+
+#[derive(Clone, Debug)]
+pub struct SimDisk {
+    blocks: u64,
+    /// What survives a power cut, by sector. Missing sectors read as zero.
+    media: BTreeMap<u64, [u8; SECTOR]>,
+    /// Writes since the last flush, in order.
+    cache: Vec<(u64, [u8; SECTOR])>,
+    /// Cut power when this many more write/flush operations have started.
+    pub crash_in: Option<u64>,
+    pub crashed: bool,
+    /// Chance, out of 1000, that an operation fails without a crash.
+    pub io_error_permille: u64,
+    pub ops: u64,
+    pub rng: Rng,
+}
+
+impl SimDisk {
+    pub fn new(blocks: u64, seed: u64) -> Self {
+        SimDisk {
+            blocks,
+            media: BTreeMap::new(),
+            cache: Vec::new(),
+            crash_in: None,
+            crashed: false,
+            io_error_permille: 0,
+            ops: 0,
+            rng: Rng::new(seed),
+        }
+    }
+
+    /// Cut the power. Each unflushed sector independently survives, is lost, or
+    /// is left as garbage. Then power comes back.
+    pub fn power_cycle(&mut self) {
+        let keep = self.rng.below(101); // from "nothing landed" to "everything did"
+        for (s, data) in std::mem::take(&mut self.cache) {
+            if self.rng.below(100) < keep {
+                self.media.insert(s, data);
+            } else if self.rng.below(50) == 0 {
+                let mut junk = [0u8; SECTOR];
+                junk.iter_mut().for_each(|b| *b = self.rng.next() as u8);
+                self.media.insert(s, junk);
+            }
+        }
+        self.crashed = false;
+        self.crash_in = None;
+    }
+
+    /// Flip one bit in a stored block, as failing media would.
+    pub fn rot(&mut self, block: u64) {
+        let byte = self.rng.below(BLOCK as u64);
+        self.rot_at(block, byte as usize);
+    }
+
+    pub fn rot_at(&mut self, block: u64, byte: usize) {
+        let sector = block * (BLOCK / SECTOR) as u64 + (byte / SECTOR) as u64;
+        let bit = self.rng.below(8);
+        self.media.entry(sector).or_insert([0; SECTOR])[byte % SECTOR] ^= 1 << bit;
+    }
+
+    fn op(&mut self) -> Result<(), IoError> {
+        if self.crashed {
+            return Err(IoError);
+        }
+        self.ops += 1;
+        if let Some(n) = &mut self.crash_in {
+            if *n == 0 {
+                self.crashed = true;
+                return Err(IoError);
+            }
+            *n -= 1;
+        }
+        if self.io_error_permille > 0 && self.rng.below(1000) < self.io_error_permille {
+            return Err(IoError);
+        }
+        Ok(())
+    }
+}
+
+impl BlockDevice for SimDisk {
+    fn blocks(&self) -> u64 {
+        self.blocks
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        if self.crashed {
+            return Err(IoError);
+        }
+        assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");
+        let first = block * (BLOCK / SECTOR) as u64;
+        let last = first + (buf.len() / SECTOR) as u64;
+        buf.fill(0);
+        for (s, data) in self.media.range(first..last) {
+            let at = (s - first) as usize * SECTOR;
+            buf[at..at + SECTOR].copy_from_slice(data);
+        }
+        for (s, data) in &self.cache {
+            if (first..last).contains(s) {
+                let at = (s - first) as usize * SECTOR;
+                buf[at..at + SECTOR].copy_from_slice(data);
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "write out of range");
+        let was_up = !self.crashed;
+        let result = self.op();
+        // Power can fail partway through a write, so the sectors are in flight either way.
+        if was_up {
+            let first = block * (BLOCK / SECTOR) as u64;
+            for (i, c) in buf.chunks(SECTOR).enumerate() {
+                self.cache.push((first + i as u64, c.try_into().unwrap()));
+            }
+        }
+        result
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.op()?;
+        for (s, d) in std::mem::take(&mut self.cache) {
+            self.media.insert(s, d);
+        }
+        Ok(())
+    }
+}

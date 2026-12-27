@@ -1,0 +1,10 @@
+[package]
+name = "fos-shell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-harness.workspace = true
+fos-ui.workspace = true
+fos-app.workspace = true
+serde_json.workspace = true

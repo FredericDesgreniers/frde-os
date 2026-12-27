@@ -1,0 +1,67 @@
+//! Build, run and test the OS in QEMU.
+//!
+//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless]   boot it
+//!   cargo xtask eval [model...]              score real models on everyday requests
+//!   cargo xtask e2e [name...]                boot real VMs and break them
+//!   cargo xtask build                        just build the EFI file
+mod e2e;
+mod eval;
+mod model;
+mod picture;
+mod viewer;
+mod vm;
+mod web;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    match args.first().map(String::as_str) {
+        Some("build") => println!("{}", vm::build().display()),
+        Some("run") => {
+            // Each name is a separate computer with its own disk.
+            let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
+            let model = args.iter().find_map(|a| a.strip_prefix("--model="));
+            run(name, model, has("--fresh"), has("--web"), has("--headless"))
+        }
+        Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
+        Some("e2e") => e2e::run(&args[1..]),
+        Some("eval") => eval::run(&args[1..]),
+        _ => {
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | e2e [name...] | eval [model...] | build");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn run(name: &str, model: Option<&str>, fresh: bool, web: bool, headless: bool) {
+    let model = model::Model::choose(model).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(2);
+    });
+    let efi = vm::build();
+    let dir = vm::root().join("run").join(name);
+    if fresh {
+        let _ = std::fs::remove_file(dir.join("disk.img"));
+    }
+    let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+    let mut m = vm::Machine::create(dir, &efi);
+    m.window = display && !web && !headless;
+    m.internet = true;
+    m.echo = true;
+    println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());
+    match model {
+        Some(model) => {
+            println!("model: {}, through OpenRouter (--model=simulated for the free script)", model.name);
+            let _ = m.outside.model.set(model);
+        }
+        None => println!("model: simulated"),
+    }
+    m.share_memory = !m.window && !headless;
+    m.start();
+    if m.share_memory {
+        m.expect("READY");
+        let address = viewer::start(&m);
+        println!("\n  There's no display here, so open the screen in your browser:\n\n    {address}\n\n  Ctrl+C here turns the computer off.\n");
+    }
+    m.wait_exit();
+}

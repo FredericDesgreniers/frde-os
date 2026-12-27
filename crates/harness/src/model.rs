@@ -1,0 +1,73 @@
+use crate::{
+    state::{EffectState, State},
+    types::*,
+};
+use alloc::{string::{String, ToString}, vec::Vec};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const PREVIEW: usize = 400;
+/// Largest view tree to show the model in full.
+const MAX_TREE: usize = 16 * 1024;
+
+/// What a model needs to know to run this computer. Goes before every request.
+pub const INSTRUCTIONS: &str = include_str!("instructions.md");
+
+/// What a model answers with: something to say, and commands to run. A turn
+/// ends when it sends no commands or sets `done`.
+#[derive(Debug, Default, Deserialize)]
+pub struct Reply {
+    #[serde(default)]
+    pub say: String,
+    #[serde(default)]
+    pub commands: Vec<Value>,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// Everything the model sees for the next step of a turn. Built from state when
+/// the call starts, so a retry after a crash sees what is true now.
+pub fn model_request(state: &State, turn_id: u64) -> Value {
+    let turn = state.turns.get(&turn_id);
+    let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
+    let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
+    let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
+    let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
+    let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
+    json!({
+        "turn": turn_id,
+        "step": turn.map_or(0, |t| t.steps),
+        "prompt": turn.map_or("", |t| &t.prompt),
+        "results": turn.map_or(&[][..], |t| &t.feedback),
+        "chat": state.chat.iter().rev().take(12).rev()
+            .map(|c| json!({"from": c.from, "text": preview(&c.text)})).collect::<Vec<_>>(),
+        "files": state.files.iter()
+            .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
+        "timers": state.timers.iter()
+            .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
+        "views": state.views.keys().collect::<Vec<_>>(),
+        "open_view": state.open_view,
+        "open_app": app,
+        "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
+        "theme": state.theme,
+        "online": state.network.is_some(),
+        // Interrupted partway. `effect.resolve` repeats or drops them.
+        "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
+            .map(|(id, e)| json!({"id": id, "effect": e.kind})).collect::<Vec<_>>(),
+        "now": state.now,
+    })
+}
+
+/// Parse a reply, tolerating a fenced code block or text around the JSON.
+pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
+    let body = match (text.find('{'), text.rfind('}')) {
+        (Some(a), Some(b)) if a < b => &text[a..=b],
+        _ => return Err("the reply wasn't a JSON object".into()),
+    };
+    serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+}
+
+/// Check a command from an untrusted source.
+pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
+    serde_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))
+}

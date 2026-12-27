@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/log", "crates/harness", "crates/net", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "xtask"]
+# The kernel only builds for UEFI; `cargo xtask build` handles it.
+default-members = ["crates/log", "crates/harness", "crates/net", "crates/ui", "crates/app", "crates/shell", "crates/sim", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+fos-log = { path = "crates/log" }
+fos-harness = { path = "crates/harness" }
+fos-net = { path = "crates/net" }
+fos-ui = { path = "crates/ui" }
+fos-app = { path = "crates/app" }
+fos-shell = { path = "crates/shell" }
+fos-sim = { path = "crates/sim" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc", "float_roundtrip", "preserve_order"] }
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
+
+[profile.release]
+debug = 1
+
+# Chaos tests run millions of steps, so optimise them but keep overflow checks.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

@@ -1,0 +1,99 @@
+//! Real models, through OpenRouter. The key stays on this computer: the machine
+//! only ever sees the answers.
+use serde_json::{json, Value};
+use std::{path::PathBuf, time::{Duration, Instant}};
+
+/// The cheapest one that passed everything in `./os eval`, five times over, in December 2026.
+pub const DEFAULT: &str = "meta/muse-ember-1.1@minimal";
+/// Shorter than the machine waits in silence, so it hears why a call failed.
+const TIMEOUT: Duration = Duration::from_secs(55);
+
+pub struct Model {
+    /// As on OpenRouter, with how hard to think after an `@`, as in `x/y@low`.
+    pub name: String,
+    key: String,
+    agent: ureq::Agent,
+}
+
+#[derive(Debug, Default)]
+pub struct Answer {
+    pub text: String,
+    pub secs: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    /// In dollars.
+    pub cost: f64,
+}
+
+impl Model {
+    /// The model the user asked for. None means the simulated one, which is
+    /// also what runs when there is no key.
+    pub fn choose(name: Option<&str>) -> Result<Option<Model>, String> {
+        if name == Some("simulated") {
+            return Ok(None);
+        }
+        match (Self::open(name.unwrap_or(DEFAULT)), name) {
+            (Ok(m), _) => Ok(Some(m)),
+            (Err(_), None) => Ok(None),
+            (Err(why), Some(_)) => Err(why),
+        }
+    }
+
+    pub fn open(name: &str) -> Result<Model, String> {
+        let path = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/frde-os/openrouter-key");
+        let key = std::fs::read_to_string(&path).map_err(|e| format!("No OpenRouter key in {}: {e}", path.display()))?;
+        let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build();
+        Ok(Model { name: name.into(), key: key.trim().into(), agent: config.into() })
+    }
+
+    pub fn ask(&self, request: &Value) -> Result<Answer, String> {
+        let (name, effort) = self.name.split_once('@').unwrap_or((&self.name, ""));
+        let mut body = json!({
+            "model": name,
+            "messages": [
+                {"role": "system", "content": fos_harness::INSTRUCTIONS},
+                {"role": "user", "content": request.to_string()},
+            ],
+            "response_format": {"type": "json_object"},
+            // Only services that take the options above, and that don't keep what we send.
+            "provider": {"require_parameters": true, "data_collection": "deny"},
+            "max_tokens": 8000,
+        });
+        if !effort.is_empty() {
+            body["reasoning"] = json!({"effort": effort});
+        }
+        let start = Instant::now();
+        let sent = self
+            .agent
+            .post("https://openrouter.ai/api/v1/chat/completions")
+            .header("Authorization", &format!("Bearer {}", self.key))
+            .header("Content-Type", "application/json")
+            .send(body.to_string());
+        let mut r = sent.map_err(|e| format!("OpenRouter can't be reached: {e}"))?;
+        let status = r.status().as_u16();
+        let text = r.body_mut().read_to_string().map_err(|e| format!("OpenRouter's answer was cut off: {e}"))?;
+        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        let choice = &v["choices"][0];
+        // A failure can also arrive inside a successful answer.
+        if let Some(why) = [&v["error"], &choice["error"]].iter().find_map(|e| e["message"].as_str()) {
+            return Err(match status {
+                401 => "OpenRouter refused the key".into(),
+                402 => "the OpenRouter account is out of credit".into(),
+                429 => "the model is busy".into(),
+                _ => format!("OpenRouter: {why}"),
+            });
+        }
+        let answer = choice["message"]["content"].as_str().unwrap_or("").trim();
+        if answer.is_empty() {
+            return Err(format!("the model sent an empty answer (status {status})"));
+        }
+        let usage = &v["usage"];
+        Ok(Answer {
+            text: answer.into(),
+            secs: start.elapsed().as_secs_f64(),
+            tokens_in: usage["prompt_tokens"].as_u64().unwrap_or(0),
+            tokens_out: usage["completion_tokens"].as_u64().unwrap_or(0),
+            cost: usage["cost"].as_f64().unwrap_or(0.0),
+        })
+    }
+}

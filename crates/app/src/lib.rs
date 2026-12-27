@@ -1,0 +1,514 @@
+//! Interactive apps. An app is code in a small language, a subset of
+//! JavaScript, that a view runs on the machine itself: no model is involved
+//! while someone uses it.
+//!
+//! An app is made of a few well-known names, all optional except `view`:
+//!
+//! - `state`: plain data that outlives changes to the code
+//! - `view()`: the components to show
+//! - `tick()`: runs every `every` milliseconds
+//! - `key(name)`: a key was pressed
+//! - `event(e)`: something happened in the system
+//!
+//! An app holds nothing itself. [`Program::run`] takes its variables and one
+//! [`Input`], and returns the new variables and the commands it gave, so an
+//! app's state is a reduction of its inputs. Whoever calls it keeps both.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod keep;
+mod lib_calls;
+mod parse;
+mod run;
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use fos_ui::Node;
+pub use keep::{apply, diff, fits, Change};
+pub use run::Host;
+use run::{Error, Machine, Res, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value as Json};
+
+/// The action of a button that calls a function of its app.
+pub const CALL: &str = "app.call";
+pub const MAX_CODE: usize = 64 * 1024;
+/// Most an app's variables may take, as JSON.
+pub const MAX_DATA: usize = 128 * 1024;
+/// Steps one call may take. At most about 50 ms on a slow machine.
+const STEPS: u64 = 1_000_000;
+/// Steps for trying an app out before it's saved.
+const TRIAL_STEPS: u64 = 6_000_000;
+
+/// The one way anything reaches an app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Input {
+    Tick,
+    Key(String),
+    Event(Json),
+    Press(Press),
+}
+
+/// A button by its label, its number, or both. A canvas by the place on it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Press {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<(i32, i32)>,
+    /// What was typed into the inputs.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub form: Map<String, Json>,
+}
+
+impl Input {
+    pub fn describe(&self) -> String {
+        match self {
+            Input::Tick => "tick".into(),
+            Input::Key(k) => format!("key {}", if k == " " { "Space" } else { k }),
+            Input::Event(e) => format!("heard {}", e["type"].as_str().unwrap_or("something")),
+            Input::Press(p) => match (&p.button, p.at) {
+                (Some(b), _) if !b.is_empty() => format!("pressed {b}"),
+                (_, Some((x, y))) => format!("pressed at {x}, {y}"),
+                _ => "pressed a button".into(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// The input doesn't fit what is on screen. The app is fine.
+    Refused(String),
+    /// The app's code failed. Its variables are as they were.
+    Broke(String),
+}
+
+/// What an input made the app do.
+#[derive(Debug, Default)]
+pub struct Did {
+    /// The new variables, if any changed.
+    pub vars: Option<Json>,
+    pub commands: Vec<Json>,
+    /// Milliseconds until the next tick, if the app has any.
+    pub every: Option<u64>,
+    /// Steps it took.
+    pub cost: u64,
+}
+
+/// An app's code, ready to run on any state of it.
+pub struct Program {
+    names: parse::Names,
+    code: Vec<parse::Stmt>,
+    constants: Map<String, Json>,
+    /// The code runs from the top around every input. Giving it the same
+    /// random numbers and time makes that come out the same.
+    born: u64,
+    pub ticks: bool,
+    pub keys: bool,
+    pub hears: bool,
+}
+
+/// The host while the code runs from the top.
+struct AtBirth<'a>(&'a dyn Host, u64);
+impl Host for AtBirth<'_> {
+    fn now(&self) -> u64 {
+        self.1
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.0.files()
+    }
+}
+
+impl Program {
+    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
+        if code.len() > MAX_CODE {
+            return Err("an app can have at most 64 KiB of code".into());
+        }
+        let mut names = parse::Names::default();
+        let code = parse::parse(code, &mut names).map_err(|(line, why)| format!("line {line}: {why}"))?;
+        let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false };
+        let birth = AtBirth(host, born);
+        let (mut m, initial) = p.top(&birth)?;
+        let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
+        if !has("view") {
+            return Err("the app needs a function view() that returns components".into());
+        }
+        (p.ticks, p.keys, p.hears) = (has("tick"), has("key"), has("event"));
+        let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
+        if let Json::Object(c) = constants {
+            p.constants = c;
+        }
+        Ok(p)
+    }
+
+    /// Run the code from the top.
+    fn top<'h>(&self, host: &'h dyn Host) -> Result<(Machine<'h>, Vec<Value>), String> {
+        let mut m = Machine::new(self.names.clone(), host, self.born);
+        m.refill(STEPS);
+        m.program(&self.code).map_err(|e| explain(&mut m, e))?;
+        let initial = m.globals().into_iter().map(|(_, v, _)| v).collect();
+        Ok((m, initial))
+    }
+
+    /// The app as it is between two inputs.
+    fn wake<'h>(&self, vars: &Json, host: &'h dyn Host, birth: &'h AtBirth<'h>) -> Result<(Machine<'h>, Vec<Value>), String> {
+        let (mut m, initial) = self.top(birth)?;
+        m.refill(STEPS);
+        m.load(vars, &initial).map_err(|e| explain(&mut m, e))?;
+        m.settle();
+        m.host = host;
+        m.refill(STEPS);
+        // Every input gets its own random numbers.
+        m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ (vars.to_string().len() as u64) << 40;
+        Ok((m, initial))
+    }
+
+    /// The variables a new app starts with, and the commands it gives at once.
+    /// Values in `state` replace those the code starts with, if they are of the
+    /// same kind.
+    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
+        let birth = AtBirth(host, self.born);
+        let (mut m, initial) = self.top(&birth)?;
+        let commands = core::mem::take(&mut m.commands);
+        m.refill(STEPS);
+        let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
+        fitting(&vars)?;
+        let every = self.every_in(&mut m);
+        Ok((vars, Did { vars: None, commands, every, cost: 0 }))
+    }
+
+    fn every_in(&self, m: &mut Machine) -> Option<u64> {
+        self.ticks.then(|| match m.global("every") {
+            Some(Value::Num(n)) if n.is_finite() => n.clamp(16.0, 86_400_000.0) as u64,
+            _ => 1000,
+        })
+    }
+
+    /// Milliseconds between ticks, if the app has any.
+    pub fn every(&self, vars: &Json, host: &dyn Host) -> Option<u64> {
+        if !self.ticks {
+            return None;
+        }
+        let birth = AtBirth(host, self.born);
+        self.wake(vars, host, &birth).ok().and_then(|(mut m, _)| self.every_in(&mut m))
+    }
+
+    /// Reduce: one input on top of `vars`.
+    pub fn run(&self, vars: &Json, input: &Input, host: &dyn Host) -> Result<Did, Fault> {
+        let birth = AtBirth(host, self.born);
+        let (mut m, initial) = self.wake(vars, host, &birth).map_err(Fault::Broke)?;
+        let (place, f, args) = match input {
+            Input::Tick => ("tick()", m.global("tick"), vec![]),
+            Input::Key(k) => ("key()", m.global("key"), vec![json!(k)]),
+            Input::Event(e) => ("event()", m.global("event"), vec![e.clone()]),
+            Input::Press(p) => {
+                let mut actions = vec![];
+                let tree = show(&mut m, &mut actions).map_err(Fault::Broke)?;
+                m.looked();
+                m.refill(STEPS);
+                let (action, arg) = find(&tree, p).map_err(Fault::Refused)?;
+                if action["do"] != CALL {
+                    // A button may also hold a command as plain data.
+                    let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
+                    let commands = vec![fos_ui::fill_action(&action, &fields)];
+                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent });
+                }
+                let n = action["n"].as_u64().unwrap_or(0) as usize;
+                ("a button's action", actions.get(n).cloned(), arg)
+            }
+        };
+        let broke = |m: &mut Machine, e| Fault::Broke(format!("in {place}: {}", explain(m, e)));
+        if let Some(f @ Value::Function(_)) = f {
+            let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
+            done.map_err(|e| broke(&mut m, e))?;
+        }
+        let commands = core::mem::take(&mut m.commands);
+        let mut new = None;
+        if m.changed() {
+            m.refill(STEPS);
+            let now = m.save(&initial, Some(&self.constants)).map_err(|e| broke(&mut m, e))?;
+            fitting(&now).map_err(Fault::Broke)?;
+            new = Some(now);
+        }
+        m.refill(STEPS);
+        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent })
+    }
+
+    /// The components to show for `vars`. Changes nothing.
+    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
+        let birth = AtBirth(host, self.born);
+        let (mut m, _) = self.wake(vars, host, &birth)?;
+        show(&mut m, &mut vec![])
+    }
+}
+
+fn fitting(vars: &Json) -> Result<(), String> {
+    if vars.to_string().len() > MAX_DATA {
+        return Err("the app's variables hold more than 128 KiB".into());
+    }
+    Ok(())
+}
+
+fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
+    m.looking = true;
+    let shown = match m.global("view") {
+        Some(f) => m.call(&f, vec![], None).and_then(|v| m.json_of(&v, 0, Some(actions))),
+        None => m.throw("the app has no view()"),
+    };
+    let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;
+    m.commands.clear();
+    let tree = match tidy(tree, false) {
+        Some(Json::Array(children)) => json!({"type": "column", "children": children}),
+        Some(v) => v,
+        None => return Err("view() returned nothing".into()),
+    };
+    let node: Node = serde_json::from_value(tree).map_err(|e| format!("view() returned a component that isn't right: {e}"))?;
+    node.validate(&mut |_| Ok(())).map_err(|e| format!("view() returned a component that isn't right: {}", e.0))?;
+    Ok(node)
+}
+
+/// The labels of everything that can be pressed, with a number for each function.
+pub fn buttons(tree: &Node) -> Vec<(String, Json)> {
+    let mut out = vec![];
+    tree.walk(&mut |n| {
+        if let Node::Button { label, action, .. } = n {
+            out.push((label.clone(), action.clone()));
+        }
+    });
+    out
+}
+
+/// The action that `press` means, and what to call it with.
+fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
+    if let Some((x, y)) = press.at {
+        let mut found = None;
+        tree.walk(&mut |n| {
+            if let Node::Canvas { action, .. } = n {
+                let wanted = !action.is_null() && press.n.is_none_or(|n| action["n"] == n);
+                if found.is_none() && wanted {
+                    found = Some(action.clone());
+                }
+            }
+        });
+        return Ok((found.ok_or("there's no canvas to press there")?, vec![json!(x), json!(y)]));
+    }
+    let all = buttons(tree);
+    let numbered = |(label, action): &&(String, Json)| {
+        press.n.is_some_and(|n| action["n"] == n) && press.button.as_ref().is_none_or(|b| b == label)
+    };
+    let by_name = |b: &str| {
+        all.iter().find(|(label, _)| label == b).or_else(|| all.iter().find(|(label, _)| label.eq_ignore_ascii_case(b)))
+    };
+    let found = all.iter().find(numbered).or_else(|| press.button.as_deref().and_then(by_name));
+    let Some((_, action)) = found else {
+        let labels: Vec<&str> = all.iter().map(|(l, _)| l.as_str()).take(40).collect();
+        return Err(format!("there's no such button now, only: {}", labels.join(", ")));
+    };
+    let mut form = Map::new();
+    tree.walk(&mut |n| {
+        if let Node::Input { name, value, .. } = n {
+            form.insert(name.clone(), json!(value));
+        }
+    });
+    form.extend(press.form.clone());
+    Ok((action.clone(), vec![Json::Object(form)]))
+}
+
+/// An app with its variables, for trying one out away from the system.
+pub struct App {
+    pub program: Program,
+    pub vars: Json,
+}
+
+impl App {
+    /// `saved` is an earlier `state` to continue from.
+    pub fn start(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), String> {
+        let program = Program::new(code, host.now(), host)?;
+        let (vars, did) = program.begin(saved, host)?;
+        Ok((App { program, vars }, did))
+    }
+
+    pub fn input(&mut self, host: &dyn Host, input: Input) -> Result<Did, String> {
+        match self.program.run(&self.vars, &input, host) {
+            Ok(did) => {
+                if let Some(v) = &did.vars {
+                    self.vars = v.clone();
+                }
+                Ok(did)
+            }
+            Err(Fault::Refused(why) | Fault::Broke(why)) => Err(why),
+        }
+    }
+    pub fn tick(&mut self, host: &dyn Host) -> Result<Did, String> {
+        self.input(host, Input::Tick)
+    }
+    pub fn key(&mut self, host: &dyn Host, key: &str) -> Result<Did, String> {
+        self.input(host, Input::Key(key.into()))
+    }
+    pub fn event(&mut self, host: &dyn Host, event: &Json) -> Result<Did, String> {
+        self.input(host, Input::Event(event.clone()))
+    }
+    pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
+        self.program.view(&self.vars, host)
+    }
+}
+
+/// Whether a saved value can stand in for the one the code starts with.
+fn compatible(old: &Value, new: &Value) -> bool {
+    matches!(old, Value::Null | Value::Undefined)
+        || matches!(new, Value::Null)
+        || matches!((old, new), (Value::Array(_), Value::Array(_)))
+        || Machine::kind(old) == Machine::kind(new) && matches!(old, Value::Array(_)) == matches!(new, Value::Array(_))
+}
+
+fn explain(m: &mut Machine, e: Error) -> String {
+    match e {
+        Error::Stop(why, line) => format!("line {line}: {why}"),
+        Error::Thrown(v, line) => {
+            // Describing it needs a few steps of its own.
+            m.refill(10_000);
+            let message = if let Value::Object(i) = v { m.prop(i, "message") } else { None };
+            let text = m.text(&message.unwrap_or(v)).map_or("an error".to_string(), |t| t.chars().take(300).collect());
+            format!("line {line}: {text}")
+        }
+    }
+}
+
+/// Accept what people write in JavaScript: numbers as text, `cond && x` as a
+/// child, a bare text among components, and fractions for pixels.
+fn tidy(v: Json, pixels: bool) -> Option<Json> {
+    match v {
+        Json::Null | Json::Bool(false) => None,
+        Json::Array(a) => {
+            let mut out = vec![];
+            for v in a {
+                match v {
+                    // Lists of components may be nested, as from `map`.
+                    Json::Array(inner) if !pixels => {
+                        if let Some(Json::Array(inner)) = tidy(Json::Array(inner), false) {
+                            out.extend(inner);
+                        }
+                    }
+                    Json::String(s) if !pixels => out.push(json!({"type": "text", "text": s})),
+                    Json::Number(n) if !pixels => out.push(json!({"type": "text", "text": n.to_string()})),
+                    v => out.extend(tidy(v, pixels)),
+                }
+            }
+            Some(Json::Array(out))
+        }
+        Json::Object(mut o) => {
+            let kind = o.get("type").and_then(Json::as_str).unwrap_or("").to_string();
+            let canvas = pixels || kind == "canvas";
+            for (k, v) in o.iter_mut() {
+                let old = core::mem::take(v);
+                *v = match (k.as_str(), old) {
+                    ("action", v) => v,
+                    ("text" | "label" | "title" | "detail" | "badge" | "placeholder" | "name", Json::Number(n)) => Json::String(n.to_string()),
+                    ("text" | "label" | "title" | "detail" | "badge" | "placeholder", Json::Null) => Json::String(String::new()),
+                    ("value", Json::Number(n)) if kind == "stat" || kind == "input" => Json::String(n.to_string()),
+                    ("value", Json::Number(n)) => whole(&n),
+                    ("primary" | "mono", v) => Json::Bool(!matches!(v, Json::Null | Json::Bool(false))),
+                    (_, Json::Number(n)) if canvas => whole(&n),
+                    ("shapes", v) => {
+                        let mut out = vec![];
+                        shapes(v, &mut out);
+                        Json::Array(out)
+                    }
+                    (_, v @ (Json::Array(_) | Json::Object(_))) => tidy(v, canvas).unwrap_or(Json::Null),
+                    (_, v) => v,
+                };
+            }
+            o.retain(|_, v| !v.is_null());
+            Some(Json::Object(o))
+        }
+        Json::Number(n) if pixels => Some(whole(&n)),
+        v => Some(v),
+    }
+}
+
+/// A canvas's shapes, from lists that may hold lists.
+fn shapes(v: Json, out: &mut Vec<Json>) {
+    match v {
+        Json::Array(a) => a.into_iter().for_each(|v| shapes(v, out)),
+        // What is left of `count && shape`.
+        Json::Number(_) | Json::Bool(_) => {}
+        v => out.extend(tidy(v, true)),
+    }
+}
+
+fn whole(n: &serde_json::Number) -> Json {
+    let n = n.as_f64().unwrap_or(0.0);
+    Json::from(libm::round(n.clamp(-1e15, 1e15)) as i64)
+}
+
+/// Try an app out before anyone sees it: start it, let time pass, press every
+/// key and button once. Its commands are checked but not carried out.
+pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
+    let mut cost = 0;
+    // False when it has been tried enough.
+    let mut check = |did: Did, app: &App| -> Result<bool, String> {
+        for c in &did.commands {
+            valid(c).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
+        }
+        let node = app.view(host)?;
+        node.validate(&mut |a| if a["do"] == CALL { Ok(()) } else { valid(a) }).map_err(|e| e.0)?;
+        cost += did.cost;
+        Ok(cost < TRIAL_STEPS)
+    };
+    let (mut app, did) = App::start(code, saved, host)?;
+    check(did, &app)?;
+    let first = app.view(host)?;
+    let begun = app.vars.clone();
+    for round in 0..3 {
+        for _ in 0..if app.program.ticks { 20 } else { 0 } {
+            let did = app.tick(host)?;
+            if !check(did, &app)? {
+                return Ok(());
+            }
+        }
+        if app.program.keys && round < 2 {
+            for k in ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft", " ", "Enter", "w", "a"] {
+                let did = app.key(host, k)?;
+                if !check(did, &app)? {
+                    return Ok(());
+                }
+            }
+        }
+        // Buttons may only make sense on the screen they are on, so start from there.
+        if round == 0 {
+            let mut presses = vec![];
+            first.actions(&mut |a, form, at| {
+                if a["do"] == CALL {
+                    let form = form.as_object().cloned().unwrap_or_default();
+                    presses.push(Press { button: None, n: Some(a["n"].as_u64().unwrap_or(0) as usize), at, form });
+                }
+            });
+            let later = core::mem::replace(&mut app.vars, begun.clone());
+            for p in presses.into_iter().take(24) {
+                app.vars = begun.clone();
+                let did = app.input(host, Input::Press(p))?;
+                if !check(did, &app)? {
+                    return Ok(());
+                }
+            }
+            app.vars = later;
+        }
+    }
+    for e in [json!({"type": "timer", "label": "Tea"}), json!({"type": "file", "path": "notes.md"})] {
+        let did = app.event(host, &e)?;
+        check(did, &app)?;
+    }
+    Ok(())
+}

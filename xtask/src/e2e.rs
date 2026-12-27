@@ -1,0 +1,345 @@
+//! End-to-end tests: real boots, typed input, and real power cuts. Each case
+//! has its own machine, so they run side by side.
+use crate::vm::{self, Machine, DISK_BYTES};
+use fos_sim::Rng;
+use std::{
+    fs,
+    os::unix::fs::FileExt,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::atomic::Ordering::SeqCst,
+    thread,
+    time::{Duration, Instant},
+};
+
+type Case = (&'static str, fn(&mut Machine));
+const CASES: &[Case] = &[
+    ("agent", agent_builds_a_view),
+    ("app", app_runs_without_the_model),
+    ("freedom", agent_acts_without_asking),
+    ("web", fetches_pages),
+    ("internet", real_https),
+    ("powercut-a", |m| power_cuts(m, 1)),
+    ("powercut-b", |m| power_cuts(m, 2)),
+    ("uncertain", interrupted_message_is_never_resent),
+    ("offline", works_without_a_model),
+    ("bad-disk", damaged_and_foreign_disks),
+    ("restart", restart_and_shutdown),
+    ("mouse", mouse_presses_a_button),
+    ("panic", kernel_panic_recovers),
+    ("disk-error", failed_flush_recovers),
+];
+/// Machines running at once. Each needs a core and about 700 MB.
+const PARALLEL: usize = 4;
+
+pub fn run(only: &[String]) {
+    let efi = vm::build();
+    let cases: Vec<Case> =
+        CASES.iter().filter(|c| only.is_empty() || only.iter().any(|o| c.0.starts_with(o.as_str()))).copied().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(vec![]);
+    thread::scope(|s| {
+        for _ in 0..PARALLEL {
+            s.spawn(|| {
+                while let Some((name, case)) = cases.get(next.fetch_add(1, SeqCst)) {
+                    let dir = vm::root().join("run/e2e").join(name);
+                    let _ = fs::remove_dir_all(&dir);
+                    let mut m = Machine::create(dir, &efi);
+                    let t = Instant::now();
+                    let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
+                    println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
+                    if !ok {
+                        failed.lock().unwrap().push(*name);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    println!("{} passed, {} failed", cases.len() - failed.len(), failed.len());
+    if !failed.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+fn boot(m: &mut Machine) {
+    m.start();
+    m.expect("READY");
+}
+
+/// Wait until the machine has an address too.
+fn boot_online(m: &mut Machine) {
+    boot(m);
+    m.expect("network up, address 10.0.2.15");
+}
+
+fn agent_builds_a_view(m: &mut Machine) {
+    boot_online(m);
+    m.screenshot("1-home");
+    m.type_line("plan my day");
+    m.expect("view Today opened");
+    m.expect("turn 1 ended");
+    thread::sleep(Duration::from_millis(400));
+    m.screenshot("2-generated-view");
+
+    // Use the generated view: Tab to its input, type, Tab twice to "Save as note".
+    m.keys(&["tab"]);
+    m.keys(&["tab"]);
+    for k in ["s", "h", "i", "p", "tab", "tab"] {
+        m.keys(&[k]);
+    }
+    m.keys(&["ret"]);
+    m.expect("view:Today wrote update.md (4 B)");
+
+    // It must all come back after the plug is pulled.
+    m.kill();
+    let calls = m.outside.model_calls.load(SeqCst);
+    boot_online(m);
+    m.screenshot("3-after-power-cut");
+    assert_eq!(m.outside.model_calls.load(SeqCst), calls, "showing a saved view must not call the model");
+}
+
+/// An app moves, takes keys and gives commands with no model involved, and
+/// its data outlives a power cut.
+fn app_runs_without_the_model(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("make a game");
+    m.expect("view Ring opened");
+    m.expect("turn 1 ended");
+    let calls = m.outside.model_calls.load(SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    let shots = ["9-app", "9-app-later"].map(|name| {
+        let path = m.screenshot(name);
+        thread::sleep(Duration::from_millis(200));
+        fs::read(path).unwrap()
+    });
+    assert!(shots[0] != shots[1], "nothing moved");
+    for n in 1..=3 {
+        m.keys(&["spc"]);
+        m.expect(&format!("view:Ring wrote presses ({n} B)"));
+    }
+    // What was reported is saved, so the plug can go at once.
+    m.kill();
+    // It is on screen again by itself, and gets the keys.
+    boot_online(m);
+    m.keys(&["spc"]);
+    m.expect("view:Ring wrote presses (4 B)");
+    assert_eq!(m.outside.model_calls.load(SeqCst), calls, "playing must not call the model");
+}
+
+/// The one case that needs this computer to be online.
+fn real_https(m: &mut Machine) {
+    use std::net::ToSocketAddrs;
+    if ("example.com", 443).to_socket_addrs().is_err() {
+        return println!("skipped internet: this computer is offline");
+    }
+    m.internet = true;
+    boot_online(m);
+    m.type_line("look at example.com");
+    m.expect("wrote web page");
+    m.expect("view Web opened");
+    thread::sleep(Duration::from_millis(300));
+    m.screenshot("9-internet");
+    m.type_line("/get https://expired.badssl.com/");
+    m.expect("certificate has expired");
+    m.type_line("/get https://wrong.host.badssl.com/");
+    m.expect("belongs to a different site");
+}
+
+fn agent_acts_without_asking(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("/write secret plans");
+    m.expect("wrote secret");
+    m.type_line("send a message to sam");
+    m.expect("finished: ok");
+    m.expect("turn 1 ended");
+    let from = m.seen.len();
+    m.type_line("delete a file");
+    m.expect_after(from, "deleted secret");
+    // Sending happens alongside the end of the turn.
+    let end = Instant::now() + Duration::from_secs(5);
+    while m.outside.outbox.lock().unwrap().is_empty() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
+}
+
+fn fetches_pages(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("/get http://10.0.2.100/page local");
+    m.expect("wrote local (34 B)");
+    m.type_line("/get http://10.0.2.100/large");
+    m.expect("wrote 10.0.2.100/large (60000 B)");
+    m.type_line("/get http://10.0.2.100/none");
+    m.expect("answered 404");
+    m.type_line("/get http://no-such-site.invalid/");
+    m.expect("failed");
+    // The agent fetches a page and builds a view around it.
+    m.type_line("look at http://10.0.2.100/page please");
+    m.expect("wrote web page (34 B)");
+    m.expect("view Web opened");
+    thread::sleep(Duration::from_millis(300));
+    m.screenshot("4-web-page");
+}
+
+/// Cut power at random moments while files are being written. Every event the
+/// machine reported as saved must be there after the next boot.
+fn power_cuts(m: &mut Machine, seed: u64) {
+    let mut rng = Rng::new(seed);
+    let mut saved = 0;
+    for round in 0..8 {
+        m.start();
+        let open = m.expect("OPEN events=");
+        let events: u64 = open["OPEN events=".len()..].split(' ').next().unwrap().parse().unwrap();
+        // The boot itself is one new event.
+        assert!(events > saved, "round {round}: had {saved} events, recovered {events}");
+        assert!(open.contains("repaired=0"), "round {round}: {open}");
+        if rng.below(4) > 0 {
+            m.expect("READY");
+            for i in 0..1 + rng.below(4) {
+                m.type_line(&format!("/write f{i} round {round}"));
+            }
+        }
+        thread::sleep(Duration::from_millis(rng.below(120)));
+        m.kill();
+        saved = m.last_event().max(events);
+    }
+    assert!(saved > 20, "only {saved} events were written");
+}
+
+fn interrupted_message_is_never_resent(m: &mut Machine) {
+    m.outside.silent.store(true, SeqCst);
+    boot_online(m);
+    m.type_line("/send sam hello");
+    m.expect("effect 1 started");
+    thread::sleep(Duration::from_millis(500));
+    // It was delivered, but the machine dies before hearing so.
+    m.kill();
+    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
+    m.outside.silent.store(false, SeqCst);
+    boot_online(m);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1, "resent without asking");
+    m.screenshot("5-uncertain");
+    // The user decides: the second button on Home drops it.
+    m.keys(&["tab"]);
+    m.keys(&["tab"]);
+    m.keys(&["ret"]);
+    m.expect("effect 1 dropped");
+    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
+}
+
+fn works_without_a_model(m: &mut Machine) {
+    boot_online(m);
+    m.plug(false);
+    m.expect("network down");
+    m.type_line("/write todo buy milk");
+    m.expect("user      wrote todo (8 B)");
+    m.type_line("/timer 1 tea");
+    m.expect("fired");
+    m.type_line("plan my day");
+    m.expect("turn 2 started");
+    thread::sleep(Duration::from_millis(500));
+    m.screenshot("8-no-network");
+    assert_eq!(m.outside.model_calls.load(SeqCst), 0);
+    // The cable goes back in, and the request finishes by itself.
+    m.plug(true);
+    m.expect("view Today opened");
+}
+
+fn damaged_and_foreign_disks(m: &mut Machine) {
+    boot(m);
+    m.type_line("/write keep this");
+    m.expect("wrote keep");
+    m.kill();
+    let path = m.dir.join("disk.img");
+    let disk = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    // Wreck the start of the first mirror. The second one must fill in.
+    disk.write_all_at(&[0xa5; 65536], 0).unwrap();
+    m.start();
+    let open = m.expect("OPEN events=");
+    assert!(!open.contains("repaired=0"), "{open}");
+    m.expect("READY");
+    m.kill();
+
+    // Wreck both: refuse, and don't touch the disk.
+    disk.write_all_at(&[0xa5; 65536], 0).unwrap();
+    disk.write_all_at(&[0xa5; 65536], DISK_BYTES / 2).unwrap();
+    let before = fs::read(&path).unwrap();
+    m.start();
+    m.expect("REFUSED");
+    m.expect("READY");
+    m.type_line("/write x y");
+    m.expect("wrote x");
+    thread::sleep(Duration::from_millis(1100));
+    m.screenshot("6-damaged-disk");
+    m.kill();
+    assert!(fs::read(&path).unwrap() == before, "wrote to a disk it refused");
+
+    // No disk at all.
+    m.attach_disk = false;
+    boot(m);
+    m.expect("disk: none found");
+}
+
+fn restart_and_shutdown(m: &mut Machine) {
+    boot(m);
+    m.type_line("/write a b");
+    m.expect("wrote a");
+    let from = m.seen.len();
+    m.type_line("/reboot");
+    let open = m.expect_after(from, "OPEN events=");
+    assert!(open.contains("boots=2"), "{open}");
+    m.expect_after(from, "READY");
+    m.type_line("/off");
+    m.wait_exit();
+}
+
+fn mouse_presses_a_button(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("plan my day");
+    m.expect("view Today opened");
+    thread::sleep(Duration::from_millis(400));
+    // The pointer starts in the middle of the screen. "Home" is up and left of it.
+    m.move_mouse(-212, -320);
+    m.click();
+    thread::sleep(Duration::from_millis(400));
+    m.screenshot("7-mouse");
+    // On Home, press the button that opens the saved view.
+    m.move_mouse(20, 348);
+    let from = m.seen.len();
+    m.click();
+    m.expect_after(from, "user      view Today opened");
+}
+
+fn kernel_panic_recovers(m: &mut Machine) {
+    boot(m);
+    m.type_line("/write keep this");
+    m.expect("wrote keep");
+    let saved = m.last_event();
+    let from = m.seen.len();
+    // A hardware fault the kernel can't handle.
+    m.qmp("inject-nmi", serde_json::json!({}));
+    m.expect_after(from, "PANIC: processor exception 2");
+    let open = m.expect_after(from, "OPEN events=");
+    assert!(open.contains(&format!("events={} ", saved + 1)), "{open}");
+    m.expect_after(from, "READY");
+}
+
+fn failed_flush_recovers(m: &mut Machine) {
+    // While setting up a new disk.
+    m.failing_flush = true;
+    m.start();
+    m.expect("PANIC: the disk failed during setup");
+    m.expect("READY");
+    m.type_line("/write keep this");
+    m.expect("wrote keep");
+    m.kill();
+    // While recovering an existing one.
+    m.start();
+    m.expect("trying again");
+    let open = m.expect("OPEN events=");
+    // The failed flush was for the boot record, which had in fact reached the
+    // disk. The retry must keep it: a boot, the file, and two more boots, plus
+    // the network coming up if there was time for it.
+    assert!(open.contains("boots=3") && ["events=4 ", "events=5 "].iter().any(|e| open.contains(e)), "{open}");
+}

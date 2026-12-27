@@ -1,0 +1,587 @@
+//! The screen: hostile component trees, random input and the trusted bar.
+use fos_harness::*;
+use fos_shell::*;
+use fos_sim::{disk::SimDisk, model, Rng};
+use fos_ui::*;
+use std::collections::BTreeMap;
+
+const W: i32 = 1280;
+const H: i32 = 800;
+const STATUS: Status = Status { durable: true };
+
+fn runtime() -> Runtime<SimDisk> {
+    let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
+    let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    rt
+}
+
+/// Trees from a model: whatever passes validation must lay out and draw inside its area.
+fn fuzz_trees(seeds: std::ops::Range<u64>) {
+    let mut fonts = Fonts::new();
+    let state = State::default();
+    let area = Rect::new(37, 41, 0, 300);
+    let mut drawn = 0;
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let Ok(node) = serde_json::from_value::<Node>(model::tree(&mut rng, 0)) else { continue };
+        if node.validate(&mut |_| Ok(())).is_err() {
+            continue;
+        }
+        let area = Rect { w: *rng.pick(&[1, 60, 333, 900]), ..area };
+        let focus = Some(rng.below(4) as usize);
+        let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
+        for h in &scene.hits {
+            assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
+            assert!(area.w < 60 || h.rect.x + h.rect.w <= area.w, "seed {seed}: control off the side");
+            assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling");
+        }
+        let mut px = vec![0xdead_beefu32; 1000 * 400];
+        let mut c = Canvas::new(&mut px, 1000, 400, 1000);
+        scene.draw(&mut c, &mut fonts, area, rng.below(500) as i32);
+        for (i, p) in px.iter().enumerate() {
+            if !area.contains(i as i32 % 1000, i as i32 / 1000) {
+                assert_eq!(*p, 0xdead_beef, "seed {seed}: drew outside its area");
+            }
+        }
+        drawn += 1;
+    }
+    assert!(drawn > 500, "only {drawn} trees were valid");
+}
+#[test] fn fuzz_trees_a() { fuzz_trees(0..2500) }
+#[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
+#[test] fn fuzz_trees_c() { fuzz_trees(5000..7500) }
+
+/// Raw junk from a model must be rejected or handled, never crash.
+#[test]
+fn fuzz_replies() {
+    for seed in 0..3000 {
+        let mut rng = Rng::new(seed);
+        let mut text = model::chaotic(&mut rng, 1).into_bytes();
+        for _ in 0..rng.below(4) {
+            let i = rng.below(text.len() as u64 + 1) as usize;
+            if i < text.len() { text[i] = rng.next() as u8 }
+        }
+        let mut rt = runtime();
+        rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+        let id = rt.pump(1000).unwrap()[0].id;
+        rt.effect_done(1000, id, EffectResult::Ok(String::from_utf8_lossy(&text).into())).unwrap();
+        assert!(rt.state().files.len() <= 6);
+    }
+}
+
+fn random_input(seeds: std::ops::Range<u64>) {
+    let mut fonts = Fonts::new();
+    let mut px = vec![0u32; (W * H) as usize];
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut rt = runtime();
+        let mut now = 1000;
+        let mut shell = Shell::new(rt.state());
+        for _ in 0..120 {
+            now += rng.below(900);
+            if rng.below(3) == 0 {
+                shell.wheel(rng.below(4000) as i32 - 2000);
+            }
+            shell.glide(rng.below(200));
+            if let Some(c) = shell.left(rt.state()) {
+                rt.submit(now, Actor::User, c).unwrap();
+            }
+            let intent = if rng.below(3) == 0 {
+                shell.click(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rt.state())
+            } else {
+                let key = *rng.pick(&[
+                    Key::Char('/'), Key::Char('é'), Key::Char(' '), Key::Enter, Key::Backspace, Key::Tab, Key::Tab,
+                    Key::BackTab, Key::Esc, Key::Up, Key::Down, Key::PageDown, Key::F(1), Key::F(2), Key::F(3),
+                    Key::F(4), Key::Left, Key::Right,
+                ]);
+                shell.key(key, rt.state())
+            };
+            match intent {
+                Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_raw(now, &name, &action).unwrap()),
+                None => {}
+            }
+            for s in rt.pump(now).unwrap() {
+                if let EffectKind::Model { turn } = s.kind {
+                    rt.effect_done(now, s.id, EffectResult::Ok(model::chaotic(&mut rng, turn))).unwrap();
+                }
+            }
+            if rng.below(6) == 0 {
+                shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+            }
+        }
+    }
+}
+#[test] fn random_input_a() { random_input(0..40) }
+#[test] fn random_input_b() { random_input(40..80) }
+
+#[test]
+fn field_values_stay_data() {
+    let action = serde_json::json!({"do": "message.send", "to": "Team", "body": "{{a}} {{b}}"});
+    let fields = BTreeMap::from([("a".to_string(), "\", \"do\": \"power\" {{b}}".to_string())]);
+    let filled = fill_action(&action, &fields);
+    assert_eq!(filled["do"], "message.send");
+    assert_eq!(filled["body"], "\", \"do\": \"power\" {{b}} ");
+}
+
+fn start(rt: &mut Runtime<SimDisk>, now: u64) -> Start {
+    let mut starts = rt.pump(now).unwrap();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    starts.remove(0)
+}
+
+/// The agent can do whatever the user can, with nothing in between.
+#[test]
+fn an_agent_can_do_anything() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::FileWrite { path: "mine".into(), content: "x".into() }).unwrap();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let reply = serde_json::json!({"commands": [
+        {"do": "file.delete", "path": "mine"},
+        {"do": "message.send", "to": "Sam", "body": "hi"},
+        {"do": "prompt", "text": "and another thing"},
+        {"do": "power", "reboot": true}
+    ]});
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
+    assert!(rt.state().files.is_empty());
+    let kinds: Vec<_> = rt.pump(1000).unwrap().into_iter().map(|s| s.kind).collect();
+    assert!(kinds.iter().any(|k| matches!(k, EffectKind::Send { .. })), "{kinds:?}");
+    assert!(kinds.iter().any(|k| matches!(k, EffectKind::Power { reboot: true })), "{kinds:?}");
+    assert!(kinds.iter().any(|k| matches!(k, EffectKind::Model { .. })), "{kinds:?}");
+}
+
+/// A turn waits for what it asked the web, and then sees the answer, also
+/// when the power fails in between.
+#[test]
+fn a_turn_waits_for_the_web() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let reply = r#"{"commands": [{"do": "web.request", "url": "a.test"}]}"#;
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
+    let web = start(&mut rt, 1000);
+    assert!(matches!(&web.kind, EffectKind::Web(w) if w.method == "GET"));
+    assert!(rt.pump(2000).unwrap().is_empty(), "it must wait");
+
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, 3000).ok().unwrap().0;
+    assert!(rt.pump(3000).unwrap().is_empty(), "there is no network yet");
+    rt.network(3000, Some("10.0.0.7".into())).unwrap();
+    let web = start(&mut rt, 3000);
+    rt.effect_done(3000, web.id, EffectResult::Answer { status: 200, body: "the news".into(), truncated: false }).unwrap();
+    let next = start(&mut rt, 3000);
+    assert_eq!(next.request["step"], 2);
+    assert_eq!(next.request["results"][1], "GET a.test answered 200:\nthe news");
+}
+
+/// A post that was cut off may have arrived, so only someone's decision repeats it.
+#[test]
+fn an_interrupted_post_is_not_repeated() {
+    let mut rt = runtime();
+    let post = Web { method: "POST".into(), url: "a.test".into(), ..Default::default() };
+    rt.submit(1000, Actor::User, Command::Web(post)).unwrap();
+    let id = start(&mut rt, 1000).id;
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, 2000).ok().unwrap().0;
+    rt.network(2000, Some("10.0.0.7".into())).unwrap();
+    assert!(rt.pump(900_000).unwrap().is_empty());
+    rt.submit(900_000, Actor::User, Command::Resolve { id, again: true }).unwrap();
+    assert_eq!(start(&mut rt, 900_000).id, id);
+}
+
+#[test]
+fn huge_answers_do_not_fill_the_disk() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let get = serde_json::json!({"do": "web.request", "url": "a.test"});
+    let reply = serde_json::json!({"commands": vec![get; 30]});
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
+    for s in rt.pump(1000).unwrap() {
+        let body = "é".repeat(1 << 20);
+        rt.effect_done(1000, s.id, EffectResult::Answer { status: 200, body, truncated: false }).unwrap();
+    }
+    let results = start(&mut rt, 1000).request["results"].to_string();
+    assert!(results.len() < 200_000 && results.contains("only the start"));
+}
+
+/// Scrolling glides: it starts at once, never overshoots, and ends exactly there.
+#[test]
+fn scrolling_glides_to_its_place() {
+    let mut rt = runtime();
+    let content = (0..200).map(|i| format!("line {i}\n")).collect();
+    rt.submit(1000, Actor::User, Command::FileWrite { path: "long".into(), content }).unwrap();
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut shell = Shell::new(rt.state());
+    "/show long".chars().for_each(|c| drop(shell.key(Key::Char(c), rt.state())));
+    shell.key(Key::Enter, rt.state());
+    let mut picture = |shell: &mut Shell| {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+        px.clone()
+    };
+    let start = picture(&mut shell);
+    assert!(!shell.glide(8), "nothing to do yet");
+    shell.wheel(400);
+    assert!(shell.glide(8));
+    let mut last = picture(&mut shell);
+    assert!(last != start);
+    let mut frames = 1;
+    while shell.glide(8) {
+        last = picture(&mut shell);
+        frames += 1;
+    }
+    assert!((15..80).contains(&frames), "{frames} frames");
+    // One big step ends in the same place.
+    shell.wheel(-400);
+    while shell.glide(100) {}
+    assert!(picture(&mut shell) == start);
+    shell.wheel(400);
+    while shell.glide(100) {}
+    assert!(picture(&mut shell) == last);
+}
+
+/// The model is told about every command and component there is, and every
+/// example it sees is one the system accepts.
+#[test]
+fn instructions_match_the_system() {
+    let examples: Vec<serde_json::Value> =
+        INSTRUCTIONS.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).expect(l)).collect();
+    let (mut commands, mut nodes) = (vec![], vec![]);
+    for e in &examples {
+        if e["do"].is_string() {
+            commands.push(e["do"].as_str().unwrap());
+            serde_json::from_value::<Command>(e.clone()).expect("a valid command");
+        } else if e["type"].is_string() {
+            nodes.push(e["type"].as_str().unwrap());
+            let node: Node = serde_json::from_value(e.clone()).expect("a valid component");
+            node.validate(&mut |a| serde_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string())).unwrap();
+        } else {
+            for c in e["commands"].as_array().unwrap() {
+                serde_json::from_value::<Command>(c.clone()).expect("a valid command");
+            }
+        }
+    }
+    // The example app works too.
+    let app = INSTRUCTIONS.split("```").nth(1).unwrap();
+    fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    let readme = include_str!("../../../README.md");
+    let app = readme.split("```js\n").nth(1).unwrap().split("```").next().unwrap();
+    fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    // Serde lists every name it knows when it meets one it doesn't.
+    let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
+    let all = known(serde_json::from_value::<Command>(serde_json::json!({"do": "?"})).unwrap_err().to_string());
+    assert!(all.len() > 10 && all.iter().all(|c| commands.contains(&c.as_str())), "{all:?} {commands:?}");
+    let all = known(serde_json::from_value::<Node>(serde_json::json!({"type": "?"})).unwrap_err().to_string());
+    assert!(all.len() > 10 && all.iter().all(|n| nodes.contains(&n.as_str())), "{all:?} {nodes:?}");
+}
+
+struct Desk {
+    rt: Runtime<SimDisk>,
+    shell: Shell,
+    now: u64,
+    px: Vec<u32>,
+    fonts: Fonts,
+}
+impl Desk {
+    fn new(name: &str, code: &str) -> Desk {
+        let mut rt = runtime();
+        let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()) };
+        let done = rt.submit(1000, Actor::User, save).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into() }).unwrap();
+        let shell = Shell::new(rt.state());
+        let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts: Fonts::new() };
+        d.pass(0);
+        d
+    }
+    /// What the kernel does in its loop, every 10 ms.
+    fn pass(&mut self, ms: u64) {
+        for _ in 0..=ms / 10 {
+            if let Some(c) = self.shell.left(self.rt.state()) {
+                self.rt.submit(self.now, Actor::User, c).unwrap();
+            }
+            self.rt.pump(self.now).unwrap();
+            self.now += 10;
+        }
+    }
+    fn draw(&mut self) -> Vec<u32> {
+        let mut c = Canvas::new(&mut self.px, W, H, W as usize);
+        self.shell.draw(self.rt.state(), 1000, STATUS, &mut c, &mut self.fonts);
+        self.px.clone()
+    }
+    fn key(&mut self, k: Key) {
+        let intent = self.shell.key(k, self.rt.state());
+        self.carry_out(intent);
+        self.pass(0);
+    }
+    fn carry_out(&mut self, intent: Option<Intent>) {
+        match intent {
+            Some(Intent::User(c)) => drop(self.rt.submit(self.now, Actor::User, c).unwrap()),
+            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(self.now, &name, &action).unwrap()),
+            None => {}
+        }
+    }
+    fn data(&self, name: &str) -> serde_json::Value {
+        self.rt.state().views[name].vars["state"].clone()
+    }
+    fn restart(self) -> Desk {
+        let mut disk = self.rt.into_device();
+        disk.power_cycle();
+        let rt = Runtime::open(disk, self.now).ok().unwrap().0;
+        let shell = Shell::new(rt.state());
+        let mut d = Desk { rt, shell, ..self };
+        d.pass(0);
+        d
+    }
+}
+
+const WALKER: &str = r##"
+let state = {x: 0, ticks: 0, seen: []};
+let every = 100;
+function tick() { state.ticks++ }
+function key(k) { if (k === "ArrowRight") state.x += 10; else state.last = k }
+function event(e) { state.seen.push(e.type); if (e.type === "timer") os({do: "file.write", path: "log", content: e.label}) }
+function view() {
+  return [
+    {type: "canvas", width: 400, height: 200, background: "#000000", action: (x, y) => { state.at = [x, y] },
+     shapes: [{rect: [state.x, 0, 20, 20], color: "#ff0000"}, {line: [0, 100, 400, 100], width: 3, color: "#00ff00"}, {circle: [200, 150, 20], color: "#0000ff"}]},
+    {type: "input", name: "note"},
+    {type: "button", label: "Send", action: {do: "message.send", to: "Sam", body: "{{note}}"}},
+  ];
+}
+"##;
+
+/// An app reacts to keys, time, clicks and events with no model anywhere, and
+/// what it did is still there after a power cut.
+#[test]
+fn an_app_runs_by_itself() {
+    let mut d = Desk::new("Walk", WALKER);
+    let count = |px: &[u32], color: u32| px.iter().filter(|p| **p == color).count();
+    let px = d.draw();
+    assert_eq!(count(&px, 0xff0000), 400);
+    assert!(count(&px, 0x00ff00) >= 1200 && count(&px, 0x0000ff) > 1100);
+
+    d.key(Key::Right);
+    d.key(Key::Right);
+    d.key(Key::Char('q'));
+    let moved = d.draw();
+    let first = |px: &[u32]| px.iter().position(|p| *p == 0xff0000).unwrap();
+    assert_eq!(first(&moved), first(&px) + 20);
+    // Click 30 to the right and 40 down from the canvas's corner.
+    let corner = px.iter().position(|p| *p == 0xff0000).unwrap() as i32;
+    let click = d.shell.click(corner % W + 30, corner / W + 40, d.rt.state());
+    d.carry_out(click);
+    d.pass(1100);
+    assert_eq!(d.data("Walk")["x"], 20);
+    assert_eq!(d.data("Walk")["last"], "q");
+    assert_eq!(d.data("Walk")["at"], serde_json::json!([30, 40]));
+    assert!(d.data("Walk")["ticks"].as_u64().unwrap() >= 9);
+
+    d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Tea".into() }).unwrap();
+    d.pass(12_000);
+    assert_eq!(d.rt.state().files["log"].content, "Tea");
+    assert_eq!(d.data("Walk")["seen"], serde_json::json!(["open", "timer", "file"]));
+    assert!(d.rt.state().turns.is_empty() && d.rt.state().effects.is_empty());
+
+    let ticks = d.data("Walk")["ticks"].as_u64().unwrap();
+    let mut d = d.restart();
+    d.key(Key::Right);
+    d.pass(1100);
+    assert_eq!(d.data("Walk")["x"], 30);
+    assert!(d.data("Walk")["ticks"].as_u64().unwrap() > ticks);
+    // Away from the page time stands still for it, but it hears what happens.
+    d.key(Key::Right);
+    d.key(Key::F(1));
+    assert_eq!(d.data("Walk")["x"], 40);
+    let ticks = d.data("Walk")["ticks"].clone();
+    d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Egg".into() }).unwrap();
+    d.pass(30_000);
+    assert_eq!(d.data("Walk")["ticks"], ticks);
+    assert_eq!(d.rt.state().files["log"].content, "Egg");
+}
+
+/// An app's input, what it changed and the commands it gave are one: after a
+/// power cut there is all of it or nothing. Only the last ticks can be missing.
+#[test]
+fn an_app_and_its_commands_are_one() {
+    let code = "let paid = 0; let every = 20; let t = 0; function tick() { t++ }
+        function key() { paid += 5; os({do: 'file.write', path: 'paid', content: String(paid)}); os({do: 'timer.set', secs: 60, label: 'p'}) }
+        function view() { return [{type: 'heading', text: paid}] }";
+    for crash in 0..40 {
+        let mut d = Desk::new("Pay", code);
+        d.key(Key::Up);
+        d.pass(crash * 13);
+        let vars = |d: &Desk| d.rt.state().views["Pay"].vars.clone();
+        let before = vars(&d);
+        d.rt.device().crash_in = Some(crash % 8);
+        let press = Command::AppKey { name: "Pay".into(), key: "a".into() };
+        let alive = d.rt.submit(d.now, Actor::User, press).is_ok();
+        let d = d.restart();
+        let paid = vars(&d)["paid"].as_u64().unwrap();
+        assert!(paid == 10 || !alive && paid == 5, "{paid}");
+        assert_eq!(d.rt.state().files["paid"].content, paid.to_string());
+        assert_eq!(d.rt.state().timers.len() as u64, paid / 5);
+        let lost = before["t"].as_u64().unwrap() - vars(&d)["t"].as_u64().unwrap().min(before["t"].as_u64().unwrap());
+        assert!(lost <= 13, "{lost} ticks lost");
+    }
+}
+
+/// An agent sees everything in an app, and can do all that a person can, also
+/// when the app isn't open.
+#[test]
+fn an_agent_drives_an_app() {
+    let code = "let state = {items: ['milk']}; let shown = 'all'; const add = f => { state.items.push(f.what); if (f.what === 'x') boom() };
+        function key(k) { shown = k } function view() { return [...state.items, {type: 'input', name: 'what', value: 'eggs'}, {type: 'button', label: 'Add', action: add},
+        {type: 'canvas', width: 90, height: 90, shapes: [], action: (x, y) => { shown = x + y }}] }";
+    let mut d = Desk::new("List", code);
+    d.key(Key::F(2));
+    assert_eq!(d.rt.state().open_view, None);
+    let turn = |d: &mut Desk, commands: serde_json::Value| -> serde_json::Value {
+        if d.rt.state().turns.is_empty() {
+            d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        }
+        let model = start(&mut d.rt, d.now);
+        d.rt.effect_done(d.now, model.id, EffectResult::Ok(serde_json::json!({"commands": commands}).to_string())).unwrap();
+        let next = start(&mut d.rt, d.now);
+        d.rt.effect_done(d.now, next.id, EffectResult::Ok("{}".into())).unwrap();
+        next.request
+    };
+    let seen = turn(&mut d, serde_json::json!([
+        {"do": "app.press", "name": "List", "button": "add"},
+        {"do": "app.press", "name": "List", "button": "Add", "form": {"what": "bread"}},
+        {"do": "app.press", "name": "List", "button": "Remove"},
+        {"do": "app.press", "name": "List", "at": [30, 12]},
+        {"do": "app.set", "name": "List", "values": {"state.items.0": "oat milk"}},
+        {"do": "view.read", "name": "List"},
+        {"do": "view.open", "name": "List"},
+    ]));
+    let vars = d.rt.state().views["List"].vars.clone();
+    assert_eq!(vars, serde_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
+    let results = seen["results"].to_string();
+    for said in ["state.items.1 = \\\"eggs", "only: Add", "oat milk", "shown"] {
+        assert!(results.contains(said), "{said}: {results}");
+    }
+    assert_eq!(seen["open_app"]["variables"], vars);
+    assert_eq!(seen["open_app"]["buttons"], serde_json::json!(["Add"]));
+    assert!(seen["open_app"]["code"].as_str().unwrap().contains("push"));
+
+    // An input that fails changes nothing, and the agent hears why.
+    let seen = turn(&mut d, serde_json::json!([{"do": "app.press", "name": "List", "button": "Add", "form": {"what": "x"}}]));
+    assert!(seen["results"].to_string().contains("boom isn't defined"));
+    assert_eq!(d.rt.state().views["List"].vars, vars);
+    let again = turn(&mut d, serde_json::json!([{"do": "app.key", "name": "List", "key": "a"}, {"do": "app.restart", "name": "List"}, {"do": "app.key", "name": "List", "key": "a"}]));
+    assert!(again["results"][0].as_str().unwrap().contains("has stopped"));
+    assert_eq!(d.rt.state().views["List"].vars["shown"], "a");
+    assert_eq!(d.rt.state().views["List"].vars["state"], vars["state"]);
+
+    // Apps that set each other off come to an end.
+    let ping = "function key() { os({do: 'app.key', name: 'List', key: 'x'}) } function view() { return [] }";
+    let mut d = Desk::new("List", ping);
+    let before = d.rt.state().events;
+    d.key(Key::Up);
+    assert!(d.rt.state().events - before < 50);
+}
+
+/// Disks from before apps were reductions still open, with their data.
+#[test]
+fn old_logs_still_open() {
+    let mut state = serde_json::to_value(State::default()).unwrap();
+    state["views"] = serde_json::json!({"Walk": {"tree": {"type": "divider"}, "by": "user", "code": WALKER, "data": {"x": 70, "ticks": 1, "seen": []}}});
+    state["recent"] = serde_json::json!(["user      view Walk saved"]);
+    state["events"] = 1.into();
+    state.as_object_mut().unwrap().retain(|k, _| k != "recent_at" && k != "ticked");
+    let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    let old = [
+        serde_json::json!({"at": 5, "by": "user", "event": "view_opened", "name": "Walk"}),
+        serde_json::json!({"at": 6, "by": {"view": {"name": "Walk"}}, "event": "view_data_changed", "name": "Walk", "data": {"x": 80, "ticks": 2, "seen": []}}),
+        serde_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
+    ];
+    log.append(&old.map(|e| e.to_string())).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    let key = |name: &str| Command::AppKey { name: name.into(), key: "ArrowRight".into() };
+    rt.submit(1000, Actor::User, key("Walk")).unwrap();
+    rt.submit(1000, Actor::User, key("Two")).unwrap();
+    assert_eq!(rt.state().views["Walk"].vars["state"]["x"], 90);
+    assert_eq!(rt.state().views["Two"].vars["state"]["x"], 19);
+}
+
+/// Typing goes to a game while it's in use, and to the prompt otherwise.
+#[test]
+fn keys_go_where_expected() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.key(Key::Char('a'));
+    d.key(Key::Esc);
+    "/theme light".chars().for_each(|c| d.key(Key::Char(c)));
+    let typed = d.shell.key(Key::Enter, d.rt.state());
+    assert_eq!(typed, Some(Intent::User(Command::ThemeSet { name: "light".into() })));
+    d.pass(1100);
+    assert_eq!(d.data("Walk")["last"], "a");
+    // An input in the app takes keys once it's focused.
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Tab);
+    "hi".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Tab);
+    let sent = d.shell.key(Key::Enter, d.rt.state());
+    let Some(Intent::View { action, .. }) = sent else { panic!("{sent:?}") };
+    assert_eq!(action["body"], "hi");
+}
+
+/// Broken apps are refused with the reason, and one that breaks later says so
+/// and offers a way on, without hurting anything else.
+#[test]
+fn apps_that_break() {
+    let mut rt = runtime();
+    let save = |code: &str| Command::ViewSave { name: "a".into(), tree: None, code: Some(code.into()) };
+    let done = rt.submit(1000, Actor::User, save("function view() {\n return nope }")).unwrap();
+    assert!(matches!(&done, Outcome::Rejected(why) if why.contains("line 2: nope isn't defined")), "{done:?}");
+    let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()) };
+    assert!(matches!(rt.submit(1000, Actor::User, both).unwrap(), Outcome::Rejected(_)));
+
+    // It only breaks after a while, so trying it out finds nothing.
+    let later = "let state = {n: 0}; let every = 20;\nfunction tick() { if (++state.n > 200) state.n.x.y = 1 }\nfunction view() { return [] }";
+    let mut d = Desk::new("Late", later);
+    let fine = d.draw();
+    d.pass(6000);
+    assert!(d.draw() != fine);
+    d.key(Key::Tab);
+    let fix = d.shell.key(Key::Enter, d.rt.state());
+    let Some(Intent::View { action, .. }) = fix else { panic!("{fix:?}") };
+    assert!(action["text"].as_str().unwrap().contains("line 2"), "{action}");
+
+    // One that floods the system with commands is stopped.
+    let flood = "let every = 20;\nfunction tick() { os({do: 'file.write', path: 'x', content: String(now())}) }\nfunction view() { return [] }";
+    let mut d = Desk::new("Flood", flood);
+    let before = d.rt.state().events;
+    d.pass(20_000);
+    assert!(d.rt.state().events - before < 30, "{}", d.rt.state().events - before);
+}
+
+/// The agent, or anyone, can change an app's data or code while it runs.
+#[test]
+fn an_app_changed_from_outside() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.key(Key::Right);
+    d.pass(1100);
+    let set = |values: serde_json::Value| Command::AppSet { name: "Walk".into(), values: values.as_object().unwrap().clone() };
+    let done = d.rt.submit(d.now, Actor::User, set(serde_json::json!({"state.x": 100, "every": 50}))).unwrap();
+    assert!(matches!(&done, Outcome::Done(why) if why.contains("state.x = 100")), "{done:?}");
+    for wrong in [serde_json::json!({"stat.x": 1}), serde_json::json!({"state": 5}), serde_json::json!({"state.x.y": 1})] {
+        let vars = d.rt.state().views["Walk"].vars.clone();
+        assert!(matches!(d.rt.submit(d.now, Actor::User, set(wrong)).unwrap(), Outcome::Rejected(_)));
+        assert_eq!(d.rt.state().views["Walk"].vars, vars);
+    }
+    d.key(Key::Right);
+    d.pass(1100);
+    assert_eq!(d.data("Walk")["x"], 110);
+    let code = WALKER.replace("+= 10", "+= 1").replace("ticks: 0", "ticks: 0, extra: true");
+    let save = Command::ViewSave { name: "Walk".into(), tree: None, code: Some(code) };
+    d.rt.submit(d.now, Actor::User, save).unwrap();
+    d.key(Key::Right);
+    d.pass(1100);
+    assert_eq!((&d.data("Walk")["x"], &d.data("Walk")["extra"]), (&111.into(), &true.into()));
+}

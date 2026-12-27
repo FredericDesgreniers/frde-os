@@ -1,0 +1,11 @@
+[package]
+name = "fos-harness"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-log.workspace = true
+fos-ui.workspace = true
+fos-app.workspace = true
+serde.workspace = true
+serde_json.workspace = true

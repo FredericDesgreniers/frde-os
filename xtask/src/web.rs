@@ -1,0 +1,115 @@
+//! Just enough HTTP to serve the virtual machine and the viewer.
+use sha1::{Digest, Sha1};
+use std::io::{BufRead, BufReader, Read, Write};
+
+pub struct Request {
+    pub path: String,
+    pub body: Vec<u8>,
+    /// The key of a request to become a WebSocket.
+    pub websocket: Option<String>,
+}
+
+pub fn read(from: impl Read) -> Option<Request> {
+    let mut r = BufReader::new(from);
+    let mut line = String::new();
+    r.read_line(&mut line).ok()?;
+    let mut words = line.split(' ');
+    let path = words.nth(1)?.to_string();
+    let (mut length, mut websocket) = (0, None);
+    loop {
+        let mut h = String::new();
+        r.read_line(&mut h).ok().filter(|n| *n > 0)?;
+        match h.trim().split_once(':') {
+            Some((n, v)) if n.eq_ignore_ascii_case("content-length") => length = v.trim().parse().ok()?,
+            Some((n, v)) if n.eq_ignore_ascii_case("sec-websocket-key") => websocket = Some(v.trim().to_string()),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let mut body = vec![0; (length <= 1 << 22).then_some(length)?];
+    r.read_exact(&mut body).ok()?;
+    Some(Request { path, body, websocket })
+}
+
+pub fn answer(mut to: impl Write, status: &str, kind: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = to.write_all(head.as_bytes()).and_then(|_| to.write_all(body)).and_then(|_| to.flush());
+}
+
+/// Turn a connection into a WebSocket, given the key from the browser's request.
+pub fn accept_socket(mut to: impl Write, key: &str) -> std::io::Result<()> {
+    let hash = Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    write!(
+        to,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        base64(&hash)
+    )
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Wrap a binary message for the browser.
+pub fn message(body: &[u8]) -> Vec<u8> {
+    let mut m = vec![0x82];
+    match body.len() {
+        n @ 0..=125 => m.push(n as u8),
+        n @ 126..=0xffff => {
+            m.push(126);
+            m.extend((n as u16).to_be_bytes());
+        }
+        n => {
+            m.push(127);
+            m.extend((n as u64).to_be_bytes());
+        }
+    }
+    m.extend(body);
+    m
+}
+
+/// The browser's next message, or `None` when it is gone.
+pub fn read_message(from: &mut impl Read) -> Option<Vec<u8>> {
+    loop {
+        let mut head = [0; 2];
+        from.read_exact(&mut head).ok()?;
+        let len = match head[1] & 127 {
+            126 => {
+                let mut b = [0; 2];
+                from.read_exact(&mut b).ok()?;
+                u16::from_be_bytes(b) as usize
+            }
+            127 => return None, // Far more than any input.
+            n => n as usize,
+        };
+        let mut mask = [0; 4];
+        from.read_exact(&mut mask).ok()?;
+        let mut body = vec![0; len];
+        from.read_exact(&mut body).ok()?;
+        body.iter_mut().enumerate().for_each(|(i, b)| *b ^= mask[i % 4]);
+        match head[0] {
+            0x81 | 0x82 => return Some(body),
+            0x89 | 0x8a => {} // Keep-alives.
+            _ => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn socket_handshake_matches_the_standard() {
+    let mut out = vec![];
+    accept_socket(&mut out, "dGhlIHNhbXBsZSBub25jZQ==").unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
+}

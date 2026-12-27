@@ -1,0 +1,438 @@
+//! One virtual computer, and the simulated outside world it is connected to.
+use crate::{model::Model, web};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        mpsc::{channel, Receiver, RecvTimeoutError},
+        Arc, Mutex, OnceLock,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const TARGET: &str = "x86_64-unknown-uefi";
+const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
+const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+pub const DISK_BYTES: u64 = 64 << 20;
+
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into()
+}
+
+pub fn build() -> PathBuf {
+    let ok = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(root())
+        .args(["build", "--quiet", "--release", "-p", "fos-kernel", "--target", TARGET])
+        .status()
+        .expect("run cargo")
+        .success();
+    assert!(ok, "the kernel didn't build");
+    root().join("target").join(TARGET).join("release/fos-kernel.efi")
+}
+
+/// The world outside the machine. It outlives power cuts, as the real one would.
+#[derive(Clone, Default)]
+pub struct Outside {
+    /// Messages that were really delivered.
+    pub outbox: Arc<Mutex<Vec<String>>>,
+    /// Deliver messages, but never confirm them.
+    pub silent: Arc<AtomicBool>,
+    pub model_calls: Arc<AtomicU32>,
+    /// A real model. Without one, a script answers.
+    pub model: Arc<OnceLock<Model>>,
+}
+
+/// QEMU's control connection.
+#[derive(Clone)]
+pub struct Qmp(Arc<Mutex<BufReader<UnixStream>>>);
+impl Qmp {
+    pub fn call(&self, command: &str, args: Value) -> Result<Value, String> {
+        let mut q = self.0.lock().unwrap();
+        writeln!(q.get_mut(), "{}", json!({"execute": command, "arguments": args})).map_err(|e| e.to_string())?;
+        loop {
+            let mut line = String::new();
+            if q.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("qemu went away".into());
+            }
+            let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if v.get("error").is_some() {
+                return Err(format!("qemu: {v}"));
+            }
+            if v.get("return").is_some() {
+                return Ok(v);
+            }
+        }
+    }
+}
+
+/// Where the machine keeps its picture in its own memory, as it reports at boot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: u64,
+    pub count: u64,
+}
+impl Picture {
+    fn parse(line: &str) -> Option<Picture> {
+        let mut words = line.strip_prefix("SCREEN ")?.split(' ');
+        let (width, height) = words.next()?.split_once('x')?;
+        let mut number = |name: &str| words.next()?.strip_prefix(name)?.parse().ok();
+        Some(Picture {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+            pixels: number("pixels=")?,
+            count: number("count=")?,
+        })
+    }
+}
+
+pub struct Machine {
+    pub dir: PathBuf,
+    pub outside: Outside,
+    pub window: bool,
+    pub echo: bool,
+    pub attach_disk: bool,
+    /// Let it reach the real internet, and not only our services.
+    pub internet: bool,
+    /// Fail the first flush after each power-on, once.
+    pub failing_flush: bool,
+    /// Keep the machine's memory where we can read it too.
+    pub share_memory: bool,
+    pub memory: Option<Arc<fs::File>>,
+    pub picture: Arc<Mutex<Option<Picture>>>,
+    child: Option<Child>,
+    lines: Option<Receiver<String>>,
+    /// Console output since the last start.
+    pub seen: Vec<String>,
+    pub qmp: Option<Qmp>,
+}
+
+impl Machine {
+    pub fn create(dir: PathBuf, efi: &Path) -> Self {
+        fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
+        fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
+        fs::copy(FIRMWARE_VARS, dir.join("vars.fd")).expect("OVMF firmware (apt install ovmf)");
+        let disk = dir.join("disk.img");
+        if !disk.exists() {
+            fs::File::create(&disk).unwrap().set_len(DISK_BYTES).unwrap();
+        }
+        let outside = Outside::default();
+        let services = dir.join("services");
+        let _ = fs::remove_file(&services);
+        let listener = UnixListener::bind(&services).expect("listen for the machine");
+        let (o, d) = (outside.clone(), dir.clone());
+        thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let (o, d) = (o.clone(), d.clone());
+                thread::spawn(move || serve(s, o, d));
+            }
+        });
+        Machine {
+            dir,
+            outside,
+            window: false,
+            echo: false,
+            attach_disk: true,
+            internet: false,
+            failing_flush: false,
+            share_memory: false,
+            memory: None,
+            picture: Arc::default(),
+            child: None,
+            lines: None,
+            seen: vec![],
+            qmp: None,
+        }
+    }
+
+    pub fn start(&mut self) {
+        let dir = self.dir.clone();
+        let d = |f: &str| dir.join(f).display().to_string();
+        let _ = fs::remove_file(d("qmp"));
+        let mut c = Command::new("qemu-system-x86_64");
+        c.args(["-m", "512", "-vga", "std"]);
+        let mut machine = String::from("q35");
+        let shared = PathBuf::from(format!("/dev/shm/frde-os-{}", std::process::id()));
+        if self.share_memory {
+            let file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared);
+            self.memory = Some(Arc::new(file.expect("create shared memory")));
+            c.args(["-object", &format!("memory-backend-file,id=ram,size=512M,share=on,mem-path={}", shared.display())]);
+            machine += ",memory-backend=ram";
+        }
+        if fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok() {
+            // With KVM's own interrupt controller, about a third of first boots hung
+            // in the firmware, before our code ran. With this, none did.
+            c.args(["-machine", &(machine + ",kernel-irqchip=split"), "-enable-kvm", "-cpu", "host"]);
+        } else {
+            c.args(["-machine", &machine, "-cpu", "max"]);
+        }
+        c.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={FIRMWARE}")]);
+        c.args(["-drive", &format!("if=pflash,format=raw,file={}", d("vars.fd"))]);
+        c.args(["-drive", &format!("if=none,id=esp,format=raw,file=fat:rw:{}", d("esp"))]);
+        c.args(["-device", "ide-hd,drive=esp,bootindex=0"]);
+        if self.attach_disk {
+            let mut file = d("disk.img");
+            if self.failing_flush {
+                let rule = "[inject-error]\nevent = \"flush_to_disk\"\nerrno = \"5\"\nonce = \"on\"\n";
+                fs::write(d("faults.conf"), rule).unwrap();
+                file = format!("blkdebug:{}:{file}", d("faults.conf"));
+            }
+            c.args(["-drive", &format!("if=none,id=data,format=raw,cache=writeback,file={file}")]);
+            c.args(["-device", "virtio-blk-pci,drive=data"]);
+        }
+        c.args(["-display", if self.window { "gtk" } else { "none" }]);
+        c.args(["-serial", "stdio"]);
+        // A small network with DHCP, DNS and NAT. The address .100 leads to our services.
+        let bridge = format!("{} bridge {}", std::env::current_exe().unwrap().display(), d("services"));
+        let restrict = if self.internet { "off" } else { "on" };
+        c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{bridge}")]);
+        c.args(["-device", "virtio-net-pci,netdev=net,id=nic"]);
+        c.args(["-qmp", &format!("unix:{},server=on,wait=off", d("qmp"))]);
+        let log = fs::File::create(d("qemu.log")).unwrap();
+        let mut child = c
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log)
+            .spawn()
+            .expect("start qemu (apt install qemu-system-x86)");
+
+        let (tx, rx) = channel();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let echo = self.echo;
+        let picture = self.picture.clone();
+        thread::spawn(move || {
+            for line in out.split(b'\n').map_while(Result::ok) {
+                let line = plain(&String::from_utf8_lossy(&line));
+                if let Some(p) = Picture::parse(&line) {
+                    *picture.lock().unwrap() = Some(p);
+                }
+                if echo && !line.is_empty() {
+                    println!("{line}");
+                }
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        self.lines = Some(rx);
+        self.seen.clear();
+        self.child = Some(child);
+        let Some(mut qmp) = self.connect().map(BufReader::new) else {
+            let _ = fs::remove_file(&shared);
+            panic!("QEMU didn't start:\n{}", fs::read_to_string(d("qemu.log")).unwrap_or_default());
+        };
+        qmp.read_line(&mut String::new()).expect("talk to qemu");
+        self.qmp = Some(Qmp(Arc::new(Mutex::new(qmp))));
+        self.qmp("qmp_capabilities", json!({}));
+        // It answers once it has everything open. Without a name, the shared
+        // memory can't be left behind, however either of us ends.
+        let _ = fs::remove_file(&shared);
+    }
+
+    fn connect(&mut self) -> Option<UnixStream> {
+        for _ in 0..500 {
+            if self.child.as_mut()?.try_wait().ok()?.is_some() {
+                return None;
+            }
+            if let Ok(s) = UnixStream::connect(self.dir.join("qmp")) {
+                return Some(s);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// Pull the network cable out, or put it back.
+    pub fn plug(&mut self, up: bool) {
+        self.qmp("set_link", json!({"name": "nic", "up": up}));
+    }
+
+    pub fn qmp(&mut self, command: &str, args: Value) -> Value {
+        self.qmp.as_ref().expect("machine is on").call(command, args).unwrap()
+    }
+
+    /// Wait for a console line containing `what`, looking from the start of this boot.
+    pub fn expect(&mut self, what: &str) -> String {
+        self.expect_after(0, what)
+    }
+
+    /// Same, but ignore the first `from` lines.
+    pub fn expect_after(&mut self, from: usize, what: &str) -> String {
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut i = from;
+        loop {
+            while i < self.seen.len() {
+                if self.seen[i].contains(what) {
+                    return self.seen[i].clone();
+                }
+                i += 1;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.as_ref().unwrap().recv_timeout(left) {
+                Ok(l) => self.seen.push(l),
+                Err(e) => {
+                    let tail = self.seen[self.seen.len().saturating_sub(15)..].join("\n    ");
+                    let why = if e == RecvTimeoutError::Timeout { "timed out" } else { "the machine stopped" };
+                    panic!("{why} waiting for \"{what}\". Console:\n    {tail}");
+                }
+            }
+        }
+    }
+
+    pub fn keys(&mut self, names: &[&str]) {
+        let keys: Vec<_> = names.iter().map(|k| json!({"type": "qcode", "data": k})).collect();
+        self.qmp("send-key", json!({"keys": keys, "hold-time": 1}));
+        thread::sleep(Duration::from_millis(6));
+    }
+
+    pub fn type_line(&mut self, text: &str) {
+        for c in text.chars() {
+            let s = c.to_string();
+            match c {
+                'a'..='z' | '0'..='9' => self.keys(&[&s]),
+                'A'..='Z' => self.keys(&["shift", &s.to_lowercase()]),
+                ' ' => self.keys(&["spc"]),
+                '/' => self.keys(&["slash"]),
+                '.' => self.keys(&["dot"]),
+                '-' => self.keys(&["minus"]),
+                ':' => self.keys(&["shift", "semicolon"]),
+                _ => panic!("can't type {c:?}"),
+            }
+        }
+        self.keys(&["ret"]);
+    }
+
+    pub fn move_mouse(&mut self, dx: i32, dy: i32) {
+        // One PS/2 packet can only carry so much movement.
+        for i in 0..10 {
+            let part = |d: i32| d * (i + 1) / 10 - d * i / 10;
+            let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
+            self.qmp("input-send-event", json!({"events": [axis("x", part(dx)), axis("y", part(dy))]}));
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    pub fn click(&mut self) {
+        for down in [true, false] {
+            let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
+            self.qmp("input-send-event", json!({"events": [event]}));
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    pub fn screenshot(&mut self, name: &str) -> PathBuf {
+        let path = root().join("run/shots").join(format!("{name}.png"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.qmp("screendump", json!({"filename": path.to_str(), "format": "png"}));
+        path
+    }
+
+    /// Pull the plug.
+    pub fn kill(&mut self) {
+        let mut c = self.child.take().expect("machine is on");
+        c.kill().unwrap();
+        c.wait().unwrap();
+        self.qmp = None;
+        // Everything it printed before dying.
+        while let Ok(l) = self.lines.as_ref().unwrap().recv_timeout(Duration::from_secs(2)) {
+            self.seen.push(l);
+        }
+    }
+
+    pub fn wait_exit(&mut self) {
+        self.child.as_mut().unwrap().wait().unwrap();
+    }
+
+    /// Highest event number the machine has reported as saved in this boot.
+    pub fn last_event(&self) -> u64 {
+        let number = |l: &String| {
+            l.strip_prefix("EV ").or(l.strip_prefix("OPEN events="))?.split(' ').next()?.parse().ok()
+        };
+        self.seen.iter().filter_map(number).max().unwrap_or(0)
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Drop terminal codes: the firmware's would clear the user's terminal.
+fn plain(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts {
+        out += p.trim_start_matches(|c: char| !c.is_ascii_alphabetic()).get(1..).unwrap_or("");
+    }
+    out.trim().to_string()
+}
+
+/// Answer one request from the machine: the model, and an outbox.
+fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
+    let Some(r) = web::read(&s) else { return };
+    let v: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+    match r.path.as_str() {
+        "/model" => {
+            outside.model_calls.fetch_add(1, SeqCst);
+            let Some(model) = outside.model.get() else {
+                thread::sleep(Duration::from_millis(250));
+                return web::answer(&s, "200 OK", "application/json", fos_sim::model::scripted(&v).as_bytes());
+            };
+            match model.ask(&v) {
+                Ok(a) => {
+                    println!("MODEL {:.1} s, {} tokens in, {} out, ${:.5}", a.secs, a.tokens_in, a.tokens_out, a.cost);
+                    web::answer(&s, "200 OK", "application/json", a.text.as_bytes());
+                }
+                Err(why) => {
+                    println!("MODEL {why}");
+                    web::answer(&s, "502 Bad Gateway", "text/plain", why.as_bytes());
+                }
+            }
+        }
+        "/send" => {
+            let text = format!("{}: {}", v["to"].as_str().unwrap_or("?"), v["body"].as_str().unwrap_or("?"));
+            let mut file = fs::OpenOptions::new().create(true).append(true).open(dir.join("outbox.txt")).unwrap();
+            writeln!(file, "{text}").unwrap();
+            outside.outbox.lock().unwrap().push(text);
+            while outside.silent.load(SeqCst) {
+                thread::sleep(Duration::from_millis(50));
+            }
+            web::answer(&s, "200 OK", "text/plain", b"Delivered.");
+        }
+        "/page" => {
+            let page = "<html><head><title>Local page</title><style>x</style></head><body><h1>It works</h1><p>Fish &amp; chips</p></body></html>";
+            web::answer(&s, "200 OK", "text/html", page.as_bytes());
+        }
+        // Enough to need many packets.
+        "/large" => web::answer(&s, "200 OK", "text/plain", fos_sim::net::pattern(60_000).as_bytes()),
+        _ => web::answer(&s, "404 Not Found", "text/plain", b"nothing here"),
+    }
+}
+
+/// Runs as a child of QEMU, once per connection to our services, and joins the two.
+pub fn bridge(path: &str) {
+    let mut s = UnixStream::connect(path).expect("reach the services");
+    let mut to = s.try_clone().unwrap();
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut to);
+        let _ = to.shutdown(std::net::Shutdown::Write);
+    });
+    let mut out = std::io::stdout();
+    let mut buffer = [0; 16384];
+    while let Ok(n @ 1..) = std::io::Read::read(&mut s, &mut buffer) {
+        if out.write_all(&buffer[..n]).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+}
