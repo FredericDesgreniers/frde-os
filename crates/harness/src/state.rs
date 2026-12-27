@@ -200,7 +200,7 @@ pub struct State {
     /// The latest things the person did directly, for the agent to know about.
     #[serde(default)]
     pub acts: VecDeque<Act>,
-    /// The app that the last act was a key in, while nobody else did anything since.
+    /// The app that the last act was a key in, while the agent did nothing since.
     #[serde(default)]
     typing: Option<String>,
 }
@@ -290,8 +290,14 @@ impl State {
             self.typing = None;
         }
         if let Some(cause) = ev.cause {
-            if let Some(i) = self.acts.iter().position(|a| a.events.contains(&cause)) {
-                let then = format!("Then: {}.", self.tell(&ev.body));
+            // The chat has how a request ended.
+            let own = self.acts.iter().position(|a| a.events.contains(&cause) && !matches!(ev.body, Body::TurnEnded { .. }));
+            if let Some(i) = own {
+                let what = self.tell(&ev.body);
+                let then = match ev.at.saturating_sub(self.acts[i].at) / 1000 {
+                    0 => format!("Then: {what}."),
+                    secs => format!("Then, {secs} seconds later: {what}."),
+                };
                 self.acts[i].add(then);
             }
             return;

@@ -849,10 +849,11 @@ fn an_answer_belongs_to_what_asked_for_it() {
     d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
     d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
     let again = run(&mut d);
+    d.now += 60_000;
     d.rt.effect_done(d.now, again[0].id, answer()).unwrap();
     let acts = &d.rt.state().acts;
     let get = acts.iter().rfind(|a| a.what == "Web: pressed Get").unwrap();
-    assert!(get.changed.contains(&"Then: wrote press.txt (1 B).".into()), "{acts:?}");
+    assert!(get.changed.contains(&"Then, 61 seconds later: wrote press.txt (1 B).".into()), "{acts:?}");
     assert_eq!(acts.back().unwrap().what, "Web: pressed Other");
 }
 
@@ -893,6 +894,18 @@ fn acts_are_neither_split_nor_merged() {
     d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
     assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
     assert_eq!(key(&mut d), "Walk: key ArrowRight");
+}
+
+/// Stopping a request isn't something that failed.
+#[test]
+fn stopping_the_agent_is_no_failure() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let turn = *rt.state().turns.keys().next().unwrap();
+    rt.submit(1000, Actor::Agent { turn }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    rt.submit(1000, Actor::User, Command::CancelTurn { turn }).unwrap();
+    let acts = &rt.state().acts;
+    assert!(acts.len() == 1 && acts[0].what.contains("dropped: send to Sam: hi") && acts[0].changed.is_empty(), "{acts:?}");
 }
 
 /// Who repeats something that was interrupted did what comes of it.
