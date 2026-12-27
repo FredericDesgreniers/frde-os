@@ -110,8 +110,8 @@ through `rustup`.
 
 Without a model, a free script answers a few requests, such as `plan my day` or
 `make a game`. For a real one, put an [OpenRouter](https://openrouter.ai) key in
-`~/.config/frde-os/openrouter-key`. Calls cost money, and prompts, chat and the
-start of each file go to OpenRouter.
+`~/.config/frde-os/openrouter-key`. Calls cost money, and send OpenRouter what
+the agent sees: chat, the start of each file, what it reads, and the open app.
 
 ## Status
 
