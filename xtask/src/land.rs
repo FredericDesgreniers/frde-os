@@ -50,7 +50,7 @@ fn review_file(dir: &Path) -> Res<PathBuf> {
 /// what a layer is for, and how that is enforced.
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
-        "AGENTS.md", "CLAUDE.md", "layers.toml", "os", ".cargo/config.toml",
+        "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
         "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/review.md",
     ];
     let base = git(dir, &["merge-base", "main", "HEAD"])?;

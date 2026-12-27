@@ -11,6 +11,7 @@
 //! Owns: building, running and testing the system on a computer with Linux.
 //! Never: holds behaviour of the system itself.
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
+//! Distrusts: whoever connects to the viewer.
 mod check;
 mod e2e;
 mod eval;

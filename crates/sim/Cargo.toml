@@ -12,7 +12,7 @@ fos-app.workspace = true
 serde_json.workspace = true
 # The other end of the simulated network.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "aws_lc_rs"] }
 rcgen = "0.14"
 
 [dev-dependencies]

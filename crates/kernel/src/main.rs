@@ -7,6 +7,7 @@
 //! Owns: boot, memory, interrupts, drivers, and the order of the main loop.
 //! Never: decides what a command, an effect or its result means, or lays out the screen.
 //! Instead: rules go in `harness`, requests in `effects`, protocols in `net`, pages in `shell`.
+//! Distrusts: what is on the disk and what the network card receives.
 #![no_std]
 #![no_main]
 #![warn(clippy::undocumented_unsafe_blocks)]

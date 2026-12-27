@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "rustls::ClientConfig::dangerous", reason = "every certificate is checked. A test can give `net` an authority of its own" },
+    { path = "rustls::ConfigBuilder::dangerous", reason = "every certificate is checked. A test can give `net` an authority of its own" },
+]

@@ -201,19 +201,30 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
 
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
-#[test]
-fn converting_an_old_disk_survives_anything() {
-    let event = |n: u64| Event { at: 1000 * n, by: Actor::User, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } };
+fn old_event(n: u64) -> Event {
+    Event { at: 1000 * n, by: Actor::User, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+}
+
+/// The state after 900 events, a disk from before there was history that holds
+/// it, and which blocks of that are in use.
+fn old_disk() -> (State, SimDisk, Vec<u64>) {
     let mut state = State::default();
-    (1..=300).for_each(|n| state.apply(&event(n)));
+    (1..=300).for_each(|n| state.apply(&old_event(n)));
     let snapshot = serde_json::to_vec(&state).unwrap();
-    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&event(n)).unwrap()).collect();
-    (301..=900).for_each(|n| state.apply(&event(n)));
-    let mut old = SimDisk::new(4096, 1);
+    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&old_event(n)).unwrap()).collect();
+    (301..=900).for_each(|n| state.apply(&old_event(n)));
+    let (mut old, mut used) = (SimDisk::new(4096, 1), vec![]);
     for (at, block) in old::write(4096, &snapshot, 301, &raw) {
         old.write(at, &block).unwrap();
+        used.extend(at..at + (block.len() / BLOCK) as u64);
     }
     old.flush().unwrap();
+    (state, old, used)
+}
+
+#[test]
+fn converting_an_old_disk_survives_anything() {
+    let (state, mut old, _) = old_disk();
     let before = old.ops;
     let (mut cut, mut half, mut whole) = (0, 0, false);
     for at in 0.. {
@@ -291,4 +302,34 @@ fn erasing_takes_what_an_agent_read() {
         assert!(!rt.device().holds("hunter2"), "still working: {still_working}");
         assert!(rt.device().holds("keep me"));
     }
+}
+
+/// An old disk that is damaged gives everything it held, or is refused. Only its
+/// very last event can be missing, since that looks like a torn write.
+#[test]
+fn a_damaged_old_disk_is_never_trusted() {
+    let (_, old, used) = old_disk();
+    let (mut whole, mut refused) = (0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed);
+        let mut old = old.clone();
+        for _ in 0..1 + rng.below(100) {
+            // An event takes about this much of its block.
+            old.rot_at(*rng.pick(&used), rng.below(150) as usize);
+        }
+        match convert(&mut old, SimDisk::new(4096, seed), 5) {
+            Ok(new) => {
+                let (rt, _) = Runtime::open(new, 2_000_000).ok().unwrap();
+                let n = rt.state().events - 1; // this start is one too
+                assert!(n >= 899, "seed {seed}: only {n} events");
+                let mut state = State::default();
+                (1..=n).for_each(|n| state.apply(&old_event(n)));
+                assert!(rt.state().files == state.files, "seed {seed}: the files aren't as they were");
+                whole += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    println!("{whole} whole, {refused} refused");
+    assert!(whole > 20 && refused > 20);
 }

@@ -1,13 +1,14 @@
 //! HTTPS. The protocol and cryptography come from rustls and RustCrypto, since
 //! home-made cryptography isn't safe. This connects them to our TCP.
-use alloc::{string::String, sync::Arc, vec::Vec};
+use crate::quantum::Hybrid;
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use rustls::{
     client::{Resumption, UnbufferedClientConnection},
     pki_types::{CertificateDer, ServerName, UnixTime},
     time_provider::TimeProvider,
     unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedStatus},
-    CertificateError, ClientConfig, Error, RootCertStore,
+    CertificateError, ClientConfig, Error, NamedGroup, RootCertStore,
 };
 
 /// The wall clock, for checking certificate dates.
@@ -30,8 +31,11 @@ pub fn config(clock: &Clock, extra: &[Vec<u8>]) -> Arc<ClientConfig> {
     for der in extra {
         let _ = roots.add(CertificateDer::from(der.clone()));
     }
-    let provider = Arc::new(rustls_rustcrypto::provider());
-    let mut c = ClientConfig::builder_with_details(provider, Arc::new(clock.clone()))
+    let mut provider = rustls_rustcrypto::provider();
+    let x25519 = provider.kx_groups.iter().find(|g| g.name() == NamedGroup::X25519).expect("the provider has X25519");
+    // First, so that it's used wherever the site can.
+    provider.kx_groups.insert(0, Box::leak(Box::new(Hybrid(*x25519))));
+    let mut c = ClientConfig::builder_with_details(Arc::new(provider), Arc::new(clock.clone()))
         .with_safe_default_protocol_versions()
         .expect("the provider supports TLS 1.2 and 1.3")
         .with_root_certificates(roots)

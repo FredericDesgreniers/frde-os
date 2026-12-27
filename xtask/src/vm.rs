@@ -100,6 +100,8 @@ pub struct Machine {
     pub attach_disk: bool,
     /// Let it reach the real internet, and not only our services.
     pub internet: bool,
+    /// Share its cable with us, so that we can listen in and send frames of our own.
+    pub tapped: bool,
     /// Fail the first flush after each power-on, once.
     pub failing_flush: bool,
     /// Keep the machine's memory where we can read it too.
@@ -141,6 +143,7 @@ impl Machine {
             echo: false,
             attach_disk: true,
             internet: false,
+            tapped: false,
             failing_flush: false,
             share_memory: false,
             memory: None,
@@ -193,7 +196,14 @@ impl Machine {
         let bridge = format!("{} bridge {}", std::env::current_exe().unwrap().display(), d("services"));
         let restrict = if self.internet { "off" } else { "on" };
         c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{bridge}")]);
-        c.args(["-device", "virtio-net-pci,netdev=net,id=nic"]);
+        if self.tapped {
+            let ends = format!("local.type=unix,local.path={},remote.type=unix,remote.path={}", d("wire"), d("tap"));
+            let _ = fs::remove_file(d("wire"));
+            c.args(["-netdev", &format!("dgram,id=tap,{ends}"), "-netdev", "hubport,id=port,hubid=0"]);
+            c.args(["-netdev", "hubport,id=port-net,hubid=0,netdev=net", "-netdev", "hubport,id=port-tap,hubid=0,netdev=tap"]);
+        }
+        let cable = if self.tapped { "port" } else { "net" };
+        c.args(["-device", &format!("virtio-net-pci,netdev={cable},id=nic")]);
         c.args(["-qmp", &format!("unix:{},server=on,wait=off", d("qmp"))]);
         let log = fs::File::create(d("qemu.log")).unwrap();
         let mut child = c

@@ -28,7 +28,8 @@ page. `/help` lists the commands that work without a model, `/undo` and `/back 6
 among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
-Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `rustup`.
+Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
+and `cargo install --locked cargo-deny`.
 
 ## Test it
 
@@ -54,16 +55,41 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 `./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
 and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
-needed to change `layers.toml`, a contract, `AGENTS.md`, or the code of `check`,
+needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
 `review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
+## Security
+
+- **Attacks.** Each contract says what the layer distrusts, and `attacks` in
+  `layers.toml` names the tests that send it exactly that. `./os check` fails when
+  one is missing, renamed or ignored.
+- **Dependencies.** `./os check` compares them with the RustSec list of known holes
+  and refuses any that isn't from crates.io. It needs the internet for that, and
+  can start failing on its own when a hole becomes known.
+- **Encryption.** HTTPS uses X25519MLKEM768 wherever the site can, so that what is
+  recorded today stays closed to a quantum computer. Other sites get a classic exchange.
+  Certificates still use classic signatures, as everywhere on the web.
+- **Memory.** Only the kernel has unsafe code. Only code can execute, and code
+  can't be written.
+
+What it doesn't do yet:
+
+- The disk isn't encrypted. Who has it can read everything, also history.
+- An agent that reads a hostile page or file can be talked into something, and it
+  may do anything, also send your files away. Its instructions tell it not to
+  listen, which helps but guarantees nothing.
+- A token that you or an agent put in a web request is kept in the log, like the
+  rest of the request.
+- `http://` addresses work, and `./os run --web` uses one. Neither is private.
+- Nothing checks that the system itself wasn't changed before it starts.
+
 ## Network stack
 
 It is ours except for encryption, which comes from rustls and RustCrypto. The
-simulator tests it against a different TCP (smoltcp) and a different TLS
-implementation (ring).
+simulator tests it against a different TCP (smoltcp) and different TLS
+implementations (ring and AWS-LC).
 
 ## The screen
 
@@ -186,6 +212,7 @@ next to it as `disk-before-history.img`.
   themselves. If one is interrupted, the user or an agent decides.
 - Work that needs the network waits for it, also across restarts.
 - Downloads arrive exact or not at all, however bad the connection.
+- Traffic to a site that can do it is safe from a later quantum computer.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
 - Any component tree from a model is either rejected or drawn inside its area.
 
