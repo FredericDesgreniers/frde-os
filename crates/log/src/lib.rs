@@ -19,6 +19,10 @@
 //! Recovery distinguishes a torn tail (normal after a crash, never
 //! acknowledged) from damage to acknowledged data. It repairs damage from the
 //! other mirror, and refuses to open when both copies are bad.
+//!
+//! Owns: what is on disk: the layout, checksums, mirrors, repair, and when something counts as saved.
+//! Never: knows what an event means, or which device it is on.
+//! Instead: meaning goes in `harness`, drivers in `kernel`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

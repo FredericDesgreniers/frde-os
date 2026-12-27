@@ -1,0 +1,139 @@
+//! From a command to a server and back, over a network that misbehaves: the
+//! real harness, the code that carries out its effects, and our network stack.
+use fos_effects::Carrier;
+use fos_harness::*;
+use fos_sim::{disk::SimDisk, net::*, Rng};
+use std::collections::BTreeMap;
+
+const SERVICES: &str = "http://a.test";
+const WALL: u64 = 1_800_000_000_000;
+
+fn start(id: u64, kind: EffectKind) -> Start {
+    Start { id, kind, request: serde_json::json!({"ask": 1}) }
+}
+fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
+    let mut c = Carrier::new(SERVICES);
+    let now = i.now();
+    assert!(c.start(&mut i.net, now, &start(1, kind)));
+    for _ in 0..50_000 {
+        i.step(4);
+        if let Some((1, r)) = c.finished(&mut i.net).pop() {
+            return r;
+        }
+    }
+    panic!("it never finished");
+}
+fn web(method: &str, url: &str) -> EffectKind {
+    EffectKind::Web(Web { method: method.into(), url: url.into(), ..Default::default() })
+}
+
+#[test]
+fn every_effect_becomes_a_request() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    i.online();
+    assert_eq!(carry(&mut i, EffectKind::Model { turn: 1 }), EffectResult::Ok("posted".into()));
+    assert_eq!(carry(&mut i, EffectKind::Send { to: "sam".into(), body: "hi".into() }), EffectResult::Ok("posted".into()));
+    let posted: Vec<_> = i.posted.keys().map(String::as_str).collect();
+    assert_eq!(posted, [r#"{"ask":1}"#, r#"{"id":1,"to":"sam","body":"hi"}"#]);
+    let page = EffectResult::Answer { status: 200, body: "A page\n\nHello & welcome".into(), truncated: false };
+    assert_eq!(carry(&mut i, web("GET", "http://a.test/page")), page);
+    assert!(matches!(carry(&mut i, web("GET", "http://a.test/nothing")), EffectResult::Answer { status: 404, .. }));
+    assert!(matches!(carry(&mut i, web("POST", "http://missing.test/")), EffectResult::Failed(_)));
+    let now = i.now();
+    assert!(!Carrier::new(SERVICES).start(&mut i.net, now, &start(1, EffectKind::Power { reboot: true })));
+}
+
+/// Messages and posts go out at most once, and what we say about them is true,
+/// also when packets get lost and the power fails.
+fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
+    let mut rng = Rng::new(seed);
+    let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), delay: rng.below(120) };
+    let mut i = Internet::new(seed, trouble);
+    let disk = Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap();
+    let mut rt = Runtime::open(disk, WALL).ok().unwrap().0;
+    let mut c = Carrier::new(SERVICES);
+    let texts: Vec<String> = (0..6).map(|n| format!("<{n}>{}", pattern(rng.below(20_000) as usize))).collect();
+    for body in &texts {
+        let command = if rng.below(2) == 0 {
+            Command::MessageSend { to: "amy".into(), body: body[..body.len().min(1000)].into() }
+        } else {
+            let url = rng.pick(&["http://a.test/", "https://good.test/", "http://missing.test/"]).to_string();
+            Command::Web(Web { method: "POST".into(), url, body: body.clone(), ..Default::default() })
+        };
+        assert!(matches!(rt.submit(WALL, Actor::User, command), Ok(Outcome::Done(_))), "seed {seed}");
+    }
+    // In some runs the machine loses power, and in some the cable falls out.
+    let mut power_cut = (rng.below(3) == 0).then(|| 500 + rng.below(4000));
+    let pulled = if rng.below(3) == 0 { 500 + rng.below(4000) } else { u64::MAX - 100 };
+    let mut results = BTreeMap::new();
+    let mut started = BTreeMap::new();
+    for _ in 0..100_000 {
+        let now = i.now();
+        rt.network(WALL + now, i.net.address().map(|a| format!("{a:?}"))).unwrap();
+        for s in rt.pump(WALL + now).unwrap() {
+            let (EffectKind::Send { body, .. } | EffectKind::Web(Web { body, .. })) = &s.kind else { unreachable!() };
+            let again = started.insert(s.id, body[..3].to_string());
+            assert_eq!(again, None, "seed {seed}: effect {} started twice", s.id);
+            c.start(&mut i.net, now, &s);
+        }
+        i.plugged = !(pulled..pulled + 100).contains(&now);
+        i.step(4);
+        for (id, r) in c.finished(&mut i.net) {
+            results.insert(id, r.clone());
+            rt.effect_done(WALL + i.now(), id, r).unwrap();
+        }
+        if power_cut.is_some_and(|at| i.now() > at) {
+            // The machine loses its memory, but what was sent is on its way.
+            power_cut = None;
+            *count.entry("power cuts").or_default() += 1;
+            let now = i.now();
+            i.net.keep(now, |_| false);
+            c = Carrier::new(SERVICES);
+            let mut disk = rt.into_device();
+            disk.power_cycle();
+            rt = Runtime::open(disk, WALL + now).ok().unwrap().0;
+        }
+        if rt.state().effects.values().all(|e| e.state == EffectState::Unknown) {
+            break;
+        }
+    }
+    assert_eq!(started.len(), texts.len(), "seed {seed}: something never started");
+    for (id, text) in started {
+        let sent: u32 = i.posted.iter().filter(|(k, _)| k.contains(&text)).map(|(_, n)| n).sum();
+        assert!(sent <= 1, "seed {seed}: effect {id} arrived {sent} times");
+        let kind = match results.get(&id) {
+            Some(EffectResult::Failed(why)) => {
+                assert_eq!(sent, 0, "seed {seed}: effect {id} arrived, but we said it didn't: {why}");
+                "failed"
+            }
+            Some(EffectResult::Unknown) => "unknown",
+            Some(_) => {
+                assert_eq!(sent, 1, "seed {seed}: effect {id} never arrived, but we said it did");
+                "good"
+            }
+            None => "interrupted",
+        };
+        let unsure = rt.state().effects.get(&id).is_some_and(|e| e.state == EffectState::Unknown);
+        assert_eq!(unsure, matches!(kind, "unknown" | "interrupted"), "seed {seed}: effect {id} is {kind}");
+        *count.entry(kind).or_default() += 1;
+    }
+}
+fn runs(first: u64) {
+    let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let mut count = BTreeMap::new();
+    (first..first + n).for_each(|seed| chaos(seed, &mut count));
+    println!("{count:?}");
+    // If any of these is missing, the run proved nothing about it.
+    for kind in ["good", "failed", "unknown", "interrupted", "power cuts"] {
+        assert!(count.contains_key(kind), "no {kind}: {count:?}");
+    }
+}
+#[test] fn chaos_a() { runs(0) }
+#[test] fn chaos_b() { runs(1_000_000) }
+
+#[test]
+fn replay() {
+    if let Ok(seed) = std::env::var("SEED") {
+        chaos(seed.parse().unwrap(), &mut BTreeMap::new());
+    }
+}

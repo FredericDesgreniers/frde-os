@@ -1,5 +1,9 @@
 //! Design and component system. A view is plain data ([`Node`]), so a model can
 //! write one without being able to run code or draw outside its area.
+//!
+//! Owns: components, design tokens, layout, text and drawing.
+//! Never: knows about commands, apps or the state of the system, or does anything when clicked.
+//! Instead: pages go in `shell`, app code in `app`, what a click does in `harness`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

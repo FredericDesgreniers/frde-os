@@ -3,6 +3,10 @@
 //!
 //! Generated views are clipped to the content area, so the top bar and the
 //! conversation always show what is really going on.
+//!
+//! Owns: the system's own pages, and turning input into commands.
+//! Never: changes state itself, holds anything that matters after a restart, or defines its own look.
+//! Instead: state and rules go in `harness`, components and colors in `ui`, input devices in `kernel`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

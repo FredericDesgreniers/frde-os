@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/log", "crates/harness", "crates/net", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "xtask"]
+members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "xtask"]
 # The kernel only builds for UEFI; `cargo xtask build` handles it.
-default-members = ["crates/log", "crates/harness", "crates/net", "crates/ui", "crates/app", "crates/shell", "crates/sim", "xtask"]
+default-members = ["crates/log", "crates/harness", "crates/net", "crates/effects", "crates/ui", "crates/app", "crates/shell", "crates/sim", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ edition = "2021"
 fos-log = { path = "crates/log" }
 fos-harness = { path = "crates/harness" }
 fos-net = { path = "crates/net" }
+fos-effects = { path = "crates/effects" }
 fos-ui = { path = "crates/ui" }
 fos-app = { path = "crates/app" }
 fos-shell = { path = "crates/shell" }

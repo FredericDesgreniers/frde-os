@@ -41,7 +41,7 @@ Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `r
 ## Test it
 
 ```sh
-~/.cargo/bin/cargo test    # simulated disk, network, power cuts, hostile models, fuzzing
+./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 36 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
@@ -58,6 +58,7 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 | `crates/log` | Append-only event log: checksums, two mirrors, snapshots, repair |
 | `crates/harness` | Commands, state, effects, agent turns, recovery |
 | `crates/net` | Ethernet, ARP, IPv4, DHCP, DNS, TCP, HTTP and HTTPS |
+| `crates/effects` | Turns effects into network requests, and answers into results |
 | `crates/ui` | Component schema, design tokens, layout, text and drawing |
 | `crates/app` | The language apps are written in, and its limits |
 | `crates/shell` | The screen: status bar, conversation, pages and views |
@@ -71,6 +72,11 @@ and no unsafe code, so the simulator runs the same code as the machine.
 The network stack is ours except for encryption, which comes from rustls and
 RustCrypto. The simulator tests it against a different TCP (smoltcp) and a
 different TLS implementation (ring).
+
+`layers.toml` says which layer may use what, and the top of each `lib.rs` or
+`main.rs` says what the layer owns. `./os check` enforces the first, a review by
+a fresh agent (`./os review`) the second, and `./os land` moves `main` only after
+both and all tests. Nothing stops someone from moving `main` with plain git.
 
 ## What an agent can do
 

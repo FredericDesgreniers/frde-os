@@ -1,4 +1,4 @@
-//! The network card, and the network requests the harness asks for.
+//! The network card, and what is sent and received through it.
 use crate::{
     log,
     virtio::{self, Desc, Device, Queue},
@@ -6,13 +6,13 @@ use crate::{
 use alloc::{
     boxed::Box,
     format,
-    string::{String, ToString},
+    string::String,
     vec,
     vec::Vec,
 };
-use fos_harness::{EffectKind, EffectResult, Start};
-use fos_net::{readable, Mac, Net, Request, Response};
-use serde_json::json;
+use fos_effects::Carrier;
+use fos_harness::{EffectResult, Start};
+use fos_net::{Mac, Net};
 
 /// Where the outside services are: the model, and delivery of messages.
 const SERVICES: &str = "http://10.0.2.100";
@@ -103,13 +103,7 @@ fn random() -> u64 {
 pub struct Network {
     card: Card,
     net: Net,
-    /// How to read each answer: for the harness itself, or as a web page.
-    pending: Vec<(u64, Kind)>,
-}
-#[derive(Clone, Copy)]
-enum Kind {
-    Service,
-    Web { raw: bool },
+    carrier: Carrier,
 }
 
 impl Network {
@@ -124,7 +118,7 @@ impl Network {
         };
         let m = card.mac;
         log!("network: card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);
-        Some(Network { net: Net::new(m, Box::new(random), &[]), card, pending: Vec::new() })
+        Some(Network { net: Net::new(m, Box::new(random), &[]), card, carrier: Carrier::new(SERVICES) })
     }
 
     pub fn address(&self) -> Option<String> {
@@ -153,70 +147,15 @@ impl Network {
 
     /// Start an effect. False if it isn't one for the network.
     pub fn carry_out(&mut self, now: u64, s: &Start) -> bool {
-        let service = |path: &str, body: String| Request {
-            method: "POST".into(),
-            url: format!("{SERVICES}{path}"),
-            headers: vec![("Content-Type".into(), "application/json".into())],
-            body: body.into_bytes(),
-        };
-        let (request, kind) = match &s.kind {
-            EffectKind::Model { .. } => (service("/model", s.request.to_string()), Kind::Service),
-            EffectKind::Send { to, body } => {
-                (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
-            }
-            EffectKind::Web(w) => {
-                let r = Request {
-                    method: w.method.clone(),
-                    url: w.url.clone(),
-                    headers: w.headers.clone().into_iter().collect(),
-                    body: w.body.clone().into_bytes(),
-                };
-                (r, Kind::Web { raw: w.raw })
-            }
-            EffectKind::Power { .. } => return false,
-        };
-        self.pending.retain(|(id, _)| *id != s.id);
-        self.pending.push((s.id, kind));
-        self.net.start(now, s.id, request);
-        true
+        self.carrier.start(&mut self.net, now, s)
     }
 
     /// Forget requests the harness no longer waits for.
     pub fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
-        self.pending.retain(|(id, _)| wanted(*id));
-        self.net.keep(now, wanted);
+        self.carrier.keep(&mut self.net, now, wanted);
     }
 
     pub fn finished(&mut self) -> Vec<(u64, EffectResult)> {
-        let done = self.net.finished();
-        done.into_iter()
-            .filter_map(|(id, r)| {
-                let i = self.pending.iter().position(|(p, _)| *p == id)?;
-                let (_, kind) = self.pending.swap_remove(i);
-                let result = match r {
-                    Ok(r) => answer(&r, kind),
-                    Err(f) if f.maybe => EffectResult::Unknown,
-                    Err(f) => EffectResult::Failed(f.reason),
-                };
-                Some((id, result))
-            })
-            .collect()
-    }
-}
-
-fn answer(r: &Response, kind: Kind) -> EffectResult {
-    match kind {
-        Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
-        Kind::Service => {
-            let why = String::from_utf8_lossy(&r.body);
-            EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
-        }
-        Kind::Web { raw } => {
-            let body = readable(r, raw).unwrap_or_else(|| {
-                let kind = r.header("content-type").unwrap_or("unknown type");
-                format!("({} bytes that aren't text, {kind})", r.body.len())
-            });
-            EffectResult::Answer { status: r.status, body: body.to_string(), truncated: r.truncated }
-        }
+        self.carrier.finished(&mut self.net)
     }
 }

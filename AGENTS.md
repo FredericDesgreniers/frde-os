@@ -14,12 +14,23 @@ first: it has the layers, the commands and the rules that the tests enforce.
 - **Durable first.** An effect starts only after its event is flushed to disk.
 - **Screens are built from the components in `crates/ui`**, also the system's own pages.
 
+## Layers
+
+- The top of each `lib.rs` or `main.rs` says what the layer owns, what it never
+  does, and where that goes instead. Read it before you add something there.
+- `layers.toml` says who may use what. Changing it, or making a contract weaker,
+  is the owner's decision: ask first.
+- Put a rule where it's strongest: a type that makes the mistake impossible, then
+  `./os check`, then a test, and a review only for what needs judgement. When a
+  review finds the same kind of problem twice, move it up.
+- An exception to a lint needs a reason next to it. Prefer `expect` over `allow`,
+  because it goes away when the problem does.
+
 ## Working next to others
 
 - Work in your own worktree and branch, never in someone else's:
   `git worktree add ../frde-os-<topic> -b <topic> main`. Its `target` can reach 11 GB.
-- Keep to one topic. Merge `main` into your branch before you hand it over, and
-  run the checks again after that. `main` must always build and pass.
+- Keep to one topic. `main` must always build and pass.
 - Each checkout has its own virtual machines under `run/`. `run/main/disk.img` in
   the main folder is the owner's own machine: never erase, open or change it. Use
   `./os run --name=<topic>` for yours, and `--fresh` to start it over.
@@ -29,11 +40,14 @@ first: it has the layers, the commands and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-cargo test                                               # everything simulated
-cargo clippy --workspace --exclude fos-kernel --all-targets
-(cd crates/kernel && cargo clippy --target x86_64-unknown-uefi)
-./os e2e                                                 # real boots in QEMU, 4 at a time, 700 MB each
+./os check     # layers, clippy (warnings fail) and everything simulated. Run it often.
+./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
+./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
+./os land      # merges main, runs all of the above, and moves main to your branch
 ```
+
+- `./os land` is the only way into `main`. Never move `main` by hand, and never
+  write a review of your own work. Any edit after a review needs a new one.
 
 - Rust comes from `~/.cargo/bin`, in the version that `rust-toolchain.toml` pins.
 - New behaviour needs a test in its own layer. If it can be interrupted, add it
@@ -48,5 +62,5 @@ cargo clippy --workspace --exclude fos-kernel --all-targets
 
 - The simplest thing that works. Little code, few dependencies, no unused options.
 - Comments say why, in plain words. Text on the screen is for people, not developers.
-- `log`, `harness`, `net`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.
+- `log`, `harness`, `net`, `effects`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.
 - Update `README.md` when behaviour or limits change.

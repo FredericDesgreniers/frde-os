@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 fos-log.workspace = true
-fos-harness.workspace = true
+fos-harness = { workspace = true, features = ["simulator"] }
 fos-net.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
@@ -16,4 +16,5 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rcgen = "0.14"
 
 [dev-dependencies]
+fos-effects.workspace = true
 fos-shell.workspace = true
