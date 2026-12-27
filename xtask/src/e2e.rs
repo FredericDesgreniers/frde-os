@@ -106,7 +106,8 @@ fn app_runs_without_the_model(m: &mut Machine) {
     m.expect("view Ring opened");
     m.expect("turn 1 ended");
     let calls = m.outside.model_calls.load(SeqCst);
-    thread::sleep(Duration::from_millis(300));
+    // Until what the agent said has faded in, that moves too.
+    thread::sleep(Duration::from_millis(1500));
     let shots = ["9-app", "9-app-later"].map(|name| {
         let path = m.screenshot(name);
         thread::sleep(Duration::from_millis(200));
@@ -117,6 +118,9 @@ fn app_runs_without_the_model(m: &mut Machine) {
         m.keys(&["spc"]);
         m.expect(&format!("view:Ring wrote presses ({n} B)"));
     }
+    // The pill has made room for the game by now.
+    thread::sleep(Duration::from_millis(2500));
+    m.screenshot("9-app-playing");
     // What was reported is saved, so the plug can go at once.
     m.kill();
     // It is on screen again by itself, and gets the keys.
@@ -299,13 +303,17 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(400));
-    // The pointer starts in the middle of the screen. "Home" is up and left of it.
-    m.move_mouse(-212, -320);
+    // The pointer starts in the middle of the screen. The pill is below it.
+    m.move_mouse(0, 350);
     m.click();
-    thread::sleep(Duration::from_millis(400));
+    thread::sleep(Duration::from_millis(900));
+    m.screenshot("7-conversation");
+    m.move_mouse(-270, -174);
+    m.click();
+    thread::sleep(Duration::from_millis(900));
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
-    m.move_mouse(20, 348);
+    m.move_mouse(-226, -204);
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");

@@ -165,6 +165,11 @@ impl Node {
         });
     }
 
+    /// Whether it's drawn as a panel of its own.
+    pub fn is_card(&self) -> bool {
+        matches!(self, Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. })
+    }
+
     pub fn walk<'a>(&'a self, visit: &mut dyn FnMut(&'a Node)) {
         visit(self);
         if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = self {

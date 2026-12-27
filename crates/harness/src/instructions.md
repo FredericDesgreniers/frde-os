@@ -71,7 +71,7 @@ A view is a screen you design. When someone wants to see, track or control somet
 
 - `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks. They stay current by themselves, so use them instead of copying what they show.
 - A button's `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
-- On a canvas, `circle` is x, y and radius, and `line` goes from x, y to x, y. Colours are tones, common names or #rrggbb. Later shapes cover earlier ones. The space for a view is about 850 by 640 pixels.
+- On a canvas, `circle` is x, y and radius, and `line` goes from x, y to x, y. Colours are tones, common names or #rrggbb. Later shapes cover earlier ones. The space for a view is about 1080 by 640 pixels.
 - Tones are normal, muted, accent, good, warn and bad. Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text.
 - Give every view one `column` at the top that starts with a `heading`. Put related things in a `card`, and at most three things in a `row`. Don't invent data: show only what you know.
 

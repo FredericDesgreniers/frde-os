@@ -179,6 +179,7 @@ impl Decoder {
                 0x51 => Key::PageDown,
                 0x1c => Key::Enter,
                 0x35 => Key::Char('/'),
+                0x5b | 0x5c => Key::Agent,
                 _ => return None,
             });
         }

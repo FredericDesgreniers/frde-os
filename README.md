@@ -58,9 +58,9 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 | `crates/log` | Append-only event log: checksums, two mirrors, snapshots, repair |
 | `crates/harness` | Commands, state, effects, agent turns, recovery |
 | `crates/net` | Ethernet, ARP, IPv4, DHCP, DNS, TCP, HTTP and HTTPS |
-| `crates/ui` | Component schema, design tokens, layout, text and drawing |
+| `crates/ui` | Component schema, design tokens, layout, text, glass and drawing |
 | `crates/app` | The language apps are written in, and its limits |
-| `crates/shell` | The screen: status bar, conversation, pages and views |
+| `crates/shell` | The screen: pages and views, and the agent's pill and conversation on top |
 | `crates/kernel` | Boot, memory, interrupts, drivers, and the main loop |
 | `crates/sim` | Simulated disk, internet, model and world, and the tests that use them |
 | `xtask` | Builds, runs and tests the OS in QEMU |
@@ -71,6 +71,25 @@ and no unsafe code, so the simulator runs the same code as the machine.
 The network stack is ours except for encryption, which comes from rustls and
 RustCrypto. The simulator tests it against a different TCP (smoltcp) and a
 different TLS implementation (ring).
+
+## The screen
+
+The page fills the screen, and the agent is a layer on top of it.
+
+- You talk to it in the pill at the bottom. Its ring turns amber and the room
+  lights up while it works. What it says shows above the pill for a moment, and
+  problems stay until you press Esc.
+- Click the pill, or press Super, and it grows into the whole conversation, with
+  every screen at its top. Super again, Esc or a click beside it closes it.
+- Type the name of a screen to go there, without asking the model.
+- Cards that an agent changed glow for a moment. That comes from who saved the
+  view in the log. In an app, only new code counts, not a changed variable.
+- During a game the pill shrinks to its ring. Esc or Super brings it back.
+- Only the agent is made of glass. It limits how bright or dark it gets, so that
+  text on it stays readable over any picture, and the tests check that.
+
+Everything is drawn by the processor. While only the agent moves, only its part
+of the screen is drawn again.
 
 ## What an agent can do
 
