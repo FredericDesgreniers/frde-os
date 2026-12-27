@@ -114,6 +114,9 @@ pub struct Did {
     pub undoable: bool,
     /// It was brought back, and nothing was changed since.
     pub undone: bool,
+    /// The requests that this one undid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undid: Vec<u64>,
 }
 
 /// A turn that is over, and the events in which it happened. What it asked for
@@ -654,9 +657,18 @@ impl State {
                 }
             }
             Body::EffectFinished { id, result } => self.finish(*id, result),
-            Body::Rewound { time, what, turn, .. } => {
-                if let Some(did) = turn.and_then(|t| self.did_mut(t)) {
-                    did.undone = true;
+            Body::Rewound { to, time, what, turn } => {
+                match turn {
+                    Some(t) => self.undone(&ev.by, *t),
+                    // Everything is as it was, so what was asked for after that is undone,
+                    // except by the request that did this.
+                    None if what.is_none() => {
+                        let over = self.finished.iter_mut().map(|f| (f.turn, f.first, &mut f.did));
+                        let all = over.chain(self.turns.iter_mut().map(|(id, t)| (*id, t.first, &mut t.did)));
+                        let undone = all.filter(|(id, first, _)| first > to && ev.by != Actor::Agent { turn: *id });
+                        undone.for_each(|(.., did)| did.undone = did.undoable);
+                    }
+                    None => {}
                 }
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
@@ -733,6 +745,22 @@ impl State {
     fn did_mut(&mut self, turn: u64) -> Option<&mut Did> {
         let over = self.finished.iter_mut().rev().find(|f| f.turn == turn).map(|f| &mut f.did);
         self.turns.get_mut(&turn).map(|t| &mut t.did).or(over)
+    }
+
+    fn undone(&mut self, by: &Actor, turn: u64) {
+        let Some(did) = self.did_mut(turn) else { return };
+        did.undone = true;
+        // If that had undone others, what those changed is back.
+        for t in core::mem::take(&mut did.undid) {
+            if let Some(did) = self.did_mut(t) {
+                did.undone = false;
+            }
+        }
+        if let Actor::Agent { turn: me } = by {
+            if let Some(did) = self.did_mut(*me) {
+                did.undid.push(turn);
+            }
+        }
     }
 
     /// Whether there is something to undo in what this request changed.

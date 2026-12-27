@@ -1292,6 +1292,46 @@ fn undo_is_offered_when_it_works() {
     assert!(rt.state().undoable(1) && undo(&mut rt) && !rt.state().undoable(1));
     assert_eq!(names(&rt), ["a"], "what is mine stays");
 
+    // It arrives over what someone wrote meanwhile. Then that comes back, and not what was there first.
+    let mut rt = ask(serde_json::json!([write("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let web = start(&mut rt, 4000);
+    rt.submit(5000, Actor::User, Command::FileWrite { path: "late".into(), content: "mine".into() }).unwrap();
+    rt.effect_done(6000, web.id, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert_eq!(&*rt.state().files["late"].content, "x");
+    assert!(undo(&mut rt));
+    assert_eq!(&*rt.state().files["late"].content, "mine");
+
+    // After going back with everything, there is nothing left of it to undo.
+    let mut rt = ask(serde_json::json!([write("a")]), true);
+    let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
+    rt.submit(7000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+    assert!(!rt.state().undoable(1));
+
+    // But when the agent did that itself, that can be undone.
+    let mut rt = ask(serde_json::json!([write("a"), {"do": "rewind", "event": 2}]), true);
+    assert!(names(&rt).is_empty() || &*rt.state().files["a"].content == "before", "{:?}", rt.state().files);
+    assert!(rt.state().undoable(1), "{:?}", rt.state().did(1));
+
+    // Someone wrote over all that the last request did, so undo is about the one before.
+    // If a request undid another, undoing that brings the other back.
+    let mut rt = ask(serde_json::json!([write("a")]), true);
+    let mut more = |command: serde_json::Value| {
+        rt.submit(7000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let s = start(&mut rt, 7000);
+        rt.effect_done(7000, s.id, EffectResult::Ok(serde_json::json!({"done": true, "commands": [command]}).to_string())).unwrap();
+    };
+    more(write("b"));
+    more(serde_json::json!({"do": "undo", "turn": 1}));
+    let last = rt.state().finished[2].turn;
+    assert!(!rt.state().undoable(1) && rt.state().undoable(last));
+    let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(8000, Actor::User, c).unwrap(), Outcome::Done(_)));
+    user(&mut rt, Command::Undo { turn: None });
+    assert_eq!(&*rt.state().files["a"].content, "a");
+    assert!(rt.state().undoable(1) && !rt.state().undoable(last));
+    user(&mut rt, Command::FileWrite { path: "b".into(), content: "mine".into() });
+    user(&mut rt, Command::Undo { turn: None });
+    assert_eq!((&*rt.state().files["a"].content, &*rt.state().files["b"].content), ("before", "mine"));
+
     // Bringing back one file by hand isn't the same as undoing all of it.
     let mut rt = ask(serde_json::json!([write("a"), write("b")]), true);
     let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
