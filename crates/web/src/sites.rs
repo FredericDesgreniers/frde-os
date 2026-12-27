@@ -124,7 +124,7 @@ impl Fetches {
     }
 
     /// Whether there is proof of who the visitor is at Google, that still counts.
-    pub fn signed_in(&self) -> bool {
+    pub fn knows_visitor(&self) -> bool {
         self.google.as_ref().is_some_and(|(_, until)| self.now < *until)
     }
 
