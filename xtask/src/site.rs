@@ -23,14 +23,15 @@ pub fn build(site: &Path) -> Res<()> {
     // Everyone can download this, so it leaves out the names of folders here.
     // Drawing handles four pixels at once, which every browser since 2023 can.
     let flags = format!("--config=target.{TARGET}.rustflags=['--remap-path-prefix={home}=~', '-Ctarget-feature=+simd128']");
-    let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true"];
+    let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true", "--config=profile.release.codegen-units=1"];
     run(&root(), Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .args(["build", "--quiet", "--release", "-p", "fos-web", "--target", TARGET])
         .args(small)
         .arg(flags))?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
-    let machine = public.join("os.wasm");
+    // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
+    let machine = public.join("os.bin");
     // From the package `binaryen`.
     run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(root().join("target").join(TARGET).join("release/fos_web.wasm")))?;
 
@@ -96,6 +97,12 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
         fs::remove_dir_all(copy).map_err(|e| e.to_string())?;
     }
     git(dir, &["clone", "--quiet", "--depth=1", "--branch=main", website, &copy.to_string_lossy()])?;
+    // A new copy doesn't know who we are, if only this folder says so.
+    for key in ["user.name", "user.email"] {
+        if let Ok(who) = git(dir, &["config", key]) {
+            git(copy, &["config", key, &who])?;
+        }
+    }
     make(copy)?;
     git(copy, &["add", "--all", "public/os", "src/os"])?;
     if git(copy, &["diff", "--cached", "--name-only"])?.is_empty() {
@@ -125,13 +132,13 @@ fn only_main_goes_online() {
     };
     start(&os, "a");
     start(&site, "public/os/old.js");
+    git(&os, &["config", "user.name", "t"]).unwrap();
+    git(&os, &["config", "user.email", "t@localhost"]).unwrap();
     let url = online.to_str().unwrap();
     git(&dir, &["clone", "-q", "--bare", site.to_str().unwrap(), url]).unwrap();
     let shown = || git(&online, &["ls-tree", "-r", "--name-only", "main"]).unwrap();
     let count = || git(&online, &["rev-list", "--count", "main"]).unwrap();
     let make = |site: &Path| {
-        git(site, &["config", "user.name", "t"])?;
-        git(site, &["config", "user.email", "t@localhost"])?;
         fs::remove_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("src/os")).unwrap();

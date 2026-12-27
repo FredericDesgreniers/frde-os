@@ -76,6 +76,8 @@ struct Glyph {
 pub struct Fonts {
     faces: [fontdue::Font; 3],
     cache: BTreeMap<(Font, u8, char), Glyph>,
+    /// How many styles `warm` has prepared.
+    warmed: usize,
 }
 
 impl Default for Fonts {
@@ -87,7 +89,8 @@ impl Default for Fonts {
 impl Fonts {
     pub fn new() -> Self {
         let load = |b: &[u8]| {
-            fontdue::Font::from_bytes(b, fontdue::FontSettings { scale: 24.0, ..Default::default() })
+            // Substitutions are for glyphs without a character of their own, which we never ask for.
+            fontdue::Font::from_bytes(b, fontdue::FontSettings { scale: 24.0, load_substitutions: false, ..Default::default() })
                 .expect("built-in font")
         };
         Fonts {
@@ -97,6 +100,7 @@ impl Fonts {
                 load(include_bytes!("../../../assets/fonts/mono.ttf")),
             ],
             cache: BTreeMap::new(),
+            warmed: 0,
         }
     }
 
@@ -117,14 +121,17 @@ impl Fonts {
         })
     }
 
-    /// Prepare the common characters, so that nothing stutters on first use.
-    pub fn warm(&mut self) {
+    /// Prepare the common characters of one more style, so that nothing
+    /// stutters on first use. Says whether there was one.
+    pub fn warm(&mut self) -> bool {
         use Style as S;
-        for style in [S::CAPTION, S::BODY, S::STRONG, S::HEADING, S::FIGURE, S::MONO] {
-            (' '..='~').for_each(|c| {
-                self.glyph(style, c);
-            });
-        }
+        let styles = [S::BODY, S::CAPTION, S::STRONG, S::HEADING, S::FIGURE, S::MONO];
+        let Some(style) = styles.get(self.warmed) else { return false };
+        self.warmed += 1;
+        (' '..='~').for_each(|c| {
+            self.glyph(*style, c);
+        });
+        true
     }
 
     pub fn width(&mut self, style: Style, text: &str) -> i32 {

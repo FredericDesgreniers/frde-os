@@ -133,11 +133,9 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let mut fonts = Fonts::new();
-        fonts.warm();
         let shell = Shell::new(rt.state());
         Ok(Machine {
-            rt, shell, fonts, carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
+            rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
             size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
         })
     }
@@ -245,6 +243,10 @@ impl<D: BlockDevice> Machine<D> {
         } else {
             Rect::default()
         };
+        if drawn.is_empty() {
+            // Between pictures, because the first one shouldn't have to wait for this.
+            self.fonts.warm();
+        }
         out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
     }
