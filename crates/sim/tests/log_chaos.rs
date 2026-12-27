@@ -566,6 +566,35 @@ fn nothing_old_stays_behind_a_record() {
     assert!(whole > 100);
 }
 
+/// Until a drop is saved, the power can go and bring the dropped records back. So
+/// nothing may be written over them before that.
+#[test]
+fn dropped_history_stays_until_that_is_saved() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    let note = |n| Note { kind: Kind::Events, first: n, last: n, from: n, to: n, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut kept = vec![];
+    while let Some(pos) = log.put_history(0, note(1 + kept.len() as u64), &Packed::of(b"old")).unwrap() {
+        kept.push(pos);
+    }
+    log.commit_history().unwrap();
+    let old = kept.len();
+    assert!(old > 3);
+    log.drop_history(0, kept[old - 1]);
+    // It's full of what may still come back.
+    assert_eq!(log.put_history(0, note(100), &Packed::of(b"new")).unwrap(), None);
+    let mut disk = log.into_device();
+    disk.power_cycle();
+    let mut log = Log::open(disk).unwrap().log;
+    for pos in kept {
+        let e = log.entry(0, pos).expect("a record that was never given up");
+        assert_eq!(log.content(&e).unwrap(), b"old");
+    }
+    // Once it's saved, there is room.
+    log.drop_history(0, u64::MAX);
+    log.commit_history().unwrap();
+    assert!(log.put_history(0, note(100), &Packed::of(b"new")).unwrap().is_some());
+}
+
 /// Dropped history is only free once that is committed. Clearing the disk must
 /// not skip it, or say that it's done before.
 #[test]

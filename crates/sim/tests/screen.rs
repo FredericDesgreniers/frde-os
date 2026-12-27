@@ -1407,6 +1407,23 @@ fn an_agent_goes_back_within_its_own_reply() {
     assert_eq!(a(rt.state()).as_deref(), Some("one"));
 }
 
+/// Going back to before a timer went off sets it again only if it's still to come.
+#[test]
+fn a_timer_never_goes_off_twice() {
+    let mut rt = runtime();
+    for (secs, label) in [(5, "tea"), (500, "cake")] {
+        rt.submit(2000, Actor::User, Command::TimerSet { secs, label: label.into() }).unwrap();
+    }
+    let point = When { event: Some(rt.state().events), ..Default::default() };
+    rt.pump(10_000).unwrap();
+    let cake = *rt.state().timers.keys().next().unwrap();
+    rt.submit(10_000, Actor::User, Command::TimerCancel { id: cake }).unwrap();
+    assert!(rt.state().timers.is_empty());
+    rt.submit(11_000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+    let set: Vec<_> = rt.state().timers.values().map(|t| t.label.as_str()).collect();
+    assert_eq!(set, ["cake"]);
+}
+
 /// Undoing a request leaves a view alone that someone saved after it.
 #[test]
 fn undo_keeps_a_view_that_changed_since() {

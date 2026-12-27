@@ -61,6 +61,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Property-based testing** | Tests state rules that hold for every seed: a saved event is never lost, a message is never sent twice, a view never draws outside its area. |
 | **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to ones built on ring and AWS-LC. |
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
+| **Rules taken out** | The most important rules are taken out of the code one at a time, and a test has to notice each time. |
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
