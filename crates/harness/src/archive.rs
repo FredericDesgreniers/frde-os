@@ -6,12 +6,11 @@
 //! become one event with the same effect, first those within a second, later
 //! whole runs. Replaying thinned history gives exactly the same states.
 use crate::{
-    state::{summary, File, State, View},
+    state::{forget, summary, File, State, View},
     types::*,
 };
 use alloc::{
     collections::btree_map::IntoIter,
-    format,
     rc::Rc,
     string::String,
     vec,
@@ -430,8 +429,6 @@ impl Thin {
 #[derive(Clone, Default, PartialEq)]
 struct Erasing(Vec<(String, u64)>);
 
-const ERASED: &str = "(erased)";
-
 impl Erasing {
     fn of(state: &State) -> Erasing {
         Erasing(state.erasing.iter().map(|(p, n)| (p.clone(), *n)).collect())
@@ -448,17 +445,15 @@ impl Erasing {
         if self.is_empty() {
             return false;
         }
-        let read = |text: &String| self.0.iter().find(|(p, last)| n <= *last && text.starts_with(&format!("{p} contains:"))).map(|(p, _)| p);
         match &mut ev.body {
             Body::FileWritten { path, content } if self.has(path, n) && !content.is_empty() => content.clear(),
             Body::FileEdited { path, start, end, text } if self.has(path, n) && *end > 0 => {
                 (*start, *end) = (0, 0);
                 text.clear();
             }
-            Body::TurnFeedback { text, .. } => match read(text) {
-                Some(p) => *text = format!("{p} contained: {ERASED}"),
-                None => return false,
-            },
+            Body::TurnFeedback { text, .. } => {
+                return self.0.iter().filter(|(_, last)| n <= *last).fold(false, |found, (p, _)| forget(text, p) | found);
+            }
             _ => return false,
         }
         true
@@ -472,10 +467,7 @@ impl Erasing {
                 found = true;
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
-                if t.starts_with(&format!("{path} contains:")) {
-                    *t = format!("{path} contained: {ERASED}");
-                    found = true;
-                }
+                found |= forget(t, path);
             }
         }
         found

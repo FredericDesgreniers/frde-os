@@ -259,3 +259,36 @@ impl BlockDevice for Loan<'_> {
         self.0.flush()
     }
 }
+
+/// An agent has read a file in every way there is. Erasing it takes those copies along,
+/// whether the agent is still at it or not.
+#[test]
+fn erasing_takes_what_an_agent_read() {
+    for still_working in [false, true] {
+        let disk = Runtime::format(SimDisk::new(2048, 1), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000).ok().unwrap().0;
+        rt.network(1000, Some("10.0.0.7".into())).unwrap();
+        let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
+        let write = |path: &str, content: &str| Command::FileWrite { path: path.into(), content: content.into() };
+        user(&mut rt, write("diary", "hunter2 is it"));
+        user(&mut rt, write("other", "keep me"));
+        user(&mut rt, Command::Prompt { text: "look".into() });
+        let s = rt.pump(3000).unwrap().remove(0);
+        let reply = serde_json::json!({"done": !still_working, "commands": [
+            {"do": "file.read", "path": "diary"}, {"do": "history.read", "ago": 0, "file": "diary"},
+            {"do": "file.find", "text": "it"}, {"do": "file.read", "path": "other"}]});
+        rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
+        assert_eq!(rt.state().turns.is_empty(), !still_working);
+        assert!(rt.device().holds("hunter2 is it"));
+        user(&mut rt, Command::FileErase { path: "diary".into() });
+        for n in 0..20_000 {
+            rt.pump(4000 + n).unwrap();
+            if rt.state().erasing.is_empty() && rt.tidy() {
+                break;
+            }
+        }
+        assert!(rt.state().erasing.is_empty());
+        assert!(!rt.device().holds("hunter2"), "still working: {still_working}");
+        assert!(rt.device().holds("keep me"));
+    }
+}

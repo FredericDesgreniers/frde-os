@@ -90,12 +90,7 @@ const MAX_RUNS: u32 = 32;
 impl<D: BlockDevice> Runtime<D> {
     /// Set up an empty system on a blank device.
     pub fn format(dev: D, salt: u64) -> Result<D, Fatal> {
-        Self::format_with(dev, salt, &State::default())
-    }
-
-    /// Set up a blank device that starts from this state. What led to it isn't known there.
-    pub fn format_with(dev: D, salt: u64, state: &State) -> Result<D, Fatal> {
-        Log::format_at(dev, salt, &write_state(state), state.events + 1).map(Log::into_device).map_err(|_| Fatal::Disk)
+        Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
     }
 
     /// Replay the log and record this boot.

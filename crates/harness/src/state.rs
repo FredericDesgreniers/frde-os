@@ -494,6 +494,9 @@ impl State {
             }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
+                for text in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
+                    forget(text, path);
+                }
             }
             Body::Erased { path } => {
                 self.erasing.remove(path);
@@ -696,6 +699,18 @@ pub fn date(at: u64) -> String {
     let year = era * 400 + year + (month >= 10) as u64;
     let name = MONTHS[(month as usize + 2) % 12];
     format!("{} {name} {year}, {:02}:{:02} UTC", day - (153 * month + 2) / 5 + 1, mins / 60 % 24, mins % 60)
+}
+
+/// Take what a file held out of the result of a command that quoted it, which
+/// is how `file.read`, `history.read` and `file.find` answer.
+pub(crate) fn forget(text: &mut String, path: &str) -> bool {
+    let first = text.lines().next().unwrap_or("");
+    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" at ") && l.ends_with(" contained:"));
+    let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
+    if read || found {
+        *text = format!("(this quoted {path}, which was erased)");
+    }
+    read || found
 }
 
 pub(crate) fn clip(s: &str) -> String {
