@@ -122,8 +122,21 @@ pub fn code(address: &str, state: &str) -> Result<String, String> {
     given(address, "code").ok_or_else(|| format!("Google said no: {}", given(address, "error").unwrap_or_default()))
 }
 
+const WARNING: &str = "This is an experimental OS, only connect if you're okay with the data on this account being potentially leaked. Using an account dedicated to this operating system is encouraged.";
+
+/// Whether the person typed that they know what they're doing.
+fn understood(line: &str) -> bool {
+    line.trim().eq_ignore_ascii_case("i understand")
+}
+
 fn sign_in(path: Option<&str>) -> Result<(), String> {
     let (id, secret) = client(path)?;
+    println!("{WARNING}\n\nType \"I understand\" to go on:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    if !understood(&line) {
+        return Err("Nothing was connected.".into());
+    }
     let mut random = [0; 16];
     fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|e| e.to_string())?;
     let state: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -187,6 +200,15 @@ pub fn run(path: Option<&str>) {
     }
     // The threads that wait for a browser or a line have nothing left to do.
     exit(0)
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_connects_without_knowing_the_risk() {
+    assert!(understood("I understand\n") && understood(" i understand "));
+    assert!(["", "\n", "yes", "I understand nothing"].iter().all(|l| !understood(l)));
+    // The page says the same.
+    assert!(include_str!("../../crates/web/page/index.html").contains(WARNING));
 }
 
 #[cfg(test)]

@@ -252,6 +252,9 @@ const actions = {
 ./os connect google client.json   # once. Without the file, it says how to get it
 ```
 
+This is an experiment, so connect an account that you made for it, not your main one.
+The command and the web page both say so, and go on only once you type "I understand".
+
 Then start the system again and ask `what's on tomorrow?` or `did Sam mail me?`.
 The agent installs the **Calendar** or **Mail** app for that. `/install Calendar`
 does the same without it. Both only read: Google itself refuses anything else.
