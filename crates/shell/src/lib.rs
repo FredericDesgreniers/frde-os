@@ -27,7 +27,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use agent::{nearest, Agent, Offer, Talk, Touch, FOOT};
+use agent::{nearest, Agent, Offer, Talk, Touch, FOOT, PACE};
 use apps::Shown;
 pub use demo::{Demo, Outside};
 use ease::Ease;
@@ -124,7 +124,8 @@ pub struct Shell {
     /// How long ago the caret last had a reason to stay in sight.
     caret_ms: u64,
     scroll: Ease,
-    max_scroll: i32,
+    /// How much a phone's keyboard covers at the bottom, on its way as the keyboard is.
+    covered: Ease,
     seen_open: u64,
     /// The opening that we said has ended. Elsewhere, it takes a while until the state shows that.
     left: Option<u64>,
@@ -186,7 +187,7 @@ impl Shell {
             clicked_ms: 0,
             caret_ms: 0,
             scroll: Ease::default(),
-            max_scroll: 0,
+            covered: Ease::default(),
             seen_open: opened_at(state, screen),
             left: None,
             toured: false,
@@ -744,7 +745,12 @@ impl Shell {
         let shown = self.caret_shown();
         self.caret_ms = self.caret_ms.saturating_add(ms);
         let blinked = self.typing() && shown != self.caret_shown();
-        agent | blinked | self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+        let covered = self.covered.step(ms, PACE);
+        let scrolled = self.scroll.step(ms, GLIDE_MS);
+        if covered {
+            self.keep_in_reach();
+        }
+        agent | blinked | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
     }
 
     /// Whether there is a caret: keys go to the prompt or to an input.
@@ -787,13 +793,38 @@ impl Shell {
             let to = self.agent.scroll.target() - d;
             self.agent.scroll.aim(to.max(0));
         } else {
-            self.scroll.aim((self.scroll.target() + d).clamp(0, self.max_scroll));
+            self.scroll.aim((self.scroll.target() + d).clamp(0, self.most_scroll(self.covered.target())));
         }
+    }
+
+    /// A keyboard on the screen covers this much of the bottom, or will in a
+    /// moment. What is there moves along, and the picture keeps its size.
+    pub fn cover(&mut self, height: i32) {
+        if height != self.covered.target() {
+            let opens = height > self.covered.target();
+            self.covered.aim(height);
+            self.keep_in_reach();
+            if opens {
+                self.reveal_focus();
+            }
+        }
+    }
+
+    /// How far the page scrolls when this much of it is covered.
+    fn most_scroll(&self, covered: i32) -> i32 {
+        (self.scene.height + FOOT + covered - self.content.h).max(0)
+    }
+
+    /// While a keyboard goes away, the end of the page comes down with it.
+    fn keep_in_reach(&mut self) {
+        let (now, then) = (self.covered.get(), self.covered.target());
+        self.scroll.clamp(0, self.most_scroll(now.max(then)));
+        self.scroll.aim(self.scroll.target().min(self.most_scroll(then)));
     }
 
     fn reveal_focus(&mut self) {
         if let Some(h) = self.focus.and_then(|i| self.scene.hits.get(i)) {
-            let (at, room) = (self.scroll.target(), self.content.h - FOOT);
+            let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - FOOT);
             if h.rect.y < at {
                 self.scroll.aim((h.rect.y - 12).max(0));
             } else if h.rect.y + h.rect.h > at + room {
@@ -855,6 +886,7 @@ impl Shell {
             active: self.focus.is_none() && !self.playing,
             caret: self.caret_shown(),
             playing: self.playing,
+            covered: (self.covered.get(), self.covered.target()),
             page: &self.page,
         };
         self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t)
@@ -928,8 +960,7 @@ impl Shell {
         }
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
-        self.max_scroll = (self.scene.height + FOOT - self.content.h).max(0);
-        self.scroll.clamp(0, self.max_scroll);
+        self.keep_in_reach();
     }
 
     /// Paint the page and what is behind it. Nothing outside `r` changes.

@@ -327,6 +327,7 @@ fn number(e: &Event) -> usize {
         Event::Seen(_) => 12,
         Event::Note => 13,
         Event::Gone(_) => 14,
+        Event::Covered(_) => 15,
     }
 }
 
@@ -334,7 +335,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 15];
+    let mut sent = [0; 16];
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -348,7 +349,7 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(15) {
+            let e = match rng.below(16) {
                 12 => Event::Online(n % 4 != 0),
                 10 => Event::CanConnect,
                 11 => Event::Connected(rng.below(2) == 0),
@@ -400,6 +401,7 @@ fn a_hostile_page_changes_nothing() {
                     Event::Seen(rng.below(2) == 0)
                 }
                 14 => Event::Gone(rng.pick(&["x", "nobody"]).to_string()),
+                15 => Event::Covered(any(&mut rng)),
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
                     Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
@@ -916,6 +918,63 @@ fn a_suggestion_brings_the_keyboard() {
     assert_eq!((places.len(), p.m().state().tour), (3, Some(Tour::Share)), "{places:?}");
     tap(&mut p, places[1]);
     assert_eq!(prompt(&mut p), "Add what's missing for pancakes");
+}
+
+/// A phone's keyboard glides in, so what is at the bottom goes along with it, in small
+/// steps, and the picture keeps its size. An input that it would hide comes along too.
+#[test]
+fn the_screen_moves_with_the_keyboard() {
+    let mut p = Page::new(9);
+    p.event(Event::Size(390, 700), b"").unwrap();
+    let fields: Vec<Value> = (0..12).map(|n| json!({"type": "input", "name": format!("i{n}"), "label": "Many"})).collect();
+    let save = json!({"do": "view.save", "name": "Many", "tree": {"type": "column", "children": fields}});
+    p.ask("many");
+    p.step().unwrap();
+    let id = p.waiting.pop().unwrap().0;
+    let reply = json!({"say": "", "commands": [save, {"do": "tour", "on": false}, {"do": "view.open", "name": "Many"}], "done": true}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.run(100);
+    assert_eq!(p.m().state().open_on(0), Some("Many"));
+
+    let pill = |p: &mut Page| p.m().texts()[0].y;
+    // Where the pill is for each picture, until it has been still for a while.
+    let follow = |p: &mut Page, covered: i32| {
+        let mut seen = vec![pill(p)];
+        p.event(Event::Covered(covered), b"").unwrap();
+        for _ in 0..60 {
+            p.step().unwrap();
+            seen.push(pill(p));
+            let (frame, w) = p.m().frame();
+            assert_eq!((w, frame.len()), (390, 390 * 700));
+        }
+        seen
+    };
+    let smooth = |seen: &[i32]| {
+        let steps: Vec<i32> = seen.windows(2).map(|s| (s[1] - s[0]).abs()).collect();
+        assert!(steps[0] > 0 && steps.iter().all(|s| *s < 80) && steps.iter().filter(|s| **s > 0).count() > 8, "{seen:?}");
+        // It's nearly there when the keyboard is.
+        assert!((seen[16] - seen[60]).abs() < 16, "{seen:?}");
+    };
+    let rest = pill(&mut p);
+    let up = follow(&mut p, 300);
+    assert!(up.is_sorted_by(|a, b| a >= b) && up[60] == rest - 300, "{up:?}");
+    smooth(&up);
+    let down = follow(&mut p, 0);
+    assert!(down.is_sorted() && down[60] == rest, "{down:?}");
+    smooth(&down);
+
+    // The lowest input that isn't behind the pill.
+    let places = p.m().texts().to_vec();
+    let low = *places[1..].iter().filter(|r| r.y + r.h < rest).max_by_key(|r| r.y).unwrap();
+    assert!(low.y > rest - 300, "{places:?}");
+    p.event(Event::Click(low.x + 9, low.y + low.h / 2), b"").unwrap();
+    follow(&mut p, 300);
+    let places = p.m().texts().to_vec();
+    assert!(places[1..].iter().any(|r| r.h == low.h && r.y > 100 && r.y + r.h <= places[0].y), "{places:?}");
+
+    // However much is covered, the smallest screen stays free.
+    assert_eq!(follow(&mut p, i32::MAX)[60], rest - 380);
+    assert_eq!(follow(&mut p, i32::MIN)[60], rest);
 }
 
 /// A phone shows its keyboard for a tap in these places, so typing must work after it.

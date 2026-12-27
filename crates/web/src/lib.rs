@@ -42,6 +42,8 @@ pub enum Event {
     /// Pixels, downwards.
     Wheel(i32),
     Size(i32, i32),
+    /// How many pixels a phone's keyboard covers at the bottom, or is about to.
+    Covered(i32),
     Online(bool),
     /// The answer to a request. Its body comes separately.
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
