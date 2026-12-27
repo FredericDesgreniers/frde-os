@@ -26,6 +26,8 @@ pub enum Actor {
     User,
     Agent { turn: u64 },
     /// The person pressed something in a generated view, whose author chose what it does.
+    Press { view: String },
+    /// An app, by itself or because of an input. In old logs also a press.
     View { name: String },
     System,
 }
