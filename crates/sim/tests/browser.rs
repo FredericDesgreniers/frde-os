@@ -45,7 +45,7 @@ impl Page {
                 let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
                 self.event(Event::Answer { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
             } else {
-                self.event(Event::Failed { id, reason: "not from here".into(), refused: true }, b"")?;
+                self.event(Event::Answer { id, status: 404, headers, truncated: false }, b"")?;
             }
         }
         Ok(())
@@ -134,7 +134,11 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
             p.step().unwrap();
         }
         let id = p.waiting.pop().unwrap().0;
-        p.event(Event::Failed { id, reason: "gone".into(), refused }, b"").unwrap();
+        let e = match refused {
+            true => Event::Answer { id, status: 403, headers: vec![], truncated: false },
+            false => Event::Failed { id, reason: "gone".into() },
+        };
+        p.event(e, b"").unwrap();
         p.run(5);
         assert_eq!(p.m().state().effects.contains_key(&id), !refused);
         assert!(p.waiting.is_empty());
@@ -143,6 +147,25 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
         p.run(2);
         assert_eq!(p.m().state().effects.contains_key(&id), !refused);
     }
+}
+
+/// Other sites are never contacted, and the agent hears why.
+#[test]
+fn only_sites_that_allow_it_are_reached() {
+    let mut p = Page::new(6);
+    p.event(Event::Ask("/get localhost".into()), b"").unwrap();
+    p.event(Event::Ask("/get api.tvmaze.com/shows/1 show".into()), b"").unwrap();
+    for _ in 0..5 {
+        p.step().unwrap();
+    }
+    let urls: Vec<_> = p.waiting.iter().map(|(_, r)| r.url.as_str()).collect();
+    assert_eq!(urls, ["https://api.tvmaze.com/shows/1"]);
+    let id = p.waiting.pop().unwrap().0;
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"Under the Dome").unwrap();
+    p.run(3);
+    assert_eq!(p.m().state().files["show"].content.as_str(), "Under the Dome");
+    let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
+    assert!(chat.contains("only uses services that allow it"), "{chat}");
 }
 
 #[test]
@@ -168,7 +191,7 @@ fn a_hostile_page_changes_nothing() {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.event(Event::Size(0, 0), b"").unwrap();
-        p.event(Event::Ask("look at a.test".into()), b"").unwrap();
+        p.event(Event::Ask("look at api.tvmaze.com/shows/1".into()), b"").unwrap();
         let mut answered = 0;
         for _ in 0..150 {
             let n = rng.next() as i32;
@@ -179,7 +202,7 @@ fn a_hostile_page_changes_nothing() {
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
-                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into(), refused: n % 2 == 0 },
+                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
                     Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
@@ -197,7 +220,7 @@ fn a_hostile_page_changes_nothing() {
             p.step().unwrap();
         }
         assert!(answered > 0, "seed {seed}: nothing was ever answered");
-        assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at a.test"));
+        assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
 }

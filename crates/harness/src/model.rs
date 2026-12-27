@@ -14,7 +14,7 @@ const MAX_TREE: usize = 16 * 1024;
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
 
 /// What a model answers with: something to say, and commands to run. A turn
-/// ends when it sends no commands or sets `done`.
+/// ends when it sends no commands, or sets `done` and none is rejected.
 #[derive(Debug, Default, Deserialize)]
 pub struct Reply {
     #[serde(default)]
