@@ -18,6 +18,33 @@ use serde_json::{json, Map, Value as Json};
 
 const MAX_DEPTH: u32 = 60;
 
+/// An object as JSON. Even one with a single value takes hundreds of bytes, far more
+/// than its text, so there is no other way to make one from what an app has.
+#[derive(Default)]
+pub struct Fields(Map<String, Json>);
+impl Fields {
+    /// Room for eleven comes at once. When that's full, it's split in two halves.
+    const FIRST: usize = 640;
+    const MORE: usize = 130;
+    pub fn put(&mut self, m: &mut Machine, name: &str, v: Json) -> Res<()> {
+        m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;
+        // Making and clearing away an object takes about this long.
+        m.work(if self.0.is_empty() { 3 } else { 0 })?;
+        m.charge(name.len())?;
+        self.0.insert(name.into(), v);
+        Ok(())
+    }
+    pub fn done(self) -> Map<String, Json> {
+        self.0
+    }
+    /// One of the objects that say what JSON has no word for.
+    fn only(m: &mut Machine, name: &str, v: Json) -> Res<Json> {
+        let mut out = Fields::default();
+        out.put(m, name, v)?;
+        Ok(Json::Object(out.0))
+    }
+}
+
 #[derive(Clone)]
 enum Step {
     Key(Rc<str>),
@@ -91,7 +118,7 @@ impl Machine<'_> {
                 }
             }
         }
-        let mut out = Map::new();
+        let mut out = Fields::default();
         for (n, (name, v, constant)) in vars.iter().enumerate() {
             let first = initial.get(n);
             let unchanged = matches!((v, first), (Value::Function(a), Some(Value::Function(b))) if a == b);
@@ -109,13 +136,13 @@ impl Machine<'_> {
                 None => fixed,
             };
             if wanted {
-                out.insert(name.to_string(), j);
+                out.put(self, name, j)?;
             }
         }
         if constants.is_some() {
             self.nothing_hidden(&seen)?;
         }
-        Ok(Json::Object(out))
+        Ok(Json::Object(out.done()))
     }
 
     fn save_value(&mut self, v: &Value, first: Option<&Value>, seen: &mut Seen, at: u32, depth: u32) -> Res<Option<Json>> {
@@ -127,18 +154,19 @@ impl Machine<'_> {
             let known = seen.cells[i as usize];
             if known > 0 {
                 seen.links += 1;
-                return Ok(Some(json!({"$same": seen.path(self, known)?})));
+                let path = seen.path(self, known)?;
+                return Fields::only(self, "$same", path).map(Some);
             }
             seen.cells[i as usize] = at;
         }
         Ok(Some(match v {
-            Value::Undefined => json!({"$undefined": true}),
+            Value::Undefined => Fields::only(self, "$undefined", true.into())?,
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
-            Value::Num(n) if !n.is_finite() => json!({"$number": crate::run::number(*n)}),
+            Value::Num(n) if !n.is_finite() => Fields::only(self, "$number", crate::run::number(*n).into())?,
             Value::Num(n) if libm::trunc(*n) == *n && n.abs() < 9e15 => Json::from(*n as i64),
             Value::Num(n) => Json::from(*n),
-            Value::Date(t) => json!({"$date": if t.is_finite() { Json::from(*t) } else { Json::Null }}),
+            Value::Date(t) => Fields::only(self, "$date", if t.is_finite() { Json::from(*t) } else { Json::Null })?,
             Value::Str(s) => {
                 self.charge(s.len())?;
                 Json::String(s.to_string())
@@ -156,32 +184,35 @@ impl Machine<'_> {
                     let j = self.save_value(v, first.as_ref(), seen, here, depth + 1)?;
                     out.push(match j {
                         Some(j) => j,
-                        None => json!({"$same": seen.path(self, here)?}),
+                        None => {
+                            let path = seen.path(self, here)?;
+                            Fields::only(self, "$same", path)?
+                        }
                     });
                 }
                 Json::Array(out)
             }
             Value::Object(i) => {
                 let props = self.copy_props(*i)?;
-                let mut out = Map::new();
+                let mut out = Fields::default();
                 for (k, v) in &props {
                     if matches!(v, Value::Undefined) {
                         continue;
                     }
-                    self.charge(k.len())?;
                     let first = match first {
                         Some(Value::Object(f)) => self.prop(*f, k)?,
                         _ => None,
                     };
                     let here = seen.add(at, Step::Key(k.clone()));
                     if let Some(j) = self.save_value(v, first.as_ref(), seen, here, depth + 1)? {
-                        out.insert(k.to_string(), j);
+                        out.put(self, k, j)?;
                     }
                 }
+                let out = out.done();
                 match out.iter().next() {
                     Some((k, _)) if out.len() == 1 && k.starts_with('$') => {
                         let (k, v) = out.into_iter().next().unwrap_or_default();
-                        json!({"$object": [k, v]})
+                        Fields::only(self, "$object", json!([k, v]))?
                     }
                     _ => Json::Object(out),
                 }
@@ -198,7 +229,7 @@ impl Machine<'_> {
                     let k = part(self, k, 0)?;
                     out.push(if set { k } else { json!([k, part(self, v, 1)?]) });
                 }
-                if set { json!({"$set": out}) } else { json!({"$map": out}) }
+                Fields::only(self, if set { "$set" } else { "$map" }, Json::Array(out))?
             }
             Value::Function(i) if matches!(first, Some(Value::Function(f)) if f == i) => return Ok(None),
             Value::Function(_) | Value::Native(_) => {

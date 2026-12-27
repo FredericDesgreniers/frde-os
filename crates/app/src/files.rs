@@ -1,10 +1,12 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Names}, run::Host, MAX_CODE};
+use crate::{parse::{parse, Import, Names}, run::Host, MAX_CODE};
 use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 
 /// Comes before each file in the whole, so that errors can say where they are.
 const MARK: &str = "//# file ";
+/// What code that isn't from a file is called there, before its folder if it has one.
+const LOOSE_IN: &str = "the code in ";
 const MAX_FILES: usize = 64;
 /// What reading a byte of code costs, in steps.
 pub const PARSING: u64 = 4;
@@ -22,6 +24,9 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
     if b.done.len() < 2 {
         return Ok(code.into());
     }
+    if marks(&b.out).len() != b.done.len() {
+        return Err(format!("a line starts with {MARK:?}, which is only for code that was put together from files"));
+    }
     let mut names = Names::default();
     host.spent(PARSING * b.out.len() as u64);
     let whole = parse(&b.out, &mut names);
@@ -35,15 +40,17 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
 /// All that such code imports is in it already, and what else it needs can't be
 /// added: a file's name there no longer says where it is.
 fn again(code: &str, host: &dyn Host) -> Result<String, String> {
-    fn stem(path: &str) -> &str {
-        path.rsplit('/').next().unwrap_or("").trim_end_matches(".js")
-    }
     host.spent(PARSING * code.len() as u64);
     let marks = marks(code);
-    let there: BTreeSet<&str> = marks.iter().map(|(_, file)| stem(file)).collect();
+    let there: BTreeSet<&str> = marks.iter().map(|(_, file)| &**file).collect();
+    let known = |i: &Import| {
+        let importer = marks.iter().rev().find(|(start, _)| *start < i.line).map_or("", |(_, file)| file);
+        let importer = importer.strip_prefix(LOOSE_IN).filter(|f| f.ends_with('/')).unwrap_or(importer);
+        resolve(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
+    };
     let mut names = Names::default();
     parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
-    match names.imports.iter().find(|i| !there.contains(stem(&i.from))) {
+    match names.imports.iter().find(|i| !known(i)) {
         Some(i) => Err(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line))),
         None => Ok(code.into()),
     }
@@ -64,7 +71,11 @@ impl Bundle<'_> {
             return Err(format!("an app can have at most {MAX_FILES} files"));
         }
         let loose = path.is_empty() || path.ends_with('/');
-        let called = if loose { "the code" } else { path };
+        let called = &match path {
+            "" => "the code".into(),
+            folder if loose => format!("{LOOSE_IN}{folder}"),
+            file => file.to_string(),
+        };
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
         parse(code, &mut names).map_err(|(line, why)| match loose {
@@ -100,22 +111,7 @@ impl Bundle<'_> {
 
     /// The file that an import means, with its code if it isn't in the whole yet.
     fn find(&self, importer: &str, from: &str) -> Result<(String, Option<String>), String> {
-        let mut at: Vec<&str> = vec![];
-        if from.starts_with('.') {
-            at = importer.split('/').collect();
-            at.pop();
-        }
-        for part in from.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => drop(at.pop().ok_or("that is above the top folder")?),
-                p => at.push(p),
-            }
-        }
-        let path = at.join("/");
-        if path.is_empty() {
-            return Err("say which file to import".into());
-        }
+        let path = resolve(importer, from)?;
         let there = [path.clone(), format!("{path}.js")].into_iter().find_map(|p| {
             if self.done.contains_key(&p) {
                 return Some((p, None));
@@ -124,6 +120,26 @@ impl Bundle<'_> {
             Some((p, Some(code)))
         });
         there.ok_or_else(|| format!("there's no file {path}"))
+    }
+}
+
+/// The path that an import means, though it may leave out the `.js`.
+fn resolve(importer: &str, from: &str) -> Result<String, String> {
+    let mut at: Vec<&str> = vec![];
+    if from.starts_with('.') {
+        at = importer.split('/').collect();
+        at.pop();
+    }
+    for part in from.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(at.pop().ok_or("that is above the top folder")?),
+            p => at.push(p),
+        }
+    }
+    match at.is_empty() {
+        true => Err("say which file to import".into()),
+        false => Ok(at.join("/")),
     }
 }
 

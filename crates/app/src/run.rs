@@ -276,11 +276,22 @@ impl<'h> Machine<'h> {
     }
 
     pub fn charge(&mut self, bytes: usize) -> Res<()> {
+        self.hold(bytes)?;
+        self.work(bytes / 64)
+    }
+
+    /// Count memory for which the work is paid elsewhere.
+    pub fn hold(&mut self, bytes: usize) -> Res<()> {
         self.allocated += bytes;
         if self.allocated > MAX_ALLOC {
             return self.stop("this used too much memory");
         }
-        self.work(bytes / 64)
+        Ok(())
+    }
+
+    /// How much memory was counted so far.
+    pub fn held(&self) -> usize {
+        self.allocated
     }
 
     pub fn alloc(&mut self, c: Cell) -> Res<u32> {
@@ -417,19 +428,21 @@ impl<'h> Machine<'h> {
         }
     }
 
-    pub fn num(&self, v: &Value) -> f64 {
-        match v {
+    /// The number that this is. Reading it from a text is paid for, by how long it is.
+    pub fn num(&mut self, v: &Value) -> Res<f64> {
+        Ok(match v {
             Value::Num(n) | Value::Date(n) => *n,
             Value::Bool(b) => *b as u8 as f64,
             Value::Null => 0.0,
             Value::Str(s) => {
                 // Nobody writes a longer number, and reading one takes a while.
                 if s.len() > 400 {
-                    return f64::NAN;
+                    return Ok(f64::NAN);
                 }
+                self.work(s.len() / 8)?;
                 let s = s.trim();
                 if let Some(h) = s.strip_prefix("0x") {
-                    return u64::from_str_radix(h, 16).map_or(f64::NAN, |n| n as f64);
+                    return Ok(u64::from_str_radix(h, 16).map_or(f64::NAN, |n| n as f64));
                 }
                 if s.is_empty() {
                     0.0
@@ -440,7 +453,7 @@ impl<'h> Machine<'h> {
                 }
             }
             _ => f64::NAN,
-        }
+        })
     }
 
     pub fn text(&mut self, v: &Value) -> Res<Rc<str>> {
@@ -523,7 +536,7 @@ impl<'h> Machine<'h> {
         Ok(match (a, b) {
             (Undefined | Null, Undefined | Null) => true,
             (Undefined | Null, _) | (_, Undefined | Null) => false,
-            (Num(_) | Bool(_), Num(_) | Bool(_) | Str(_)) | (Str(_), Num(_) | Bool(_)) => self.num(a) == self.num(b),
+            (Num(_) | Bool(_), Num(_) | Bool(_) | Str(_)) | (Str(_), Num(_) | Bool(_)) => self.num(a)? == self.num(b)?,
             (Array(_) | Object(_), Str(_) | Num(_)) | (Str(_) | Num(_), Array(_) | Object(_)) => {
                 let (a, b) = (Value::Str(self.text(a)?), Value::Str(self.text(b)?));
                 self.equal(&a, &b)?
@@ -1013,12 +1026,12 @@ impl<'h> Machine<'h> {
                 let n = match key {
                     Value::Num(n) => *n,
                     Value::Str(s) if **s == *"length" => {
-                        let len = self.num(&v).clamp(0.0, MAX_LIST as f64) as usize;
+                        let len = self.num(&v)?.clamp(0.0, MAX_LIST as f64) as usize;
                         self.charge(len * 32)?;
                         self.list_mut(*i)?.resize(len, Value::Undefined);
                         return Ok(());
                     }
-                    k => self.num(k),
+                    k => self.num(k)?,
                 };
                 if n < 0.0 || libm::floor(n) != n || n >= MAX_LIST as f64 {
                     let n = number(n);
@@ -1104,7 +1117,7 @@ impl<'h> Machine<'h> {
             Kind::Update { target, add, prefix } => {
                 let place = self.open(target, scope)?;
                 let old = self.read_place(target, &place, scope)?;
-                let old = self.num(&old);
+                let old = self.num(&old)?;
                 self.write_place(target, &place, Value::Num(old + add), scope)?;
                 Ok(Value::Num(if *prefix { old + add } else { old }))
             }
@@ -1227,9 +1240,9 @@ impl<'h> Machine<'h> {
         let v = self.eval(a, scope)?;
         Ok(match op {
             "!" => Value::Bool(!Self::truthy(&v)),
-            "-" => Value::Num(-self.num(&v)),
-            "+" => Value::Num(self.num(&v)),
-            "~" => Value::Num(!int32(self.num(&v)) as f64),
+            "-" => Value::Num(-self.num(&v)?),
+            "+" => Value::Num(self.num(&v)?),
+            "~" => Value::Num(!int32(self.num(&v)?) as f64),
             "typeof" => Value::Str(Self::kind(&v).into()),
             _ => Value::Undefined,
         })
@@ -1255,7 +1268,7 @@ impl<'h> Machine<'h> {
             "+" => {
                 let simple = |v: &Value| matches!(v, Value::Num(_) | Value::Bool(_) | Value::Null | Value::Undefined);
                 if simple(a) && simple(b) {
-                    return Ok(Value::Num(self.num(a) + self.num(b)));
+                    return Ok(Value::Num(self.num(a)? + self.num(b)?));
                 }
                 let mut out = Text::default();
                 out.write(self, a)?;
@@ -1266,7 +1279,7 @@ impl<'h> Machine<'h> {
                 self.comparing(a, 1)?;
                 let order = match (a, b) {
                     (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
-                    _ => self.num(a).partial_cmp(&self.num(b)),
+                    _ => self.num(a)?.partial_cmp(&self.num(b)?),
                 };
                 Value::Bool(order.is_some_and(|o| match op {
                     "<" => o.is_lt(),
@@ -1280,7 +1293,10 @@ impl<'h> Machine<'h> {
                     let k = self.text(a)?;
                     Value::Bool(self.prop(*i, &k)?.is_some())
                 }
-                Value::Array(i) => Value::Bool((self.num(a) as usize) < self.list(*i).len() && self.num(a) >= 0.0),
+                Value::Array(i) => {
+                    let n = self.num(a)?;
+                    Value::Bool((n as usize) < self.list(*i).len() && n >= 0.0)
+                }
                 _ => return self.throw("`in` needs an object"),
             },
             "instanceof" => Value::Bool(matches!(
@@ -1288,7 +1304,7 @@ impl<'h> Machine<'h> {
                 (Value::Array(_), Value::Native("Array")) | (Value::Date(_), Value::Native("Date"))
             )),
             _ => {
-                let (x, y) = (self.num(a), self.num(b));
+                let (x, y) = (self.num(a)?, self.num(b)?);
                 let (i, j) = (int32(x), int32(y));
                 Value::Num(match op {
                     "-" => x - y,

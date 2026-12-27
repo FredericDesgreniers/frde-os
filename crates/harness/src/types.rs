@@ -15,6 +15,10 @@ pub const MAX_EFFECTS: usize = 64;
 pub const MAX_PROMPT: usize = 8 * 1024;
 /// Model calls one prompt may make before the turn is stopped.
 pub const MAX_STEPS: u32 = 100;
+/// Work that one step may do, in steps of code, so that nothing else waits long.
+/// About 3 seconds on a slow machine. Even if each took as long as the tests allow,
+/// it would be done before the kernel gives up, which is after 15.
+pub const MAX_WORK: u64 = 60_000_000;
 /// Commands in one answer of the model.
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_ATTEMPTS: u32 = 5;

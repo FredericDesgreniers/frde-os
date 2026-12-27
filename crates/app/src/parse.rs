@@ -227,8 +227,11 @@ impl Names {
 enum Tok {
     Num(f64),
     Str(Rc<str>),
-    /// Text pieces, and the source and line of what's between them.
-    Template(Vec<Rc<str>>, Vec<(String, u32)>),
+    /// A text with `, or its start if there is a `${` after it. What is in that comes
+    /// next, like any other code, so that nothing is read twice.
+    Template(Rc<str>, bool),
+    /// The text after a `}`, and whether there is another `${` after it.
+    After(Rc<str>, bool),
     Word(Rc<str>),
     Punct(&'static str),
     End,
@@ -328,6 +331,8 @@ fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<
 fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
+    // For each `${` that we're in: how many braces are open in it, and its line.
+    let mut inside: Vec<(u32, u32)> = vec![];
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {
@@ -409,83 +414,73 @@ fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
             i += 1;
             Tok::Str(s.into())
         } else if c == '`' {
-            let (mut texts, mut parts, mut s) = (vec![], vec![], String::new());
             i += 1;
-            loop {
-                match chars.get(i) {
-                    None => return Err((at, "a text is missing its closing `".into())),
-                    Some('`') => break,
-                    Some('\\') => {
-                        i += 1;
-                        escape(&chars, &mut i, line, &mut s)?;
-                    }
-                    Some('$') if chars.get(i + 1) == Some(&'{') => {
-                        i += 2;
-                        let (start, first) = (i, line);
-                        let end = closing(&chars, &mut i, &mut line).ok_or((at, "a ${ is missing its }".to_string()))?;
-                        parts.push((chars[start..end].iter().collect(), first));
-                        texts.push(core::mem::take(&mut s).into());
-                    }
-                    Some(o) => {
-                        line += (*o == '\n') as u32;
-                        s.push(*o);
-                        i += 1;
-                    }
-                }
+            let (text, more) = piece(&chars, &mut i, &mut line)?;
+            if more {
+                inside.push((0, at));
             }
+            Tok::Template(text, more)
+        } else if let ('}', Some((0, _))) = (c, inside.last()) {
             i += 1;
-            texts.push(s.into());
-            Tok::Template(texts, parts)
+            let (text, more) = piece(&chars, &mut i, &mut line)?;
+            if !more {
+                inside.pop();
+            }
+            Tok::After(text, more)
         } else {
             let rest: String = chars[i..].iter().take(4).collect();
             let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or((line, format!("unexpected {c}")))?;
             // `a?.5:b` is a condition, not a chain.
             let p = if *p == "?." && chars.get(i + 2).is_some_and(char::is_ascii_digit) { "?" } else { p };
             if p == "/" {
-                let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(..) | Tok::Punct(")" | "]" | "}")));
+                let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Punct(")" | "]" | "}")));
                 let word = matches!(out.last().map(|t| &t.tok), Some(Tok::Word(w)) if !RESERVED.contains(&&**w));
                 if !value && !word {
                     return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
                 }
             }
             i += p.len();
+            if let Some((open, _)) = inside.last_mut() {
+                *open = *open + (p == "{") as u32 - (p == "}") as u32;
+            }
             Tok::Punct(p)
         };
         out.push(Token { tok, line: at, fresh });
         fresh = false;
     }
+    if let Some((_, line)) = inside.last() {
+        return Err((*line, "a ${ is missing its }".into()));
+    }
     out.push(Token { tok: Tok::End, line, fresh: true });
     Ok(out)
 }
 
-/// Find the `}` that ends a `${`, skipping nested braces and texts.
-fn closing(chars: &[char], i: &mut usize, line: &mut u32) -> Option<usize> {
-    // Each entry is what we're inside of: a brace, or a quote.
-    let mut inside = vec!['{'];
-    while let Some(c) = chars.get(*i) {
-        *line += (*c == '\n') as u32;
-        *i += 1;
-        match (*inside.last()?, *c) {
-            ('{', '}') => {
-                inside.pop();
-                if inside.is_empty() {
-                    return Some(*i - 1);
-                }
-            }
-            ('{', '{' | '"' | '\'' | '`') => inside.push(*c),
-            ('{', _) => {}
-            (_, '\\') => *i += 1,
-            ('`', '$') if chars.get(*i) == Some(&'{') => {
+/// The text up to the next `${` or the closing `, and whether it's a `${`.
+fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool)> {
+    let (at, mut s) = (*line, String::new());
+    loop {
+        match chars.get(*i) {
+            None => return Err((at, "a text is missing its closing `".into())),
+            Some('`') => {
                 *i += 1;
-                inside.push('{');
+                return Ok((s.into(), false));
             }
-            (q, c) if q == c => {
-                inside.pop();
+            Some('\\') => {
+                *i += 1;
+                *line += (chars.get(*i) == Some(&'\n')) as u32;
+                escape(chars, i, *line, &mut s)?;
             }
-            _ => {}
+            Some('$') if chars.get(*i + 1) == Some(&'{') => {
+                *i += 2;
+                return Ok((s.into(), true));
+            }
+            Some(o) => {
+                *line += (*o == '\n') as u32;
+                s.push(*o);
+                *i += 1;
+            }
         }
     }
-    None
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
@@ -574,6 +569,7 @@ impl Parser<'_> {
             Tok::Num(n) => format!("{n}"),
             Tok::Str(s) => format!("\"{}\"", s.chars().take(20).collect::<String>()),
             Tok::Template(..) => "a `text`".into(),
+            Tok::After(..) => "}".into(),
             Tok::Word(w) => w.to_string(),
             Tok::Punct(p) => p.to_string(),
             Tok::End => "the end of the code".into(),
@@ -1202,25 +1198,22 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
-        if matches!(self.tok(), Tok::End) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
+        if matches!(self.tok(), Tok::End | Tok::After(..)) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
             return self.fail(&format!("unexpected {}", self.found()));
         }
         let kind = match self.next() {
             Tok::Num(n) => Kind::Num(n),
             Tok::Str(s) => Kind::Str(s),
-            Tok::Template(texts, parts) => {
-                let mut values = vec![];
-                for (src, line) in parts {
-                    // Read the inner code with the same parser, so that limits still hold.
-                    let outer = core::mem::replace(&mut self.ahead, Ahead::new(tokens(&src, line)?));
-                    let e = self.expression();
-                    let whole = self.is_end();
-                    let found = self.found();
-                    self.ahead = outer;
-                    values.push(e?);
-                    if !whole {
-                        return Err((line, format!("unexpected {found} inside ${{ }}")));
-                    }
+            Tok::Template(text, mut more) => {
+                let (mut texts, mut values) = (vec![text], vec![]);
+                while more {
+                    values.push(self.expression()?);
+                    let Tok::After(text, another) = self.tok().clone() else {
+                        return self.fail(&format!("unexpected {} inside ${{ }}", self.found()));
+                    };
+                    self.next();
+                    texts.push(text);
+                    more = another;
                 }
                 Kind::Template(Many(texts), Many(values))
             }
@@ -1230,7 +1223,7 @@ impl Parser<'_> {
                 return Ok(e);
             }
             Tok::Punct("[") => Kind::Array(self.args("]")?),
-            Tok::Punct(_) | Tok::End => self.object()?,
+            Tok::Punct(_) | Tok::End | Tok::After(..) => self.object()?,
             Tok::Word(w) => match &*w {
                 "true" => Kind::Bool(true),
                 "false" => Kind::Bool(false),

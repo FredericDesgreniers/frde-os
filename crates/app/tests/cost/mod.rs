@@ -29,6 +29,9 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static MEMORY: Counted = Counted;
 
+/// The most nanoseconds that a step of code may take, whatever it does.
+pub const STEP: u64 = 200;
+
 /// Nanoseconds that this thread has worked. Unlike a clock, it doesn't matter to
 /// this how busy the computer is with other things.
 pub fn worked() -> u64 {

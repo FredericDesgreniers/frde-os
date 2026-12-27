@@ -324,6 +324,7 @@ fn worst_calls() {
         "'é'.repeat(500000)",
         "'\"'.repeat(1000000)",
         "'1.' + '0'.repeat(397) + '1'",
+        "'0.' + '0'.repeat(300) + '1234567890'.repeat(9)",
         "(() => { const l = Array(100000); l[0] = l; return l })()",
         "Array(100000).fill('ab')",
         "Array(8000).fill('x'.repeat(1000000))",
@@ -332,6 +333,8 @@ fn worst_calls() {
         "(() => { const o = {}; for (let i = 0; i < 9; i++) o['x'.repeat(900000) + i] = i; return o })()",
         "(() => { const m = new Map(); for (let i = 0; i < 500; i++) m.set(i, i); return m })()",
         "() => 'x'.repeat(100000)",
+        // Small objects take far more room as JSON.
+        "(() => { let o = {a: 0}; for (let i = 0; i < 30; i++) o = {a: o}; return Array(24).fill(Array(1000).fill(o)) })()",
         "new Date(5)",
     ];
     // The thing itself, among small things, and as lists of arguments.
@@ -490,11 +493,19 @@ fn deep_code_is_paid_for() {
         let most = used(|| error = fos_app::script(code, &host).error);
         let nanos = worked() - start;
         assert!(error.as_ref().is_none_or(|e| e.contains("nested too deeply") || e.contains("split it up")), "{error:?}: {code}");
-        nanos < 3_000_000 + 300 * host.1.get() && most < 100
+        nanos < 3_000_000 + cost::STEP * host.1.get() && most < 100
     };
     let mut slow = vec![];
     for (n, a) in parts.iter().enumerate() {
         for b in &parts[n..] {
+            // Something long that is read again only once for each level is slow too.
+            if a.0 == b.0 {
+                let long = ";;".repeat(60_000);
+                let codes = [50, 20, 8].map(|n| format!("function all() {{ {}{long}{} }}", a.0.repeat(n), a.1.repeat(n)));
+                if let Some(code) = codes.iter().find(|code| !(0..4).any(|_| read(code))) {
+                    slow.push(format!("long code in {} times {} …", code.matches(a.0).count(), a.0));
+                }
+            }
             // First a little, or what is slow would take forever.
             for levels in [6, 8, 12, 50] {
                 let code = format!("function all() {{ {}{} }}", [a.0, b.0].concat().repeat(levels), [b.1, a.1].concat().repeat(levels));
@@ -518,6 +529,8 @@ fn large_apps_are_paid_for() {
         "let x = {}; const top = x; for (let i = 0; i < 40; i++) { x[k + i] = {}; x = x[k + i] } state = [top, Array(9000).fill(x)]",
         "state = Array(100000).fill('ab')",
         "state = Array(9000).fill('x'.repeat(1000000))",
+        "state = Array(60000).fill(0).map(a => ({a}))",
+        "state = Array(60000).fill(state)",
         "const x = Array(100000); state = [x, x, x, x, x, x]",
         "state = new Map(); for (let i = 0; i < 2000; i++) state.set({i}, k)",
         "state = {}; for (let i = 0; i < 2000; i++) state['k' + i] = i",
@@ -592,7 +605,7 @@ fn within_limits(code: &str, made: u64) {
         let (nanos, steps, most) = timed(code, time);
         assert!(steps >= made, "this isn't code: {}", &code[code.len().saturating_sub(200)..]);
         let steps = steps - made;
-        if nanos < time / 2 + 300 * steps && most < 200 {
+        if nanos < time / 2 + cost::STEP * steps && most < 200 {
             return;
         }
         last = format!("{} ms and {most} MB for {steps} steps", nanos / 1_000_000);
@@ -916,6 +929,17 @@ fn code_in_several_files() {
     assert_eq!(fos_app::script(&whole, &ok).error.unwrap(), "apps/a/lib/area.js line 4: nothing isn't defined");
     // What was put together once stays as it is.
     assert_eq!(fos_app::bundle("", &whole, &files(vec![])).unwrap(), whole);
+    // It can't quietly get another file with the same name, wherever the first ones were.
+    for folder in ["", "apps/", "apps/b/"] {
+        let whole = fos_app::bundle(folder, "import {W} from '/apps/a/size.js';\nimport {H} from '/apps/a/size.js'; print(W, H)", &ok).unwrap();
+        assert_eq!(fos_app::bundle("else.js", &whole, &files(vec![])).as_ref(), Ok(&whole));
+        for other in ["./size.js", "/apps/b/size.js", "a/size.js", "../../../size"] {
+            let e = fos_app::bundle("", &whole.replacen("/apps/a/size.js", other, 1), &ok).unwrap_err();
+            assert!(e.contains("line 1: this code was put together"), "{e}");
+        }
+    }
+    let near = fos_app::bundle("apps/a/", "import {W} from './size.js'; print(W)", &ok).unwrap();
+    assert_eq!(fos_app::bundle("", &near, &files(vec![])).as_ref(), Ok(&near));
     // Alone it isn't touched at all.
     assert_eq!(fos_app::bundle("x.js", "print(1)", &ok).unwrap(), "print(1)");
 
@@ -930,12 +954,34 @@ fn code_in_several_files() {
     wrong("import './s.js'", files(vec![("s.js", "\n\n(")]), "s.js line 3");
     wrong("import './s.js'; let b", files(vec![("s.js", "let a /* oops")]), "missing its */");
     wrong("import x from './s.js'", files(vec![("s.js", "")]), "write imports as");
+    wrong("import {a} from './s.js'", files(vec![("s.js", "export const a = 1\n//# file b.js\n")]), "which is only for");
     wrong("export default 1", files(vec![]), "only `export function`");
     wrong("import {q} from './s.js'; let p", files(vec![("s.js", "export const {p, r: [q]} = {}")]), "p is declared in both");
     // They may import each other.
     let round = files(vec![("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
     let whole = fos_app::bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();
     assert_eq!(fos_app::script(&whole, &round).printed, "1\n");
+}
+
+/// The code in a text is read like any other, however it's nested.
+#[test]
+fn code_in_texts() {
+    let run = |code: &str| fos_app::script(code, &Nothing);
+    let code = r"const a = 1, o = {b: {c: 2}};
+print(`${a}`, `x${a}y${ {a: 3}.a }z`, `${`${`${a + 1}`}!`}?`, `}{$a \${a} \``, `${'}`${'}`);
+print(`${ /* } ` */ [1, 2].map(n => { return `<${n}>` }).join('') // }
+}`, `${o.b.c}${(() => { const {b: {c}} = o; return `${c}}` })()}`, `a
+b` + `c`, `${4}` / 2)";
+    let ran = run(code);
+    assert_eq!((ran.printed.as_str(), ran.error), ("1 x1y3z 2!? }{$a ${a} ` }`${\n<1><2> 22} a\nbc 2\n", None));
+    let wrong = |code: &str, why: &str| assert_eq!(run(code).error.as_deref(), Some(why), "{code}");
+    wrong("\n`a${}b`", "line 2: unexpected }");
+    wrong("`a${1 2}b`", "line 1: unexpected 2 inside ${ }");
+    wrong("`a\n${1;}b`", "line 2: unexpected ; inside ${ }");
+    wrong("\n`a${1", "line 2: a ${ is missing its }");
+    wrong("\n`a${1}b\n", "line 2: a text is missing its closing `");
+    wrong("`${(1}`", "line 1: expected ) but found }");
+    wrong("`a\n\n${1}\n${no}`", "line 4: no isn't defined");
 }
 
 #[test]

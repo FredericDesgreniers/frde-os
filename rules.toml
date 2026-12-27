@@ -330,6 +330,34 @@ without = "false"
 test = "crates/app/tests/language.rs nothing_runs_away"
 
 [[rule]]
+rule = "Reading a number from a text pays for how long the text is"
+file = "crates/app/src/run.rs"
+code = "self.work(s.len() / 8)?;"
+without = ""
+test = "crates/app/tests/language.rs nothing_runs_away"
+
+[[rule]]
+rule = "Data for the system pays for the room it takes, not only for its text"
+file = "crates/app/src/keep.rs"
+code = "m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;"
+without = ""
+test = "crates/app/tests/language.rs nothing_runs_away"
+
+[[rule]]
+rule = "One command of a script or an app can only be so large"
+file = "crates/app/src/lib_calls.rs"
+code = "self.held() - before > MAX_COMMAND"
+without = "false"
+test = "crates/sim/tests/tools.rs no_step_takes_forever"
+
+[[rule]]
+rule = "A draft of code that failed never replaces someone's file"
+file = "crates/harness/src/runtime.rs"
+code = "!self.state.files.contains_key(p) || *n > 0 && its(p)"
+without = "*n > 0"
+test = "crates/sim/tests/tools.rs code_that_fails_is_kept_as_a_draft"
+
+[[rule]]
 rule = "Saving an app pays for every path that it writes"
 file = "crates/app/src/keep.rs"
 code = "m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;"

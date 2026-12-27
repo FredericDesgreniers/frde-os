@@ -196,8 +196,14 @@ fn code_that_fails_is_kept_as_a_draft() {
     let said = d.give(json!({"do": "view.save", "name": "Hi", "code": code}));
     assert!(said.contains("nme isn't defined") && said.contains("apps/Hi.js"), "{said}");
     assert_eq!(d.file("apps/Hi.js"), code);
-    // What is there already stays.
-    assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": "nope"})).contains("apps/Hi (draft).js"));
+    // What is there already stays, unless it's an earlier draft of this request.
+    for code in ["nope", "neither"] {
+        assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": code})).contains("apps/Hi (draft).js"));
+        assert_eq!(d.file("apps/Hi (draft).js"), code);
+    }
+    d.rt.submit(1000, Actor::User, Command::FileWrite { path: "apps/Hi (draft).js".into(), content: "mine".into() }).unwrap();
+    assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": "nope"})).contains("apps/Hi (draft 2).js"));
+    assert_eq!(d.file("apps/Hi (draft).js"), "mine");
     assert_eq!(d.file("apps/Hi.js"), code);
     d.step(json!([{"do": "file.edit", "path": "apps/Hi.js", "old": "nme", "new": "\"me\""}, {"do": "view.save", "name": "Hi", "file": "apps/Hi.js"}]));
     assert!(d.rt.state().views["Hi"].is_app());
@@ -355,8 +361,20 @@ fn no_step_takes_forever() {
         ("long names on screen", [vec![json!({"do": "view.save", "name": "Slow", "code": paths})], vec![json!({"do": "app.key", "name": "Slow", "key": "a"}); 31]].concat()),
         ("long texts", vec![json!({"do": "run", "code": "const c = 'é'.repeat(500000); for (let i = 0; i < 15000; i++) 'a'.localeCompare(c)"}); 32]),
     ];
-    for (what, commands) in steps {
-        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}("))]);
+    let chain = |command: &str| json!({"do": "run", "code": format!("let o = {{a: 0}}; for (let i = 0; i < 30; i++) o = {{a: o}}; const l = Array(1000).fill(o); for (const n of [24, 5, 4, 3, 2, 2, 2]) os({command})")});
+    let small = format!("{{\"l\": [{}0]}}", "{\"a\": 0}, ".repeat(25_000));
+    let nested = format!("{}a{}{}", "`${".repeat(116), ";;".repeat(125_000), "}`".repeat(116));
+    let more = [
+        ("many objects", vec![chain("{do: 'app.set', name: 'Slow', values: {'state.n': Array(n).fill(l)}}"); 32]),
+        ("objects that nobody asked for", vec![chain("{do: 'file.list', l: Array(n).fill(l)}"); 32]),
+        ("small objects", vec![json!({"do": "run", "code": format!("const j = JSON.parse(read('small')); os({{do: 'app.run', name: 'Slow', action: 'x', with: j}})")}); 32]),
+        ("code in texts", vec![script("{do: 'app.try', file: 'nested.js'}"); 32]),
+        ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
+    ];
+    // Even if all of it were as slow as the tests of the language allow, with a last command after it.
+    const { assert!((MAX_WORK + 10_000_000) * cost::STEP < 15_000_000_000) };
+    for (what, commands) in steps.into_iter().chain(more) {
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
         d.step(json!(commands));

@@ -109,9 +109,6 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
-/// Work that one step may do, in steps of code, so that nothing else waits long.
-/// About 6 seconds on a slow machine. The kernel gives up after 15.
-const MAX_WORK: u64 = 120_000_000;
 /// What a command costs by itself, and what looking at the past does.
 const COMMAND: u64 = 100_000;
 const LOOKING_BACK: u64 = 10_000_000;
@@ -496,13 +493,15 @@ impl<D: BlockDevice> Runtime<D> {
         if let Err(mut reason) = self.check(&command) {
             let coded = matches!(command, Command::Run { .. } | Command::AppTry { .. } | Command::ViewSave { tree: None, .. });
             let what = command.describe();
-            if let (Actor::Agent { .. }, Command::ViewSave { name, code: Some(content), .. }) = (actor, command) {
+            if let (Actor::Agent { turn }, Command::ViewSave { name, code: Some(content), .. }) = (actor, command) {
                 // So that it can fix one line, and doesn't have to send all of it again.
-                let path = format!("apps/{name}.js");
-                // That may be something else, and nobody asked to replace it.
-                let path = if self.state.files.contains_key(&path) { format!("apps/{name} (draft).js") } else { path };
-                let draft = Command::FileWrite { path: path.clone(), content };
-                if self.check(&draft).is_ok() {
+                // A file that is there may be something else, and nobody asked to replace it.
+                // Only an earlier draft of this request can go.
+                let its = |p: &String| self.state.did(*turn).is_some_and(|d| d.changed.iter().any(|c| !c.view && c.name == *p && self.state.as_left(c)));
+                let mut names = [format!("apps/{name}.js"), format!("apps/{name} (draft).js")].into_iter().enumerate().chain((2..100).map(|n| (n, format!("apps/{name} (draft {n}).js"))));
+                let free = names.find(|(n, p)| !self.state.files.contains_key(p) || *n > 0 && its(p));
+                let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
+                if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
                     self.named.insert(path.clone());
                     self.perform(actor, draft);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
