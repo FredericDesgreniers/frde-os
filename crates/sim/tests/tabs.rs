@@ -1061,12 +1061,21 @@ fn a_sign_in_goes_where_the_machine_goes() {
     b.run(5);
     assert!(b.signed() > 0, "it wasn't signed in after the move");
     assert!(!serde_json::to_string(b.state("b")).unwrap().contains(TOKEN));
-    // The hour goes on too.
+    // The hour goes on too. The apps look again every 10 minutes.
     b.slow = false;
-    b.up += 3_600_000;
-    b.ask("b", "/install Calendar");
     b.run(5);
-    assert_eq!(b.signed(), 0);
+    b.signed();
+    let mut minutes = 0;
+    loop {
+        b.up += 660_000;
+        b.run(5);
+        if b.signed() == 0 {
+            break;
+        }
+        minutes += 11;
+        assert!(minutes < 60, "it's still signed in after an hour");
+    }
+    assert_eq!(minutes, 55);
 }
 
 /// Notes are checked like anything from outside: junk, notes out of order, and

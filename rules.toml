@@ -277,3 +277,96 @@ file = "crates/harness/src/runtime.rs"
 code = "self.state.stored_bytes() - size(&self.state) + size(then) > self.budget"
 without = "false"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
+
+# One machine in many tabs
+
+[[rule]]
+rule = "A tab only joins a machine that it asked"
+file = "crates/web/src/tabs.rs"
+code = "tab == me && !self.joined && self.asked.is_some()"
+without = "tab == me"
+test = "crates/sim/tests/browser.rs a_hostile_page_changes_nothing"
+
+[[rule]]
+rule = "A tab that missed something starts from the state again"
+file = "crates/web/src/tabs.rs"
+code = "s.events == after"
+without = "s.events < u64::MAX"
+test = "crates/sim/tests/tabs.rs a_hostile_tab_changes_nothing"
+
+[[rule]]
+rule = "What someone asks between two machines is kept"
+file = "crates/web/src/tabs.rs"
+code = "return self.queue.push(wanted);"
+without = "return;"
+test = "crates/sim/tests/tabs.rs nothing_asked_between_machines_is_lost"
+
+[[rule]]
+rule = "Someone hears when nobody knows whether what they asked was done"
+file = "crates/web/src/tabs.rs"
+code = "!lost.is_empty()"
+without = "false"
+test = "crates/sim/tests/tabs.rs a_tab_says_what_became_of_it"
+
+[[rule]]
+rule = "A sign-in lasts as long in another tab"
+file = "crates/web/src/tabs.rs"
+code = "until.saturating_sub(self.up) / 1000"
+without = "until / 1000"
+test = "crates/sim/tests/tabs.rs a_sign_in_goes_where_the_machine_goes"
+
+[[rule]]
+rule = "Only proof counts for having connected an account"
+file = "crates/web/src/tabs.rs"
+code = "all && self.google.as_ref().is_some_and(|(_, until)| self.up < *until)"
+without = "all"
+test = "crates/sim/tests/tabs.rs every_tab_says_whether_it_connected"
+
+[[rule]]
+rule = "Two tabs never share a screen"
+file = "crates/web/src/lib.rs"
+code = "screens.contains_key(s) && free(s)"
+without = "screens.contains_key(s)"
+test = "crates/sim/tests/tabs.rs a_tab_that_is_loaded_again_has_its_screen"
+
+[[rule]]
+rule = "A new tab gives back the screen of one that is still there"
+file = "crates/web/src/lib.rs"
+code = "self.make_room(now)?;"
+without = ""
+test = "crates/sim/tests/tabs.rs a_new_tab_takes_nobodys_screen"
+
+[[rule]]
+rule = "The machine doesn't move while it waits for an answer"
+file = "crates/web/src/lib.rs"
+code = "matches!(e.state, EffectState::Running { .. })"
+without = "false"
+test = "crates/sim/tests/tabs.rs the_machine_moves_to_where_you_look"
+
+[[rule]]
+rule = "The machine doesn't leave a disk that won't last"
+file = "crates/web/src/lib.rs"
+code = "!self.durable"
+without = "false"
+test = "crates/sim/tests/tabs.rs a_machine_without_a_disk_stays"
+
+[[rule]]
+rule = "What another tab may ask of the past is limited"
+file = "crates/web/src/distant.rs"
+code = "(*most).min(100)"
+without = "*most"
+test = "crates/sim/tests/tabs.rs a_search_from_a_tab_is_limited"
+
+[[rule]]
+rule = "There is a limit to screens"
+file = "crates/harness/src/runtime.rs"
+code = "there && screens.len() >= MAX_SCREENS"
+without = "false"
+test = "crates/sim/tests/tabs.rs there_is_a_limit_to_tabs"
+
+[[rule]]
+rule = "A command happens on the screen that it came from"
+file = "crates/harness/src/runtime.rs"
+code = "self.run(&actor, command)"
+without = "self.screen = 0; self.run(&actor, command)"
+test = "crates/sim/tests/tabs.rs each_tab_has_its_own_screen"
