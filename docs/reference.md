@@ -17,7 +17,8 @@ Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-
 and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
-OpenRouter gets what the agent sees: prompts, chat, the start of each file, whole
+OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
+yourself (what you pressed and typed in apps, and what it changed), the start of each file, whole
 files and pages that it reads, the open app or view with its variables, timers,
 and messages and web requests that aren't settled.
 
@@ -68,7 +69,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 40 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 42 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk

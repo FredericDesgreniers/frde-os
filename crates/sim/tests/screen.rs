@@ -580,7 +580,7 @@ fn an_agent_drives_an_app() {
     let vars = d.rt.state().views["List"].vars.clone();
     assert_eq!(vars, serde_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
     let results = seen["results"].to_string();
-    for said in ["state.items.1 = \\\"eggs", "only: Add", "oat milk", "shown"] {
+    for said in ["state.items got [\\\"eggs", "only: Add", "oat milk", "shown"] {
         assert!(results.contains(said), "{said}: {results}");
     }
     assert_eq!(seen["open_app"]["variables"], vars);
@@ -602,6 +602,155 @@ fn an_agent_drives_an_app() {
     let before = d.rt.state().events;
     d.key(Key::Up);
     assert!(d.rt.state().events - before < 50);
+}
+
+/// What the person does directly, the agent knows: what, when and what it changed.
+#[test]
+fn the_agent_knows_what_was_done_by_hand() {
+    let code = "let state = {items: ['eggs', 'milk']}; let every = 1000;
+        function tick() { os({do: 'file.write', path: 'log.txt', content: String(now())}) }
+        function view() { return [{type: 'input', name: 'what'}, {type: 'button', label: 'Add', action: f => { state.items.push(f.what) }},
+        ...state.items.map((it, i) => ({type: 'button', label: 'Remove', action: () => { state.items.splice(i, 1) }}))] }
+        function key(k) { if (k === 'a') state.items.pop() }";
+    let mut d = Desk::new("Groceries", code);
+    let press = |button: &str, n, form| Command::AppPress {
+        name: "Groceries".into(),
+        press: serde_json::from_value(serde_json::json!({"button": button, "n": n, "form": form})).unwrap(),
+    };
+    d.rt.submit(d.now, Actor::User, press("Add", 0, serde_json::json!({"what": "bread"}))).unwrap();
+    d.pass(5000);
+    d.rt.submit(d.now, Actor::User, press("Remove", 1, serde_json::json!({}))).unwrap();
+    assert_eq!(d.data("Groceries")["items"], serde_json::json!(["milk", "bread"]));
+    for key in ["a", " ", "b"] {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Groceries".into(), key: key.into() }).unwrap();
+    }
+    // A button on a fixed screen is the person's too, but not what the agent does.
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None }).unwrap();
+    d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
+    d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
+    d.now += 7000;
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "what did I do?".into() }).unwrap();
+
+    let seen = start(&mut d.rt, d.now).request["by_hand"].clone();
+    let acts = seen.as_array().unwrap();
+    let find = |did: &str| acts.iter().find(|a| a["did"].as_str().unwrap().contains(did)).unwrap_or_else(|| panic!("{did}: {seen}"));
+    let added = find("Groceries: pressed Add, with {\"what\":\"bread\"}");
+    assert!(added["changed"].as_str().unwrap().contains("bread"), "{seen}");
+    let removed = find("Groceries: pressed Remove");
+    assert_eq!(removed["changed"], "Now state.items lost [\"eggs\"].");
+    assert_eq!(removed["seconds_ago"], 7);
+    assert!(added["seconds_ago"].as_u64() >= Some(12), "{seen}");
+    assert_eq!(find("key a, Space, b")["changed"], "Now state.items lost [\"bread\"].");
+    find("Tea");
+    // Neither what an app did by itself nor what the agent did is the person's.
+    assert!(d.rt.state().files.contains_key("log.txt"));
+    for other in ["log.txt", "light", "tick"] {
+        assert!(!seen.to_string().contains(other), "{other}: {seen}");
+    }
+
+    // It survives a restart, and doesn't grow without end.
+    let acts = d.rt.state().acts.clone();
+    let mut rt = Runtime::open(d.rt.into_device(), d.now).ok().unwrap().0;
+    assert_eq!(rt.state().acts, acts);
+    for i in 0..100 {
+        rt.submit(d.now, Actor::User, press("Add", 0, serde_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
+    }
+    assert_eq!(rt.state().acts.len(), 30);
+    assert!(serde_json::to_string(&rt.state().acts).unwrap().len() < 40_000);
+}
+
+/// In a long list the log keeps the whole new list, and the agent still learns
+/// which one went. What the press made the app do belongs to it too.
+#[test]
+fn the_agent_knows_what_a_press_led_to() {
+    let code = "let state = {items: []}; for (let i = 0; i < 12; i++) state.items.push({what: 'a thing with a long name, number ' + i, done: false});
+        let every = 1000; function tick() { os({do: 'file.write', path: 'tick.txt', content: 'x'}) }
+        function view() { return [{type: 'button', label: 'Clean up', action: () => { os({do: 'file.delete', path: 'notes.txt'}) }},
+        {type: 'button', label: 'y'.repeat(3000), action: () => {}},
+        ...state.items.map((it, i) => ({type: 'button', label: 'Remove', action: () => { state.items.splice(i, 1) }}))] }";
+    let mut d = Desk::new("Long", code);
+    let press = |button: &str, n| Command::AppPress {
+        name: "Long".into(),
+        press: serde_json::from_value(serde_json::json!({"button": button, "n": n})).unwrap(),
+    };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    let send = Command::MessageSend { to: "Sam".into(), body: "hello".into() };
+    for c in [write, press("Remove", 9), press("Clean up", 0), press(&"y".repeat(3000), 1), send] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let acts = d.rt.state().acts.clone();
+    let find = |what: &str| acts.iter().find(|a| a.what.contains(what)).unwrap_or_else(|| panic!("{what}: {acts:?}"));
+    let removed = &find("pressed Remove").changed[0];
+    assert!(removed.starts_with("Now state.items lost [{") && removed.contains("number 7"), "{removed}");
+    assert_eq!(removed.matches("number").count(), 1, "{removed}");
+    assert_eq!(find("pressed Clean up").changed, ["Then: deleted notes.txt."]);
+    assert!(find("pressed yyy").what.len() < 200);
+    find("send to Sam: hello");
+    assert!(!format!("{:?}", d.rt.state().recent).contains("hello"));
+    // What it does later by itself is not from the press.
+    d.rt.submit(d.now, Actor::User, press("Clean up", 0)).unwrap();
+    d.pass(5000);
+    assert!(d.rt.state().files.contains_key("tick.txt"));
+    assert!(!format!("{:?}", d.rt.state().acts).contains("tick.txt"));
+
+    // A press that goes through another app shows all of it. A crash belongs
+    // to a press that caused it, and not to one from long before.
+    let code = "let state = {n: 0}; let every = 1000; let left = 3; const e = 'é'.repeat(400);
+        function tick() { if (state.n && --left < 0) state.n.x.y = 1 }
+        function view() { return [{type: 'button', label: 'Go', action: () => { state.n++; state.long = e;
+            os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
+        {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
+    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
+    let first = |button: &str| Command::AppPress { name: "First".into(), press: serde_json::from_value(serde_json::json!({"button": button})).unwrap() };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    for c in [save, write, Command::ViewOpen { name: "First".into() }, first("Go")] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let went = d.rt.state().acts.back().unwrap().clone();
+    let all = went.changed.join(" ");
+    assert!(all.starts_with("Now state.n = 1 (was 0), state.long = "), "{all}");
+    assert!(all.contains("Then: Long: pressed Clean up. Then: deleted notes.txt. Then: wrote a.txt (1 B)."), "{all}");
+    d.pass(6000);
+    assert!(d.rt.state().views["First"].error.is_some());
+    assert_eq!(d.rt.state().acts.back(), Some(&went));
+    d.rt.submit(d.now, Actor::User, Command::AppRestart { name: "First".into(), fresh: false }).unwrap();
+    d.rt.submit(d.now, Actor::User, first("Break")).unwrap();
+    let broke = d.rt.state().acts.back().unwrap();
+    assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
+}
+
+/// Clicks through the real screen: the agent can tell the person's button from
+/// what the app does by itself, also when both give the same command.
+#[test]
+fn a_click_is_the_persons() {
+    let code = "let state = {n: 0, notes: ['a']}; let every = 100;
+        function tick() { if (++state.n % 40 === 0) os({do: 'message.send', to: 'Robot', body: 'tick'}) }
+        function key(k) { if (k === 'x') state.n.x.y = 1 }
+        function view() { return [{type: 'input', name: 'to'}, {type: 'button', label: 'Send', action: {do: 'message.send', to: '{{to}}', body: 'hello'}}] }";
+    let mut d = Desk::new("Mail", code);
+    d.pass(6000);
+    d.draw();
+    d.key(Key::Tab);
+    "Kim".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Tab);
+    d.key(Key::Enter);
+    d.pass(5000);
+    let seen = format!("{:?}", d.rt.state().acts);
+    assert!(d.rt.state().acts.back().unwrap().what == "Mail: pressed a button: asked to send to Kim: hello", "{seen}");
+    assert!(!seen.contains("Robot"), "{seen}");
+    assert!(d.rt.state().recent.iter().any(|l| l.starts_with("view:Mail") && l.contains("send")));
+
+    // Starting over says what was lost.
+    let restart = serde_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: serde_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
+    d.rt.submit_raw(d.now, "Mail", &restart).unwrap();
+    let last = d.rt.state().acts.back().unwrap();
+    assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "{last:?}");
+
+    // What doesn't fit is marked, not silently gone.
+    let set = |v: serde_json::Value| Command::AppSet { name: "Mail".into(), values: v.as_object().unwrap().clone() };
+    d.rt.submit(d.now, Actor::User, set(serde_json::json!({"state.notes": ["é".repeat(5000)]}))).unwrap();
+    assert!(d.rt.state().acts.back().unwrap().changed[0].contains('…'));
 }
 
 /// Disks from before apps were reductions still open, with their data.

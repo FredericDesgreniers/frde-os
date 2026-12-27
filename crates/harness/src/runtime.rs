@@ -424,10 +424,10 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(out)
     }
 
-    /// Run a command written by a view's author. It is checked like any untrusted input.
+    /// Run a command that a view's author put on a button, which the person pressed. It is checked like any untrusted input.
     pub fn submit_raw(&mut self, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
         self.tick(now);
-        let actor = Actor::View { name: view.into() };
+        let actor = Actor::Press { view: view.into() };
         let out = self.run_raw(&actor, command);
         self.commit()?;
         Ok(out)
@@ -517,7 +517,12 @@ impl<D: BlockDevice> Runtime<D> {
                     self.beat += 1;
                     return Outcome::Done(what);
                 }
-                let done = format!("{what}. {}", crate::apps::explain(&changes));
+                // Nobody reads what a tick or an event did.
+                let done = match &did.vars {
+                    _ if alone => what,
+                    Some(new) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
+                    None => format!("{what}. Nothing changed."),
+                };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.obey(name, did.commands);
@@ -788,8 +793,9 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
-                    done = format!("{done}. {}", crate::apps::explain(&changes));
-                    self.emit(by, Body::AppChanged { name, changes })
+                    let before = self.state.views[&name].vars.clone();
+                    self.emit(by, Body::AppChanged { name: name.clone(), changes });
+                    done = format!("{done}. {}", crate::apps::explain(&before, &self.state.views[&name].vars));
                 }
                 Err(e) => return self.reject(by, &done, e),
             },

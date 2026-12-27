@@ -39,6 +39,7 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
         files.truncate(MAX_LISTED);
     }
+    let ago = |at: u64| state.now.saturating_sub(at) / 1000;
     let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
     let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
@@ -49,7 +50,10 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "prompt": turn.map_or("", |t| &t.prompt),
         "results": turn.map_or(&[][..], |t| &t.feedback),
         "chat": state.chat.iter().rev().take(12).rev()
-            .map(|c| json!({"from": c.from, "text": preview(&c.text)})).collect::<Vec<_>>(),
+            .map(|c| json!({"from": c.from, "text": preview(&c.text), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
+        // Not through a prompt, so the chat doesn't have it.
+        "by_hand": state.acts.iter()
+            .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
         "files": files.iter()
             .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
         // More than are shown: `file.find` searches them all.

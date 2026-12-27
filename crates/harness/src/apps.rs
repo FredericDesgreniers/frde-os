@@ -1,11 +1,12 @@
 //! Apps as an agent sees them.
-use crate::state::{Live, State};
+use crate::state::{cut, Live, State};
 use alloc::{
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec::Vec,
 };
-use fos_app::{buttons, Change, Program};
+use fos_app::{buttons, Program};
 use serde_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
@@ -36,23 +37,74 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// Changes in words, for whoever caused them.
-pub fn explain(changes: &[Change]) -> String {
-    if changes.is_empty() {
+/// What changed in an app's variables, in words.
+pub fn explain(before: &Value, after: &Value) -> String {
+    let mut said = Vec::new();
+    compare(before, after, "", &mut said);
+    if said.is_empty() {
         return "Nothing changed.".into();
     }
-    let path = |c: &Change| c.at.iter().map(|s| s.as_str().map_or(s.to_string(), String::from)).collect::<Vec<_>>().join(".");
     let mut out = String::from("Now ");
-    for (i, c) in changes.iter().enumerate() {
+    for (i, s) in said.iter().enumerate() {
         if i == 12 || out.len() > 1500 {
-            out += &format!(" and {} more", changes.len() - i);
+            out += &format!(" and {} more", said.len() - i);
             break;
         }
         if i > 0 {
             out += ", ";
         }
-        let to = if c.gone { "removed".to_string() } else { c.to.to_string() };
-        out += &format!("{} = {}", path(c), to.chars().take(300).collect::<String>());
+        out += s;
     }
     out + "."
+}
+
+fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
+    let short = |v: &Value| cut(&v.to_string(), 300);
+    let inside = |step: &str| if at.is_empty() { step.to_string() } else { format!("{at}.{step}") };
+    match (old, new) {
+        _ if old == new => {}
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in a {
+                match b.get(k) {
+                    Some(new) => compare(v, new, &inside(k), said),
+                    None => said.push(format!("{} = removed (was {})", inside(k), short(v))),
+                }
+            }
+            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
+                said.push(format!("{} = {}", inside(k), short(v)));
+            }
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            for (n, (a, b)) in a.iter().zip(b).enumerate() {
+                compare(a, b, &inside(&n.to_string()), said);
+            }
+        }
+        // When something leaves a list the rest moves up, and place by place it
+        // would look as if the last one had gone.
+        (Value::Array(a), Value::Array(b)) => {
+            for (what, list) in [("lost", missing(a, b)), ("got", missing(b, a))] {
+                if !list.is_empty() {
+                    said.push(format!("{at} {what} {}", short(&list.into())));
+                }
+            }
+        }
+        _ => said.push(format!("{at} = {} (was {})", short(new), short(old))),
+    }
+}
+
+/// What one list has and the other doesn't.
+fn missing(from: &[Value], other: &[Value]) -> Vec<Value> {
+    let mut left: BTreeMap<String, usize> = BTreeMap::new();
+    for v in other {
+        *left.entry(v.to_string()).or_default() += 1;
+    }
+    let mut gone = from.to_vec();
+    gone.retain(|v| match left.get_mut(&v.to_string()) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            false
+        }
+        _ => true,
+    });
+    gone
 }
