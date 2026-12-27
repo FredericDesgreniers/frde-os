@@ -235,20 +235,22 @@ impl Canvas<'_> {
         }
     }
 
-    /// The agent's mark: a thin ring, lit from the direction `angle`.
-    pub fn ring(&mut self, x: i32, y: i32, color: u32, angle: i32) {
-        // In sixteenths of a pixel.
-        const RADIUS: i32 = 136;
-        const HALF: i32 = 15;
+    /// The agent's mark: a small dot that opens into a thin ring, lit from the
+    /// direction `angle` and amber once it's open. `open` goes up to 256.
+    pub fn mark(&mut self, (x, y): (i32, i32), angle: i32, open: i32, t: &Theme) {
+        let color = mix(t.text, t.accent, open as u32);
+        // Where it ends and where its hole does, in sixteenths of a pixel. A dot has no hole.
+        let (outer, inner) = (72 + 79 * open / 256, -16 + 137 * open / 256);
         let light = (wave(angle + 0x4000), wave(angle));
         for py in -11..11 {
             for px in -11..11 {
                 let (dx, dy) = (px * 16 + 8, py * 16 + 8);
                 let d = ((dx * dx + dy * dy) as u32).isqrt() as i32;
-                let covered = ((HALF + 8 - (d - RADIUS).abs()) * 16).clamp(0, 256);
+                let covered = (((outer - d).min(d - inner) + 8) * 16).clamp(0, 256);
                 if covered > 0 {
                     let facing = ((dx * light.0 + dy * light.1) / d).clamp(-256, 256);
                     let lit = 40 + (facing + 256) * 216 / 512;
+                    let lit = 256 - (256 - lit) * open / 256;
                     self.blend(x + px, y + py, color, ((covered * lit) >> 8) as u32);
                 }
             }
