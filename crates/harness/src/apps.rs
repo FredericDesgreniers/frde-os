@@ -17,7 +17,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Valu
         return json!({"tree": v.tree});
     }
     let mut vars = v.vars.clone();
-    if v.vars.to_string().len() > most {
+    if fos_app::length(&v.vars, most).is_none() {
         for v in vars.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
             let size = v.to_string().len();
             if size > 1000 {
@@ -111,7 +111,7 @@ enum Step<'a> {
 }
 
 fn compare<'a>(old: &'a Value, new: &'a Value, at: &mut Vec<Step<'a>>, said: &mut Said) {
-    let short = |v: &Value| cut(&v.to_string(), 300);
+    let short = |v: &Value| fos_app::start(v, 300);
     match (old, new) {
         _ if old == new => {}
         (Value::Object(a), Value::Object(b)) => {

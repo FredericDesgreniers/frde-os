@@ -94,7 +94,7 @@ impl View {
         !self.code.is_empty()
     }
     fn measure(&mut self) {
-        self.size = self.code.len() + self.vars.to_string().len();
+        self.size = self.code.len() + fos_app::length(&self.vars, usize::MAX).unwrap_or(0);
     }
 }
 

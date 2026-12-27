@@ -31,6 +31,7 @@ mod keep;
 mod lib_calls;
 mod parse;
 mod run;
+mod size;
 
 use alloc::{
     rc::Rc,
@@ -44,6 +45,7 @@ use fos_ui::Node;
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use run::Host;
+pub use size::{length, start};
 use core::cell::Cell;
 pub use lib_calls::built_in;
 use run::{Error, Machine, Res, Value};
@@ -55,6 +57,12 @@ pub const CALL: &str = "app.call";
 pub const MAX_CODE: usize = 256 * 1024;
 /// Most an app's variables may take, as JSON.
 pub const MAX_DATA: usize = 128 * 1024;
+/// Most an answer to others may take, as JSON.
+const MAX_ANSWER: usize = 256 * 1024;
+/// Most that the names and descriptions of an app's actions may take together.
+const MAX_ACTIONS: usize = 64 * 1024;
+/// Bytes that a word or sign in the code may take once it's read.
+const TREE: usize = 256;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
 /// What each statement at the top adds to that whenever the code starts.
@@ -135,6 +143,7 @@ pub struct Did {
 /// An app's code, ready to run on any state of it.
 pub struct Program {
     names: Rc<parse::Names>,
+    room: usize,
     code: Vec<parse::Stmt>,
     constants: Map<String, Json>,
     /// The code runs from the top around every input. Giving it the same
@@ -173,9 +182,11 @@ impl Program {
             return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
         }
         host.spent(files::PARSING * code.len() as u64);
+        let code_len = code.len();
         let (names, code) = read(code)?;
         let start = STATEMENT * code.len() as u64 + names.list.len() as u64 / PER_STEP;
-        let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, actions: vec![] };
+        let room = names.size * TREE + code_len;
+        let mut p = Program { names, room, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
@@ -190,6 +201,12 @@ impl Program {
             p.constants = c;
         }
         Ok(p)
+    }
+
+    /// About how much memory it takes to keep this, at most. A single letter of
+    /// code can take hundreds of bytes.
+    pub fn room(&self) -> usize {
+        self.room
     }
 
     /// Run the code from the top.
@@ -211,7 +228,7 @@ impl Program {
         m.host = host;
         m.refill(STEPS);
         // Every input gets its own random numbers.
-        let size = vars.to_string().len() as u64;
+        let size = length(vars, usize::MAX).unwrap_or(0) as u64;
         // They are read and written as text a few times in each run.
         host.spent(size / PER_STEP);
         m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ size << 40;
@@ -290,7 +307,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (asked || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.json_of(&returned, 0, None) {
+                match m.leaving(&returned, MAX_ANSWER) {
                     Ok(v) => answer = Some(v),
                     Err(e) if asked => return Err(broke(&mut m, e)),
                     // Most events are nobody's question, so what comes back may be anything.
@@ -364,19 +381,23 @@ fn run_of(m: &mut Machine, name: &str) -> Option<Value> {
 /// The actions of an app. A variable that only happens to have that name has no functions in it.
 fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
     let Some(Value::Object(all)) = m.global("actions") else { return Ok(vec![]) };
-    let names: Vec<String> = m.props(all).iter().map(|(name, _)| name.to_string()).collect();
+    let names: Vec<Rc<str>> = m.props(all).iter().map(|(name, _)| name.clone()).collect();
     let runs: Vec<bool> = names.iter().map(|n| run_of(m, n).is_some()).collect();
     if !runs.contains(&true) {
         return Ok(vec![]);
     }
-    let mut out = vec![];
+    let (mut out, mut left) = (vec![], MAX_ACTIONS);
     for (name, runs) in names.into_iter().zip(runs) {
         let about = match m.prop(all, &name).ok().flatten() {
             Some(Value::Object(one)) => m.prop(one, "about").ok().flatten(),
             _ => None,
         };
         match about {
-            Some(Value::Str(about)) if runs => out.push((name, about.to_string())),
+            Some(Value::Str(about)) if runs => {
+                // Many may share one long text, and each would get its own copy.
+                left = left.checked_sub(name.len() + about.len()).ok_or("the names and descriptions of its actions take more than 64 KiB")?;
+                out.push((name.to_string(), about.to_string()))
+            }
             _ => return Err(format!("the action {name} needs a text `about` that says what it does and takes, and a function `run`")),
         }
     }
@@ -384,7 +405,7 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
 }
 
 fn fitting(vars: &Json) -> Result<(), String> {
-    if vars.to_string().len() > MAX_DATA {
+    if length(vars, MAX_DATA).is_none() {
         return Err("the app's variables hold more than 128 KiB".into());
     }
     Ok(())

@@ -370,6 +370,37 @@ fn worst_calls() {
     std::thread::scope(|s| make.iter().for_each(|make| drop(s.spawn(move || one(make)))));
 }
 
+/// What leaves an app is copied and written as text by others, so all of it has a limit.
+#[test]
+fn only_so_much_comes_out() {
+    let held = |code: &str, input: Option<Input>, with: &str| {
+        let mut error = String::new();
+        let most = used(|| {
+            let code = format!("const k = 'x'.repeat(1000000), odd = '\\u0001'.repeat(1000000); let state = {{l: 0}}; function view() {{ return ['x'] }}\n{code}");
+            error = match App::start(&code, &Value::Null, &Nothing) {
+                Ok((mut app, _)) => input.and_then(|i| app.input(&Nothing, i).err()).unwrap_or_default(),
+                Err(e) => e,
+            };
+        });
+        assert!(error.contains(with), "{error}: {code}");
+        assert!(most < 100, "{most} MB: {code}");
+    };
+    let run = || Some(Input::Run { action: "big".into(), with: Value::Null });
+    let key = || Some(Input::Key("a".into()));
+    for list in ["Array(20).fill(k)", "k", "odd", "Array(40).fill(odd)", "Array(20000).fill({a: 0})"] {
+        held(&format!("const actions = {{big: {{about: 'b', run() {{ return {list} }}}}}}"), run(), "too large to give");
+        held(&format!("function key() {{ os({{do: 'file.list', l: [k, odd, {list}]}}) }}"), key(), "too large to give");
+        // Nobody asked for that.
+        held(&format!("function event() {{ return {list} }}"), Some(Input::Event(json!({}))), "");
+    }
+    for n in [22, 40] {
+        held(&format!("function key() {{ state.l = Array({n}).fill(odd) }}"), key(), "more than 128 KiB");
+        held(&format!("state.l = Array({n}).fill(odd)"), None, "more than 128 KiB");
+    }
+    held("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
+    held("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
+}
+
 /// Reading one takes about as long as other steps do, but there can be two in each.
 #[test]
 fn long_numbers_are_paid_for() {
@@ -1008,6 +1039,8 @@ fn scripts_are_held_in() {
     // The largest file fits in a command, and something that takes many times more room doesn't.
     assert_eq!(run("os({do: 'file.write', path: 'a', content: 'x'.repeat(256 * 1024)})").error, None);
     assert!(run("os({do: 'file.list', l: Array(20000).fill({a: 0})})").error.unwrap().contains("too large"));
+    assert_eq!(fos_app::start(&json!(["éé", 1]), 5), "[\"é…");
+    assert_eq!((fos_app::start(&12345, 5), fos_app::length(&12345, 5), fos_app::length(&12345, 4)), ("12345".into(), Some(5), None));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
     assert!(run("let s = 'x'; while (true) s += s").error.is_some());
 }

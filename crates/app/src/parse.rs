@@ -191,6 +191,8 @@ pub enum StmtKind {
 /// so runs share them: this can't be cloned.
 #[derive(Default, Debug)]
 pub struct Names {
+    /// How many words and signs the code has.
+    pub size: usize,
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
     /// What the code takes from other files, in the order it says so.
@@ -484,7 +486,9 @@ fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let mut p = Parser { ahead: Ahead::new(tokens(src, 1)?), names, nesting: 0, deepest: 0, functions: 0 };
+    let toks = tokens(src, 1)?;
+    names.size = toks.len();
+    let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
     while !p.is_end() {
         if p.is("import") {

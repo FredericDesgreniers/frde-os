@@ -281,6 +281,8 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   other. `view.save` with a `file` puts them together into one piece of code, so
   the files are a draft: the app stays as it was until it's saved again, and needs
   none of them to run. An error names the file and its own line. Together they can have 256 KiB.
+- What an action or `event(e)` answers can be 256 KiB, and the names and descriptions
+  of all actions of an app 64 KiB together.
 - An app's variables hold at most 128 KiB together. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.

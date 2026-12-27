@@ -292,7 +292,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         }
         *out += &explain(&before, &app.vars);
         if let Some(answer) = answer {
-            *out += &format!(" It answers {answer}.");
+            *out += &format!(" It answers {}.", fos_app::start(&answer, 4000));
         }
         tell(&commands, &printed, out);
     }

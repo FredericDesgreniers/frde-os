@@ -23,7 +23,8 @@ const MAX_DEPTH: u32 = 60;
 #[derive(Default)]
 pub struct Fields(Map<String, Json>);
 impl Fields {
-    /// Room for eleven comes at once. When that's full, it's split in two halves.
+    /// The first comes with a table and room for a few more. When that's full, all of
+    /// it moves to twice the room.
     const FIRST: usize = 640;
     const MORE: usize = 130;
     pub fn put(&mut self, m: &mut Machine, name: &str, v: Json) -> Res<()> {
@@ -452,7 +453,7 @@ fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
     // can take far more than the whole, so then it's the whole.
     let up = |mut inner: Vec<Change>, step: Json, v: &Json| {
         let named = step.as_str().map_or(0, str::len) * inner.len();
-        if inner.len() > 1 && named > 1000 && named > v.to_string().len() {
+        if inner.len() > 1 && named > 1000 && crate::length(v, named - 1).is_some() {
             inner = vec![whole(vec![], v)];
         }
         inner.iter_mut().for_each(|c| c.at.push(step.clone()));

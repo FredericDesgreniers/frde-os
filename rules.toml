@@ -344,17 +344,38 @@ without = ""
 test = "crates/app/tests/language.rs nothing_runs_away"
 
 [[rule]]
-rule = "One command of a script or an app can only be so large"
+rule = "A command or an answer can only be so large"
 file = "crates/app/src/lib_calls.rs"
-code = "self.held() - before > MAX_COMMAND"
+code = "self.held() - before > MAX_LEAVING || crate::length(&out, most).is_none()"
 without = "false"
-test = "crates/app/tests/language.rs scripts_are_held_in"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "What is too long isn't written out to find that out"
+file = "crates/app/src/lib.rs"
+code = "length(vars, MAX_DATA).is_none()"
+without = "alloc::string::ToString::to_string(vars).len() > MAX_DATA"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "What an app says about its actions can only be so long"
+file = "crates/app/src/lib.rs"
+code = "left.checked_sub(name.len() + about.len())"
+without = "Some(left)"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "Apps that were read already only take so much memory"
+file = "crates/harness/src/runtime.rs"
+code = "room > MAX_PROGRAMS"
+without = "false"
+test = "crates/sim/tests/tools.rs large_apps_leave_room"
 
 [[rule]]
 rule = "A draft of code that failed never replaces someone's file"
 file = "crates/harness/src/runtime.rs"
 code = "!self.state.files.contains_key(p) || *n > 0 && its(p)"
-without = "*n > 0"
+without = "!self.state.files.contains_key(p) || *n > 0"
 test = "crates/sim/tests/tools.rs code_that_fails_is_kept_as_a_draft"
 
 [[rule]]
@@ -367,7 +388,7 @@ test = "crates/app/tests/language.rs large_apps_are_paid_for"
 [[rule]]
 rule = "Saying what changed in an app never takes much more than all of it"
 file = "crates/app/src/keep.rs"
-code = "named > 1000 && named > v.to_string().len()"
+code = "named > 1000 && crate::length(v, named - 1).is_some()"
 without = "false"
 test = "crates/app/tests/language.rs large_apps_are_paid_for"
 

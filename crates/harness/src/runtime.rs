@@ -113,6 +113,8 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// Memory for apps that were read already.
+const MAX_PROGRAMS: usize = 48 << 20;
 /// What a command costs by itself, and what looking at the past does.
 const COMMAND: u64 = 100_000;
 const LOOKING_BACK: u64 = 10_000_000;
@@ -513,7 +515,7 @@ impl<D: BlockDevice> Runtime<D> {
             Err(reason) => {
                 let reason = format!("invalid command: {reason}");
                 // Keep the evidence, but don't let junk fill the log.
-                self.reject(actor, &command.to_string(), reason)
+                self.reject(actor, &fos_app::start(command, 400), reason)
             }
         }
     }
@@ -645,6 +647,12 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         let p = Rc::new(Program::new(&v.code, v.born, &self.host())?);
+        // Better to read some again than to have no memory left. It's rare: this is
+        // enough for dozens of everyday apps.
+        let room = p.room() + self.programs.values().map(|(.., p)| p.room()).sum::<usize>();
+        if room > MAX_PROGRAMS {
+            self.programs.clear();
+        }
         self.programs.insert(name.into(), (v.code.clone(), v.born, p.clone()));
         Ok(p)
     }
@@ -722,7 +730,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + n.to_string().len()).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + fos_app::length(n, usize::MAX).unwrap_or(0)).saturating_sub(v.size);
             if grown > 0 && self.state.stored_bytes() + grown > self.budget {
                 return Err(Fault::Broke("storage is full".into()));
             }
@@ -783,7 +791,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false }]);
         }
-        if new.to_string().len() > fos_app::MAX_DATA {
+        if fos_app::length(&new, fos_app::MAX_DATA).is_none() {
             return Err("that's too much for an app to keep".into());
         }
         program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {e}"))?;
@@ -875,7 +883,7 @@ impl<D: BlockDevice> Runtime<D> {
                 if let Some(name) = name {
                     need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))?;
                 }
-                if name.is_some() && code.is_none() && file.is_none() { Ok(()) } else { self.code("", code, file).map(|_| ()) }
+                if name.is_some() && code.is_none() && file.is_none() { Ok(()) } else { self.code(&beside(name.as_deref().unwrap_or("")), code, file).map(|_| ()) }
             }
             Command::FileRead { path, .. } | Command::FileDelete { path } => {
                 need(s.files.contains_key(path), &format!("{} doesn't exist", clip(path)))
@@ -931,7 +939,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let app = s.views.get(name).filter(|v| v.is_app());
                 let app = app.ok_or_else(|| format!("there's no app called {}", clip(name)))?;
                 need(app.error.is_none(), "that app has stopped: fix its code, or restart it")?;
-                need(action.len() <= MAX_PATH && with.to_string().len() <= MAX_PROMPT, "that's too much to ask at once")
+                need(action.len() <= MAX_PATH && fos_app::length(with, MAX_PROMPT).is_some(), "that's too much to ask at once")
             }
             Command::AppInstall { name } => {
                 let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
@@ -1033,11 +1041,13 @@ impl<D: BlockDevice> Runtime<D> {
                 }
             }
             Command::AppTry { name, code, file, inputs } => {
+                // Where `view.save` would look too.
+                let folder = beside(name.as_deref().unwrap_or(""));
                 let there = name.and_then(|n| self.state.views.get(&n));
                 let saved = there.map_or(Value::Null, |v| v.vars["state"].clone());
                 let code = match there {
                     Some(v) if code.is_none() && file.is_none() => Ok(v.code.clone()),
-                    _ => self.code("", &code, &file),
+                    _ => self.code(&folder, &code, &file),
                 };
                 let tried = code.and_then(|code| tools::try_app(&self.host(), &code, &saved, &inputs));
                 return match tried {

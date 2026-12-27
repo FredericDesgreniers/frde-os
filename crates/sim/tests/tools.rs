@@ -170,6 +170,12 @@ fn an_app_is_built_from_files() {
     assert_eq!(d.rt.state().views["Up"].vars["state"]["n"], 1);
     assert_eq!(d.call.request["open_app"]["source"], "apps/up/main.js");
 
+    // Code that isn't in a file finds the same ones as when it's saved.
+    let code = "import {step} from './up/step'; const n = step(1); function view() { return [`${n}`] }";
+    for command in [json!({"do": "app.try", "code": code}), json!({"do": "app.try", "name": "Up", "code": code}), json!({"do": "view.save", "name": "Up2", "code": code})] {
+        assert!(!d.give(command).contains("failed"));
+    }
+
     // The files are a draft: the app goes on as it was, also after a restart,
     // until they are saved into it. Trying them out changes nothing.
     d.give(json!({"do": "file.edit", "path": "apps/up/step.js", "old": "1", "new": "10"}));
@@ -369,6 +375,10 @@ fn no_step_takes_forever() {
         ("objects that nobody asked for", vec![chain("{do: 'file.list', l: Array(n).fill(l)}"); 32]),
         ("small objects", vec![json!({"do": "run", "code": "const j = JSON.parse(read('small')); os({do: 'app.run', name: 'Slow', action: 'x', with: j})"}); 32]),
         ("code in texts", vec![script("{do: 'app.try', file: 'nested.js'}"); 32]),
+        ("large answers", vec![json!({"do": "app.try", "code": "const k = 'x'.repeat(250000); const actions = {big: {about: 'b', run() { return k }}}", "inputs": vec![json!({"action": "big"}); 60]}); 32]),
+        ("large answers to events", vec![json!({"do": "app.try", "code": "const k = 'x'.repeat(1000000); function event() { return Array(20).fill(k) }", "inputs": vec![json!({"event": {}}); 60]}); 32]),
+        ("many actions", vec![json!({"do": "app.try", "code": "const a = 'x'.repeat(1000000), f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: a, run: f}"}); 32]),
+        ("letters that JSON writes with six", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(1000000); let state = {l: 0}; function key() { state.l = Array(22).fill(k) } function view() { return ['x'] }", "inputs": [{"key": "a"}]}); 32]),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
@@ -384,6 +394,38 @@ fn no_step_takes_forever() {
         assert!(took < 15_000, "{what}: {took} ms");
         // The smallest machines that we start have 512.
         assert!(most < 200, "{what}: {most} MB");
+    }
+}
+
+/// Apps stay in memory once they were read, but never too many large ones.
+#[test]
+fn large_apps_leave_room() {
+    // One letter of this takes more room than any other once it's read.
+    for (n, dense) in [";", "{let [,,,,,,,,,,,,,,,,,,,,a] = [];}", "0,", "a => a;", "({a});", "f(f);", "`${0}`;"].iter().enumerate() {
+        let many = dense.repeat(200_000 / dense.len());
+        let many = if *dense == "0," { format!("({many}0)") } else { many };
+        let code = format!("function f() {{ return\n{many} }} function event() {{}} function view() {{ return ['x'] }}");
+        let mut d = Desk::new(&[("big.js", &code)]);
+        let save = |n: usize| json!({"do": "view.save", "name": format!("v{n}"), "file": "big.js"});
+        let mut rt = match n {
+            0 => {
+                d.step(json!([save(1), save(2), save(3), save(4)]));
+                d.step(json!([save(5), save(6), save(7), save(8)]));
+                d.restart()
+            }
+            _ => {
+                let saved = d.step(json!([save(1), save(2)]));
+                assert_eq!(d.rt.state().views.len(), 2, "{dense}: {saved:?}");
+                d.rt
+            }
+        };
+        // All of them hear of it.
+        let most = used(|| {
+            rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
+            rt.pump(2000).unwrap();
+        });
+        println!("{dense} {most} MB");
+        assert!(most < 130, "{dense} {most} MB");
     }
 }
 

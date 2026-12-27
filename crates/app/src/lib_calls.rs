@@ -50,8 +50,10 @@ pub fn built_in() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 const MAX_PRINTED: usize = 64 << 10;
-/// Memory that one command may take. The largest file fits.
-const MAX_COMMAND: usize = 4 << 20;
+/// Memory that one command or answer may take.
+const MAX_LEAVING: usize = 4 << 20;
+/// And a command as text. The largest file fits, whatever is in it.
+const MAX_COMMAND: usize = 2 << 20;
 const CUT: &str = "(more was printed than fits)\n";
 
 pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
@@ -208,12 +210,7 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
-                let before = self.held();
-                let command = self.json_of(&arg(0), 0, None)?;
-                // It's copied a few more times until it's done.
-                if self.held() - before > MAX_COMMAND {
-                    return self.stop("this command is too large");
-                }
+                let command = self.leaving(&arg(0), MAX_COMMAND)?;
                 if self.commands.len() >= self.most_commands {
                     return self.stop("this sends too many commands at once");
                 }
@@ -984,6 +981,17 @@ impl Machine<'_> {
                 self.object(props)?
             }
         })
+    }
+
+    /// Data for someone outside of the code: a command or an answer. It's copied and
+    /// written as text a few more times there, so both sizes have a limit.
+    pub fn leaving(&mut self, v: &Value, most: usize) -> Res<Json> {
+        let before = self.held();
+        let out = self.json_of(v, 0, None)?;
+        if self.held() - before > MAX_LEAVING || crate::length(&out, most).is_none() {
+            return self.stop("this is too large to give to the system or another app");
+        }
+        Ok(out)
     }
 
     /// Plain data. Functions are collected into `actions` if there is such a
