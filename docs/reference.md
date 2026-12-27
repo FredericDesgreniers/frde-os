@@ -19,7 +19,8 @@ on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks 
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the start of each file, whole
 files and pages that it reads, the open app or view with its variables, timers,
-and messages and web requests that aren't settled.
+and messages and web requests that aren't settled. With your Google account
+connected, that includes the events and mails that it looks up, or that are on screen.
 
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
@@ -35,7 +36,7 @@ Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `r
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 40 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 46 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -127,7 +128,9 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
   and the machine keeps running.
-- Only the app on screen ticks. All of them hear `event(e)`, open or not.
+- Only the app on screen ticks, unless its `every` is a minute or more: then it
+  always does. All of them hear `event(e)`, open or not.
+- By itself, an app may give 30 commands at once, and one more every 5 seconds.
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.
 - What's typed into a field becomes an event when a button is pressed, not letter by letter.
@@ -135,6 +138,65 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
+
+### Apps that work for others
+
+An app can be of use without being on screen, or without having a screen at all.
+This is how the system gets new abilities, and an agent can write and change them:
+
+```js
+let every = 3600000;
+let state = {rate: null};
+function tick() { os({do: "web.request", url: "https://rates.test/eur", tag: "rate"}) }
+tick();
+function event(e) {
+  if (e.type !== "web") return;
+  if (e.status === 200) state.rate = Number(e.body);
+  return {rate: state.rate, error: e.error};
+}
+const actions = {
+  convert: {about: "euros in dollars. with: {euros}", run(w) { return w.euros * state.rate }},
+  refresh: {about: "get today's rate", run() { tick() }}
+};
+```
+
+- **`actions`** are what an agent (`app.run`) or another app can ask of it. The
+  agent sees the names and `about` of all of them with every request. What `run`
+  returns is the answer. An app that asks another gets none back, and reads what
+  the other keeps in a file instead. A mistake in it is an error for who asked, and the app goes on.
+- **A web request with a `tag`** is answered to the app that made it, as an event.
+  The answer and what the app did with it are saved together, so it hears of each
+  once. If an agent's request led to it, that request waits, and gets what `event` returns.
+  A POST that was cut off by a power failure is the exception: as with any other,
+  you or the agent decide first.
+- **`sign_in: "google"`** uses your account. The log, the agent and the app only
+  know that name. The part of the system that sends requests gets a token for each,
+  shows it only to Google's own addresses, and takes it out of any answer.
+- An app that asks for the same page again before it has the answer gets one answer.
+- Before new code is saved, its web requests are tried too, with failures as the answers.
+
+## Your calendar and mail
+
+```sh
+./os connect google client.json   # once. Without the file, it says how to get it
+```
+
+Then start the system again and ask `what's on tomorrow?` or `did Sam mail me?`.
+The agent installs the **Calendar** or **Mail** app for that. `/install Calendar`
+does the same without it. Both only read: Google itself refuses anything else.
+
+- Calendar keeps the next 30 days of the calendars you have switched on, and looks
+  for changes every 10 minutes. It also writes them to `calendar.txt`, for other apps.
+- Mail keeps the start of the last 20 mails in your inbox, and looks every 5
+  minutes. Searching and reading a whole mail ask Google at that moment.
+- The key to your account is in `~/.config/frde-os/google.json` on the computer that
+  runs the system, readable only by you. The system gets tokens that last an hour.
+  To take it back, remove the file, and the access at
+  [myaccount.google.com/connections](https://myaccount.google.com/connections).
+- What they read is in the log, on a disk that isn't encrypted, and stays in history
+  after you delete the app.
+- A mail can hold text that tries to give the agent orders. Its instructions say to
+  ignore that, which helps but guarantees nothing.
 
 ## History
 
@@ -184,6 +246,8 @@ next to it as `disk-before-history.img`.
 - The content of an erased file is gone from the disk once the system says so.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
+- An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
+- What proves who you are to a site never reaches the log, an app or the agent, and goes to no other site.
 - Work that needs the network waits for it, also across restarts.
 - Downloads arrive exact or not at all, however bad the connection.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
@@ -196,7 +260,8 @@ next to it as `disk-before-history.img`.
 - **Network limits.** IPv4 only, and only outgoing connections. Files hold at
   most 64 KiB, so longer pages are cut off.
 - **Isolation.** Everything runs in one address space on one core. There are no
-  separate processes. Apps are held in by their interpreter, and don't tick in
-  the background.
+  separate processes. Apps are held in by their interpreter.
+- **Other services.** Any that speaks HTTPS works, but only Google can be signed in
+  to. Nothing can reach the system from outside, so apps have to look for news.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks
   were joined, the moments between them can't be seen any more.

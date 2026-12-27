@@ -34,6 +34,9 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
 - **The agent answers with software.** A reply can be a screen, or a small app
   written on the spot. The app runs by itself, reacts to keys, clicks and events,
   and keeps its variables in the log like everything else.
+- **It extends itself.** An app can also work in the background, talk to outside
+  services such as your calendar, and offer actions that the agent uses from then
+  on. The agent writes and changes these too. It never sees your keys.
 
 ## Agents scale with verification
 
@@ -60,7 +63,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
-| **Evals** | Real models get 40 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 46 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 
