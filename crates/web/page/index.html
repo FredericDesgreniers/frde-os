@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>frde_os</title>
+<meta name="description" content="An operating system built around an AI agent, running in your browser.">
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: var(--height, 100dvh); display: flex; flex-direction: column; overflow: hidden; background: #0b0c0e; color: #c9ccd1; }
+  header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #22252b; }
+  h1 { font-size: 14px; margin: 0 4px 0 0; color: #f1f2f4; }
+  #ideas { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  button { font: inherit; color: inherit; background: #1a1c21; border: 1px solid #2c3037; border-radius: 6px; padding: 5px 10px; min-height: 32px; white-space: nowrap; cursor: pointer; }
+  button:hover { background: #25282f; }
+  :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
+  #screen { position: relative; flex: 1; min-height: 0; background: #000; touch-action: none; }
+  canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; }
+  #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
+  #off[hidden] { display: none; }
+  #typed { position: absolute; bottom: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  footer { display: flex; gap: 12px; justify-content: space-between; padding: 5px 12px; font-size: 12px; color: #8d929b; border-top: 1px solid #22252b; }
+  #credits { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
+  dialog::backdrop { background: #000a; }
+  h2 { margin: 0 0 8px; font-size: 18px; color: #f1f2f4; }
+  a { color: #8ab4ff; }
+  @media (max-width: 760px) {
+    footer { flex-wrap: wrap; }
+    header { flex-wrap: wrap; }
+    h1 { flex: 1; }
+    #ideas { order: 9; flex-basis: 100%; }
+    #boot { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>frde_os</h1>
+  <div id="ideas" role="group" aria-label="Things to ask"></div>
+  <button id="plug" title="Stop the machine dead, whatever it's doing, and start it again">Pull the plug</button>
+  <button id="over" title="Erase this machine's disk">Start over</button>
+  <button id="about">About</button>
+</header>
+<div id="screen">
+  <div id="off"><p role="status">Starting…</p><button hidden>Turn on</button></div>
+  <input id="typed" aria-label="Type to the machine" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+</div>
+<footer>
+  <span>What you ask goes to an AI model through OpenRouter. Don't type secrets.</span>
+  <span id="credits">CREDITS</span>
+  <span id="boot" role="status"></span>
+</footer>
+<dialog>
+  <h2>An operating system built around an agent</h2>
+  <p>Ask for something, and it answers with a screen or a small app that runs on this machine. Everything that happens goes through one durable log. Pull the plug while it's busy, and it continues where it was.</p>
+  <p>frde_os normally boots on its own kernel. Here a web page takes the kernel's place, and the rest is the same code, compiled to WebAssembly. Its disk is a file in your browser, and stays on this device.</p>
+  <p>In this demo, the agent can only read from a few services that allow it, through their APIs, and messages aren't delivered. The model has a daily budget, shared by everyone. To answer, it is sent your request, the recent chat, the start of each file, and the open app. Your browser talks to the other services directly, so they see its address.</p>
+  <p><a href="https://github.com/FredericDesgreniers/frde-os">Source code</a></p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<script type="module">
+const $ = (q) => document.querySelector(q);
+const screen = $("#screen"), off = $("#off"), typed = $("#typed"), about = $("dialog");
+const [sign, on] = off.children;
+const IDEAS = ["make a snake game", "plan my day", "show the top stories on Hacker News", "make a tic-tac-toe game", "make a pomodoro timer"];
+const LARGEST = [5120, 2880];
+
+const code = WebAssembly.compileStreaming(fetch("/os/os.wasm?v=VERSION"));
+let worker, canvas, crashes = [];
+
+const size = () => {
+  // Whole pixels, because a picture that is stretched by part of one gets blurred.
+  const w = screen.clientWidth, h = Math.floor(screen.getBoundingClientRect().height);
+  screen.style.setProperty("--w", `${w}px`);
+  screen.style.setProperty("--h", `${h}px`);
+  const scale = Math.max(1, w / LARGEST[0], h / LARGEST[1]);
+  return [Math.round(w / scale), Math.round(h / scale)];
+};
+const send = (event) => worker?.postMessage(event);
+
+function stop(why, canStart) {
+  worker?.terminate();
+  worker = undefined;
+  off.hidden = false;
+  sign.textContent = why;
+  on.hidden = !canStart;
+}
+
+async function start(after = "") {
+  let compiled;
+  try {
+    compiled = await code;
+  } catch {
+    return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
+  }
+  // A canvas can only be handed to one worker, so each start gets a new one.
+  canvas?.remove();
+  canvas = document.createElement("canvas");
+  screen.prepend(canvas);
+  const drawing = canvas.transferControlToOffscreen();
+  worker = new Worker("/os/worker.js?v=VERSION");
+  const mine = worker;
+  worker.onmessage = ({ data }) => {
+    if (worker !== mine) return;
+    if (data.ready !== undefined) {
+      off.hidden = true;
+      $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
+    } else if (data.power === false) stop("The machine is off.", true);
+    else if (data.power) again("Restarting…");
+    else if (data.crashed) crashed();
+  };
+  worker.onerror = crashed;
+  worker.postMessage({ start: { canvas: drawing, code: compiled, size: size(), online: navigator.onLine } }, [drawing]);
+}
+
+function crashed() {
+  crashes = crashes.filter((t) => t > Date.now() - 20_000).concat(Date.now());
+  if (crashes.length > 3) return stop("The machine keeps stopping. \"Start over\" gives it a new disk.", true);
+  again("The machine stopped, and starts again…");
+}
+
+let next;
+function again(why, after) {
+  stop(why, false);
+  clearTimeout(next);
+  next = setTimeout(() => start(after), 700);
+}
+
+on.onclick = () => start();
+$("#plug").onclick = (e) => {
+  e.currentTarget.blur();
+  again("No power.", "Back after a power cut. ");
+};
+$("#over").onclick = async (e) => {
+  e.currentTarget.blur();
+  if (!confirm("Erase this machine and everything on it?")) return;
+  clearTimeout(next);
+  stop("Erasing…", false);
+  // The file is busy until the browser has cleaned up after the worker.
+  for (let tries = 0; tries < 20; tries++) {
+    try {
+      await (await navigator.storage.getDirectory()).removeEntry("frde_os.img");
+      break;
+    } catch (e) {
+      if (e.name === "NotFoundError") break;
+      if (tries === 19) return stop("The disk is in use, probably by another tab. Close that and try again.", true);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  crashes = [];
+  start();
+};
+$("#about").onclick = () => about.showModal();
+
+for (const idea of IDEAS) {
+  const b = document.createElement("button");
+  b.textContent = idea;
+  b.onclick = () => {
+    b.blur();
+    send({ ask: idea });
+  };
+  $("#ideas").append(b);
+}
+
+// Keys.
+const NAMED = /^(Enter|Backspace|Escape|Arrow(Up|Down|Left|Right)|Page(Up|Down)|F[1-4])$/;
+let alone = false; // Super counts only when nothing was pressed with it.
+addEventListener("keydown", (e) => {
+  alone = e.key === "Meta";
+  if (about.open || e.ctrlKey || e.metaKey || e.isComposing || e.target.closest("button, a")) return;
+  if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
+  else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
+  else return;
+  e.preventDefault();
+});
+addEventListener("keyup", (e) => {
+  if (e.key === "Meta" && alone && !about.open) send({ key: "Meta" });
+});
+const type = (text) => {
+  for (const c of text.replace(/\s+/g, " ")) send({ key: c });
+};
+addEventListener("paste", (e) => type(e.clipboardData.getData("text")));
+// Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
+typed.value = " ";
+typed.addEventListener("input", (e) => {
+  if (e.isComposing) return;
+  if (e.inputType.startsWith("delete")) send({ key: "Backspace" });
+  else type(typed.value.slice(1));
+  typed.value = " ";
+});
+typed.addEventListener("compositionend", () => {
+  type(typed.value.slice(1));
+  typed.value = " ";
+});
+
+// Pointer. The browser's own pointer is the pointer, so only clicks count.
+const place = (e) => {
+  const r = canvas.getBoundingClientRect(), [w, h] = size();
+  return [Math.round((e.clientX - r.left) * w / r.width), Math.round((e.clientY - r.top) * h / r.height)];
+};
+let touch;
+screen.addEventListener("pointerdown", (e) => {
+  if (!off.hidden) return;
+  if (e.pointerType === "touch") touch = { y: e.clientY, moved: false };
+  else if (e.button === 0) send({ click: place(e) });
+});
+screen.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "touch" || !touch) return;
+  const d = Math.round(touch.y - e.clientY);
+  if (!touch.moved && Math.abs(d) < 8) return;
+  touch = { y: e.clientY, moved: true };
+  if (d) send({ wheel: d });
+});
+screen.addEventListener("click", (e) => {
+  if (e.pointerType !== "touch" || !off.hidden || touch?.moved) return;
+  send({ click: place(e) });
+  // The prompt is at the bottom, and a phone only shows its keyboard for a field.
+  if (screen.getBoundingClientRect().bottom - e.clientY < 90) typed.focus({ preventScroll: true });
+});
+let turned = 0;
+screen.addEventListener("wheel", (e) => {
+  turned += e.deltaY * [1, 20, 400][e.deltaMode];
+  const whole = Math.trunc(turned);
+  turned -= whole;
+  if (whole) send({ wheel: whole });
+}, { passive: true });
+
+new ResizeObserver(() => send({ size: size() })).observe(screen);
+// Safari keeps the page's height when the keyboard opens.
+visualViewport?.addEventListener("resize", () => document.body.style.setProperty("--height", `${visualViewport.height}px`));
+for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
+start();
+</script>
+</body>
+</html>

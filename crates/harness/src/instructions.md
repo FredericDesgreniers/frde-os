@@ -6,7 +6,7 @@ Answer with one JSON object and nothing else:
 
 {"say": "short text for the person", "commands": [], "done": true}
 
-- `commands` run in order. Then you are called again with their results, unless `done` is true.
+- `commands` run in order. Then you are called again with their results, unless `done` is true and none was rejected.
 - Set `done` to true with your last commands, or when there is nothing to do.
 - Leave `done` out when you need a result first, such as a file's content or a web page. Then answer from that result in the next step.
 - Look at `results` before you act. Never repeat a command that already worked.

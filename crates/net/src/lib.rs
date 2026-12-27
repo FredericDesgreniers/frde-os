@@ -44,6 +44,13 @@ pub struct Failure {
     pub maybe: bool,
 }
 
+impl Failure {
+    /// `sent` is false only if the request certainly never left.
+    pub fn of(request: &Request, sent: bool, reason: String) -> Self {
+        Failure { reason, maybe: sent && !request.repeatable() }
+    }
+}
+
 enum Phase {
     Resolve,
     Connect { port: u16, since: u64, others: Vec<Ip> },
@@ -127,11 +134,10 @@ impl Net {
                 false
             }
             Err(reason) => {
-                let maybe = job.sent && !job.request.repeatable();
                 if let Phase::Connect { port, .. } | Phase::Exchange { port, .. } = job.phase {
                     stack.release(now, port, true);
                 }
-                done.push((*id, Err(Failure { reason, maybe })));
+                done.push((*id, Err(Failure::of(&job.request, job.sent, reason))));
                 false
             }
         });

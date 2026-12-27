@@ -326,12 +326,17 @@ impl Shell {
             Some(i) => self.press(i, None, state),
             None => {
                 let text = core::mem::take(&mut self.prompt);
-                self.notice = None;
-                self.agent.hush();
-                self.agent.scroll.aim(0);
-                self.typed(text.trim(), state)
+                self.say(&text, state)
             }
         }
+    }
+
+    /// As if the user had typed this and pressed Enter. What they were typing stays.
+    pub fn say(&mut self, text: &str, state: &State) -> Option<Intent> {
+        self.notice = None;
+        self.agent.hush();
+        self.agent.scroll.aim(0);
+        self.typed(text.trim(), state)
     }
 
     /// The page with this name, however it's capitalised.

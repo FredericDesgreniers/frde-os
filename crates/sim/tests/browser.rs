@@ -1,0 +1,291 @@
+//! The machine in a web page: the code that takes the kernel's place there,
+//! with a simulated disk, page and model.
+use fos_harness::{EffectKind, Fatal};
+use fos_net::Request;
+use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_web::{Event, Machine, SERVICES};
+use serde_json::json;
+
+const NOW: u64 = 1_800_000_000_000;
+
+struct Page {
+    m: Option<Machine<SimDisk>>,
+    up: u64,
+    /// Requests on their way.
+    waiting: Vec<(u64, Request)>,
+}
+
+impl Page {
+    fn new(seed: u64) -> Self {
+        let m = Machine::open(SimDisk::new(2048, seed), NOW, seed, true).ok().unwrap();
+        Page { m: Some(m), up: 0, waiting: vec![] }
+    }
+    fn m(&mut self) -> &mut Machine<SimDisk> {
+        self.m.as_mut().unwrap()
+    }
+    fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
+        let now = NOW + self.up;
+        self.m().event(now, e, body)
+    }
+    fn step(&mut self) -> Result<(), Fatal> {
+        self.up += 16;
+        let (now, up) = (NOW + self.up, self.up);
+        let out = self.m().step(now, up)?;
+        if let Some(r) = out.drawn {
+            let (frame, w) = self.m().frame();
+            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= frame.len() as i32 / w);
+        }
+        self.waiting.extend(out.requests);
+        Ok(())
+    }
+    /// The server's side: the model answers, and nothing else exists.
+    fn serve(&mut self) -> Result<(), Fatal> {
+        for (id, r) in std::mem::take(&mut self.waiting) {
+            let headers = vec![];
+            if r.url == format!("{SERVICES}/model") {
+                let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
+                self.event(Event::Answer { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
+            } else {
+                self.event(Event::Answer { id, status: 404, headers, truncated: false }, b"")?;
+            }
+        }
+        Ok(())
+    }
+    fn run(&mut self, steps: u32) {
+        for _ in 0..steps {
+            self.step().unwrap();
+            self.serve().unwrap();
+        }
+    }
+    /// Start again from what the disk has.
+    fn restart(&mut self) {
+        let mut disk = self.m.take().unwrap().into_device();
+        disk.power_cycle();
+        self.waiting.clear();
+        self.m = Some(Machine::open(disk, NOW + self.up, 1, true).ok().unwrap());
+    }
+}
+
+#[test]
+fn typing_a_request_opens_what_the_model_made() {
+    let mut p = Page::new(1);
+    for c in "make a game".chars() {
+        p.event(Event::Key(c.into()), b"").unwrap();
+    }
+    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.run(20);
+    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    // It goes to the app now, and survives a restart.
+    p.event(Event::Key(" ".into()), b"").unwrap();
+    p.run(2);
+    assert_eq!(p.m().state().files["presses"].content.len(), 1);
+    p.restart();
+    assert_eq!(p.m().state().files["presses"].content.len(), 1);
+    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+}
+
+#[test]
+fn any_window_and_any_key_works() {
+    let mut p = Page::new(2);
+    p.event(Event::Ask("plan my day".into()), b"").unwrap();
+    for (w, h) in [(390, 700), (0, 0), (-5, 9), (5000, 5000), (1280, 800)] {
+        p.event(Event::Size(w, h), b"").unwrap();
+        p.run(3);
+        for key in ["F2", "F99", "F", "Shift", "", "é", "Dead", "Tab", "BackTab", "Meta", "PageDown", "Escape"] {
+            p.event(Event::Key(key.into()), b"").unwrap();
+            p.run(1);
+        }
+        p.event(Event::Click(w / 2, h - 40), b"").unwrap();
+        p.event(Event::Wheel(-300), b"").unwrap();
+        p.run(3);
+    }
+}
+
+/// A suggestion does and shows exactly what typing it does, also when there was a notice.
+#[test]
+fn a_suggestion_is_like_typing_it() {
+    let [typed, suggested] = [true, false].map(|typing| {
+        let mut p = Page::new(5);
+        p.m().notify("Nothing will be saved.".into());
+        p.run(1);
+        if typing {
+            for c in "make a game".chars() {
+                p.event(Event::Key(c.into()), b"").unwrap();
+            }
+            p.event(Event::Key("Enter".into()), b"").unwrap();
+        } else {
+            p.event(Event::Ask("make a game".into()), b"").unwrap();
+        }
+        p.run(30);
+        assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+        p.m().frame().0.to_vec()
+    });
+    assert!(typed == suggested);
+}
+
+/// What the page knows about a request decides whether it is ever repeated.
+#[test]
+fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
+    for refused in [true, false] {
+        let mut p = Page::new(3);
+        p.event(Event::Ask("send a message".into()), b"").unwrap();
+        p.step().unwrap();
+        while p.waiting.iter().all(|(_, r)| !r.url.ends_with("/send")) {
+            p.serve().unwrap();
+            p.step().unwrap();
+        }
+        let id = p.waiting.pop().unwrap().0;
+        let e = match refused {
+            true => Event::Answer { id, status: 403, headers: vec![], truncated: false },
+            false => Event::Failed { id, reason: "gone".into() },
+        };
+        p.event(e, b"").unwrap();
+        p.run(5);
+        assert_eq!(p.m().state().effects.contains_key(&id), !refused);
+        assert!(p.waiting.is_empty());
+        // A second answer to the same request is nobody's.
+        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"x").unwrap();
+        p.run(2);
+        assert_eq!(p.m().state().effects.contains_key(&id), !refused);
+    }
+}
+
+/// Other sites are never contacted, and the agent hears why.
+#[test]
+fn only_sites_that_allow_it_are_reached() {
+    let mut p = Page::new(6);
+    p.event(Event::Ask("/get localhost".into()), b"").unwrap();
+    p.event(Event::Ask("/get api.tvmaze.com/shows/1 show".into()), b"").unwrap();
+    for _ in 0..5 {
+        p.step().unwrap();
+    }
+    let urls: Vec<_> = p.waiting.iter().map(|(_, r)| r.url.as_str()).collect();
+    assert_eq!(urls, ["https://api.tvmaze.com/shows/1"]);
+    let id = p.waiting.pop().unwrap().0;
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"Under the Dome").unwrap();
+    p.run(3);
+    assert_eq!(p.m().state().files["show"].content.as_ref(), "Under the Dome");
+    let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
+    assert!(chat.contains("only uses services that allow it"), "{chat}");
+}
+
+/// The way to the model can't be used by writing its address.
+#[test]
+fn an_address_never_passes_for_one_of_ours() {
+    let mut p = Page::new(7);
+    let bad = ["/model", "/send", "/../../admin", "", "x"].map(|end| format!("{SERVICES}{end}"));
+    for url in &bad {
+        p.event(Event::Ask(format!("/get {url}")), b"").unwrap();
+    }
+    p.event(Event::Ask("hello".into()), b"").unwrap();
+    p.step().unwrap();
+    let [(id, asked)] = &std::mem::take(&mut p.waiting)[..] else { panic!("only the model is asked") };
+    assert_eq!(asked.url, format!("{SERVICES}/model"));
+    // The model is no friend either.
+    let commands: Vec<_> = bad.iter().flat_map(|url| ["GET", "POST"].map(|m| json!({"do": "web.request", "method": m, "url": url}))).collect();
+    let reply = json!({"say": "", "commands": commands, "done": true}).to_string();
+    p.event(Event::Answer { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    for _ in 0..20 {
+        p.step().unwrap();
+        // It may be asked again, about what came of these.
+        p.waiting.retain(|(_, r)| !serde_json::from_slice::<serde_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello"));
+    }
+    assert!(p.waiting.is_empty(), "{:?}", p.waiting);
+    let refused = p.m().state().chat.iter().filter(|c| c.text.contains("this demo")).count();
+    assert!(refused >= bad.len(), "{refused}");
+    assert!(p.m().state().effects.values().all(|e| matches!(e.kind, EffectKind::Model { .. })));
+}
+
+#[test]
+fn nothing_goes_out_while_the_browser_is_offline() {
+    let mut p = Page::new(4);
+    p.event(Event::Online(false), b"").unwrap();
+    p.run(2);
+    p.event(Event::Ask("make a game".into()), b"").unwrap();
+    for _ in 0..50 {
+        p.step().unwrap();
+    }
+    assert!(p.waiting.is_empty());
+    p.event(Event::Online(true), b"").unwrap();
+    p.run(20);
+    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+}
+
+/// Whatever the page passes on, the machine goes on, and only answers to what it
+/// asked count.
+#[test]
+fn a_hostile_page_changes_nothing() {
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let mut p = Page::new(seed);
+        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::Ask("look at api.tvmaze.com/shows/1".into()), b"").unwrap();
+        let mut answered = 0;
+        for _ in 0..150 {
+            let n = rng.next() as i32;
+            let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
+            let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
+            let known = p.waiting.iter().any(|(w, _)| *w == id);
+            let e = match rng.below(6) {
+                0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
+                1 => Event::Wheel(n),
+                2 => Event::Size(n % 500, n % 400),
+                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
+                _ => {
+                    let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
+                    Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
+                }
+            };
+            let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
+            let before = p.m().state().events;
+            p.event(e, &body).unwrap();
+            if answer && known {
+                p.waiting.retain(|(w, _)| *w != id);
+                answered += 1;
+            } else if answer {
+                assert_eq!(p.m().state().events, before, "seed {seed}: an answer to nothing did something");
+            }
+            p.step().unwrap();
+        }
+        assert!(answered > 0, "seed {seed}: nothing was ever answered");
+        assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
+        p.restart();
+    }
+}
+
+/// The plug is pulled at any write, also while the model is at work, and the
+/// request is still finished in the end.
+#[test]
+fn chaos() {
+    let mut cuts = 0;
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut disk = SimDisk::new(2048, seed);
+        disk.crash_in = Some(4 + rng.below(40));
+        let Ok(m) = Machine::open(disk, NOW, seed, true) else {
+            continue; // Cut during setup, which `log_chaos` is for.
+        };
+        let mut p = Page { m: Some(m), up: 0, waiting: vec![] };
+        // Drawing isn't what this is about, and a small screen is quick.
+        p.event(Event::Size(0, 0), b"").unwrap();
+        let mut asked = false;
+        for _ in 0..200 {
+            let before = p.m().state().events;
+            let went = p.step().and_then(|_| {
+                if !asked {
+                    p.event(Event::Ask("plan my day".into()), b"")?;
+                    asked = true;
+                }
+                p.serve()
+            });
+            if went.is_err() {
+                cuts += 1;
+                p.restart();
+                assert!(p.m().state().events >= before, "seed {seed}: saved events are gone");
+            }
+        }
+        let s = p.m().state();
+        assert!(!asked || (s.open_view.as_deref() == Some("Today") && s.turns.is_empty()), "seed {seed}");
+    }
+    assert!(cuts > 20, "only {cuts} power cuts");
+}

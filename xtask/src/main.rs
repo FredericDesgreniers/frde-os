@@ -4,6 +4,7 @@
 //!   cargo xtask eval [model...]              score real models on everyday requests
 //!   cargo xtask e2e [name...]                boot real VMs and break them
 //!   cargo xtask build                        just build the EFI file
+//!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
 //!   cargo xtask check                        layers, clippy and simulated tests
 //!   cargo xtask review                       print what a reviewer needs for this branch
 //!   cargo xtask land                         check everything and move main to this branch
@@ -19,6 +20,7 @@ mod land;
 mod migrate;
 mod model;
 mod picture;
+mod site;
 mod viewer;
 mod vm;
 mod web;
@@ -37,6 +39,7 @@ fn main() {
             let model = args.iter().find_map(|a| a.strip_prefix("--model="));
             run(name, model, has("--fresh"), has("--web"), has("--headless"))
         }
+        Some("site") if args.len() == 2 => site::build(args[1].as_ref()),
         Some("check") => check::run(),
         Some("review") => land::review(),
         Some("land") => land::land(has("--owner-said-yes")),
@@ -44,7 +47,7 @@ fn main() {
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | e2e [name...] | eval [model...] | build | check | review | land");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | e2e [name...] | eval [model...] | build | site <folder> | check | review | land");
             std::process::exit(2);
         }
     }

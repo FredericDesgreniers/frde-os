@@ -1,6 +1,6 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e,
+    e2e, site,
     vm::{root, TARGET},
 };
 use serde_json::Value;
@@ -192,9 +192,11 @@ pub fn run() {
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--workspace", "--exclude", "fos-kernel", "--all-targets"];
     let kernel = ["clippy", "--quiet", "-p", "fos-kernel", "--target", TARGET];
+    let web = ["clippy", "--quiet", "-p", "fos-web", "--target", site::TARGET];
     let steps = [
         ("clippy", [&clippy[..], &strict].concat()),
         ("clippy, kernel", [&kernel[..], &strict].concat()),
+        ("clippy, web page", [&web[..], &strict].concat()),
         ("tests", vec!["test", "--quiet", "--workspace", "--exclude", "fos-kernel"]),
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
