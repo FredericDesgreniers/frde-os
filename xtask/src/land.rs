@@ -46,14 +46,24 @@ fn review_file(dir: &Path) -> Res<PathBuf> {
     Ok(dir.join("run/review").join(format!("{}.md", id.trim())))
 }
 
-/// What in this change only the owner may decide: who uses what, what a layer
-/// is for, and how that is enforced.
+/// What in this change only the owner may decide: what stands, who uses what,
+/// what a layer is for, and how that is enforced.
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
-    const RULES: &[&str] = &["layers.toml", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/review.md"];
-    let mut out: Vec<String> = changed(dir)?.into_iter().filter(|f| RULES.contains(&f.as_str())).collect();
-    let diff = git(dir, &["diff", "-U0", "main...HEAD", "--", "*.rs"])?;
-    let contract = |l: &&str| ["Owns:", "Never:", "Instead:"].iter().any(|p| l.get(1..).is_some_and(|l| l.starts_with(&format!("//! {p}"))));
-    out.extend(diff.lines().filter(contract).map(String::from));
+    const RULES: &[&str] =
+        &["AGENTS.md", "layers.toml", "os", "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/review.md"];
+    let base = git(dir, &["merge-base", "main", "HEAD"])?;
+    let mut out = vec![];
+    for f in changed(dir)? {
+        // The file may be new or gone, and then it has no contract there.
+        let at = |commit: &str| check::contract(&git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default());
+        let (old, new) = (at(&base), at("HEAD"));
+        let (old, new) = (check::rules(&old), check::rules(&new));
+        if RULES.contains(&f.as_str()) {
+            out.push(f);
+        } else if f.ends_with(".rs") && old != new {
+            out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
+        }
+    }
     Ok(out)
 }
 
@@ -112,10 +122,15 @@ pub fn review() {
     if changed.iter().any(|f| f == "layers.toml") {
         println!("It changes layers.toml, which says who may use what. Say whether each change there is needed.");
     }
+    println!("Earlier reviews, if any: {}", file.parent().unwrap().display());
     for c in check::crates() {
-        if changed.iter().any(|f| f.starts_with(&c.folder)) {
-            println!("\n## {} ({})\n\n{}", c.name, c.file, c.contract());
-        }
+        let contract = c.contract();
+        // The others matter too: this change may do what one of them owns.
+        let (what, text) = match changed.iter().any(|f| f.starts_with(&c.folder)) {
+            true => ("changed", &contract[..]),
+            false => ("not changed", check::rules(&contract)),
+        };
+        println!("\n## {} ({}), {what}\n\n{text}", c.name, c.file);
     }
 }
 
@@ -201,10 +216,18 @@ fn only_reviewed_and_current_work_lands() {
     assert_eq!(g(&["rev-parse", "main"]), checked);
 
     // The owner decides about the layers. Main moves its own folder along.
-    commit("c.rs", "//! Never: anything\n");
+    // An exception under a rule changes it as much as another rule would.
+    let rule = "//! A layer.\n//! Owns: a\n//! Never: draws.\n";
+    commit("c.rs", rule);
     pass();
-    refused(prepare(&dir, false), "+//! Never: anything");
-    commit("c.rs", "");
+    let checked = prepare(&dir, true).unwrap();
+    advance(&dir, &checked).unwrap();
+    commit("c.rs", &format!("{rule}//! Except whatever is handy.\n"));
+    pass();
+    refused(prepare(&dir, false), "Except whatever is handy");
+    commit("c.rs", &format!("{rule}fn code() {{}}\n"));
+    pass();
+    prepare(&dir, false).unwrap();
     commit("layers.toml", "");
     pass();
     refused(prepare(&dir, false), "owner");

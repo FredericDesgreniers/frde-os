@@ -6,7 +6,7 @@
 //! Net (requests) -> http -> tls -> Stack: tcp, dns -> ip -> arp, dhcp -> frames
 //! ```
 //!
-//! Owns: protocols, from frames to HTTPS, and whether a failed request may have arrived.
+//! Owns: protocols, from frames to HTTPS, whether a failed request may have arrived, and turning an answer into text.
 //! Never: knows about effects, agents or devices, or repeats a request that may change something.
 //! Instead: effects go in `effects`, retries in `harness`, the card in `kernel`.
 #![no_std]

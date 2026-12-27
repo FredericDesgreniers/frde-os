@@ -76,6 +76,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
             assert_eq!(again, None, "seed {seed}: effect {} started twice", s.id);
             c.start(&mut i.net, now, &s);
         }
+        c.keep(&mut i.net, now, |id| rt.state().effects.contains_key(&id));
         i.plugged = !(pulled..pulled + 100).contains(&now);
         i.step(4);
         for (id, r) in c.finished(&mut i.net) {

@@ -28,10 +28,19 @@ pub struct Crate {
     text: String,
 }
 
+/// The part of a contract that is a rule: everything from what the layer owns.
+pub fn rules(contract: &str) -> &str {
+    contract.find("Owns:").map_or("", |at| &contract[at..])
+}
+
+/// What a file says about itself at the top.
+pub fn contract(text: &str) -> String {
+    text.lines().map_while(|l| l.strip_prefix("//!")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect::<Vec<_>>().join("\n")
+}
+
 impl Crate {
-    /// What it says about itself at the top.
     pub fn contract(&self) -> String {
-        self.text.lines().map_while(|l| l.strip_prefix("//!")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect::<Vec<_>>().join("\n")
+        contract(&self.text)
     }
 }
 
@@ -107,7 +116,7 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
             out.push(format!(
                 "{name} uses {used}, which layers.toml doesn't allow. The code probably belongs in another layer:\n{}\n\
                  If it really belongs here, ask the owner to allow it.",
-                contract.find("Owns:").map_or("", |at| &contract[at..])
+                rules(&contract)
             ));
         }
         for unused in layer.uses.difference(&c.uses) {

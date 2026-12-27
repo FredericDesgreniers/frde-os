@@ -50,7 +50,8 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 `./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
 and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
-needed to change `layers.toml`, a contract, or the checks themselves. Nothing
+needed to change `layers.toml`, a contract, `AGENTS.md`, or the code behind these
+commands. Whether tests and e2e cases got weaker is left to the reviewer. Nothing
 stops anyone from moving `main` with plain git.
 
 ## Network stack
