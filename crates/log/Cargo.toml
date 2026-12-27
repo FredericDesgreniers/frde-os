@@ -2,3 +2,6 @@
 name = "fos-log"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true

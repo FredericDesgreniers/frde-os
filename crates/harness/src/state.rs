@@ -1,6 +1,6 @@
 use crate::types::*;
 use alloc::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     format,
     rc::Rc,
     string::{String, ToString},
@@ -262,6 +262,20 @@ impl State {
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first + i).collect();
         }
+    }
+
+    /// The files and views that would change if everything went from how it is
+    /// `now` to this. What is being erased doesn't come back.
+    pub fn differs(&self, now: &State) -> (Vec<String>, Vec<String>) {
+        let content = |s: &State, p: &String| s.files.get(p).map(|f| f.content.clone());
+        let files: BTreeSet<&String> = self.files.keys().chain(now.files.keys()).collect();
+        let files = files.into_iter().filter(|p| !now.erasing.contains_key(*p) && content(self, p) != content(now, p));
+        let views: BTreeSet<&String> = self.views.keys().chain(now.views.keys()).collect();
+        let views = views.into_iter().filter(|n| match (self.views.get(*n), now.views.get(*n)) {
+            (Some(a), Some(b)) => a.code != b.code || a.vars != b.vars || a.tree != b.tree,
+            _ => true,
+        });
+        (files.cloned().collect(), views.cloned().collect())
     }
 
     /// Summaries of what happened after event number `since`. Ticks in a row are one.

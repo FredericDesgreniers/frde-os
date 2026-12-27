@@ -27,7 +27,7 @@ use alloc::{
 use agent::{Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
-use fos_harness::{Actor, BlockDevice, Command, Effect, EffectKind, EffectState, Live, Runtime, State, Web, When, FILES_LISTED};
+use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Web, When, FILES_LISTED};
 use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
 use history::{History, Look};
 use serde_json::{json, Value};
@@ -176,8 +176,8 @@ impl Shell {
     }
 
     /// Fetch what the history page wants to show. True if there's something new to draw.
-    pub fn recall<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) -> bool {
-        self.history.recall(rt)
+    pub fn recall(&mut self, all: &mut dyn Past) -> bool {
+        self.history.recall(all)
     }
 
     fn show(&mut self, page: Page) {

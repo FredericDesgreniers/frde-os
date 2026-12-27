@@ -566,7 +566,6 @@ dependencies = [
  "fos-app",
  "fos-log",
  "fos-ui",
- "miniz_oxide",
  "serde",
  "serde_json",
 ]
@@ -587,6 +586,9 @@ dependencies = [
 [[package]]
 name = "fos-log"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "fos-net"

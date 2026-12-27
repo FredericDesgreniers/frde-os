@@ -14,8 +14,9 @@
 //!
 //! Nothing here counts until [`Log::commit_history`]. Until then, only space
 //! that was already free is written to, so a crash leaves the old history whole.
-use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Log, BLOCK};
+use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
 use alloc::{vec, vec::Vec};
+use core::ops::Range;
 
 pub const TIERS: usize = 3;
 /// Bytes that `Heads` take on disk.
@@ -77,7 +78,7 @@ pub struct Entry {
     /// The key that this builds on.
     pub chapter: u64,
     /// The size before it was packed.
-    pub raw: u32,
+    raw: u32,
     /// A key can take several records. This one ends it.
     pub ends: bool,
     /// Which words are inside, see [`mark`].
@@ -108,9 +109,24 @@ pub struct Note {
     pub to: u64,
     /// `None` if this starts a chapter.
     pub chapter: Option<u64>,
-    pub raw: u32,
     pub ends: bool,
     pub marks: [u64; MARKS],
+}
+
+/// Whether something fits in a ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fits {
+    Now,
+    /// Once older records are gone.
+    Later,
+    Never,
+}
+
+/// How far clearing unused space has come.
+#[derive(Clone, Debug, Default)]
+pub struct Wipe {
+    from: u64,
+    used: [u64; TIERS],
 }
 
 /// Note that `word` is inside. A search can skip records without its marks.
@@ -173,10 +189,18 @@ impl History {
 }
 
 /// The content of the record that starts here, whichever log and time it's from.
-pub fn content_at(bytes: &[u8]) -> Option<&[u8]> {
+/// For looking at a raw disk.
+pub fn content_at(bytes: &[u8]) -> Option<Vec<u8>> {
     let salt = u64_at(bytes.get(..ENTRY)?, 8);
     let e = Entry::decode(bytes, salt)?;
-    bytes.get(ENTRY..ENTRY + e.len as usize)
+    e.packed(bytes)?.open()
+}
+
+/// The blocks of the first copy that hold history, on a device of this size. The
+/// second copy has them half a device further on.
+pub fn blocks(device: u64) -> Result<Range<u64>, OpenError> {
+    let layout = Layout::new(device)?;
+    Ok(layout.ring(0)..layout.ring(TIERS))
 }
 
 impl Entry {
@@ -220,6 +244,11 @@ impl Entry {
         })
     }
 
+    /// The content, from the bytes of the whole record.
+    fn packed(&self, bytes: &[u8]) -> Option<Packed> {
+        Some(Packed { bytes: bytes.get(ENTRY..ENTRY + self.len as usize)?.to_vec(), raw: self.raw })
+    }
+
     /// The position after this record.
     pub fn end(&self) -> u64 {
         self.pos + self.blocks as u64
@@ -258,10 +287,11 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// Add a record to a ring. `None` if there is no room for it.
-    pub fn put_history(&mut self, tier: usize, note: Note, content: &[u8]) -> Result<Option<u64>, AppendError> {
+    pub fn put_history(&mut self, tier: usize, note: Note, content: &Packed) -> Result<Option<u64>, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
+        let (raw_len, content) = (content.raw, &content.bytes[..]);
         let len = self.layout.tiers[tier];
         let blocks = (ENTRY + content.len()).div_ceil(BLOCK) as u64;
         let limit = self.history.done.rings[tier].tail + len;
@@ -295,7 +325,7 @@ impl<D: BlockDevice> Log<D> {
             }
         }
         entry = Entry {
-            pos: start, kind: note.kind, chapter: note.chapter.unwrap_or(start), raw: note.raw, ends: note.ends, marks: note.marks,
+            pos: start, kind: note.kind, chapter: note.chapter.unwrap_or(start), raw: raw_len, ends: note.ends, marks: note.marks,
             len: content.len() as u32, blocks: blocks as u32, crc: crc32c(0, content), ..entry
         };
         let mut raw = vec![0u8; blocks as usize * BLOCK];
@@ -362,8 +392,14 @@ impl<D: BlockDevice> Log<D> {
         })
     }
 
-    /// A record's content. If one mirror's copy is bad, it is repaired.
+    /// A record's content.
     pub fn content(&mut self, e: &Entry) -> Option<Vec<u8>> {
+        self.packed(e)?.open()
+    }
+
+    /// A record's content as it is stored, to put it elsewhere. If one mirror's
+    /// copy is bad, it is repaired.
+    pub fn packed(&mut self, e: &Entry) -> Option<Packed> {
         let r = self.history.now.rings[e.tier];
         if e.pos < r.tail || e.kind == Kind::Pad || ENTRY + e.len as usize > e.bytes() {
             return None;
@@ -386,7 +422,38 @@ impl<D: BlockDevice> Log<D> {
             // Failing to repair is no reason to fail: the good copy is still there.
             let _ = self.dev.write(place + m * self.layout.mirror, &b);
         }
-        Some(b[ENTRY..ENTRY + e.len as usize].to_vec())
+        e.packed(&b)
+    }
+
+    /// Where the chapter that starts with this record ends.
+    pub fn chapter_end(&mut self, start: &Entry) -> u64 {
+        self.measure(start).0
+    }
+
+    /// Whether the chapter that starts with this record fits in another ring.
+    pub fn chapter_fits(&mut self, start: &Entry, tier: usize) -> Fits {
+        let needs = self.measure(start).1;
+        match () {
+            _ if needs > self.history_size(tier) => Fits::Never,
+            _ if needs > self.history_free(tier) => Fits::Later,
+            _ => Fits::Now,
+        }
+    }
+
+    /// Where a chapter ends, and the blocks it surely fits in elsewhere.
+    fn measure(&mut self, start: &Entry) -> (u64, u64) {
+        let mut at = *start;
+        let mut largest = 0;
+        let end = loop {
+            // As much as the largest record can be lost at the end of a ring.
+            largest = largest.max(at.end() - at.pos);
+            match self.history_from(at.tier, at.end()) {
+                Some(e) if e.kind == Kind::Key && e.chapter == e.pos => break e.pos,
+                Some(e) => at = e,
+                None => break u64::MAX,
+            }
+        };
+        (end, at.end() - start.pos + largest + 2)
     }
 
     /// The first readable record at or after a position. Padding and damage are skipped.
@@ -421,10 +488,11 @@ impl<D: BlockDevice> Log<D> {
 
     /// Replace a record's content where it is. False if it doesn't fit there.
     /// One mirror at a time, so that there is a good copy at every moment.
-    pub fn rewrite_history(&mut self, e: &Entry, raw: u32, content: &[u8]) -> Result<bool, AppendError> {
+    pub fn rewrite_history(&mut self, e: &Entry, content: &Packed) -> Result<bool, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
+        let (raw, content) = (content.raw, &content.bytes[..]);
         if ENTRY + content.len() > e.bytes() {
             return Ok(false);
         }
@@ -440,16 +508,21 @@ impl<D: BlockDevice> Log<D> {
         Ok(true)
     }
 
-    /// Clear what is left of old data in unused space, a piece at a time.
-    /// Start at 0, and go on from what this returns until it is `None`.
-    pub fn wipe_unused(&mut self, from: u64) -> Result<Option<u64>, AppendError> {
+    /// Clear what is left of old data in unused space, a piece at a time. True
+    /// when all of it is clear.
+    pub fn wipe_unused(&mut self, wipe: &mut Wipe) -> Result<bool, AppendError> {
         const PIECE: u64 = 256;
         if self.failed {
             return Err(AppendError::Failed);
         }
         // First the spare area, then the end of the live one, and the free part of each ring.
         let area = self.layout.area;
-        let mut from = from;
+        let used = self.history.used();
+        if used != wipe.used {
+            // Records that were added have moved the unused space.
+            *wipe = Wipe { from: 0, used };
+        }
+        let mut from = wipe.from;
         if (area..area + self.tail).contains(&from) {
             from = area + self.tail;
         }
@@ -469,7 +542,7 @@ impl<D: BlockDevice> Log<D> {
                 place = Some((self.place(tier, pos), to_end.min(self.history_free(tier) - skip)));
             }
         }
-        let Some((block, left)) = place else { return Ok(None) };
+        let Some((block, left)) = place else { return Ok(true) };
         let n = left.min(PIECE);
         let mut b = vec![0u8; n as usize * BLOCK];
         for m in 0..2 {
@@ -481,7 +554,8 @@ impl<D: BlockDevice> Log<D> {
                 self.flush()?;
             }
         }
-        Ok(Some(from + n))
+        wipe.from = from + n;
+        Ok(false)
     }
 
     /// The last readable record before a position, when the pointers there are damaged.

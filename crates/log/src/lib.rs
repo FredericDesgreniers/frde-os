@@ -34,9 +34,11 @@ extern crate alloc;
 mod ahead;
 pub mod history;
 pub mod old;
+mod pack;
 
 use ahead::Ahead;
 use alloc::{vec, vec::Vec};
+pub use pack::{Packed, Packer};
 use history::{Heads, History, TIERS};
 
 pub const BLOCK: usize = 4096;

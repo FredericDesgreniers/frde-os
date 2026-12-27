@@ -1,6 +1,6 @@
 //! Looking at the past: the state as it was at any moment that is still kept.
 use crate::{
-    archive::{read_state, unpack, words},
+    archive::{read_state, words},
     state::{summary, State},
     types::*,
 };
@@ -101,7 +101,7 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     let mut key = vec![];
     let mut at = log.entry(found.tier, found.chapter).filter(|e| e.kind == Kind::Key)?;
     loop {
-        key.extend_from_slice(&unpack(log, &at)?);
+        key.extend_from_slice(&log.content(&at)?);
         if at.ends {
             break;
         }
@@ -110,7 +110,7 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     let mut out = Loaded::new(Place::Ring(found.tier, found.chapter), read_state(&key)?);
     let mut next = out.start().events + 1;
     while let Some(e) = log.history_from(at.tier, at.end()).filter(|e| e.chapter == found.chapter && e.first == next) {
-        let Some(raw) = unpack(log, &e) else { break };
+        let Some(raw) = log.content(&e) else { break };
         for line in raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let Ok(ev) = serde_json::from_slice(line) else { return Some(out) };
             out.add(ev);
@@ -195,6 +195,26 @@ pub(crate) fn oldest<D: BlockDevice>(log: &mut Log<D>) -> Option<(u64, u64)> {
     })
 }
 
+/// Everything there is to see of the present and the past. It can only be looked at.
+pub trait Past {
+    fn present(&self) -> &State;
+    /// The state right after an event, or at a time. `None` if that isn't kept.
+    /// If something there is damaged, it's the closest moment before.
+    fn past(&mut self, when: Moment) -> Option<State>;
+    /// The first moment that can be looked at: its event number and its time.
+    fn oldest(&mut self) -> Option<(u64, u64)>;
+    /// The next thing that happened after an event, with ticks in a row as one.
+    fn after(&mut self, n: u64) -> Option<u64>;
+    /// The moment before the last thing that had happened by an event.
+    fn before(&mut self, n: u64) -> Option<u64> {
+        let last = self.past(Moment::Event(n))?.recent_at.back().copied().unwrap_or(0);
+        Some(last.min(n).saturating_sub(1).max(self.oldest()?.0))
+    }
+    /// What happened, by the words in its summary, newest first. The second part
+    /// is where to go on looking, if there may be more.
+    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>);
+}
+
 /// Something that a search found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -243,7 +263,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
             looked += 1;
             let mut found = vec![];
             let mut n = e.first;
-            for line in unpack(log, &e).unwrap_or_default().split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            for line in log.content(&e).unwrap_or_default().split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                 let Ok(ev) = serde_json::from_slice::<Event>(line) else { break };
                 found.extend(hit(n, &ev));
                 n += ev.count();

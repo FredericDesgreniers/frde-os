@@ -57,12 +57,12 @@ fn archive(log: &mut Log<SimDisk>, rng: &mut Rng) -> Result<(), AppendError> {
         if last <= log.history().through() {
             continue; // From before an interruption.
         }
-        let content = encode(&events);
+        let content = Packed::of(&encode(&events));
         let mut marks = [0; MARKS];
         for n in first..=last {
             mark(&mut marks, &n.to_string());
         }
-        let note = Note { kind: Kind::Events, first, last, from: first * 10, to: last * 10, chapter, raw: content.len() as u32, ends: true, marks };
+        let note = Note { kind: Kind::Events, first, last, from: first * 10, to: last * 10, chapter, ends: true, marks };
         let pos = loop {
             if let Some(pos) = log.put_history(0, note, &content)? {
                 break pos;
@@ -324,7 +324,7 @@ fn double_rot_is_never_silent() {
         run.disk.rot_at(block + BLOCKS / 2, byte);
         match Log::open(run.disk.clone()) {
             Err(_) => {
-                assert!(block <= 30, "seed {seed}: refused because of history");
+                assert!(!history::blocks(BLOCKS).unwrap().contains(&block), "seed {seed}: refused because of history");
                 refused += 1
             }
             Ok(mut o) => {
@@ -387,9 +387,9 @@ fn fuzz_open_garbage() {
 #[test]
 fn finds_any_moment_quickly() {
     let mut log = Log::format(Counted { inner: SimDisk::new(40_000, 1), reads: 0 }, 1, &[]).unwrap();
-    let note = |n: u64| Note { kind: Kind::Events, first: n * 5, last: n * 5 + 4, from: n * 100, to: n * 100 + 99, chapter: None, raw: 0, ends: true, marks: [0; MARKS] };
+    let note = |n: u64| Note { kind: Kind::Events, first: n * 5, last: n * 5 + 4, from: n * 100, to: n * 100 + 99, chapter: None, ends: true, marks: [0; MARKS] };
     let mut n = 1;
-    while log.put_history(0, note(n), b"x").unwrap().is_some() {
+    while log.put_history(0, note(n), &Packed::of(b"x")).unwrap().is_some() {
         n += 1;
     }
     log.commit_history().unwrap();

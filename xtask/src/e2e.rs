@@ -1,7 +1,7 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
 use crate::{migrate::Image, vm::{self, Machine}};
-use fos_harness::{Moment, Runtime};
+use fos_harness::{Moment, Past, Runtime};
 use fos_sim::Rng;
 use std::{
     fs,

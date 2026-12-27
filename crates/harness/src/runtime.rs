@@ -1,7 +1,7 @@
 use crate::{
     archive::{read_state, write_state, Keeper},
     model::{model_request, parse_command, parse_reply},
-    past::{self, Hit, Loaded},
+    past::{self, Hit, Loaded, Past},
     state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
     types::*,
 };
@@ -203,50 +203,6 @@ impl<D: BlockDevice> Runtime<D> {
 
     // The past.
 
-    /// The state right after an event, or at a time. `None` if that isn't kept.
-    pub fn past(&mut self, when: Moment) -> Option<State> {
-        self.looked = self.now;
-        if match when {
-            Moment::Event(n) => n >= self.state.events,
-            Moment::Time(at) => at >= self.state.now,
-        } {
-            return Some(self.state.clone());
-        }
-        let mut s = past::load(&mut self.log, &mut self.loaded, when)?.state(when);
-        // Some may not be in the log yet.
-        for (n, ev) in (self.log.next_seq()..).zip(&self.batch) {
-            if match when {
-                Moment::Event(to) => n <= to,
-                Moment::Time(to) => ev.at <= to,
-            } {
-                s.apply(ev);
-            }
-        }
-        Some(s)
-    }
-
-    /// The next thing that happened after an event, with ticks in a row as one.
-    pub fn after(&mut self, n: u64) -> Option<u64> {
-        // Starting one later finds the next stretch when this one ends here.
-        let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
-        l.after(n)
-    }
-
-    /// The first moment that can be looked at: its event number and its time.
-    pub fn oldest(&mut self) -> Option<(u64, u64)> {
-        let key = (self.log.generation(), self.keeper.moved);
-        if self.oldest.is_none_or(|(k, _)| k != key) {
-            self.oldest = Some((key, past::oldest(&mut self.log)?));
-        }
-        self.oldest.map(|(_, o)| o)
-    }
-
-    /// What happened, by the words in its summary, newest first. The second part
-    /// is where to go on looking, if there may be more.
-    pub fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
-        past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
-    }
-
     fn moment(&self, p: When) -> Result<Moment, String> {
         match (p.event, p.ago, p.time) {
             (Some(n), ..) => Ok(Moment::Event(n)),
@@ -297,29 +253,10 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, then: &State, files: Option<&[String]>, views: Option<&[String]>) -> Result<Vec<String>, String> {
-        let names = |wanted: Option<&[String]>, a: Vec<&String>, b: Vec<&String>| -> Vec<String> {
-            let mut all: Vec<String> = match wanted {
-                Some(w) => w.to_vec(),
-                None => a.into_iter().chain(b).cloned().collect(),
-            };
-            all.sort();
-            all.dedup();
-            all
-        };
-        let files = names(files, then.files.keys().collect(), self.state.files.keys().collect());
-        let views = names(views, then.views.keys().collect(), self.state.views.keys().collect());
-        // What is being erased doesn't come back.
-        let files = files.into_iter().filter(|p| !self.state.erasing.contains_key(p));
-        let files: Vec<_> = files.filter(|p| then.files.get(p).map(|f| &f.content) != self.state.files.get(p).map(|f| &f.content)).collect();
-        let same = |a: &crate::View, b: &crate::View| a.code == b.code && a.vars == b.vars && a.tree == b.tree;
-        let views: Vec<_> = views
-            .into_iter()
-            .filter(|n| match (then.views.get(n), self.state.views.get(n)) {
-                (Some(a), Some(b)) => !same(a, b),
-                (a, b) => a.is_some() || b.is_some(),
-            })
-            .collect();
+    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<Vec<String>, String> {
+        let (mut files, mut views) = then.differs(&self.state);
+        files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
+        views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
         let size = |s: &State| {
             let of_files: usize = files.iter().filter_map(|p| Some(p.len() + s.files.get(p)?.content.len())).sum();
             of_files + views.iter().filter_map(|n| Some(s.views.get(n)?.size)).sum::<usize>()
@@ -352,6 +289,9 @@ impl<D: BlockDevice> Runtime<D> {
         let one = file.is_some() || view.is_some();
         if let Some(missing) = file.iter().find(|f| !then.files.contains_key(*f)).or(view.iter().find(|v| !then.views.contains_key(*v))) {
             return Err(format!("there was no {missing} at {when}"));
+        }
+        if let Some(path) = file.as_ref().filter(|p| self.state.erasing.contains_key(*p)) {
+            return Err(format!("{path} is being erased for good"));
         }
         let changed = if one {
             self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
@@ -1069,4 +1009,49 @@ fn clean(s: &str) -> bool {
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.trim().is_empty() && name.len() <= MAX_PATH && !name.chars().any(char::is_control);
     if ok { Ok(()) } else { Err("names must be 1 to 120 visible characters".into()) }
+}
+
+impl<D: BlockDevice> Past for Runtime<D> {
+    fn present(&self) -> &State {
+        &self.state
+    }
+
+    fn past(&mut self, when: Moment) -> Option<State> {
+        self.looked = self.now;
+        if match when {
+            Moment::Event(n) => n >= self.state.events,
+            Moment::Time(at) => at >= self.state.now,
+        } {
+            return Some(self.state.clone());
+        }
+        let mut s = past::load(&mut self.log, &mut self.loaded, when)?.state(when);
+        // Some may not be in the log yet.
+        for (n, ev) in (self.log.next_seq()..).zip(&self.batch) {
+            if match when {
+                Moment::Event(to) => n <= to,
+                Moment::Time(to) => ev.at <= to,
+            } {
+                s.apply(ev);
+            }
+        }
+        Some(s)
+    }
+
+    fn after(&mut self, n: u64) -> Option<u64> {
+        // Starting one later finds the next stretch when this one ends here.
+        let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
+        l.after(n)
+    }
+
+    fn oldest(&mut self) -> Option<(u64, u64)> {
+        let key = (self.log.generation(), self.keeper.moved);
+        if self.oldest.is_none_or(|(k, _)| k != key) {
+            self.oldest = Some((key, past::oldest(&mut self.log)?));
+        }
+        self.oldest.map(|(_, o)| o)
+    }
+
+    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
+        past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+    }
 }

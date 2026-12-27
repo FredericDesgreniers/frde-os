@@ -197,6 +197,21 @@ impl Node {
         }
     }
 
+    /// Turn this into a picture of itself, with nothing to press or fill in.
+    pub fn still(&mut self) {
+        match self {
+            Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children.iter_mut().for_each(Node::still),
+            Node::Button { label, .. } => *self = Node::Badge { text: core::mem::take(label), tone: Tone::Muted },
+            Node::Input { label, value, .. } => {
+                *self = Node::Text { text: format!("{label} {value}"), tone: Tone::Muted, mono: false }
+            }
+            Node::Canvas { action, .. } => *action = Value::Null,
+            // By name, so that a new component has to be thought about here.
+            Node::Heading { .. } | Node::Text { .. } | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
+            Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
+        }
+    }
+
     fn check(
         &self,
         depth: usize,

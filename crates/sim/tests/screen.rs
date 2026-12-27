@@ -44,6 +44,11 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
                 assert_eq!(*p, 0xdead_beef, "seed {seed}: drew outside its area");
             }
         }
+        // A picture of the past has nothing to press, whatever is in it.
+        let mut picture = node;
+        picture.still();
+        let scene = layout(&picture, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+        assert!(scene.hits.is_empty(), "seed {seed}: something in a picture can be used");
         drawn += 1;
     }
     assert!(drawn > 500, "only {drawn} trees were valid");
@@ -718,6 +723,13 @@ fn an_agent_looks_back() {
     user(&mut rt, Command::Undo { turn: None });
     let files: Vec<_> = rt.state().files.iter().map(|(p, f)| (p.as_str(), &*f.content)).collect();
     assert_eq!(files, [("new", "mine now"), ("todo", "milk")]);
+    // What is being erased isn't offered, and doesn't come back.
+    let then = rt.state().clone();
+    user(&mut rt, Command::FileErase { path: "todo".into() });
+    assert!(then.differs(rt.state()).0.is_empty());
+    let point = When { event: Some(then.events), ..Default::default() };
+    let back = rt.submit(2000, Actor::User, Command::Rewind { point, file: Some("todo".into()), view: None }).unwrap();
+    assert!(matches!(&back, Outcome::Rejected(why) if why.contains("being erased")), "{back:?}");
     let undone = rt.submit(2000, Actor::User, Command::Undo { turn: Some(1) }).unwrap();
     assert!(matches!(undone, Outcome::Rejected(_)), "{undone:?}");
 }

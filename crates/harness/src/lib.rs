@@ -34,12 +34,10 @@ mod runtime;
 mod state;
 mod types;
 
-#[cfg(feature = "simulator")]
-pub use archive::unpacked;
 pub use convert::convert;
 pub use model::{model_request, Reply, INSTRUCTIONS};
-pub use past::Hit;
-pub use fos_log::{history::Moment, BlockDevice};
+pub use past::{Hit, Past};
+pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Chat, ChatItem, Effect, EffectState, File, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
 pub use fos_app::{Input, Press};

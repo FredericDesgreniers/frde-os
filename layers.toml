@@ -10,7 +10,7 @@
 
 [fos-log]
 pure = true
-uses = []
+uses = ["miniz_oxide"]
 
 [fos-net]
 pure = true
@@ -26,7 +26,7 @@ uses = ["fos-ui", "libm", "serde", "serde_json"]
 
 [fos-harness]
 pure = true
-uses = ["fos-app", "fos-log", "fos-ui", "miniz_oxide", "serde", "serde_json"]
+uses = ["fos-app", "fos-log", "fos-ui", "serde", "serde_json"]
 
 [fos-effects]
 pure = true

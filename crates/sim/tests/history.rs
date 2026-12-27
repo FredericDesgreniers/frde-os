@@ -1,8 +1,8 @@
 //! The past must be exactly what happened: through snapshots, archiving,
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
-use fos_log::{BlockDevice, IoError, BLOCK};
-use fos_sim::Rng;
+use fos_log::{history, old, BlockDevice, IoError, BLOCK};
+use fos_sim::{disk::SimDisk, Rng};
 use std::collections::BTreeMap;
 
 /// A disk that never fails, for long runs.
@@ -156,12 +156,11 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(12) == 0).collect();
             let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
             let mut disk = rt.into_device();
-            let mirror = blocks / 2;
-            let rings = 1 + (mirror - 1) / 4 * 2;
+            let rings = history::blocks(blocks as u64).unwrap();
             for _ in 0..1 + rng.below(12) {
-                let b = rings + rng.below((mirror - rings) as u64) as usize;
+                let b = (rings.start + rng.below(rings.end - rings.start)) as usize;
                 let byte = rng.below(BLOCK as u64) as usize;
-                for copy in [b, b + mirror] {
+                for copy in [b, b + blocks / 2] {
                     disk.bytes[copy * BLOCK + byte] ^= 1 << rng.below(8);
                 }
             }
@@ -199,3 +198,64 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
 }
 #[test] fn damaged_history_a() { damaged_history(100..102) }
 #[test] fn damaged_history_b() { damaged_history(102..104) }
+
+/// A disk from before there was history is converted, with the power cut at every
+/// point. The old disk stays as it was, so trying again always works.
+#[test]
+fn converting_an_old_disk_survives_anything() {
+    let event = |n: u64| Event { at: 1000 * n, by: Actor::User, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } };
+    let mut state = State::default();
+    (1..=300).for_each(|n| state.apply(&event(n)));
+    let snapshot = serde_json::to_vec(&state).unwrap();
+    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&event(n)).unwrap()).collect();
+    (301..=900).for_each(|n| state.apply(&event(n)));
+    let mut old = SimDisk::new(4096, 1);
+    for (at, block) in old::write(4096, &snapshot, 301, &raw) {
+        old.write(at, &block).unwrap();
+    }
+    old.flush().unwrap();
+    let before = old.ops;
+    let (mut cut, mut half, mut whole) = (0, 0, false);
+    for at in 0.. {
+        let mut new = SimDisk::new(4096, at);
+        new.crash_in = Some(at);
+        // `convert` keeps the disk when it fails, so lend it.
+        let done = convert(&mut old, Loan(&mut new), 5).is_ok();
+        let crashed = new.crashed;
+        assert!(!(done && crashed), "cut {at}: said yes without power");
+        new.power_cycle();
+        match Runtime::open(new, 2_000_000) {
+            Ok((mut rt, _)) if done => {
+                assert_eq!((rt.state().events, &rt.state().files), (901, &state.files));
+                let past = rt.past(Moment::Event(400)).unwrap();
+                assert_eq!(&*past.files["f1"].content, "content 400");
+                whole = true;
+            }
+            // Only a part of it. That's why the old disk is still needed.
+            Ok((rt, _)) => half += (rt.state().files != state.files) as u32,
+            Err(_) => assert!(!done, "cut {at}: done, but it doesn't open"),
+        }
+        cut += crashed as u32;
+        if !crashed {
+            break;
+        }
+    }
+    assert!(whole && cut > 5 && half > 0, "{cut} cuts, {half} left a part, whole: {whole}");
+    assert_eq!(old.ops, before, "the old disk was written to");
+}
+
+struct Loan<'a>(&'a mut SimDisk);
+impl BlockDevice for Loan<'_> {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read(b, buf)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(b, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}

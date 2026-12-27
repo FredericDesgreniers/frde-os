@@ -2,7 +2,7 @@
 //! kept next to it, and only replaced once the new one is known to be right.
 use fos_harness::convert;
 use fos_log::{old, BlockDevice, IoError, BLOCK};
-use std::{fs::{self, File}, os::unix::{fs::FileExt, net::UnixStream}, path::Path};
+use std::{fs::{self, File}, os::unix::{fs::{FileExt, MetadataExt}, net::UnixStream}, path::Path};
 
 /// A disk image. Reads and writes go to the file as they are.
 pub struct Image(pub File);
@@ -22,6 +22,12 @@ impl BlockDevice for Image {
     }
 }
 
+/// Whether these are two names of one file, as when a conversion was interrupted.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some() && id(a) == id(b)
+}
+
 /// Bring the disk up to date if it's an old one.
 pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
     // Opened for reading only, so nothing can change it.
@@ -38,8 +44,13 @@ pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
     file.set_len(size).map_err(|e| e.to_string())?;
     let salt = std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_nanos() as u64 | 1);
     convert(&mut from, Image(file), salt)?;
+    // The old disk gets its second name first, so whenever this stops, a whole one is in place.
     let backup = path.with_file_name("disk-before-history.img");
-    fs::rename(path, &backup).and_then(|()| fs::rename(&new, path)).map_err(|e| e.to_string())?;
+    if same_file(path, &backup) {
+        fs::remove_file(&backup).map_err(|e| e.to_string())?;
+    }
+    fs::hard_link(path, &backup).map_err(|e| format!("the old disk can't be kept as {}: {e}", backup.display()))?;
+    fs::rename(&new, path).map_err(|e| e.to_string())?;
     println!("Your disk now keeps history. The old one is still there: {}", backup.display());
     Ok(())
 }
@@ -47,7 +58,7 @@ pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn an_old_disk_becomes_a_new_one() {
-    use fos_harness::{Actor, Body, Event, Moment, Runtime, State};
+    use fos_harness::{Actor, Body, Event, Moment, Past, Runtime, State};
     let dir = std::env::temp_dir().join(format!("fos-migrate-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("disk.img");
@@ -71,6 +82,9 @@ fn an_old_disk_becomes_a_new_one() {
     bytes[(1 << 20) + 100] ^= 1;
     fs::write(&path, &bytes).unwrap();
 
+    // Whatever an earlier try left behind when it was stopped isn't in the way.
+    fs::write(dir.join("disk.new"), "half").unwrap();
+    fs::hard_link(&path, dir.join("disk-before-history.img")).unwrap();
     migrate(&path, 64 << 20).unwrap();
     assert!(fs::read(dir.join("disk-before-history.img")).unwrap() == bytes, "the old disk was changed");
     let mut rt = Runtime::open(Image(open()), 100_000).ok().unwrap().0;
@@ -81,5 +95,9 @@ fn an_old_disk_becomes_a_new_one() {
     let before = fs::read(&path).unwrap();
     migrate(&path, 64 << 20).unwrap();
     assert!(fs::read(&path).unwrap() == before);
+    // Someone puts the old disk back. The one that was kept isn't lost, and neither is this.
+    fs::write(&path, &bytes[..]).unwrap();
+    assert!(migrate(&path, 64 << 20).unwrap_err().contains("can't be kept"));
+    assert!(fs::read(&path).unwrap() == bytes);
     fs::remove_dir_all(&dir).unwrap();
 }

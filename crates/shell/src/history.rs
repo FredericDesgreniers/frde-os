@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Program;
-use fos_harness::{date, BlockDevice, Hit, Live, Moment, Runtime, State, FILES_LISTED};
+use fos_harness::{date, Hit, Live, Moment, Past, State};
 use fos_ui::{Node, Shape, Tone};
 use serde_json::{json, Value};
 
@@ -31,12 +31,12 @@ pub enum Look {
 pub struct History {
     want: Option<Look>,
     /// The moment on the page. `None` is now.
-    past: Option<Past>,
+    past: Option<Then>,
     oldest: u64,
     found: Option<Vec<Hit>>,
 }
 
-struct Past {
+struct Then {
     state: State,
     /// The screen as it was, with nothing to press.
     screen: Option<Node>,
@@ -53,29 +53,25 @@ impl History {
     }
 
     /// Get what was asked for. True if the page has changed.
-    pub fn recall<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) -> bool {
+    pub fn recall(&mut self, all: &mut dyn Past) -> bool {
         let Some(look) = self.want.take() else { return false };
-        self.oldest = rt.oldest().map_or(0, |(n, _)| n);
-        let here = self.state().map_or(rt.state().events, |s| s.events);
+        self.oldest = all.oldest().map_or(0, |(n, _)| n);
+        let here = self.state().map_or(all.present().events, |s| s.events);
         let when = match look {
             Look::Now => {
                 (self.past, self.found) = (None, None);
                 return true;
             }
             Look::Find(text) => {
-                self.found = (!text.trim().is_empty()).then(|| rt.find(&text, None, 12).0);
+                self.found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
                 return true;
             }
             Look::At(when) => Some(when),
-            Look::Later => rt.after(here).map(Moment::Event),
-            // Right before the last thing on the list.
-            Look::Earlier => {
-                let last = self.state().unwrap_or(rt.state()).recent_at.back().copied();
-                Some(Moment::Event(last.unwrap_or(0).min(here).saturating_sub(1).max(self.oldest)))
-            }
+            Look::Later => all.after(here).map(Moment::Event),
+            Look::Earlier => all.before(here).map(Moment::Event),
         };
-        let state = when.and_then(|w| rt.past(w)).filter(|s| s.events < rt.state().events);
-        self.past = state.map(|state| Past { screen: screen(&state), state });
+        let state = when.and_then(|w| all.past(w)).filter(|s| s.events < all.present().events);
+        self.past = state.map(|state| Then { screen: screen(&state), state });
         true
     }
 
@@ -154,15 +150,10 @@ impl History {
             out.extend(p.screen.clone().map(|s| card(&format!("{name}, as it was"), vec![s])));
             back.push(button(format!("Bring {name} back like this"), json!({"do": "rewind", "event": event, "view": name})));
         }
-        let changed: Vec<&String> = then
-            .files
-            .iter()
-            .filter(|(p, f)| now.files.get(*p).is_none_or(|n| n.content != f.content))
-            .map(|(p, _)| p)
-            .take(FILES_LISTED)
-            .collect();
+        let (mut changed, _) = then.differs(now);
+        changed.retain(|p| then.files.contains_key(p));
         for path in changed.iter().take(OFFERED) {
-            let label = if now.files.contains_key(*path) { format!("Bring back the old {path}") } else { format!("Bring back {path}") };
+            let label = if now.files.contains_key(path) { format!("Bring back the old {path}") } else { format!("Bring back {path}") };
             back.push(button(label, json!({"do": "rewind", "event": event, "file": path})));
         }
         if changed.len() > OFFERED {
@@ -184,17 +175,6 @@ fn screen(s: &State) -> Option<Node> {
     } else {
         v.tree.clone()
     };
-    still(&mut tree);
+    tree.still();
     Some(tree)
-}
-
-/// Take away everything that can be used.
-fn still(n: &mut Node) {
-    match n {
-        Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children.iter_mut().for_each(still),
-        Node::Button { label, .. } => *n = Node::Badge { text: core::mem::take(label), tone: Tone::Muted },
-        Node::Input { label, value, .. } => *n = text(format!("{label} {value}"), Tone::Muted),
-        Node::Canvas { action, .. } => *action = Value::Null,
-        _ => {}
-    }
 }

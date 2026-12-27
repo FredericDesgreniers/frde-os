@@ -10,7 +10,6 @@ use crate::{
     types::*,
 };
 use alloc::{
-    boxed::Box,
     collections::btree_map::IntoIter,
     format,
     rc::Rc,
@@ -20,66 +19,16 @@ use alloc::{
 };
 use fos_app::Input;
 use fos_log::{
-    history::{mark, Entry, Kind, Note, MARKS, TIERS},
-    AppendError, BlockDevice, Cursor, Log, Piece,
-};
-use miniz_oxide::{
-    deflate::core::{compress_to_output, CompressionStrategy, CompressorOxide, TDEFLFlush},
-    inflate::decompress_to_vec_with_limit,
-    DataFormat,
+    history::{mark, Entry, Fits, Kind, Note, Wipe, MARKS, TIERS},
+    AppendError, BlockDevice, Cursor, Log, Packed, Packer, Piece,
 };
 use serde::{Deserialize, Serialize};
 
 /// Most bytes in one record of history, before packing.
 const RECORD: usize = 256 << 10;
-/// How hard to look for repetition, from 1 to 10.
-const LEVEL: u8 = 5;
 /// Bytes to handle in one step.
 const STEP: usize = 32 << 10;
 const SCRUB_MS: u64 = 10_000;
-
-// Packing.
-
-struct Packer {
-    deflate: Box<CompressorOxide>,
-    out: Vec<u8>,
-    raw: usize,
-}
-
-impl Packer {
-    fn new() -> Packer {
-        Packer { deflate: Box::new(CompressorOxide::with_params(DataFormat::Raw, LEVEL, CompressionStrategy::Default, 15)), out: Vec::new(), raw: 0 }
-    }
-    fn feed(&mut self, bytes: &[u8], flush: TDEFLFlush) {
-        let out = &mut self.out;
-        compress_to_output(&mut self.deflate, bytes, flush, |b| {
-            out.extend_from_slice(b);
-            true
-        });
-        self.raw += bytes.len();
-    }
-    fn add(&mut self, bytes: &[u8]) {
-        self.feed(bytes, TDEFLFlush::None);
-    }
-    fn finish(&mut self) -> (Vec<u8>, u32) {
-        self.feed(&[], TDEFLFlush::Finish);
-        self.deflate.reset();
-        let raw = core::mem::take(&mut self.raw) as u32;
-        (core::mem::take(&mut self.out), raw)
-    }
-}
-
-/// A record's content as it was before packing.
-pub(crate) fn unpack<D: BlockDevice>(log: &mut Log<D>, e: &Entry) -> Option<Vec<u8>> {
-    let packed = log.content(e)?;
-    decompress_to_vec_with_limit(&packed, e.raw as usize).ok()
-}
-
-/// The same, for a test that looks at a raw disk.
-#[cfg(feature = "simulator")]
-pub fn unpacked(packed: &[u8]) -> Option<Vec<u8>> {
-    miniz_oxide::inflate::decompress_to_vec(packed).ok()
-}
 
 /// The words that something can be found by. Numbers alone aren't worth it.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -180,19 +129,19 @@ struct Pack {
     note: Note,
 }
 
-const BLANK: Note = Note { kind: Kind::Events, first: 0, last: 0, from: 0, to: 0, chapter: None, raw: 0, ends: true, marks: [0; MARKS] };
+const BLANK: Note = Note { kind: Kind::Events, first: 0, last: 0, from: 0, to: 0, chapter: None, ends: true, marks: [0; MARKS] };
 
 impl Pack {
     fn new() -> Pack {
-        Pack { packer: Packer::new(), note: BLANK }
+        Pack { packer: Packer::default(), note: BLANK }
     }
     fn len(&self) -> usize {
-        self.packer.raw
+        self.packer.len()
     }
     /// Add an event that starts at number `first`.
     fn add(&mut self, first: u64, ev: &Event, raw: &[u8], before: Option<&State>) {
         let n = &mut self.note;
-        if self.packer.raw == 0 {
+        if self.packer.is_empty() {
             *n = Note { first, from: ev.at, ..BLANK };
         }
         (n.last, n.to) = (first + ev.count() - 1, ev.at);
@@ -202,12 +151,8 @@ impl Pack {
         self.packer.add(raw);
         self.packer.add(b"\n");
     }
-    fn take(&mut self) -> Option<(Note, Vec<u8>)> {
-        if self.packer.raw == 0 {
-            return None;
-        }
-        let (content, raw) = self.packer.finish();
-        Some((Note { raw, ..self.note }, content))
+    fn take(&mut self) -> Option<(Note, Packed)> {
+        (!self.packer.is_empty()).then(|| (self.note, self.packer.finish()))
     }
 }
 
@@ -227,22 +172,6 @@ fn needs_key<D: BlockDevice>(log: &mut Log<D>, tier: usize, seq: u64) -> bool {
     end.end() - key.end() >= worth
 }
 
-/// Where the chapter that starts here ends, and the blocks it surely fits in elsewhere.
-fn measure<D: BlockDevice>(log: &mut Log<D>, start: &Entry) -> (u64, u64) {
-    let mut at = *start;
-    let mut largest = 0;
-    let end = loop {
-        // As much as the largest record can be lost at the end of a ring.
-        largest = largest.max(at.end() - at.pos);
-        match log.history_from(at.tier, at.end()) {
-            Some(e) if e.kind == Kind::Key && e.chapter == e.pos => break e.pos,
-            Some(e) => at = e,
-            None => break u64::MAX,
-        }
-    };
-    (end, at.end() - start.pos + largest + 2)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     More,
@@ -259,7 +188,7 @@ struct Archive {
     key: Option<(Vec<u8>, usize, Note)>,
     /// Where its chapter starts. Without one, events can't be used.
     chapter: Option<u64>,
-    ready: Option<(Note, Vec<u8>)>,
+    ready: Option<(Note, Packed)>,
     read: bool,
 }
 
@@ -281,11 +210,8 @@ impl Archive {
         if let Some((bytes, done, note)) = &mut self.key {
             let part = &bytes[*done..bytes.len().min(*done + RECORD)];
             *done += part.len();
-            let mut p = Packer::new();
-            p.add(part);
-            let (content, raw) = p.finish();
             let ends = *done == bytes.len();
-            self.ready = Some((Note { raw, ends, ..*note }, content));
+            self.ready = Some((Note { ends, ..*note }, Packed::of(part)));
             if ends {
                 self.key = None;
             }
@@ -391,7 +317,7 @@ impl Thin {
         }
     }
 
-    fn put<D: BlockDevice>(&mut self, log: &mut Log<D>, note: Note, content: &[u8]) -> Result<(), AppendError> {
+    fn put<D: BlockDevice>(&mut self, log: &mut Log<D>, note: Note, content: &Packed) -> Result<(), AppendError> {
         match log.put_history(self.tier + 1, Note { chapter: self.chapter, ..note }, content)? {
             Some(pos) => self.chapter = self.chapter.or(Some(pos)),
             None => self.broken = true,
@@ -411,7 +337,7 @@ impl Thin {
                 self.put(log, note, &content)?;
             }
             let first = log.entry(self.tier, self.start);
-            let end = first.map_or(self.next, |f| measure(log, &f).0);
+            let end = first.map_or(self.next, |f| log.chapter_end(&f));
             log.drop_history(self.tier, end);
             return match log.commit_history() {
                 Ok(()) | Err(AppendError::Full) => Ok(Step::Done),
@@ -419,18 +345,15 @@ impl Thin {
             };
         };
         self.next = e.end();
-        let Some(content) = log.content(&e) else {
-            self.broken = true;
-            return Ok(Step::More);
-        };
-        let Ok(raw) = decompress_to_vec_with_limit(&content, e.raw as usize) else {
+        let packed = log.packed(&e);
+        let Some((packed, raw)) = packed.and_then(|p| Some((p.open()?, p))).map(|(raw, p)| (p, raw)) else {
             self.broken = true;
             return Ok(Step::More);
         };
         if e.kind == Kind::Key {
             if self.keep_key {
-                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, raw: e.raw, ..BLANK };
-                self.put(log, note, &content)?;
+                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, ..BLANK };
+                self.put(log, note, &packed)?;
             }
             self.key.extend_from_slice(&raw);
             if e.ends {
@@ -574,31 +497,25 @@ struct Erase {
     tier: usize,
     next: u64,
     /// Then clear unused space, which still has what was there before.
-    wipe: Option<u64>,
-    seen: [u64; TIERS],
+    wipe: Option<Wipe>,
 }
 
 impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
-        if let Some(from) = self.wipe {
-            // Records that were added have moved the unused space.
-            let used = log.history().used();
-            let from = if used == self.seen { from } else { 0 };
-            self.seen = used;
-            self.wipe = log.wipe_unused(from)?;
-            return Ok(if self.wipe.is_none() { Step::Done } else { Step::More });
+        if let Some(wipe) = &mut self.wipe {
+            return Ok(if log.wipe_unused(wipe)? { Step::Done } else { Step::More });
         }
         let Some(e) = log.history_from(self.tier, self.next) else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
-                self.wipe = Some(0);
+                self.wipe = Some(Wipe::default());
             }
             return Ok(Step::More);
         };
         self.next = e.end();
         if e.kind == Kind::Events {
-            let Some(raw) = unpack(log, &e) else { return Ok(Step::More) };
-            let mut p = Packer::new();
+            let Some(raw) = log.content(&e) else { return Ok(Step::More) };
+            let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
             for line in raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
@@ -614,8 +531,7 @@ impl Erase {
                 p.add(b"\n");
             }
             if found {
-                let (content, raw) = p.finish();
-                self.rewrite(log, &e, raw, &content)?;
+                self.rewrite(log, &e, &p.finish())?;
             }
             return Ok(Step::More);
         }
@@ -627,7 +543,7 @@ impl Erase {
         }
         let mut raws = vec![];
         for p in &parts {
-            let Some(raw) = unpack(log, p) else { return Ok(Step::More) };
+            let Some(raw) = log.content(p) else { return Ok(Step::More) };
             raws.push(raw);
         }
         let Some(mut state) = read_state(&raws.concat()) else { return Ok(Step::More) };
@@ -637,20 +553,17 @@ impl Erase {
             for (i, (part, raw)) in parts.iter().zip(&raws).enumerate() {
                 // What is left over goes in the last part, which can't need more than all did.
                 let end = if i + 1 == parts.len() { new.len() } else { new.len().min(done + raw.len()) };
-                let mut p = Packer::new();
-                p.add(&new[done..end]);
-                let (content, raw) = p.finish();
+                self.rewrite(log, part, &Packed::of(&new[done..end]))?;
                 done = end;
-                self.rewrite(log, part, raw, &content)?;
             }
         }
         Ok(Step::More)
     }
 
     /// If it doesn't fit, it goes entirely: erasing was asked for, and comes first.
-    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, raw: u32, content: &[u8]) -> Result<(), AppendError> {
-        if !log.rewrite_history(e, raw, content)? {
-            log.rewrite_history(e, 0, &[])?;
+    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, content: &Packed) -> Result<(), AppendError> {
+        if !log.rewrite_history(e, content)? {
+            log.rewrite_history(e, &Packed::default())?;
         }
         Ok(())
     }
@@ -747,7 +660,7 @@ impl Keeper {
             return Ok(None);
         }
         if !erasing.is_empty() {
-            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None, seen: [0; TIERS] };
+            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None };
             let e = self.erase.get_or_insert_with(new);
             if e.what != erasing {
                 *e = new();
@@ -782,13 +695,14 @@ impl Keeper {
                 log.drop_history(tier, u64::MAX);
                 break;
             };
-            let (end, needs) = measure(log, &start);
             let whole = start.kind == Kind::Key && start.chapter == start.pos;
-            if tier + 1 == TIERS || !whole || needs > log.history_size(tier + 1) {
+            let fits = if tier + 1 < TIERS && whole { log.chapter_fits(&start, tier + 1) } else { Fits::Never };
+            if fits == Fits::Never {
+                let end = log.chapter_end(&start);
                 log.drop_history(tier, end);
                 break;
             }
-            if log.history_free(tier + 1) >= needs {
+            if fits == Fits::Now {
                 if let Some(a) = self.archive.as_mut().filter(|a| tier == 0 && a.chapter == Some(start.pos)) {
                     // Its beginning is about to go, so the rest of this area can't be used.
                     (a.chapter, a.key, a.ready) = (None, None, None);
