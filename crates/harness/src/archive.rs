@@ -6,7 +6,7 @@
 //! become one event with the same effect, first those within a second, later
 //! whole runs. Replaying thinned history gives exactly the same states.
 use crate::{
-    state::{forget, summary, File, State, View},
+    state::{forget, forget_command, summary, File, State, View},
     types::*,
 };
 use alloc::{
@@ -449,8 +449,9 @@ impl Erasing {
                 (*start, *end) = (0, 0);
                 text.clear();
             }
-            Body::TurnFeedback { text, .. } => {
-                return self.0.iter().filter(|(_, last)| n <= *last).fold(false, |found, (p, _)| forget(text, p) | found);
+            Body::TurnFeedback { text, did, .. } => {
+                let old = self.0.iter().filter(|(_, last)| n <= *last);
+                return old.fold(false, |found, (p, _)| forget(text, p) | forget_command(did, p) | found);
             }
             _ => return false,
         }
@@ -466,7 +467,7 @@ impl Erasing {
                 found = true;
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
-                found |= forget(t, path);
+                found |= t.forget(path);
             }
         }
         found

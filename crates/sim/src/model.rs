@@ -8,7 +8,7 @@ pub fn scripted(req: &Value) -> String {
     let step = req["step"].as_u64().unwrap_or(1);
     let has = |words: &[&str]| words.iter().any(|w| prompt.contains(w));
     let results = || {
-        req["results"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+        req["results"].as_array().into_iter().flatten().filter_map(|r| r["result"].as_str()).collect::<Vec<_>>().join("\n")
     };
     let number = prompt.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse::<u64>().ok());
 
@@ -210,7 +210,21 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(43) {
+    match rng.below(56) {
+        43 | 44 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
+        45 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
+        46 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
+        47 => json!({"do": "file.list", "in": *rng.pick(&["", "apps"])}),
+        48 => json!({"do": "result.read", "n": rng.below(30), "from": 1 + rng.below(3)}),
+        49 => json!({"do": "result.read", "n": rng.below(30), "text": "s"}),
+        50 | 51 => {
+            let end = *rng.pick(&["", "nope()"]);
+            json!({"do": "run", "code": format!("print(read('{}')); os({{do: 'file.write', path: '{path}', content: 'run'}}); os({{do: 'run', code: ''}}); {end}", secret(rng))})
+        }
+        52 => json!({"do": "app.try", "code": format!("let n = 0; function key(k) {{ print(read(\"{}\")); n++ }} function view() {{ return n }}", secret(rng)), "inputs": [{"key": "a"}, {"ticks": 2}]}),
+        53 => json!({"do": "plan", "text": "go on"}),
+        54 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
+        55 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})

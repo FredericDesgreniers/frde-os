@@ -14,6 +14,8 @@
 //! [`Input`], and returns the new variables and the commands it gave, so an
 //! app's state is a reduction of its inputs. Whoever calls it keeps both.
 //!
+//! The same language also runs scripts, which run once and keep nothing.
+//!
 //! Owns: the language, its limits, and what one run of an app changes.
 //! Never: keeps the system's copy of an app's variables, or carries out its commands. `App` keeps them only to try one out.
 //! Instead: both go in `harness`; components go in `ui`.
@@ -22,6 +24,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod files;
 mod keep;
 mod lib_calls;
 mod parse;
@@ -34,6 +37,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_ui::Node;
+pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use run::Host;
 use run::{Error, Machine, Res, Value};
@@ -42,13 +46,18 @@ use serde_json::{json, Map, Value as Json};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
-pub const MAX_CODE: usize = 64 * 1024;
+pub const MAX_CODE: usize = 256 * 1024;
 /// Most an app's variables may take, as JSON.
 pub const MAX_DATA: usize = 128 * 1024;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
 /// Steps for trying an app out before it's saved.
 const TRIAL_STEPS: u64 = 6_000_000;
+
+/// Steps for a script, which runs once.
+const SCRIPT_STEPS: u64 = 5_000_000;
+/// Commands one script may give.
+const SCRIPT_COMMANDS: usize = 200;
 
 /// The one way anything reaches an app.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,6 +116,7 @@ pub struct Did {
     pub every: Option<u64>,
     /// Steps it took.
     pub cost: u64,
+    pub printed: String,
 }
 
 /// An app's code, ready to run on any state of it.
@@ -139,10 +149,9 @@ impl Host for AtBirth<'_> {
 impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
         if code.len() > MAX_CODE {
-            return Err("an app can have at most 64 KiB of code".into());
+            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
         }
-        let mut names = parse::Names::default();
-        let code = parse::parse(code, &mut names).map_err(|(line, why)| format!("line {line}: {why}"))?;
+        let (names, code) = read(code)?;
         let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
@@ -186,12 +195,12 @@ impl Program {
     pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
         let birth = AtBirth(host, self.born);
         let (mut m, initial) = self.top(&birth)?;
-        let commands = core::mem::take(&mut m.commands);
+        let (commands, printed) = (core::mem::take(&mut m.commands), core::mem::take(&mut m.printed));
         m.refill(STEPS);
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
         fitting(&vars)?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { vars: None, commands, every, cost: 0 }))
+        Ok((vars, Did { vars: None, commands, every, cost: 0, printed }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -228,7 +237,7 @@ impl Program {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let commands = vec![fos_ui::fill_action(&action, &fields)];
-                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent });
+                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent, printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
@@ -248,7 +257,8 @@ impl Program {
             new = Some(now);
         }
         m.refill(STEPS);
-        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent })
+        let printed = core::mem::take(&mut m.printed);
+        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent, printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -257,6 +267,40 @@ impl Program {
         let (mut m, _) = self.wake(vars, host, &birth)?;
         show(&mut m, &mut vec![])
     }
+}
+
+/// Parse code, which may be made of several files.
+fn read(code: &str) -> Result<(parse::Names, Vec<parse::Stmt>), String> {
+    let mut names = parse::Names::default();
+    names.files = files::marks(code);
+    let out = parse::parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", files::place(&names.files, line)))?;
+    // Only needed to put files together.
+    names.imports.clear();
+    names.declares.clear();
+    Ok((names, out))
+}
+
+/// What a script did.
+#[derive(Debug, Default)]
+pub struct Ran {
+    pub printed: String,
+    /// None if it failed, because half of its work may be worse than nothing.
+    pub commands: Vec<Json>,
+    pub error: Option<String>,
+}
+
+/// Run code from the top, once.
+pub fn script(code: &str, host: &dyn Host) -> Ran {
+    let (names, code) = match read(code) {
+        Ok(it) => it,
+        Err(e) => return Ran { error: Some(e), ..Default::default() },
+    };
+    let mut m = Machine::new(names, host, host.now());
+    m.most_commands = SCRIPT_COMMANDS;
+    m.refill(SCRIPT_STEPS);
+    let error = m.program(&code).err().map(|e| explain(&mut m, e));
+    let commands = if error.is_none() { m.commands } else { vec![] };
+    Ran { printed: m.printed, commands, error }
 }
 
 fn fitting(vars: &Json) -> Result<(), String> {
@@ -380,13 +424,13 @@ fn compatible(old: &Value, new: &Value) -> bool {
 
 fn explain(m: &mut Machine, e: Error) -> String {
     match e {
-        Error::Stop(why, line) => format!("line {line}: {why}"),
+        Error::Stop(why, line) => format!("{}: {why}", files::place(&m.names.files, line)),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
             let message = if let Value::Object(i) = v { m.prop(i, "message") } else { None };
             let text = m.text(&message.unwrap_or(v)).map_or("an error".to_string(), |t| t.chars().take(300).collect());
-            format!("line {line}: {text}")
+            format!("{}: {text}", files::place(&m.names.files, line))
         }
     }
 }

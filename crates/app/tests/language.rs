@@ -355,3 +355,66 @@ fn fuzz() {
     }
     assert!(ran > 1500, "only {ran} programs ran");
 }
+
+struct Files(&'static [(&'static str, &'static str)]);
+impl Host for Files {
+    fn now(&self) -> u64 {
+        1_798_365_600_000
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.iter().find(|(p, _)| *p == path).map(|(_, c)| c.to_string())
+    }
+    fn files(&self) -> Vec<String> {
+        self.0.iter().map(|(p, _)| p.to_string()).collect()
+    }
+}
+
+#[test]
+fn code_in_several_files() {
+    let ok = Files(&[
+        ("apps/a/size.js", "export const W = 3, H = 4;\nconst hidden = 1;"),
+        ("apps/a/lib/area.js", "import {W, H} from '../size.js'\n\nexport function area() { return W * H }\nexport function boom() { return nothing }"),
+    ]);
+    let main = "import {area, boom} from \"./lib/area\";\nimport {W,} from \"/apps/a/size.js\";\nprint(area(), W, {a: [1]});";
+    let whole = fos_app::bundle("apps/a/main.js", main, &ok).unwrap();
+    let ran = fos_app::script(&whole, &ok);
+    assert_eq!((ran.printed.as_str(), ran.error), ("12 3 {\"a\":[1]}\n", None));
+    // Errors say which file they're in, by its own lines.
+    let whole = fos_app::bundle("apps/a/main.js", &format!("{main}\nboom()"), &ok).unwrap();
+    assert_eq!(fos_app::script(&whole, &ok).error.unwrap(), "apps/a/lib/area.js line 4: nothing isn't defined");
+    // What was put together once stays as it is.
+    assert_eq!(fos_app::bundle("", &whole, &Files(&[])).unwrap(), whole);
+    // Alone it isn't touched at all.
+    assert_eq!(fos_app::bundle("x.js", "print(1)", &ok).unwrap(), "print(1)");
+
+    let wrong = |main: &str, files: Files, with: &str| {
+        let e = fos_app::bundle("m.js", main, &files).unwrap_err();
+        assert!(e.contains(with), "{e}");
+    };
+    wrong("import {hidden} from './s.js'", Files(&[("s.js", "const hidden = 1")]), "m.js line 1: s.js doesn't export hidden");
+    wrong("\nimport './no.js'", Files(&[]), "m.js line 2: there's no file ./no.js");
+    wrong("import '../../x.js'", Files(&[("x.js", "")]), "there's no file");
+    wrong("import './s.js'; let a = 1", Files(&[("s.js", "let a = 2")]), "a is declared in both");
+    wrong("import './s.js'", Files(&[("s.js", "\n\n(")]), "s.js line 3");
+    wrong("import './s.js'; let b", Files(&[("s.js", "let a /* oops")]), "missing its */");
+    wrong("import x from './s.js'", Files(&[("s.js", "")]), "write imports as");
+    wrong("export default 1", Files(&[]), "only `export function`");
+    // They may import each other.
+    let round = Files(&[("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
+    let whole = fos_app::bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();
+    assert_eq!(fos_app::script(&whole, &round).printed, "1\n");
+}
+
+#[test]
+fn scripts_are_held_in() {
+    let run = |code: &str| fos_app::script(code, &Nothing);
+    let ran = run("for (const l of read('a.txt').split('\\n')) os({do: 'file.write', path: l, content: l}); print(files())");
+    assert_eq!((ran.commands.len(), ran.printed.as_str()), (2, "[\"a.txt\"]\n"));
+    // What failed halfway does nothing, but says how far it came.
+    let ran = run("os({do: 'undo'}); print('here'); nope()");
+    assert!(ran.commands.is_empty() && ran.printed == "here\n" && ran.error.unwrap().contains("nope isn't defined"));
+    assert!(run("while (true) print('x'.repeat(1000))").printed.len() < 70 << 10);
+    assert!(run("while (true) {}").error.unwrap().contains("took too long"));
+    assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
+    assert!(run("let s = 'x'; while (true) s += s").error.is_some());
+}

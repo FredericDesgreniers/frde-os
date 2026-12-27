@@ -163,6 +163,19 @@ pub enum StmtKind {
 pub struct Names {
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
+    /// What the code takes from other files, in the order it says so.
+    pub imports: Vec<Import>,
+    /// What it declares at the top, and whether it exports it.
+    pub declares: Vec<(Rc<str>, bool)>,
+    /// Where each file starts, if the code is made of several.
+    pub files: Vec<(u32, Rc<str>)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub line: u32,
+    pub from: Rc<str>,
+    pub names: Vec<Rc<str>>,
 }
 
 impl Names {
@@ -415,7 +428,17 @@ pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
     let mut p = Parser { toks: tokens(src, 1)?, at: 0, names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
     while !p.is_end() {
-        out.push(p.statement()?);
+        if p.is("import") {
+            p.import()?;
+            continue;
+        }
+        let exported = p.eat("export");
+        if exported && !["function", "let", "const", "var"].iter().any(|w| p.is(w)) {
+            return p.fail("only `export function`, `export let` and `export const` work");
+        }
+        let s = p.statement()?;
+        p.declared(&s, exported);
+        out.push(s);
     }
     Ok(out)
 }
@@ -551,6 +574,37 @@ impl Parser<'_> {
     fn symbol(&mut self) -> Result<Sym> {
         let n = self.name()?;
         Ok(self.names.get(&n))
+    }
+
+    /// `import {a, b} from "./x.js"`, or without names. The file itself is put
+    /// in front of this one, so all that's left to do is to remember it.
+    fn import(&mut self) -> Result<()> {
+        const HOW: &str = "write imports as `import {a, b} from \"./file.js\"`";
+        let line = self.line();
+        self.next();
+        let mut names = vec![];
+        if self.eat("{") {
+            while !self.eat("}") {
+                names.push(self.name()?);
+                if !self.eat(",") && !self.is("}") {
+                    return self.fail(HOW);
+                }
+            }
+            self.expect("from")?;
+        }
+        let Tok::Str(from) = self.tok().clone() else { return self.fail(HOW) };
+        self.next();
+        self.names.imports.push(Import { line, from, names });
+        self.end_statement()
+    }
+
+    fn declared(&mut self, s: &Stmt, exported: bool) {
+        let mut add = |n: Sym| self.names.declares.push((self.names.list[n as usize].clone(), exported));
+        match &s.kind {
+            StmtKind::Function(name, _) => add(*name),
+            StmtKind::Declare { items, .. } => items.iter().for_each(|(to, _)| if let Pattern::Name(n) = to { add(*n) }),
+            _ => {}
+        }
     }
 
     fn end_statement(&mut self) -> Result<()> {

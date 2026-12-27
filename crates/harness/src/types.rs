@@ -5,14 +5,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const MAX_PATH: usize = 120;
-pub const MAX_FILE: usize = 64 * 1024;
+pub const MAX_FILE: usize = 256 * 1024;
+/// Most of what is on its way: a request, or an answer that isn't saved to a file.
+pub const MAX_SENT: usize = 64 * 1024;
 pub const MAX_FILES: usize = 10_000;
 pub const MAX_VIEWS: usize = 32;
 pub const MAX_TIMERS: usize = 64;
 pub const MAX_EFFECTS: usize = 64;
 pub const MAX_PROMPT: usize = 8 * 1024;
 /// Model calls one prompt may make before the turn is stopped.
-pub const MAX_STEPS: u32 = 50;
+pub const MAX_STEPS: u32 = 100;
+/// Commands in one answer of the model.
+pub const MAX_COMMANDS: usize = 32;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 /// Results a turn may hold for the model. The oldest go first.
@@ -63,14 +67,39 @@ pub enum Command {
     #[serde(rename = "file.write")]
     FileWrite { path: String, content: String },
     #[serde(rename = "file.read")]
-    FileRead { path: String },
+    FileRead {
+        path: String,
+        #[serde(flatten)]
+        part: Part,
+    },
+    /// Replace one piece of a file, or add to its end when there is no `old`.
+    #[serde(rename = "file.edit")]
+    FileEdit {
+        path: String,
+        #[serde(default)]
+        old: String,
+        new: String,
+        #[serde(default)]
+        all: bool,
+    },
+    /// What is in a folder.
+    #[serde(rename = "file.list")]
+    FileList {
+        #[serde(rename = "in", default)]
+        within: String,
+    },
     #[serde(rename = "file.delete")]
     FileDelete { path: String },
     #[serde(rename = "file.move")]
     FileMove { path: String, to: String },
     /// Search the names and contents of files.
     #[serde(rename = "file.find")]
-    FileFind { text: String },
+    FileFind {
+        text: String,
+        /// Only in this folder or file.
+        #[serde(rename = "in", default)]
+        within: String,
+    },
     /// Delete a file, if it's still there, and everything it ever held from history.
     #[serde(rename = "file.erase")]
     FileErase { path: String },
@@ -83,6 +112,27 @@ pub enum Command {
         file: Option<String>,
         #[serde(default)]
         view: Option<String>,
+    },
+    /// See more of what an earlier command of this request gave.
+    #[serde(rename = "result.read")]
+    ResultRead {
+        n: u64,
+        /// Only the lines with this.
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(flatten)]
+        part: Part,
+    },
+    /// Keep a plan in sight for the rest of a request.
+    #[serde(rename = "plan")]
+    Plan { text: String },
+    /// Run code once, from here or from a file.
+    #[serde(rename = "run")]
+    Run {
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        file: Option<String>,
     },
     /// Search what happened, newest first.
     #[serde(rename = "history.find")]
@@ -120,10 +170,30 @@ pub enum Command {
         tree: Option<Node>,
         #[serde(default)]
         code: Option<String>,
+        /// Where the app's code is, instead of `code`.
+        #[serde(default)]
+        file: Option<String>,
     },
     /// See a view's tree, or an app's code and variables.
     #[serde(rename = "view.read")]
-    ViewRead { name: String },
+    ViewRead {
+        name: String,
+        /// Put the code or the tree in this file instead.
+        #[serde(default)]
+        save: Option<String>,
+    },
+    /// Use an app without anything happening: new code, or one that is there.
+    #[serde(rename = "app.try")]
+    AppTry {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        file: Option<String>,
+        #[serde(default)]
+        inputs: Vec<Trial>,
+    },
     #[serde(rename = "view.open")]
     ViewOpen { name: String },
     /// Go back to the system's own pages.
@@ -165,6 +235,32 @@ pub enum Command {
     Resolve { id: u64, again: bool },
 }
 
+/// Which lines of a text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    /// The first line, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
+    /// Characters to leave out of the first line, for lines that are too long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<usize>,
+}
+
+/// One thing to do to an app that is being tried out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticks: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
+    #[serde(flatten)]
+    pub press: Press,
+}
+
 /// A moment in the past, in one of these ways.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct When {
@@ -198,10 +294,17 @@ impl Command {
             Prompt { text } => format!("Ask the agent: {text}"),
             CancelTurn { turn } => format!("Stop request {turn}"),
             FileWrite { path, content } => format!("Write {} bytes to {path}", content.len()),
-            FileRead { path } => format!("Read {path}"),
+            FileRead { path, .. } => format!("Read {path}"),
+            FileEdit { path, .. } => format!("Edit {path}"),
+            FileList { within } => format!("List the files in {}", if within.is_empty() { "the top folder" } else { within }),
             FileDelete { path } => format!("Delete the file {path}"),
             FileMove { path, to } => format!("Rename {path} to {to}"),
-            FileFind { text } => format!("Search the files for {text}"),
+            ResultRead { n, .. } => format!("Read result {n} again"),
+            Plan { .. } => "Make a plan".into(),
+            Run { file: Some(f), .. } => format!("Run {f}"),
+            Run { .. } => "Run a script".into(),
+            AppTry { name, file, .. } => format!("Try out {}", name.as_ref().or(file.as_ref()).map_or("an app", String::as_str)),
+            FileFind { text, .. } => format!("Search the files for {text}"),
             FileErase { path } => format!("Erase the file {path} for good"),
             HistoryRead { point, file, view } => {
                 let what = file.as_ref().or(view.as_ref()).map_or("things", String::as_str);
@@ -217,7 +320,7 @@ impl Command {
             TimerSet { secs, label } => format!("Set a {secs} second timer: {label}"),
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
-            ViewRead { name } => format!("Read the view {name}"),
+            ViewRead { name, .. } => format!("Read the view {name}"),
             ViewClose {} => "Go to the home screen".into(),
             AppKey { name, key } => format!("{name}: {}", Input::Key(key.clone()).describe()),
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),
@@ -299,7 +402,14 @@ pub enum Body {
     TurnStarted { id: u64, prompt: String },
     AgentSaid { turn: u64, text: String },
     /// Outcome of one agent command, shown to the model on its next step.
-    TurnFeedback { turn: u64, text: String },
+    TurnFeedback {
+        turn: u64,
+        text: String,
+        /// The command, in short.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        did: String,
+    },
+    TurnPlanned { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },
     FileWritten { path: String, content: String },
     /// Only part of a file changed: the bytes from `start` to `end` became `text`.
@@ -319,6 +429,9 @@ pub enum Body {
         /// Only in old logs: an app's `state`.
         #[serde(default, skip_serializing_if = "Value::is_null")]
         data: Value,
+        /// The file its code is from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// Only in old logs.
     ViewDataChanged { name: String, data: Value },

@@ -40,6 +40,9 @@ pub struct View {
     /// An app's code. Empty for a fixed screen.
     #[serde(default)]
     pub code: String,
+    /// The file the code is from. It may have changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Everything the app is at this moment: its variables, by name.
     #[serde(default)]
     pub vars: Value,
@@ -93,11 +96,42 @@ pub struct Turn {
     pub prompt: String,
     /// Model calls requested so far.
     pub steps: u32,
-    /// Outcomes since the model last answered.
-    pub feedback: Vec<String>,
+    /// What it did and what came of it, oldest first.
+    pub feedback: Vec<Feedback>,
+    /// How many of the oldest had to go.
+    #[serde(default)]
+    pub gone: u64,
+    /// The agent's own plan.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
     /// The event that started it.
     #[serde(default)]
     pub first: u64,
+}
+
+/// What came of one command, or of something it started.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "AnyFeedback")]
+pub struct Feedback {
+    /// The command, in short. Empty for what arrives later.
+    pub did: String,
+    pub text: String,
+}
+
+/// Old snapshots have only the text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnyFeedback {
+    Old(String),
+    New { did: String, text: String },
+}
+impl From<AnyFeedback> for Feedback {
+    fn from(f: AnyFeedback) -> Feedback {
+        match f {
+            AnyFeedback::Old(text) => Feedback { did: String::new(), text },
+            AnyFeedback::New { did, text } => Feedback { did, text },
+        }
+    }
 }
 
 /// A turn that is over, and the events in which it happened.
@@ -454,12 +488,17 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), first };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), first };
                 self.turns.insert(*id, turn);
                 self.say(Chat::User, prompt.clone());
             }
             Body::AgentSaid { text, .. } => self.say(Chat::Agent, text.clone()),
-            Body::TurnFeedback { turn, text } => self.feed(*turn, text.clone()),
+            Body::TurnFeedback { turn, text, did } => self.feed(*turn, did.clone(), text.clone()),
+            Body::TurnPlanned { turn, text } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.plan = text.clone();
+                }
+            }
             Body::TurnEnded { turn, error } => {
                 if let Some(t) = self.turns.remove(turn) {
                     self.finished.push_back(Finished { turn: *turn, first: t.first, last: first });
@@ -503,11 +542,12 @@ impl State {
                     self.say(Chat::System, format!("Timer finished: {}", t.label));
                 }
             }
-            Body::ViewSaved { name, tree, code, vars, data } => {
+            Body::ViewSaved { name, tree, code, vars, data, source } => {
                 let mut view = View {
                     tree: tree.clone(),
                     by: ev.by.clone(),
                     code: code.clone(),
+                    source: source.clone(),
                     vars: if vars.is_null() { old_data(data) } else { vars.clone() },
                     born: ev.at,
                     error: None,
@@ -609,8 +649,8 @@ impl State {
             }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
-                for text in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
-                    forget(text, path);
+                for f in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
+                    f.forget(path);
                 }
             }
             Body::Erased { path } => {
@@ -630,12 +670,14 @@ impl State {
     }
 
     /// Tell a turn how something it did turned out.
-    fn feed(&mut self, turn: u64, text: String) {
+    fn feed(&mut self, turn: u64, did: String, text: String) {
         if let Some(t) = self.turns.get_mut(&turn) {
-            t.feedback.push(text);
-            let mut size: usize = t.feedback.iter().map(String::len).sum();
-            while size > MAX_FEEDBACK && t.feedback.len() > 1 {
-                size -= t.feedback.remove(0).len();
+            t.feedback.push(Feedback { did, text });
+            let size = |f: &Feedback| f.did.len() + f.text.len();
+            let mut all: usize = t.feedback.iter().map(size).sum();
+            while all > MAX_FEEDBACK && t.feedback.len() > 1 {
+                all -= size(&t.feedback.remove(0));
+                t.gone += 1;
             }
         }
     }
@@ -661,7 +703,7 @@ impl State {
         });
         for by in restarted {
             if let Actor::Agent { turn } = by {
-                self.feed(turn, "The computer restarted.".into());
+                self.feed(turn, String::new(), "The computer restarted.".into());
             }
         }
         for id in lost {
@@ -706,7 +748,7 @@ impl State {
         match by {
             // The agent hears about its own requests and can speak for itself.
             Actor::Agent { turn } if self.turns.contains_key(&turn) => {
-                self.feed(turn, full);
+                self.feed(turn, String::new(), full);
                 if sending || *result == EffectResult::Unknown {
                     self.say(from, short);
                 }
@@ -752,6 +794,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
         Body::AgentSaid { .. } => "agent said something".to_string(),
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
+        Body::TurnPlanned { text, .. } => format!("plan: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
         Body::TurnEnded { turn, error: Some(e) } => format!("turn {turn} failed: {}", clip(e)),
         Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
@@ -830,12 +873,34 @@ pub fn date(at: u64) -> String {
     format!("{} {name} {year}, {:02}:{:02} UTC", day - (153 * month + 2) / 5 + 1, mins / 60 % 24, mins % 60)
 }
 
+impl Feedback {
+    /// Take out what quotes a file.
+    pub(crate) fn forget(&mut self, path: &str) -> bool {
+        forget_command(&mut self.did, path) | forget(&mut self.text, path)
+    }
+}
+
+/// Take a command out that names a file, since what it wrote may be in it.
+pub(crate) fn forget_command(did: &mut String, path: &str) -> bool {
+    // Inside JSON, and inside code inside JSON.
+    let name = Value::from(path).to_string();
+    let name = &name[1..name.len() - 1];
+    let quote = |c: Option<char>| c.is_some_and(|c| "\"'`\\".contains(c));
+    let named = did.match_indices(name).any(|(at, _)| quote(did[..at].chars().next_back()) && quote(did[at + name.len()..].chars().next()));
+    if named {
+        *did = format!("(this was about {path}, which was erased)");
+    }
+    named
+}
+
 /// Take what a file held out of the result of a command that quoted it, which
-/// is how `file.read`, `history.read` and `file.find` answer.
+/// is how `file.read` and `history.read` answer, and `file.find` in old logs.
+/// Everything else that quotes files lists them in its first line.
 pub(crate) fn forget(text: &mut String, path: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
-    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" at ") && l.ends_with(" contained:"));
+    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" (lines ") && l.ends_with(") contains:") || l.starts_with(" at ") && l.ends_with(" contained:"));
     let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
+    let read = read || crate::tools::quoted(first, path);
     if read || found {
         *text = format!("(this quoted {path}, which was erased)");
     }
@@ -858,6 +923,9 @@ pub(crate) fn clip(s: &str) -> String {
 /// Of more files than this, a list shows the ones that changed last.
 pub const FILES_LISTED: usize = 200;
 
+/// Bytes of a file that a view shows.
+const SHOWN: usize = 64 << 10;
+
 /// Live data for views, as of a moment.
 pub struct Live<'a>(pub &'a State, pub u64);
 impl fos_app::Host for Live<'_> {
@@ -865,7 +933,7 @@ impl fos_app::Host for Live<'_> {
         self.1
     }
     fn read(&self, path: &str) -> Option<String> {
-        self.file(path)
+        self.0.files.get(path).map(|f| f.content.to_string())
     }
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
@@ -896,6 +964,7 @@ impl Data for Live<'_> {
         rows
     }
     fn file(&self, path: &str) -> Option<String> {
-        self.0.files.get(path).map(|f| f.content.to_string())
+        // Nobody scrolls through more, and every line of it has to be laid out.
+        self.0.files.get(path).map(|f| cut(&f.content, SHOWN))
     }
 }

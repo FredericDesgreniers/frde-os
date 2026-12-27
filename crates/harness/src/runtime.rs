@@ -2,7 +2,8 @@ use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     model::{model_request, parse_command, parse_reply},
     past::{self, Hit, Loaded, Past},
-    state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
+    state::{clip, cut, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS},
+    tools,
     types::*,
 };
 use alloc::{
@@ -66,6 +67,8 @@ pub struct Runtime<D> {
     beat: u64,
     /// Inputs that apps took during this step, so that they can't go round in circles.
     runs: u32,
+    /// A script's commands are being carried out.
+    scripting: bool,
     /// The batch holds something that may not wait.
     urgent: bool,
     /// When the oldest tick in the batch happened.
@@ -108,7 +111,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, scripting: false,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None,
         };
         rt.tick(now);
@@ -268,8 +271,8 @@ impl<D: BlockDevice> Runtime<D> {
         for name in &views {
             match then.views.get(name) {
                 Some(v) => {
-                    let (tree, code, vars) = (v.tree.clone(), v.code.clone(), v.vars.clone());
-                    self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null })
+                    let (tree, code, vars, source) = (v.tree.clone(), v.code.clone(), v.vars.clone(), v.source.clone());
+                    self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source })
                 }
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
             }
@@ -399,23 +402,6 @@ impl<D: BlockDevice> Runtime<D> {
         self.emit(by, body);
     }
 
-    fn find_files(&self, text: &str) -> String {
-        let low = text.to_lowercase();
-        let mut found = 0;
-        let mut out = String::new();
-        for (path, f) in &self.state.files {
-            let line = f.content.lines().find(|l| l.to_lowercase().contains(&low));
-            if line.is_none() && !path.to_lowercase().contains(&low) {
-                continue;
-            }
-            found += 1;
-            if found <= 40 {
-                out += &format!("\n{path} ({} bytes): {}", f.content.len(), clip(line.unwrap_or("")));
-            }
-        }
-        format!("{found} files have \"{}\" in their name or content{}{out}", clip(text), if found > 40 { ". The first 40:" } else { ":" })
-    }
-
     /// Run a command from the user, or from a view the user is looking at.
     pub fn submit(&mut self, now: u64, actor: Actor, command: Command) -> Result<Outcome, Fatal> {
         self.tick(now);
@@ -447,10 +433,84 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn run(&mut self, actor: &Actor, command: Command) -> Outcome {
-        if let Err(reason) = self.check(&command) {
-            return self.reject(actor, &command.describe(), reason);
+        // Running code and going through history take a while, so there's an end
+        // to how much of that happens before anything else gets its turn.
+        let code = match &command {
+            Command::Run { .. } | Command::AppTry { .. } => true,
+            Command::ViewSave { tree, .. } => tree.is_none(),
+            Command::HistoryRead { .. } | Command::HistoryFind { .. } | Command::Rewind { .. } | Command::Undo { .. } => self.scripting,
+            _ => false,
+        };
+        self.runs += if code { 3 } else { 0 };
+        if code && self.runs > MAX_RUNS {
+            return self.reject(actor, &command.describe(), "that's too much at once: do the rest in the next step".into());
+        }
+        if let Err(mut reason) = self.check(&command) {
+            let what = command.describe();
+            if let (Actor::Agent { .. }, Command::ViewSave { name, code: Some(content), .. }) = (actor, command) {
+                // So that it can fix one line, and doesn't have to send all of it again.
+                let path = format!("apps/{name}.js");
+                let draft = Command::FileWrite { path: path.clone(), content };
+                if self.check(&draft).is_ok() {
+                    self.perform(actor, draft);
+                    reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
+                }
+            }
+            return self.reject(actor, &what, reason);
         }
         self.perform(actor, command)
+    }
+
+    /// An app's or a script's code, from the command itself or from a file, with what it imports.
+    fn code(&self, code: &Option<String>, file: &Option<String>) -> Result<String, String> {
+        let host = Live(&self.state, self.now);
+        match (code, file) {
+            (Some(code), None) => fos_app::bundle("", code, &host),
+            (None, Some(path)) => {
+                let f = self.state.files.get(path).ok_or_else(|| format!("{} doesn't exist", clip(path)))?;
+                fos_app::bundle(path, &f.content, &host)
+            }
+            _ => Err("give either code or a file with it".into()),
+        }
+    }
+
+    fn edited(&self, path: &str, old: &str, new: &str, all: bool) -> Result<(String, String), String> {
+        tools::edit(self.state.files.get(path).map(|f| &*f.content), old, new, all)
+    }
+
+    /// Say why code failed, in short on the screen and in full to whoever ran it.
+    fn failed(&mut self, by: &Actor, what: &str, (why, all): (String, String)) -> Outcome {
+        self.reject(by, what, why);
+        Outcome::Rejected(all)
+    }
+
+    /// Run a script, and then the commands it gave, as if whoever ran it had given them.
+    fn script(&mut self, by: &Actor, what: &str, code: &str) -> Outcome {
+        let (mut text, commands) = match tools::script(&self.state, self.now, code) {
+            Ok(ran) => ran,
+            Err(e) => return self.failed(by, what, e),
+        };
+        let mut rejected = 0;
+        if !commands.is_empty() {
+            text += &format!("\nIts {} commands:", commands.len());
+        }
+        self.scripting = true;
+        for c in &commands {
+            // Scripts read files by themselves, so a line is enough.
+            text += &match self.run_raw(by, c) {
+                Outcome::Done(what) => format!("\n- {}", clip(&what)),
+                Outcome::Rejected(why) => {
+                    rejected += 1;
+                    format!("\n- {}: rejected, {}", clip(&tools::brief(c)), cut(&why, 300))
+                }
+            };
+        }
+        self.scripting = false;
+        if rejected > 0 {
+            // The first line says which files it read, and has to stay the first.
+            return Outcome::Rejected(format!("{text}\n{rejected} of them were rejected. The others are done."));
+        }
+        Outcome::Done(text)
     }
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
@@ -619,14 +679,31 @@ impl<D: BlockDevice> Runtime<D> {
             Command::CancelTurn { turn } => need(s.turns.contains_key(turn), "that request isn't running"),
             Command::FileWrite { path, content } => {
                 check_name(path)?;
-                need(content.len() <= MAX_FILE, "files can be at most 64 KiB")?;
+                need(content.len() <= MAX_FILE, "files can be at most 256 KiB")?;
                 need(clean(content), "files can only hold text")?;
                 let old = s.files.get(path).map(|f| f.content.len());
                 need(old.is_some() || s.files.len() < MAX_FILES, "too many files")?;
                 let after = s.stored_bytes() - old.unwrap_or(0) + content.len() + path.len();
                 need(after <= self.budget, "storage is full")
             }
-            Command::FileRead { path } | Command::FileDelete { path } => {
+            Command::FileEdit { path, old, new, all } => {
+                let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
+                self.check(&Command::FileWrite { path: path.clone(), content })
+            }
+            Command::FileList { .. } => Ok(()),
+            Command::ResultRead { text, .. } => need(text.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= 200), "say what to look for"),
+            Command::Plan { text } => need(text.len() <= MAX_PROMPT && clean(text), "that plan is too long"),
+            Command::Run { code, file } => {
+                need(!self.scripting, "a script can't start another")?;
+                self.code(code, file).map(|_| ())
+            }
+            Command::AppTry { name, code, file, .. } => {
+                if let Some(name) = name {
+                    need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))?;
+                }
+                if name.is_some() && code.is_none() && file.is_none() { Ok(()) } else { self.code(code, file).map(|_| ()) }
+            }
+            Command::FileRead { path, .. } | Command::FileDelete { path } => {
                 need(s.files.contains_key(path), &format!("{} doesn't exist", clip(path)))
             }
             Command::FileMove { path, to } => {
@@ -635,7 +712,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(!s.files.contains_key(to), &format!("{} already exists", clip(to)))?;
                 need(s.stored_bytes() - path.len() + to.len() <= self.budget, "storage is full")
             }
-            Command::FileFind { text } | Command::HistoryFind { text, .. } => {
+            Command::FileFind { text, .. } | Command::HistoryFind { text, .. } => {
                 need(!text.trim().is_empty() && text.len() <= 200, "say what to look for")
             }
             Command::FileErase { path } => {
@@ -652,12 +729,13 @@ impl<D: BlockDevice> Runtime<D> {
                 need(s.timers.len() < MAX_TIMERS, "too many timers")
             }
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
-            Command::ViewSave { name, tree, code } => {
+            Command::ViewSave { name, tree, code, file } => {
                 check_name(name)?;
                 need(s.views.contains_key(name) || s.views.len() < MAX_VIEWS, "too many views")?;
-                let tree = match (tree, code) {
-                    (Some(tree), None) => tree,
-                    (None, Some(code)) => {
+                let tree = match tree {
+                    Some(tree) if code.is_none() && file.is_none() => tree,
+                    None if code.is_some() || file.is_some() => {
+                        let code = &self.code(code, file)?;
                         let old = s.views.get(name).map_or(0, |v| v.size);
                         need(s.stored_bytes() - old + code.len() <= self.budget, "storage is full")?;
                         let command = |c: &Value| parse_command(c).map(|_| ());
@@ -667,7 +745,7 @@ impl<D: BlockDevice> Runtime<D> {
                     _ => return Err("a view needs either a tree or code".into()),
                 };
                 let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
-                need(size <= MAX_FILE, "that view is too large")?;
+                need(size <= MAX_SENT, "that view is too large")?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -679,8 +757,13 @@ impl<D: BlockDevice> Runtime<D> {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
             Command::ViewClose {} => Ok(()),
-            Command::ViewOpen { name } | Command::ViewDelete { name } | Command::ViewRead { name } => {
+            Command::ViewOpen { name } | Command::ViewDelete { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
+            }
+            Command::ViewRead { name, save } => {
+                need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
+                let write = |path: &String| self.check(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
+                save.as_ref().map_or(Ok(()), write)
             }
             Command::ThemeSet { name } => {
                 need(Theme::NAMES.contains(&name.as_str()), "themes are dark and light")
@@ -697,7 +780,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(!w.url.trim().is_empty() && w.url.len() <= 4000 && !w.url.chars().any(char::is_control), "that isn't a web address")?;
                 need(w.headers.len() <= 50, "too many headers")?;
                 need(w.headers.iter().all(|(n, v)| token(n) && v.len() <= 8000 && !v.chars().any(char::is_control)), "those headers can't be sent")?;
-                need(w.body.len() <= MAX_FILE, "that's too much to send at once")?;
+                need(w.body.len() <= MAX_SENT, "that's too much to send at once")?;
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(s.effects.len() < MAX_EFFECTS, "too much is in progress")
             }
@@ -727,7 +810,46 @@ impl<D: BlockDevice> Runtime<D> {
                 self.emit(by, Body::TurnEnded { turn, error: Some("Stopped.".into()) })
             }
             Command::FileWrite { path, content } => self.write_file(by, path, &content),
-            Command::FileFind { text } => return Outcome::Done(self.find_files(&text)),
+            Command::FileFind { text, within } => return Outcome::Done(tools::find_files(&self.state, &text, &within)),
+            Command::FileList { within } => return Outcome::Done(tools::list_files(&self.state, &within)),
+            Command::FileEdit { path, old, new, all } => match self.edited(&path, &old, &new, all) {
+                Ok((content, how)) => {
+                    done = format!("{done}: {how}");
+                    self.write_file(by, path, &content);
+                }
+                Err(e) => return self.reject(by, &done, e),
+            },
+            Command::ResultRead { n, text, part } => {
+                let turn = if let Actor::Agent { turn } = by { self.state.turns.get(turn) } else { None };
+                let read = turn.ok_or("only an agent has results".to_string()).and_then(|t| tools::read_result(t, n, text.as_deref(), &part));
+                return match read {
+                    Ok(text) => Outcome::Done(text),
+                    Err(e) => self.reject(by, &done, e),
+                };
+            }
+            Command::Plan { text } => match by {
+                Actor::Agent { turn } => self.emit(by, Body::TurnPlanned { turn: *turn, text }),
+                _ => return self.reject(by, &done, "only an agent has a plan".into()),
+            },
+            Command::Run { code, file } => {
+                return match self.code(&code, &file) {
+                    Ok(code) => self.script(by, &done, &code),
+                    Err(e) => self.reject(by, &done, e),
+                }
+            }
+            Command::AppTry { name, code, file, inputs } => {
+                let there = name.and_then(|n| self.state.views.get(&n));
+                let saved = there.map_or(Value::Null, |v| v.vars["state"].clone());
+                let code = match there {
+                    Some(v) if code.is_none() && file.is_none() => Ok(v.code.clone()),
+                    _ => self.code(&code, &file),
+                };
+                let tried = code.map_err(|e| (e.clone(), e)).and_then(|code| tools::try_app(&self.state, self.now, &code, &saved, &inputs));
+                return match tried {
+                    Ok(text) => Outcome::Done(text),
+                    Err(e) => self.failed(by, &done, e),
+                };
+            }
             Command::FileErase { path } => {
                 if self.state.files.contains_key(&path) {
                     self.emit(by, Body::FileDeleted { path: path.clone() });
@@ -749,9 +871,11 @@ impl<D: BlockDevice> Runtime<D> {
                 Ok(text) => done = text,
                 Err(why) => return self.reject(by, &done, why),
             },
-            Command::FileRead { path } => {
-                let content = self.state.files.get(&path).map_or("", |f| &*f.content);
-                return Outcome::Done(format!("{path} contains:\n{content}"));
+            Command::FileRead { path, part } => {
+                return match tools::read_file(&self.state, &path, &part) {
+                    Ok(text) => Outcome::Done(text),
+                    Err(e) => self.reject(by, &done, format!("{}: {e}", clip(&path))),
+                }
             }
             Command::FileDelete { path } => self.emit(by, Body::FileDeleted { path }),
             Command::FileMove { path, to } => {
@@ -764,12 +888,15 @@ impl<D: BlockDevice> Runtime<D> {
                 self.emit(by, Body::TimerSet { id, due: self.now + secs * 1000, label })
             }
             Command::TimerCancel { id } => self.emit(by, Body::TimerCancelled { id }),
-            Command::ViewSave { name, tree, code } => {
-                let code = code.unwrap_or_default();
+            Command::ViewSave { name, tree, code, file } => {
                 if let Some(tree) = tree {
-                    self.emit(by, Body::ViewSaved { name, tree, code, vars: Value::Null, data: Value::Null });
+                    self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, data: Value::Null, source: None });
                     return Outcome::Done(done);
                 }
+                let code = match self.code(&code, &file) {
+                    Ok(code) => code,
+                    Err(e) => return self.reject(by, &done, e),
+                };
                 // An app's `state` outlives changes to its code, unless they don't work together.
                 let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
                 let host = Live(&self.state, self.now);
@@ -778,13 +905,18 @@ impl<D: BlockDevice> Runtime<D> {
                 match begun {
                     Ok((vars, did)) => {
                         let tree = fos_ui::Node::Column { children: Vec::new() };
-                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null });
+                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file });
                         self.obey(&name, did.commands);
                     }
                     Err(e) => return Outcome::Rejected(e),
                 }
             }
-            Command::ViewRead { name } => {
+            Command::ViewRead { name, save: Some(path) } => {
+                let content = tools::source(&self.state, &name);
+                done = format!("Saved {name} to {path} ({} bytes)", content.len());
+                self.write_file(by, path, &content);
+            }
+            Command::ViewRead { name, save: None } => {
                 let shown = crate::apps::describe(&self.state, &name, self.now, usize::MAX);
                 return Outcome::Done(format!("{name} is:\n{shown}"));
             }
@@ -866,7 +998,7 @@ impl<D: BlockDevice> Runtime<D> {
             (EffectKind::Web(w), EffectResult::Answer { status, body, truncated }) => {
                 let mut body: String = body.chars().filter(|c| printable(*c)).collect();
                 let whole = body.len();
-                body.truncate(body.floor_char_boundary(MAX_FILE));
+                body.truncate(body.floor_char_boundary(if w.save.is_some() && (200..300).contains(&status) { MAX_FILE } else { MAX_SENT }));
                 let truncated = truncated || body.len() < whole;
                 if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
@@ -895,7 +1027,7 @@ impl<D: BlockDevice> Runtime<D> {
         let by = Actor::Agent { turn };
         let mut done = false;
         match reply {
-            Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
+            Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why, did: String::new() }),
             Ok(reply) => {
                 let said = reply.say.trim();
                 if !said.is_empty() {
@@ -903,7 +1035,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
-                for c in reply.commands.iter().take(32) {
+                for c in reply.commands.iter().take(MAX_COMMANDS) {
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
                     let text = match self.run_raw(&by, c) {
                         Outcome::Done(what) => what,
@@ -914,7 +1046,14 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    self.emit(&by, Body::TurnFeedback { turn, text });
+                    // One result must not push out all the others.
+                    let text = cut(&text, MAX_FEEDBACK / 2);
+                    self.emit(&by, Body::TurnFeedback { turn, text, did: tools::brief(c) });
+                }
+                if reply.commands.len() > MAX_COMMANDS {
+                    done = false;
+                    let text = format!("Only the first {MAX_COMMANDS} commands ran, because that's the most at once. Give the others again.");
+                    self.emit(&by, Body::TurnFeedback { turn, text, did: String::new() });
                 }
                 done &= reply.done || reply.commands.is_empty();
             }

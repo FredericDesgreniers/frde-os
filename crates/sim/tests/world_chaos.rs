@@ -38,12 +38,13 @@ fn runs(first: u64) {
         t.spilled += s.spilled;
         t.confided += s.confided;
         t.quoted += s.quoted;
+        t.printed += s.printed;
         t.peeked += s.peeked;
         t.commands.extend(&s.commands);
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.peeked].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked].iter().all(|&n| n > 0));
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.squeezed > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();

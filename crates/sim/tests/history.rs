@@ -86,7 +86,7 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
 fn start(blocks: usize, now: u64) -> Runtime<Mem> {
     let disk = Runtime::format(Mem::new(blocks), 1).unwrap();
     let mut rt = open(disk, now);
-    let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()) };
+    let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()), file: None };
     assert!(matches!(rt.submit(now, Actor::User, save).unwrap(), Outcome::Done(_)));
     rt.submit(now, Actor::User, Command::ViewOpen { name: "game".into() }).unwrap();
     rt

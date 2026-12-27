@@ -235,7 +235,7 @@ fn a_turn_waits_for_the_web() {
     rt.effect_done(3000, web.id, EffectResult::Answer { status: 200, body: "the news".into(), truncated: false }).unwrap();
     let next = start(&mut rt, 3000);
     assert_eq!(next.request["step"], 2);
-    assert_eq!(next.request["results"][1], "GET a.test answered 200:\nthe news");
+    assert_eq!(next.request["results"][1]["result"], "GET a.test answered 200:\nthe news");
 }
 
 /// A post that was cut off may have arrived, so only someone's decision repeats it.
@@ -491,7 +491,7 @@ struct Desk {
 impl Desk {
     fn new(name: &str, code: &str) -> Desk {
         let mut rt = runtime();
-        let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()) };
+        let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None };
         let done = rt.submit(1000, Actor::User, save).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into() }).unwrap();
@@ -693,7 +693,7 @@ fn an_agent_drives_an_app() {
     assert!(seen["results"].to_string().contains("boom isn't defined"));
     assert_eq!(d.rt.state().views["List"].vars, vars);
     let again = turn(&mut d, serde_json::json!([{"do": "app.key", "name": "List", "key": "a"}, {"do": "app.restart", "name": "List"}, {"do": "app.key", "name": "List", "key": "a"}]));
-    assert!(again["results"][0].as_str().unwrap().contains("has stopped"));
+    assert!(again["results"][0]["result"].as_str().unwrap().contains("has stopped"));
     assert_eq!(d.rt.state().views["List"].vars["shown"], "a");
     assert_eq!(d.rt.state().views["List"].vars["state"], vars["state"]);
 
@@ -726,7 +726,7 @@ fn the_agent_knows_what_was_done_by_hand() {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Groceries".into(), key: key.into() }).unwrap();
     }
     // A button on a fixed screen is the person's too, but not what the agent does.
-    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None, file: None }).unwrap();
     d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
     d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
     d.now += 7000;
@@ -801,7 +801,7 @@ fn the_agent_knows_what_a_press_led_to() {
         function view() { return [{type: 'button', label: 'Go', action: () => { state.n++; state.long = e;
             os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
         {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
-    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
+    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()), file: None };
     let first = |button: &str| Command::AppPress { name: "First".into(), press: serde_json::from_value(serde_json::json!({"button": button})).unwrap() };
     let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
     for c in [save, write, Command::ViewOpen { name: "First".into() }, first("Go")] {
@@ -904,10 +904,10 @@ fn keys_go_where_expected() {
 #[test]
 fn apps_that_break() {
     let mut rt = runtime();
-    let save = |code: &str| Command::ViewSave { name: "a".into(), tree: None, code: Some(code.into()) };
+    let save = |code: &str| Command::ViewSave { name: "a".into(), tree: None, code: Some(code.into()), file: None };
     let done = rt.submit(1000, Actor::User, save("function view() {\n return nope }")).unwrap();
     assert!(matches!(&done, Outcome::Rejected(why) if why.contains("line 2: nope isn't defined")), "{done:?}");
-    let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()) };
+    let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()), file: None };
     assert!(matches!(rt.submit(1000, Actor::User, both).unwrap(), Outcome::Rejected(_)));
 
     // It only breaks after a while, so trying it out finds nothing.
@@ -947,7 +947,7 @@ fn an_app_changed_from_outside() {
     d.pass(1100);
     assert_eq!(d.data("Walk")["x"], 110);
     let code = WALKER.replace("+= 10", "+= 1").replace("ticks: 0", "ticks: 0, extra: true");
-    let save = Command::ViewSave { name: "Walk".into(), tree: None, code: Some(code) };
+    let save = Command::ViewSave { name: "Walk".into(), tree: None, code: Some(code), file: None };
     d.rt.submit(d.now, Actor::User, save).unwrap();
     d.key(Key::Right);
     d.pass(1100);
@@ -1042,12 +1042,12 @@ fn an_agent_looks_back() {
         let n = commands.as_array().unwrap().len();
         let reply = serde_json::json!({"commands": commands});
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
-        rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].to_vec()).unwrap_or_default()
+        rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].iter().map(|f| f.text.clone()).collect()).unwrap_or_default()
     };
     let found = step(&mut rt, serde_json::json!([{"do": "history.find", "text": "Poem"}, {"do": "file.find", "text": "MILK"}]));
     let line = found[0].lines().find(|l| l.contains("deleted poem")).unwrap_or_else(|| panic!("{found:?}"));
     let event: u64 = line.split(' ').next().unwrap().parse().unwrap();
-    assert!(found[1].contains("todo (4 bytes): milk"), "{found:?}");
+    assert!(found[1].contains("todo:1: milk"), "{found:?}");
     let seen = step(&mut rt, serde_json::json!([{"do": "history.read", "event": event - 1, "file": "poem"}, {"do": "history.read", "ago": 1}]));
     assert!(seen[0].contains("roses are red") && seen[1].contains("wrote poem"), "{seen:?}");
     let done = step(&mut rt, serde_json::json!([{"do": "rewind", "event": event - 1, "file": "poem"}, {"do": "file.write", "path": "todo", "content": "nothing"}, {"do": "file.write", "path": "new", "content": "x"}]));
@@ -1280,7 +1280,7 @@ fn what_the_agent_changed_glows() {
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
-    let save = |tree: serde_json::Value| Command::ViewSave { name: "a".into(), tree: serde_json::from_value(tree).unwrap(), code: None };
+    let save = |tree: serde_json::Value| Command::ViewSave { name: "a".into(), tree: serde_json::from_value(tree).unwrap(), code: None, file: None };
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
     rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into() }).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false));

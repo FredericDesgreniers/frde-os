@@ -18,8 +18,8 @@ and a real model drives it. Ask for anything: `make a morning dashboard`, `what'
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
-yourself (what you pressed and typed in apps, and what it changed), the start of each file, whole
-files and pages that it reads, the open app or view with its variables, timers,
+yourself (what you pressed and typed in apps, and what it changed), the start of the 20 files that changed last, the names of others, what it reads
+of files and pages, the open app or view with its variables, timers,
 and messages and web requests that aren't settled.
 
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
@@ -75,7 +75,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 42 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 47 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -203,10 +203,34 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.
 - What's typed into a field becomes an event when a button is pressed, not letter by letter.
+- Larger apps are made of files, such as `apps/snake/main.js`, which import from each
+  other. `view.save` with a `file` puts them together into one piece of code, so
+  the files are a draft: the app stays as it was until it's saved again, and needs
+  none of them to run. An error names the file and its own line. Together they can have 256 KiB.
 - An app's variables hold at most 128 KiB together. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
+
+## How the agent works on large things
+
+A request can take up to 100 steps, with up to 32 commands in each. The model never
+gets everything at once, but it can always get at the rest:
+
+- `file.read` gives 16 KB of a file at most, or the lines that were asked for, and
+  says how to go on. `file.find` searches files and apps by line, also in one folder,
+  `file.list` lists a folder, and `file.edit` replaces one piece of text.
+- It sees what it did in this request: each command in short, and its result. The
+  newest results are whole, up to 48 KB together. Older ones are shortened, and
+  `result.read` has all of them. The last 128 KB are kept until the request ends.
+- `plan` keeps a text of its own in sight.
+- `run` runs a script once, in the language of the apps. The commands that it gives run after
+  it ends, and none do if it fails. A step can run ten scripts or new apps at most, so that
+  nothing else waits long.
+- `app.try` uses an app without anything happening, and tells what each input does.
+- Code that fails its trial is kept in `apps/`, so that one edit can fix it.
+
+`tools.rs` in `crates/harness` has all of this.
 
 ## History
 
@@ -221,8 +245,8 @@ any moment in it can be looked at and brought back:
   `history.read` and `history.find`.
 - Going back is a new event, so it can be undone too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
-  where an agent read it. Copies elsewhere stay, such as in the chat, in other
-  files, under a name it had before, and in what was sent to a model.
+  where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
+  files, in an app that was built from it, under a name it had before, and in what was sent to a model.
 
 How it works: history is three rings on each copy of the disk. Records are
 compressed, and a whole state is kept now and then, so any moment is a few dozen
@@ -267,7 +291,7 @@ next to it as `disk-before-history.img`.
 - **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
   PC needs NVMe, USB and its own network card driver.
 - **Network limits.** IPv4 only, and only outgoing connections. Files hold at
-  most 64 KiB, so longer pages are cut off.
+  most 256 KiB, and what isn't saved to one 64 KiB, so longer pages are cut off.
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter, and don't tick in
   the background.

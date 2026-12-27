@@ -1,0 +1,110 @@
+//! Code in more than one file. Before it runs, what a file imports is put in
+//! front of it, so an app stays one piece of code that needs no file later.
+use crate::{parse::{parse, Names}, run::Host, MAX_CODE};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
+
+/// Comes before each file in the whole, so that errors can say where they are.
+const MARK: &str = "//# file ";
+const MAX_FILES: usize = 64;
+
+/// The code with everything it imports. Without imports it's returned as it is.
+/// `path` is the file it's from, or empty, and decides what `./` means.
+pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    // It has been put together before, and may have been changed since.
+    if code.starts_with(MARK) {
+        return Ok(code.into());
+    }
+    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), out: String::new() };
+    b.add(path, code)?;
+    if b.done.len() < 2 {
+        return Ok(code.into());
+    }
+    let mut names = Names::default();
+    let whole = parse(&b.out, &mut names);
+    // Each file was fine by itself, so only this can go wrong between them.
+    if whole.is_err() || names.declares.len() != b.done.values().map(Vec::len).sum::<usize>() {
+        return Err("a /* comment is missing its */ in one of the files".into());
+    }
+    Ok(b.out)
+}
+
+struct Bundle<'a> {
+    host: &'a dyn Host,
+    /// What each file declares at its top level, and whether it exports it.
+    done: BTreeMap<String, Vec<(Rc<str>, bool)>>,
+    /// Which file has a name. They share one top level, so there can be only one.
+    taken: BTreeMap<Rc<str>, String>,
+    out: String,
+}
+
+impl Bundle<'_> {
+    fn add(&mut self, path: &str, code: &str) -> Result<(), String> {
+        if self.done.len() >= MAX_FILES {
+            return Err(format!("an app can have at most {MAX_FILES} files"));
+        }
+        let called = if path.is_empty() { "the code" } else { path };
+        let mut names = Names::default();
+        parse(code, &mut names).map_err(|(line, why)| match path {
+            "" => format!("line {line}: {why}"),
+            _ => format!("{path} line {line}: {why}"),
+        })?;
+        for (name, _) in &names.declares {
+            if let Some(other) = self.taken.insert(name.clone(), called.into()).filter(|o| o != called) {
+                return Err(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one"));
+            }
+        }
+        // Known before its imports are read, so files may import each other.
+        self.done.insert(path.into(), names.declares);
+        for i in &names.imports {
+            let place = format!("{called} line {}", i.line);
+            let (from, code) = self.find(path, &i.from).ok_or_else(|| format!("{place}: there's no file {}", i.from))?;
+            if !self.done.contains_key(&from) {
+                self.add(&from, &code)?;
+            }
+            for name in &i.names {
+                if !self.done[&from].iter().any(|(n, exported)| n == name && *exported) {
+                    return Err(format!("{place}: {from} doesn't export {name}"));
+                }
+            }
+        }
+        self.out += &format!("{MARK}{called}\n{code}\n");
+        if self.out.len() > MAX_CODE {
+            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
+        }
+        Ok(())
+    }
+
+    fn find(&self, importer: &str, from: &str) -> Option<(String, String)> {
+        let mut at: Vec<&str> = vec![];
+        if from.starts_with('.') {
+            at = importer.split('/').collect();
+            at.pop();
+        }
+        for part in from.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => drop(at.pop()?),
+                p => at.push(p),
+            }
+        }
+        let path = at.join("/");
+        [path.clone(), format!("{path}.js")].into_iter().find_map(|p| self.host.read(&p).map(|code| (p, code)))
+    }
+}
+
+/// Where the files start in code that was put together, by line.
+pub fn marks(code: &str) -> Vec<(u32, Rc<str>)> {
+    if !code.starts_with(MARK) {
+        return vec![];
+    }
+    let marks = code.split('\n').zip(1..).filter_map(|(l, n)| Some((n, l.strip_prefix(MARK)?.into())));
+    marks.collect()
+}
+
+/// A line of the whole, as whoever wrote the files knows it.
+pub fn place(marks: &[(u32, Rc<str>)], line: u32) -> String {
+    match marks.iter().rev().find(|(start, _)| *start < line) {
+        Some((start, file)) => format!("{file} line {}", line - start),
+        None => "line ".to_string() + &line.to_string(),
+    }
+}

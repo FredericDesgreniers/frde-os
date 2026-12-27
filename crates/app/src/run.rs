@@ -100,6 +100,9 @@ pub struct Machine<'h> {
     pub random: u64,
     /// Commands the app gave during this call.
     pub commands: Vec<serde_json::Value>,
+    pub most_commands: usize,
+    /// What it printed, for whoever is trying it out.
+    pub printed: String,
     pub host: &'h dyn Host,
     /// `view()` is running, which only looks.
     pub looking: bool,
@@ -151,6 +154,8 @@ impl<'h> Machine<'h> {
             line: 0,
             random,
             commands: vec![],
+            most_commands: 20,
+            printed: String::new(),
             host,
             looking: false,
             touched: vec![],
@@ -171,6 +176,7 @@ impl<'h> Machine<'h> {
         self.old_scopes = self.cells.len() as u32;
         self.allocated = 0;
         self.commands.clear();
+        self.printed.clear();
     }
 
     /// `view()` is done, and what it left behind is only good for this input.

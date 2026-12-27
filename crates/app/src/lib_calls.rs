@@ -6,7 +6,7 @@ use serde_json::Value as Json;
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
-    "console", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "read", "structuredClone",
+    "console", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone",
     "Array.from", "Array.isArray", "Array.of", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
@@ -14,6 +14,9 @@ const NATIVES: &[&str] = &[
     "Number.parseFloat", "Number.parseInt", "Object.assign", "Object.entries", "Object.freeze", "Object.fromEntries",
     "Object.keys", "Object.values", "String.fromCharCode", "console.error", "console.log", "console.warn",
 ];
+
+const MAX_PRINTED: usize = 64 << 10;
+const CUT: &str = "(more was printed than fits)\n";
 
 pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
     NATIVES.iter().copied().find(|n| match n.split_once('.') {
@@ -110,7 +113,7 @@ impl Machine<'_> {
         Ok(match name {
             "os" => {
                 let command = self.json_of(&arg(0), 0, None)?;
-                if self.commands.len() >= 20 {
+                if self.commands.len() >= self.most_commands {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
@@ -240,7 +243,24 @@ impl Machine<'_> {
                 self.stringify(&arg(0), &mut out, indent, 0)?;
                 self.string(&out)?
             }
-            "console.log" | "console.warn" | "console.error" => Value::Undefined,
+            "print" | "console.log" | "console.warn" | "console.error" => {
+                let mut line = String::new();
+                for (i, v) in args.iter().enumerate() {
+                    line += if i > 0 { " " } else { "" };
+                    match v {
+                        Value::Object(_) | Value::Array(_) => self.stringify(v, &mut line, 0, 0)?,
+                        v => line += &*self.text(v)?,
+                    }
+                }
+                self.charge(line.len())?;
+                if self.printed.len() + line.len() < MAX_PRINTED {
+                    self.printed += &line;
+                    self.printed.push('\n');
+                } else if !self.printed.ends_with(CUT) {
+                    self.printed += CUT;
+                }
+                Value::Undefined
+            }
             _ => return self.throw(&format!("{name} isn't a function")),
         })
     }

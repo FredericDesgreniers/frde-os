@@ -42,6 +42,8 @@ pub struct Stats {
     pub confided: u64,
     /// How often an agent read something that was erased later.
     pub quoted: u64,
+    /// How often code that it ran did.
+    pub printed: u64,
     /// How often one tried to while it was being erased.
     pub peeked: u64,
     /// Which commands agents gave. They can do all that a user can, so they must try it.
@@ -49,7 +51,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 28;
+pub const COMMANDS: usize = 34;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -82,6 +84,12 @@ fn number(c: &Command) -> usize {
         Command::Web { .. } => 25,
         Command::Power { .. } => 26,
         Command::Resolve { .. } => 27,
+        Command::FileEdit { .. } => 28,
+        Command::FileList { .. } => 29,
+        Command::ResultRead { .. } => 30,
+        Command::Plan { .. } => 31,
+        Command::Run { .. } => 32,
+        Command::AppTry { .. } => 33,
     }
 }
 
@@ -118,8 +126,8 @@ fn print(s: &State) -> String {
     };
     s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
     // Neither may what an agent read in them.
-    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
-    let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
+    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"") || l.contains("(this was about ");
+    let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback).flat_map(|f| [&mut f.did, &mut f.text]));
     lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
     serde_json::to_string(&s).expect("a state is JSON")
 }
@@ -429,11 +437,17 @@ impl World {
             self.stats.commands.insert(number(&c));
             let state = self.rt().state();
             match &c {
-                Command::FileRead { path } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
+                Command::FileRead { path, .. } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
                 Command::FileWrite { path, content } if path.starts_with("secret") => {
                     let word = content.split(' ').next().unwrap_or_default();
                     self.hidden.push((path.clone(), word.into()));
                     self.stats.confided += 1;
+                }
+                Command::FileEdit { path, new, .. } if path.starts_with("secret") => {
+                    self.hidden.push((path.clone(), new.split(' ').next().unwrap_or_default().into()));
+                }
+                Command::Run { code: Some(code), .. } | Command::AppTry { code: Some(code), .. } => {
+                    self.stats.printed += state.files.keys().any(|p| p.starts_with("secret") && code.contains(p)) as u64;
                 }
                 Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
                 Command::FileErase { path } if !state.erasing.contains_key(path) && !erases.contains_key(path) => {

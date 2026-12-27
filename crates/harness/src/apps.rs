@@ -25,7 +25,15 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
             }
         }
     }
-    let mut out = json!({"code": v.code, "variables": vars});
+    let mut out = json!({"variables": vars});
+    if v.code.len() > most {
+        out["code"] = format!("({} bytes, view.read with save puts it in a file)", v.code.len()).into();
+    } else {
+        out["code"] = v.code.as_str().into();
+    }
+    if let Some(path) = v.source.as_ref().filter(|p| state.files.contains_key(*p)) {
+        out["source"] = path.as_str().into();
+    }
     let host = Live(state, now);
     match Program::new(&v.code, v.born, &host).and_then(|p| p.view(&v.vars, &host)) {
         Ok(tree) => out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect(),

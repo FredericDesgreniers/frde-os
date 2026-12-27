@@ -1,8 +1,8 @@
 use crate::{
-    state::{EffectState, State},
+    state::{cut, EffectState, State, Turn},
     types::*,
 };
-use alloc::{string::{String, ToString}, vec::Vec};
+use alloc::{format, string::{String, ToString}, vec::Vec};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -11,6 +11,15 @@ const PREVIEW: usize = 400;
 const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
 const MAX_TREE: usize = 16 * 1024;
+
+/// Bytes of one result to show, and of all that are shown in full. The rest
+/// are shortened, and then only counted: `result.read` has them.
+const RESULT: usize = crate::tools::PAGE + 1024;
+const RESULTS: usize = 48 << 10;
+const SHORT: usize = 200;
+const SHORTENED: usize = 60;
+/// Files whose first words are shown.
+const PREVIEWED: usize = 20;
 
 /// What a model needs to know to run this computer. Goes before every request.
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -29,16 +38,50 @@ pub struct Reply {
     pub done: bool,
 }
 
+/// What a turn did so far, newest in full.
+fn results(t: &Turn) -> Vec<Value> {
+    let (mut room, mut short) = (RESULTS, SHORTENED);
+    let mut out = Vec::new();
+    for (i, f) in t.feedback.iter().enumerate().rev() {
+        let n = t.gone + 1 + i as u64;
+        let size = f.text.len().min(RESULT);
+        let most = if size <= room { RESULT } else { SHORT };
+        // Once one didn't fit, older ones are short too, so that it's clear where it ends.
+        room = room.saturating_sub(size);
+        if most == SHORT {
+            if short == 0 {
+                out.push(json!({"n": n, "result": format!("results up to this one are left out here: result.read has them from {}", t.gone + 1)}));
+                break;
+            }
+            short -= 1;
+        }
+        let mut row = json!({"n": n, "result": cut(&f.text, most)});
+        if !f.did.is_empty() {
+            row["did"] = f.did.as_str().into();
+        }
+        if f.text.len() > most {
+            row["more"] = format!("this is only the start of {} bytes: result.read has the rest", f.text.len()).into();
+        }
+        out.push(row);
+    }
+    out.reverse();
+    out
+}
+
 /// Everything the model sees for the next step of a turn. Built from state when
 /// the call starts, so a retry after a crash sees what is true now.
 pub fn model_request(state: &State, turn_id: u64) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
     let mut files: Vec<_> = state.files.iter().collect();
-    if files.len() > MAX_LISTED {
+    if files.len() > PREVIEWED {
         files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
         files.truncate(MAX_LISTED);
     }
+    let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < PREVIEWED {
+        true => json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)}),
+        false => json!({"path": p, "bytes": f.content.len()}),
+    };
     let ago = |at: u64| state.now.saturating_sub(at) / 1000;
     let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
@@ -48,14 +91,14 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
         "prompt": turn.map_or("", |t| &t.prompt),
-        "results": turn.map_or(&[][..], |t| &t.feedback),
+        "plan": turn.map(|t| t.plan.as_str()).filter(|p| !p.is_empty()),
+        "results": turn.map_or(Vec::new(), results),
         "chat": state.chat.iter().rev().take(12).rev()
             .map(|c| json!({"from": c.from, "text": preview(&c.text), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
-        "files": files.iter()
-            .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
+        "files": files.iter().enumerate().map(file).collect::<Vec<_>>(),
         // More than are shown: `file.find` searches them all.
         "files_in_total": state.files.len(),
         "timers": state.timers.iter()
