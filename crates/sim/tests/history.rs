@@ -139,3 +139,63 @@ fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
 #[test] fn the_past_is_what_happened_b() { the_past_is_what_happened(1..2) }
 #[test] fn the_past_is_what_happened_c() { the_past_is_what_happened(2..3) }
 #[test] fn the_past_is_what_happened_d() { the_past_is_what_happened(3..4) }
+
+/// Both copies of some old records rot. That part of the past is gone, but what
+/// is still shown is a true moment, and the system goes on.
+fn damaged_history(seeds: std::ops::Range<u64>) {
+    let (mut lost, mut kept) = (0, 0);
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut now = 1_800_000_000_000;
+        let blocks = 1200;
+        let mut rt = start(blocks, now);
+        let mut seen = Seen::new();
+        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        for _ in 0..3 {
+            let state = text(rt.state());
+            let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(12) == 0).collect();
+            let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
+            let mut disk = rt.into_device();
+            let mirror = blocks / 2;
+            let rings = 1 + (mirror - 1) / 4 * 2;
+            for _ in 0..1 + rng.below(12) {
+                let b = rings + rng.below((mirror - rings) as u64) as usize;
+                let byte = rng.below(BLOCK as u64) as usize;
+                for copy in [b, b + mirror] {
+                    disk.bytes[copy * BLOCK + byte] ^= 1 << rng.below(8);
+                }
+            }
+            rt = open(disk, now);
+            let is = rt.state().clone();
+            assert_eq!(is.files, serde_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
+            for (n, right) in asked.iter().zip(right) {
+                // Where something is lost, the closest moment before it is shown.
+                let past = rt.past(Moment::Event(*n));
+                let at = past.as_ref().map(|s| s.events);
+                assert!(at <= right, "seed {seed}: asked for {n}, got {at:?}, was {right:?}");
+                if at == right { kept += 1 } else { lost += 1 }
+                if let Some((past, was)) = past.as_ref().and_then(|p| Some((p, seen.get(&p.events)?))) {
+                    assert!(text(past) == *was, "seed {seed}: event {at:?} isn't as it was");
+                }
+            }
+            let mut before = None;
+            for _ in 0..200 {
+                before = rt.find("best", before, 20).1;
+                if before.is_none() {
+                    break;
+                }
+            }
+            rt.submit(now, Actor::User, Command::Rewind { point: When { ago: Some(rng.below(600)), ..Default::default() }, file: None, view: None }).unwrap();
+            rt.submit(now, Actor::User, Command::FileErase { path: format!("note {}", rng.below(12)) }).unwrap();
+            live(&mut rt, &mut rng, &mut now, 6_000, &mut BTreeMap::new());
+            assert!(rt.state().erasing.is_empty(), "seed {seed}: erasing never ends");
+            // Erasing changes the past, so remember it from here.
+            seen.clear();
+            live(&mut rt, &mut rng, &mut now, 6_000, &mut seen);
+        }
+    }
+    println!("{lost} lost, {kept} right");
+    assert!(lost > 5 && kept > 100, "{lost} lost, {kept} right");
+}
+#[test] fn damaged_history_a() { damaged_history(100..102) }
+#[test] fn damaged_history_b() { damaged_history(102..104) }

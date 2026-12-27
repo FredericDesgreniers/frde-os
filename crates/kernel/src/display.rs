@@ -15,7 +15,8 @@ pub struct Display {
     frame: Vec<u32>,
     /// Goes up when drawing starts and again when it ends, so it is odd meanwhile.
     count: &'static AtomicU64,
-    fresh: bool,
+    /// What was drawn since it was last shown.
+    fresh: Option<Rect>,
     pointer: Option<(i32, i32)>,
 }
 
@@ -24,27 +25,32 @@ impl Display {
         let frame = vec![0; (screen.width * screen.height) as usize];
         let count = Box::leak(Box::new(AtomicU64::new(0)));
         log!("SCREEN {}x{} pixels={} count={}", screen.width, screen.height, frame.as_ptr() as u64, count.as_ptr() as u64);
-        Display { screen, frame, count, fresh: false, pointer: None }
+        Display { screen, frame, count, fresh: None, pointer: None }
     }
 
-    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas)) {
+    /// `f` returns the part that it may have changed.
+    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> Rect) {
         let (w, h) = (self.screen.width, self.screen.height);
         self.count.fetch_add(1, SeqCst);
         fence(SeqCst);
-        f(&mut Canvas::new(&mut self.frame, w, h, w as usize));
+        let r = f(&mut Canvas::new(&mut self.frame, w, h, w as usize));
         fence(SeqCst);
         self.count.fetch_add(1, SeqCst);
-        self.fresh = true;
+        self.fresh = Some(self.fresh.map_or(r, |old| old.around(&r)));
     }
 
     /// Bring the screen up to date, touching only what changed.
     pub fn show(&mut self, pointer: Option<(i32, i32)>) {
-        if core::mem::take(&mut self.fresh) {
-            self.copy(Rect::new(0, 0, self.screen.width, self.screen.height));
-        } else if pointer == self.pointer {
+        let fresh = self.fresh.take();
+        if let Some(r) = fresh {
+            self.copy(r);
+        }
+        if pointer != self.pointer {
+            if let Some((x, y)) = self.pointer {
+                self.copy(Rect::new(x, y, POINTER.0, POINTER.1));
+            }
+        } else if fresh.is_none() {
             return;
-        } else if let Some((x, y)) = self.pointer {
-            self.copy(Rect::new(x, y, POINTER.0, POINTER.1));
         }
         self.pointer = pointer;
         let Some((x, y)) = pointer else { return };

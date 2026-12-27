@@ -21,6 +21,11 @@ impl Rect {
         let b = (self.y + self.h).min(o.y + o.h);
         Rect { x, y, w: (r - x).max(0), h: (b - y).max(0) }
     }
+    /// The smallest rectangle around both.
+    pub fn around(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
+    }
     pub fn inset(&self, d: i32) -> Rect {
         Rect { x: self.x + d, y: self.y + d, w: (self.w - 2 * d).max(0), h: (self.h - 2 * d).max(0) }
     }
@@ -132,10 +137,18 @@ pub struct Canvas<'a> {
     pub pixels: &'a mut [u32],
     pub stride: usize,
     pub size: Rect,
-    clip: Rect,
+    pub(crate) clip: Rect,
 }
 
-fn mix(under: u32, over: u32, a: u32) -> u32 {
+/// A colour is 0xRRGGBB. The byte above that says how much of what's under it
+/// shows through, so that plain colours are solid.
+pub const fn see_through(color: u32, percent: u32) -> u32 {
+    color | (percent * 255 / 100) << 24
+}
+/// For a panel that is only an outline.
+pub(crate) const CLEAR: u32 = 0xff000000;
+
+pub(crate) fn mix(under: u32, over: u32, a: u32) -> u32 {
     // Blend two channels at once; `a` is 0..=256.
     let rb = ((under & 0xff00ff) * (256 - a) + (over & 0xff00ff) * a) >> 8 & 0xff00ff;
     let g = ((under & 0x00ff00) * (256 - a) + (over & 0x00ff00) * a) >> 8 & 0x00ff00;
@@ -159,7 +172,7 @@ impl<'a> Canvas<'a> {
         out
     }
 
-    fn row(&mut self, x: i32, y: i32, w: i32) -> &mut [u32] {
+    pub(crate) fn row(&mut self, x: i32, y: i32, w: i32) -> &mut [u32] {
         let r = Rect::new(x, y, w, 1).intersect(&self.clip);
         if r.w == 0 || r.h == 0 {
             return &mut [];
@@ -168,16 +181,49 @@ impl<'a> Canvas<'a> {
         &mut self.pixels[start..start + r.w as usize]
     }
 
-    fn blend(&mut self, x: i32, y: i32, color: u32, a: u32) {
+    pub(crate) fn blend(&mut self, x: i32, y: i32, color: u32, a: u32) {
         if self.clip.contains(x, y) {
             let p = &mut self.pixels[y as usize * self.stride + x as usize];
             *p = mix(*p, color, a);
         }
     }
 
+    /// Part of a row, as it is.
+    pub fn copy(&mut self, x: i32, y: i32, from: &[u32]) {
+        let clip = self.clip;
+        let row = self.row(x, y, from.len() as i32);
+        let skip = (clip.x - x).max(0) as usize;
+        row.copy_from_slice(&from[skip.min(from.len())..][..row.len()]);
+    }
+
+    /// Part of a row, `part` of the way from `a` to `b`, in 1/256.
+    pub fn fade(&mut self, x: i32, y: i32, a: &[u32], b: &[u32], part: u32) {
+        let skip = (self.clip.x - x).max(0) as usize;
+        let row = self.row(x, y, a.len().min(b.len()) as i32);
+        for (p, (a, b)) in row.iter_mut().zip(a.iter().zip(b).skip(skip)) {
+            *p = mix(*a, *b, part);
+        }
+    }
+
+    pub fn read(&self, r: Rect) -> Vec<u32> {
+        let r = r.intersect(&self.size);
+        let row = |y: i32| &self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize];
+        (r.y..r.y + r.h).flat_map(row).copied().collect()
+    }
+
     pub fn fill(&mut self, r: Rect, color: u32) {
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
-            self.row(r.x, y, r.w).fill(color);
+            self.span(r.x, y, r.w, color);
+        }
+    }
+
+    fn span(&mut self, x: i32, y: i32, w: i32, color: u32) {
+        let solid = 256 - (color >> 24);
+        let row = self.row(x, y, w);
+        if solid == 256 {
+            row.fill(color);
+        } else {
+            row.iter_mut().for_each(|p| *p = mix(*p, color, solid));
         }
     }
 
@@ -186,15 +232,40 @@ impl<'a> Canvas<'a> {
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
             if from_edge >= radius {
-                self.row(r.x, y, r.w).fill(color);
+                self.span(r.x, y, r.w, color);
                 continue;
             }
             for i in 0..radius {
-                let a = corner_coverage(radius, i, from_edge);
+                let a = (corner_coverage(radius, i, from_edge) * (256 - (color >> 24))) >> 8;
                 self.blend(r.x + i, y, color, a);
                 self.blend(r.x + r.w - 1 - i, y, color, a);
             }
-            self.row(r.x + radius, y, r.w - 2 * radius).fill(color);
+            self.span(r.x + radius, y, r.w - 2 * radius, color);
+        }
+    }
+
+    /// A line one pixel wide around a panel. A see-through one is brighter at
+    /// the top, as if lit from above.
+    pub fn outline(&mut self, r: Rect, radius: i32, color: u32) {
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let solid = 256 - (color >> 24);
+        for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
+            let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
+            let lit = if solid == 256 { 256 } else { (solid * (256 - (y - r.y).min(20) as u32 * 8)) >> 8 };
+            for i in 0..radius.max(1).min(r.w) {
+                let covered = if from_edge >= radius || radius == 0 {
+                    if i == 0 { 256 } else { break }
+                } else {
+                    let inner = if i > 0 && from_edge > 0 { corner_coverage(radius - 1, i - 1, from_edge - 1) } else { 0 };
+                    corner_coverage(radius, i, from_edge) - inner.min(corner_coverage(radius, i, from_edge))
+                };
+                self.blend(r.x + i, y, color, (covered * lit) >> 8);
+                self.blend(r.x + r.w - 1 - i, y, color, (covered * lit) >> 8);
+            }
+            if from_edge == 0 {
+                let side = radius.max(1);
+                self.row(r.x + side, y, r.w - 2 * side).iter_mut().for_each(|p| *p = mix(*p, color, lit));
+            }
         }
     }
 
@@ -225,8 +296,15 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn panel(&mut self, r: Rect, radius: i32, border: u32, fill: u32) {
-        self.rounded(r, radius, border);
-        self.rounded(r.inset(1), radius - 1, fill);
+        if border == fill {
+            self.rounded(r, radius, fill);
+        } else if (border | fill) >> 24 == 0 {
+            self.rounded(r, radius, border);
+            self.rounded(r.inset(1), radius - 1, fill);
+        } else {
+            self.rounded(r, radius, fill);
+            self.outline(r, radius, border);
+        }
     }
 
     /// Draw one line of text with its box's top-left corner at `x, y`. Returns its width.
@@ -252,7 +330,7 @@ impl<'a> Canvas<'a> {
 }
 
 /// How much of a corner pixel lies inside the circle, 0..=256, from 4x4 samples.
-fn corner_coverage(radius: i32, x: i32, y: i32) -> u32 {
+pub(crate) fn corner_coverage(radius: i32, x: i32, y: i32) -> u32 {
     let r = radius * 8;
     let mut hits = 0;
     for sy in 0..4 {

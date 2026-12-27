@@ -117,7 +117,7 @@ impl History {
         children.push(Node::Canvas {
             width,
             height: BAR,
-            background: String::new(),
+            background: "clear".into(),
             shapes: vec![bar(0, width, "muted"), bar(0, x, "accent"), knob],
             action: json!({"see": "line", "width": width}),
         });

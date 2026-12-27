@@ -2,147 +2,73 @@
 
 # frde_os
 
-An operating system with an agent harness at its core, written from scratch in
-Rust. There is no Linux underneath: one 3 MB UEFI program boots the machine and
-runs everything, including its own network stack.
+An experimental operating system with an AI agent harness at its core, written
+from scratch in Rust. There is no Linux underneath: one 4 MB UEFI program boots
+the machine and runs everything, including its own network stack.
 
-An agent can answer with a view, or with a small app: code that runs on the
-machine and reacts to keys, clicks and events without calling the model again.
+## The idea in one minute
 
-Everything that happens is a command. Commands become events, events are made
-durable, and only then does anything act on them. You, a timer and an agent all
-use the same path, and an agent may do anything you can.
+1. **Everything is a command.** You, a timer, an app and an agent all use the
+   same path, and an agent may do anything you can.
+2. **Commands become events, and all state is a reduction of them.** Files,
+   chats, timers and the variables inside apps are rebuilt by replaying the log.
+3. **Durable first.** Events are flushed to disk before anything acts on them.
+   Pull the plug at any moment, and what was reported as saved is still there.
+4. **Nothing is forgotten.** Old events move to history. Look at any moment, bring
+   it back, or undo what an agent did.
+5. **Agents answer with software.** A reply can be a view, or a small app that
+   runs on the machine without calling the model again.
+6. **Agents are unrestricted, for now.** There are no approvals. Every event
+   records who caused it, so safeguards can be added as their own layer.
+7. **Failure is simulated.** Tests run the real code against power cuts, damaged
+   disks, bad networks and hostile models. A seed repeats any failure.
 
-## Try it
+## Architecture
 
-```sh
-./os run            # boot in a QEMU window (--fresh erases the virtual disk)
+```text
+you, timers, apps, agents
+          │ command
+          ▼
+   check → decide → events → log → flush ─┬→ state → screen
+          ▲                               └→ effects: model calls, web requests
+          └────────── results ───────────────┘
 ```
-
-Without a display, as over SSH, it prints an address to open in your browser
-instead (`--web` always does this). Anyone who has the whole address can use the
-machine, and the connection is plain HTTP, so keep it to networks you trust.
-`--name=x` runs a second, separate machine with its own disk.
-
-Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
-and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
-on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
-hard it thinks. The key stays on the host, which prints the cost of every call.
-Prompts, chat and the start of each file go to OpenRouter.
-
-Without a key, or with `--model=simulated`, a free script answers instead. It knows
-`plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
-`write a note`, `delete a file` and `make a game`. The network is real: `/get news.ycombinator.com` downloads a
-page. `/help` lists the commands that work without a model. Stop it at any
-moment and run it again: everything that was saved is still there.
-
-Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `rustup`.
-
-## Test it
-
-```sh
-~/.cargo/bin/cargo test    # simulated disk, network, power cuts, hostile models, fuzzing
-./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 36 everyday requests, three times each (--detail shows failures)
-CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
-CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
-```
-
-A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
-world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
-
-## Layers
 
 | Crate | What it does |
 |---|---|
-| `crates/log` | Append-only event log: checksums, two mirrors, snapshots, repair |
-| `crates/harness` | Commands, state, effects, agent turns, recovery |
-| `crates/net` | Ethernet, ARP, IPv4, DHCP, DNS, TCP, HTTP and HTTPS |
-| `crates/ui` | Component schema, design tokens, layout, text and drawing |
-| `crates/app` | The language apps are written in, and its limits |
-| `crates/shell` | The screen: status bar, conversation, pages and views |
 | `crates/kernel` | Boot, memory, interrupts, drivers, and the main loop |
-| `crates/sim` | Simulated disk, internet, model and world, and the tests that use them |
+| `crates/harness` | Commands, state, effects, agent turns, recovery, rewind |
+| `crates/log` | Append-only event log: checksums, two mirrors, snapshots, repair, history |
+| `crates/net` | From Ethernet to TCP, HTTP and HTTPS (encryption by rustls and RustCrypto) |
+| `crates/app` | Interpreter for apps, which are written in a subset of JavaScript |
+| `crates/ui` | Components, design tokens, layout, text, glass and drawing |
+| `crates/shell` | The screen: turns input into commands and state into pixels, with the agent on top |
+| `crates/sim` | Simulated disk, internet and model, and the tests that use them |
 | `xtask` | Builds, runs and tests the OS in QEMU |
 
-All but `kernel`, `sim` and `xtask` are plain libraries with no OS underneath
-and no unsafe code, so the simulator runs the same code as the machine.
+The kernel is one loop with hardware on one side and the harness on the other.
+`log`, `harness`, `net`, `app`, `ui` and `shell` are `no_std` libraries without
+unsafe code, so the simulator runs the same code as the machine.
 
-The network stack is ours except for encryption, which comes from rustls and
-RustCrypto. The simulator tests it against a different TCP (smoltcp) and a
-different TLS implementation (ring).
+## Try it
 
-## What an agent can do
+Needs Linux, `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust
+through `rustup`.
 
-Everything, without asking: files, timers, views, messages, web requests with
-any method, prompting itself, and restarting. Every event records who caused it.
-`Runtime::run` in `crates/harness` is the one place every command passes, so
-that is where a later layer could judge them.
-
-## Apps
-
-A view is either a fixed tree of components or code that returns one. The code
-is a subset of JavaScript, run by our own interpreter:
-
-```js
-let state = {count: 0};                  // also survives new versions of the code
-let every = 1000;                        // milliseconds between ticks
-function tick() { state.count++ }
-function key(k) { if (k === " ") state.count = 0 }
-function event(e) { if (e.type === "timer") os({do: "theme.set", name: "light"}) }
-function view() {
-  return [
-    {type: "text", text: `${state.count} seconds`},
-    {type: "button", label: "Reset", action: () => { state.count = 0 }}
-  ];
-}
+```sh
+./os run      # boot in a QEMU window, or in your browser if there is no display
+cargo test    # everything simulated
+./os e2e      # real boots in QEMU
 ```
 
-An app is a reduction of the log and holds nothing itself. For each key, press,
-tick or system event, the harness loads the app's variables, runs the code once,
-and writes one event with the input and what it changed. Commands the app gives
-are in the same batch, so a power cut leaves all of it or nothing. The screen
-runs `view()`, which can't change anything.
+It works without a model: a free script answers a few requests, such as `plan my
+day` or `make a game`. For a real one, put an [OpenRouter](https://openrouter.ai)
+key in `~/.config/frde-os/openrouter-key`. Each call costs money, and prompts,
+chat and the start of each file go to OpenRouter.
 
-Because of that an agent can read every variable of every app (`view.read`), use
-it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
+## Status
 
-- `os(command)` does anything an agent can do, including asking the agent.
-  `read(path)` and `files()` read files. A `canvas` component draws shapes and
-  takes clicks.
-- New code is tried on a copy first. If it fails, the agent gets the error and
-  the line, and the old version stays.
-- Each call has a limit on steps and memory, so a stuck app shows an error
-  and the machine keeps running.
-- Only the app on screen ticks. All of them hear `event(e)`, open or not.
-- Ticks are written together every quarter of a second, so a power cut can take
-  back that much of an app's own motion. What you or an agent do is written at once.
-- What's typed into a field becomes an event when a button is pressed, not letter by letter.
-- An app's variables hold at most 128 KiB together. Functions made while it runs
-  can't be kept, and are refused with an explanation.
-- Classes, regular expressions and `async` are missing.
-  `crates/harness/src/instructions.md` describes the rest.
-
-## Rules the tests enforce
-
-- An event reported as saved is never lost, whenever the power fails.
-- An app, the commands it gave and what it was given always agree, whenever the power fails.
-- Damage to one mirror is repaired. Damage to both is refused, never hidden,
-  except when it hits only the very last batch: that looks like a torn write.
-- Messages and web requests that change something are never repeated by
-  themselves. If one is interrupted, the user or an agent decides.
-- Work that needs the network waits for it, also across restarts.
-- Downloads arrive exact or not at all, however bad the connection.
-- A site with an expired, mismatched or untrusted certificate is never sent anything.
-- Any component tree from a model is either rejected or drawn inside its area.
-
-## Not there yet
-
-- **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
-  PC needs NVMe, USB and its own network card driver.
-- **Network limits.** IPv4 only, and only outgoing connections. Files hold at
-  most 64 KiB, so longer pages are cut off.
-- **Isolation.** Everything runs in one address space on one core. There are no
-  separate processes. Apps are held in by their interpreter, and don't tick in
-  the background.
-- **Full history.** Compaction keeps the state and drops old events.
+It runs in QEMU, not on real hardware yet. Everything shares one address space
+on one core, and agents have no safeguards, so don't trust it with anything
+important. The [reference](docs/reference.md) has the commands, how apps work,
+the guarantees that the tests enforce, and the limits.
