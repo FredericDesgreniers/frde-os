@@ -1,0 +1,327 @@
+//! Takes important rules out of the code, and demands that a test notices each.
+//!
+//! Building the code again for every rule would take many minutes. So a copy is
+//! built once, in which every rule in `rules.toml` can be switched off, and then
+//! only the test that guards a rule has to run without it.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// A test that takes longer is too slow to guard a rule.
+const TEST_SECS: u64 = 60;
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    /// What always holds, in plain words.
+    rule: String,
+    file: String,
+    /// The part of the file that sees to it. It must be there exactly once.
+    code: String,
+    /// What to run in its place.
+    without: String,
+    /// The file of a test program, and the name of the test that must fail then.
+    test: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rules {
+    rule: Vec<Rule>,
+}
+
+fn parse(text: &str) -> Result<Vec<Rule>, String> {
+    let all = toml::from_str::<Rules>(text).map_err(|e| format!("rules.toml: {e}"))?.rule;
+    let names: BTreeSet<_> = all.iter().map(|r| &r.rule).collect();
+    if names.len() != all.len() {
+        return Err("rules.toml has two rules with the same words.".into());
+    }
+    Ok(all)
+}
+
+/// The rules that a change to `rules.toml` no longer has. New ones are welcome.
+pub fn gone(old: &str, new: &str) -> Vec<String> {
+    let names = |text| -> BTreeSet<String> { parse(text).unwrap_or_default().into_iter().map(|r| r.rule).collect() };
+    names(old).difference(&names(new)).cloned().collect()
+}
+
+/// A file in which every rule has a switch. They are numbered as in the list.
+fn switched(text: &str, rules: &[(usize, &Rule)]) -> Result<String, String> {
+    let mut places = vec![];
+    for (n, r) in rules {
+        let found: Vec<_> = text.match_indices(&r.code).map(|(at, _)| at).collect();
+        let [at] = found[..] else {
+            return Err(format!(
+                "\"{}\": its code is {} times in {}, instead of once. If it changed, change it in rules.toml too. Don't remove the rule.",
+                r.rule, found.len(), r.file
+            ));
+        };
+        places.push((at, *n, *r));
+    }
+    places.sort_by_key(|p| p.0);
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, n, r) in places {
+        if at < done {
+            return Err(format!("\"{}\" shares some of its code with another rule. Choose less code for one of them.", r.rule));
+        }
+        out += &text[done..at];
+        out += &format!("{{ if crate::rule_is_off({n}) {{ {} }} else {{ {} }} }}", r.without, r.code);
+        done = at + r.code.len();
+    }
+    Ok(out + &text[done..])
+}
+
+/// Goes at the end of each crate that has rules. The number comes from outside,
+/// because one program is used for all rules.
+const SWITCH: &str = "
+extern crate std as rule_std;
+#[allow(dead_code)]
+pub(crate) fn rule_is_off(n: usize) -> bool {
+    static OFF: rule_std::sync::OnceLock<Option<usize>> = rule_std::sync::OnceLock::new();
+    *OFF.get_or_init(|| rule_std::env::var(\"RULE_OFF\").ok()?.parse().ok()) == Some(n)
+}
+";
+
+/// The files of the copy, and what is in them.
+fn copy(root: &Path, rules: &[Rule]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let list = Command::new("git").current_dir(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output().map_err(|e| e.to_string())?;
+    let mut files = BTreeMap::new();
+    for f in String::from_utf8_lossy(&list.stdout).split_terminator('\0') {
+        // One that was deleted can still be on the list.
+        if let Ok(bytes) = fs::read(root.join(f)) {
+            files.insert(f.to_string(), bytes);
+        }
+    }
+    let changed: BTreeSet<&String> = rules.iter().map(|r| &r.file).collect();
+    let mut crates = BTreeSet::new();
+    for file in changed {
+        let its: Vec<_> = rules.iter().enumerate().filter(|(_, r)| r.file == *file).collect();
+        let text = files.get(file).and_then(|b| String::from_utf8(b.clone()).ok()).ok_or(format!("rules.toml names {file}, which isn't there."))?;
+        files.insert(file.clone(), switched(&text, &its)?.into());
+        crates.insert(file.split_once("/src/").ok_or(format!("{file} isn't in a crate."))?.0);
+    }
+    for c in crates {
+        files.get_mut(&format!("{c}/src/lib.rs")).ok_or(format!("{c} isn't a library, so its rules can't be taken out."))?.extend(SWITCH.bytes());
+    }
+    Ok(files)
+}
+
+/// Make a folder hold exactly these files. What stays the same isn't written, so
+/// that it isn't built again.
+fn sync(to: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
+    fn clean(dir: &Path, to: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
+        for e in fs::read_dir(dir)? {
+            let path = e?.path();
+            if path.is_dir() {
+                clean(&path, to, files)?;
+            } else if !path.strip_prefix(to).is_ok_and(|p| files.contains_key(&*p.to_string_lossy())) {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+    fs::create_dir_all(to)?;
+    clean(to, to, files)?;
+    for (name, bytes) in files {
+        let path = to.join(name);
+        if fs::read(&path).ok().as_ref() != Some(bytes) {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Build the test programs that the rules name: the file of each, and the program.
+fn build(copy: &Path, target: &Path, rules: &[Rule]) -> Result<BTreeMap<String, String>, String> {
+    let mut args: Vec<String> = ["test", "--no-run", "--quiet", "--message-format=json", "--workspace"].map(String::from).into();
+    let wanted: BTreeSet<&str> = rules.iter().map(|r| r.test.split(' ').next().unwrap_or("")).collect();
+    for file in wanted {
+        let name = file.split_once("/tests/").and_then(|(_, f)| f.strip_suffix(".rs"));
+        args.extend(["--test".into(), name.ok_or(format!("{file} isn't in the `tests` folder of a crate."))?.into()]);
+    }
+    let out = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+        .current_dir(copy)
+        .env("CARGO_TARGET_DIR", target)
+        .args(&args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mut programs = BTreeMap::new();
+    let mut errors = String::from_utf8_lossy(&out.stderr).to_string();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        if v["message"]["level"] == "error" {
+            errors += v["message"]["rendered"].as_str().unwrap_or("");
+        }
+        if let (Some(program), Some(file)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) {
+            let file = Path::new(file).strip_prefix(copy).unwrap_or(Path::new(file));
+            programs.insert(file.to_string_lossy().to_string(), program.to_string());
+        }
+    }
+    if out.status.success() { Ok(programs) } else { Err(format!("The code doesn't build with its rules switchable:\n{errors}")) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ran {
+    Passed,
+    Failed,
+    TooSlow,
+    /// There is no such test, or it's skipped.
+    Missing,
+}
+
+fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64) -> Ran {
+    let mut c = Command::new(program);
+    c.current_dir(folder).args(["--exact", name]).env_remove("RULE_OFF").stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(n) = off {
+        c.env("RULE_OFF", n.to_string());
+    }
+    let mut child = c.spawn().expect("start a test program");
+    let mut out = child.stdout.take().unwrap();
+    // Someone has to read this, or a test that says a lot would wait forever.
+    let said = thread::spawn(move || {
+        let mut all = vec![];
+        let _ = std::io::Read::read_to_end(&mut out, &mut all);
+        String::from_utf8_lossy(&all).to_string()
+    });
+    let end = Instant::now() + Duration::from_secs(secs);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ran::TooSlow;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    match said.join().unwrap() {
+        _ if !status.success() => Ran::Failed,
+        said if said.contains("test result: ok. 1 passed") => Ran::Passed,
+        _ => Ran::Missing,
+    }
+}
+
+/// Every rule that no test guards, with what to do about it.
+fn unguarded(root: &Path, target: &Path, text: &str, secs: u64) -> Result<Vec<String>, String> {
+    let rules = parse(text)?;
+    let to = target.join("rules");
+    sync(&to, &copy(root, &rules)?).map_err(|e| format!("copying the code: {e}"))?;
+    let programs = build(&to, target, &rules)?;
+    // Each test also runs with all rules in place: if it fails then, it says nothing.
+    let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|r| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
+    runs.extend(rules.iter().enumerate().map(|(n, r)| (r.test.as_str(), Some(n))));
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = vec![];
+        while let Some((which, off)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (file, name) = which.split_once(' ').unwrap_or((which, ""));
+            let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
+            let ran = programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, name, *off, secs));
+            done.push(((*which, *off), ran));
+        }
+        done
+    };
+    // Some tests use several threads themselves.
+    let many = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
+    let ran: BTreeMap<_, _> = thread::scope(|s| {
+        let all: Vec<_> = (0..many).map(|_| s.spawn(work)).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    let mut wrong = vec![];
+    for (n, r) in rules.iter().enumerate() {
+        let (rule, test) = (&r.rule, &r.test);
+        wrong.extend(match (ran[&(test.as_str(), None)], ran[&(test.as_str(), Some(n))]) {
+            (Ran::Passed, Ran::Failed) => None,
+            (Ran::Missing, _) => Some(format!("\"{rule}\" is guarded by \"{test}\", but no such test runs. If it moved, change it in rules.toml.")),
+            (Ran::Failed, _) => Some(format!("\"{test}\" fails in the copy of the code, with every rule in place. So it can't guard \"{rule}\".")),
+            (_, Ran::TooSlow) | (Ran::TooSlow, _) => {
+                Some(format!("\"{test}\" takes more than {secs} seconds, with or without the rule \"{rule}\". Choose a quicker test."))
+            }
+            _ => Some(format!(
+                "Nothing guards \"{rule}\": without it, \"{test}\" still passes. Either that test got weaker, or it never tested this. \
+                 Make it fail without the rule. Don't remove the rule."
+            )),
+        });
+    }
+    Ok(wrong)
+}
+
+pub fn problems(root: &Path) -> Vec<String> {
+    let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
+    unguarded(root, &root.join("target"), &text, TEST_SECS).unwrap_or_else(|e| vec![e])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RULE: &str = "[[rule]]\nrule = \"NAME\"\nfile = \"a/src/lib.rs\"\ncode = \"CODE\"\nwithout = \"OFF\"\ntest = \"a/tests/t.rs TEST\"\n";
+    fn rule(name: &str, code: &str, off: &str, test: &str) -> String {
+        RULE.replace("NAME", name).replace("CODE", code).replace("OFF", off).replace("TEST", test)
+    }
+
+    #[test]
+    fn a_switch_needs_one_place() {
+        let all = parse(&[rule("one", "x > 1", "true", "t"), rule("two", "> 1 && y", "", "t"), rule("three", "y", "false", "t")].concat()).unwrap();
+        let on = |text: &str, which: &[usize]| switched(text, &which.iter().map(|n| (*n, &all[*n])).collect::<Vec<_>>());
+        let both = "if { if crate::rule_is_off(0) { true } else { x > 1 } } && { if crate::rule_is_off(2) { false } else { y } } {}";
+        assert_eq!(on("if x > 1 && y {}", &[2, 0]).unwrap(), both);
+        assert!(on("if x > 2 {}", &[0]).unwrap_err().contains("is 0 times"));
+        assert!(on("x > 1 || x > 1", &[0]).unwrap_err().contains("is 2 times"));
+        assert!(on("x > 1 && y", &[0, 1]).unwrap_err().contains("shares"));
+    }
+
+    #[test]
+    fn only_less_is_a_loss() {
+        let (one, two) = (rule("one", "a", "b", "t"), rule("two", "a", "b", "t"));
+        assert_eq!(gone(&one, &format!("{one}{two}")), [""; 0]);
+        assert_eq!(gone(&format!("{one}{two}"), &two), ["one"]);
+        assert_eq!(gone(&one, "not a list"), ["one"]);
+        assert!(parse(&format!("{one}{one}")).is_err());
+    }
+
+    /// On a small system of its own, with every way in which a rule can be without a guard.
+    #[test]
+    fn finds_what_nothing_guards() {
+        let dir = std::env::temp_dir().join(format!("fos-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let write = |f: &str, text: &str| {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), text).unwrap();
+        };
+        write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"a\"]\n");
+        write(".gitignore", "/target\nCargo.lock\n");
+        write("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        write("a/src/lib.rs", "#![no_std]\n#![forbid(unsafe_code)]\npub fn small(x: u32) -> bool { x < 10 }\npub fn even(x: u32) -> bool { x % 2 == 0 }\n");
+        write("a/tests/t.rs", "
+            #[test] fn small() { assert!(a::small(3) && !a::small(30)); }
+            #[test] fn weak() { assert!(a::small(3) && a::even(2)); }
+            #[test] fn broken() { assert!(a::small(30)); }
+            #[test] fn slow() { while a::even(2) { std::thread::sleep(std::time::Duration::from_millis(9)) } }
+            #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
+        assert!(Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+        let look = |rules: &str| unguarded(&dir, &dir.join("target"), rules, 3);
+        for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
+            ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
+            // The second rule is on during the first, or `small` would fail for another reason.
+            let list = [rule("even", "x % 2 == 0", "false", "weak"), rule("small", "x < 10", "true", test)].concat();
+            let found = look(&list).unwrap();
+            assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
+            assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
+        }
+        assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
+        // A test that was deleted isn't found in the copy either.
+        fs::remove_file(dir.join("a/tests/t.rs")).unwrap();
+        assert!(look(&rule("small", "x < 10", "true", "small")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

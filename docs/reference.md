@@ -109,7 +109,7 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
+`review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests and e2e cases that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -343,6 +343,12 @@ before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
 ## Rules the tests enforce
+
+`rules.toml` names the most important of these, the code that sees to each and the
+test that guards it. `./os check` builds a copy of the code in `target/rules` in which every
+rule has a switch, and runs each test with its rule off. If it still passes, the
+rule could be lost without anyone noticing, so the check fails. The same goes for a test
+that fails with every rule in place, that is gone, or that takes over a minute.
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.

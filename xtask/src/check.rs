@@ -1,6 +1,6 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, site,
+    e2e, rules, site,
     vm::{root, TARGET},
 };
 use serde_json::Value;
@@ -209,6 +209,12 @@ pub fn run() {
     }
     // The tests are built by now, so this is quick.
     stop_if("attacks", &missing(&layers(), &running()));
+    rules_only();
+}
+
+/// Only the last part, for whoever works on a rule or its test.
+pub fn rules_only() {
+    stop_if("rules", &rules::problems(&root()));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
