@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TARGET: &str = "x86_64-unknown-uefi";
+pub const TARGET: &str = "x86_64-unknown-uefi";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 

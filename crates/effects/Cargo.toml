@@ -1,0 +1,9 @@
+[package]
+name = "fos-effects"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-harness.workspace = true
+fos-net.workspace = true
+serde_json.workspace = true

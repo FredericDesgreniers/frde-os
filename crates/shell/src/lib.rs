@@ -4,6 +4,10 @@
 //! The page fills the screen. Generated views are clipped to it, and the agent
 //! is drawn after it, so the status line and the pill always show what is
 //! really going on.
+//!
+//! Owns: the backdrop, the status line, the agent's layer, the system's own pages, which cards light up, and turning input into commands.
+//! Never: changes state itself, holds anything that matters after a restart, or draws a page without the components in `ui`.
+//! Instead: state and rules go in `harness`, components, colors and effects of light in `ui`, input devices in `kernel`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -23,9 +27,8 @@ use alloc::{
 use agent::{Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
-use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Runtime, State, Web, When, FILES_LISTED};
-use fos_log::BlockDevice;
-use fos_ui::{fill_action, layout, see_through, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
+use fos_harness::{Actor, BlockDevice, Command, Effect, EffectKind, EffectState, Live, Runtime, State, Web, When, FILES_LISTED};
+use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
 use history::{History, Look};
 use serde_json::{json, Value};
 
@@ -563,8 +566,7 @@ impl Shell {
             c.glow(Rect::new((full.w - w) / 2, full.h - h / 2, w, h), t.lamp, t.glow() * self.glow.get() as u32 / 256);
         }
 
-        let w = (full.w - 2 * PAD).min(WIDEST);
-        self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
+        let widest = (full.w - 2 * PAD).min(WIDEST);
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
@@ -572,7 +574,7 @@ impl Shell {
                 (None, Some(v)) => v.tree.clone(),
                 _ => return,
             },
-            Page::History => self.history.page(state, w),
+            Page::History => self.history.page(state, widest),
             page => built_in_page(page, state),
         };
         // The past shows its own files and timers.
@@ -581,6 +583,8 @@ impl Shell {
             None => live,
         };
         let old = core::mem::replace(&mut self.tree, tree);
+        let w = widest.min(self.tree.snug().unwrap_or(widest));
+        self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
         self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus);
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
@@ -635,14 +639,7 @@ impl Shell {
         let light = self.touch.get().min(256) as u32;
         let area = self.content.inset(-PAD).intersect(&Rect::new(0, TOP, c.size.w, c.size.h));
         c.clipped(area, |c| {
-            for (i, r) in self.scene.cards().enumerate() {
-                if self.touched.contains(&i) {
-                    let r = Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.scroll.get(), ..r };
-                    c.around(r, 16, 0, t.lamp, light * 90 / 256);
-                    c.rounded(r, 16, see_through(t.lamp, 100 - light * 9 / 256));
-                    c.outline(r, 16, t.accent | (255 - (light * 255 / 256)) << 24);
-                }
-            }
+            self.scene.light_cards(c, (self.content.x, self.content.y - self.scroll.get()), &self.touched, light, t);
         });
     }
 }

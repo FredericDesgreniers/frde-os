@@ -1,6 +1,7 @@
 //! A disk that behaves as badly as real ones are allowed to.
 use crate::Rng;
-use fos_log::{BlockDevice, IoError, BLOCK};
+use fos_harness::unpacked;
+use fos_log::{history::content_at, BlockDevice, IoError, BLOCK};
 use std::collections::BTreeMap;
 
 const SECTOR: usize = 512;
@@ -69,12 +70,8 @@ impl SimDisk {
         let has = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());
         let mut all = vec![0; self.blocks as usize * BLOCK];
         self.read(0, &mut all).expect("a working disk");
-        has(&all) || all.chunks(BLOCK).enumerate().any(|(i, b)| {
-            // A record of history: its size, and where its content starts.
-            let len = u32::from_le_bytes(b[124..128].try_into().unwrap()) as usize;
-            let packed = all.get(i * BLOCK + 288..i * BLOCK + 288 + len).filter(|_| b.starts_with(b"FRDEHIST"));
-            packed.and_then(|p| miniz_oxide::inflate::decompress_to_vec(p).ok()).is_some_and(|raw| has(&raw))
-        })
+        let packed = (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..]));
+        has(&all) || packed.filter_map(unpacked).any(|raw| has(&raw))
     }
 
     fn op(&mut self) -> Result<(), IoError> {

@@ -303,24 +303,11 @@ fn part(n: usize) -> String {
     (1..=30).map(|i| format!("part {n}, item {}", i * n * 7)).collect::<Vec<_>>().join("\n")
 }
 
-/// The simulated machine an app is played on, with a clock that only we move.
-struct World<'a>(&'a State, u64);
-impl fos_app::Host for World<'_> {
-    fn now(&self) -> u64 {
-        self.1
-    }
-    fn read(&self, path: &str) -> Option<String> {
-        self.0.files.get(path).map(|f| f.content.to_string())
-    }
-    fn files(&self) -> Vec<String> {
-        self.0.files.keys().cloned().collect()
-    }
-}
-
 /// Uses the app on screen as a person would.
 struct Player<'a> {
     app: fos_app::App,
-    world: World<'a>,
+    /// The machine it's played on, with a clock that only we move.
+    world: Live<'a>,
     /// What goes into its inputs.
     typed: String,
     commands: Vec<Value>,
@@ -331,7 +318,7 @@ struct Player<'a> {
 impl<'a> Player<'a> {
     fn new(a: &After<'a>) -> Option<Self> {
         let view = a.state.views.get(a.state.open_view.as_ref()?).filter(|v| !v.code.is_empty())?;
-        let world = World(a.state, a.state.now);
+        let world = Live(a.state, a.state.now);
         let (app, did) = fos_app::App::start(&view.code, &view.vars["state"], &world).ok()?;
         Some(Player { app, world, typed: String::new(), commands: did.commands, fine: true })
     }

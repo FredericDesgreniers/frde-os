@@ -75,6 +75,12 @@ pub(crate) fn unpack<D: BlockDevice>(log: &mut Log<D>, e: &Entry) -> Option<Vec<
     decompress_to_vec_with_limit(&packed, e.raw as usize).ok()
 }
 
+/// The same, for a test that looks at a raw disk.
+#[cfg(feature = "simulator")]
+pub fn unpacked(packed: &[u8]) -> Option<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec(packed).ok()
+}
+
 /// The words that something can be found by. Numbers alone aren't worth it.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     let word = |w: &&str| w.len() > 1 && !w.bytes().all(|b| b.is_ascii_digit());
@@ -143,7 +149,7 @@ pub(crate) fn write_state(state: &State) -> Vec<u8> {
 }
 
 /// The state in a snapshot. Older ones have everything in the first line.
-pub fn read_state(bytes: &[u8]) -> Option<State> {
+pub(crate) fn read_state(bytes: &[u8]) -> Option<State> {
     let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
     let mut state: State = serde_json::from_slice(lines.next()?).ok()?;
     for l in lines {

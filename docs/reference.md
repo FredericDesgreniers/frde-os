@@ -31,7 +31,7 @@ Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `r
 ## Test it
 
 ```sh
-~/.cargo/bin/cargo test    # simulated disk, network, power cuts, hostile models, fuzzing
+./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 40 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
@@ -41,6 +41,21 @@ CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the sam
 
 A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
 world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
+
+## Layers
+
+`layers.toml` says which layer may use what, and the top of each `lib.rs` or
+`main.rs` says what the layer owns. `./os check` enforces the first. For the
+second, `./os review` prints a brief for an agent that didn't write the change.
+
+`./os land` merges `main` into the branch, asks for a review that passed, runs
+`./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
+and so does a change on `main` to the same files. Two things are taken on trust:
+that someone else wrote the review, and that `--owner-said-yes` is true. It is
+needed to change `layers.toml`, a contract, `AGENTS.md`, or the code of `check`,
+`review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
+and for changes to the code that runs those. Nothing stops anyone from moving
+`main` with plain git.
 
 ## Network stack
 
@@ -61,6 +76,7 @@ The page fills the screen, and the agent is a layer on top of it.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
 - During a game the pill shrinks to its ring. Esc or Super brings it back.
+- A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
 

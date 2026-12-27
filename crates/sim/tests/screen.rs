@@ -767,6 +767,19 @@ fn the_pill_opens_and_leads_everywhere() {
     assert!(d.rt.state().turns.is_empty());
 }
 
+/// A small game sits in the middle, and a wide one still fits.
+#[test]
+fn pictures_sit_in_the_middle() {
+    for (width, left, right) in [(300, W / 2 - 200, W / 2 + 100), (600, W / 2 - 300, W / 2 + 300), (3000, 100, W - 100)] {
+        let code = format!(
+            "function view() {{ return [{{type: 'heading', text: 'A'}}, {{type: 'canvas', width: {width}, height: 300, background: '#ff0000', shapes: []}}, {{type: 'button', label: 'Go', action: () => 0}}] }}"
+        );
+        let px = Desk::new("Pic", &code).draw();
+        let red: Vec<i32> = (0..px.len()).filter(|i| px[*i] == 0xff0000).map(|i| i as i32 % W).collect();
+        assert_eq!((*red.iter().min().unwrap(), *red.iter().max().unwrap() + 1), (left, right), "{width}");
+    }
+}
+
 /// Whatever a view draws, the agent and the status line are on top of it.
 #[test]
 fn nothing_covers_the_agent() {

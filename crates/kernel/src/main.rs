@@ -3,18 +3,33 @@
 //! One loop feeds input, timers and results into the harness and carries out
 //! the effects it asks for. If anything goes badly wrong the machine restarts,
 //! because the event log makes that a safe way to recover.
+//!
+//! Owns: boot, memory, interrupts, drivers, and the order of the main loop.
+//! Never: decides what a command, an effect or its result means, or lays out the screen.
+//! Instead: rules go in `harness`, requests in `effects`, protocols in `net`, pages in `shell`.
 #![no_std]
 #![no_main]
+#![warn(clippy::undocumented_unsafe_blocks)]
 extern crate alloc;
 
+// These are older than the rule that unsafe code explains itself. Once one does,
+// its `expect` fails and has to go. Don't add to them.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod cpu;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod disk;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod display;
 mod efi;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod heap;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod nic;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod ps2;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod serial;
+#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod virtio;
 
 use alloc::{format, string::ToString, vec};
@@ -38,6 +53,7 @@ const FRAME_MS: u64 = 16;
 extern "efiapi" fn efi_main(handle: usize, table: usize) -> usize {
     serial::start();
     log!("frde_os {}", env!("CARGO_PKG_VERSION"));
+    // SAFETY: the firmware calls this once, with its own handle and table.
     unsafe {
         let boot = efi::take_over(handle, table);
         cpu::start(boot, main)
@@ -47,6 +63,7 @@ extern "efiapi" fn efi_main(handle: usize, table: usize) -> usize {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     static AGAIN: AtomicBool = AtomicBool::new(false);
+    // SAFETY: it only turns interrupts off, and we never return to code that needs them.
     unsafe { core::arch::asm!("cli") };
     if !AGAIN.swap(true, Relaxed) {
         match info.location() {
@@ -56,6 +73,7 @@ fn panic(info: &PanicInfo) -> ! {
         log!("restarting");
         // Slow a crash loop down enough to read.
         for _ in 0..2_000_000 {
+            // SAFETY: nothing listens to this port. Writing to it only takes time.
             unsafe { cpu::outb(0x80, 0) };
         }
     }

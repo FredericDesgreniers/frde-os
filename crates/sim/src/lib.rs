@@ -1,4 +1,8 @@
 //! Simulated world. Everything is driven by one seed, so any failure replays exactly.
+//!
+//! Owns: simulated hardware, internet and people, and the tests that check the rules.
+//! Never: copies logic from the system, or is used by it.
+//! Instead: logic worth testing goes in the library it belongs to, so that the kernel runs it too.
 pub mod disk;
 pub mod model;
 pub mod net;

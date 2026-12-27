@@ -1,10 +1,11 @@
-//! Reads the log as it was before it kept history, so that `migrate` can bring
-//! an old disk up to date. Two mirrors, each with two areas: a snapshot and the
+//! Reads the log as it was before it kept history, so that an old disk can be
+//! brought up to date. Two mirrors, each with two areas: a snapshot and the
 //! events after it. The live area is the one with the newest snapshot.
-use fos_log::{crc32c, BlockDevice, OpenError, BLOCK};
+use crate::{crc32c, BlockDevice, OpenError, BLOCK};
+use alloc::{vec, vec::Vec};
 
 const HEADER: usize = 64;
-const MAGIC: &[u8; 8] = b"FRDELOG1";
+pub(crate) const MAGIC: &[u8; 8] = b"FRDELOG1";
 const KIND_SNAPSHOT: u32 = 1;
 const KIND_BATCH: u32 = 2;
 const SCAN_BLOCKS: u64 = 64;
@@ -30,7 +31,6 @@ struct Header {
 }
 
 impl Header {
-    #[cfg(test)]
     fn encode(&mut self) -> [u8; HEADER] {
         let mut b = [0u8; HEADER];
         b[..8].copy_from_slice(MAGIC);
@@ -171,6 +171,15 @@ fn scan<D: BlockDevice>(
     Ok(None)
 }
 
+/// Whether a device holds a log from then. Every area of either copy starts with its name.
+pub fn is_old<D: BlockDevice>(dev: &mut D) -> bool {
+    let Ok(geo) = Geometry::of(dev) else { return false };
+    let mut b = vec![0; BLOCK];
+    let mut starts = (0..4).map(|i| geo.at(i / 2, i % 2, 0));
+    starts.any(|at| dev.read(at, &mut b).is_ok() && b.starts_with(MAGIC))
+}
+
+/// Read what is there, and change nothing.
 pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
     let geo = Geometry::of(dev)?;
     let mut best: Option<(u64, Record)> = None;
@@ -260,21 +269,22 @@ fn classify<D: BlockDevice>(dev: &mut D, geo: &Geometry) -> Result<OpenError, Op
     Ok(OpenError::Blank)
 }
 
-/// Write what the old version would have: a snapshot, and one batch for each event.
-#[cfg(test)]
-pub fn write<D: BlockDevice>(dev: &mut D, snapshot: &[u8], first: u64, events: &[Vec<u8>]) {
-    let geo = Geometry::of(dev).unwrap();
+/// The blocks that the old version would have written: a snapshot, and one batch for
+/// each event. For tests, which have no old version to ask.
+pub fn write(blocks: u64, snapshot: &[u8], first: u64, events: &[Vec<u8>]) -> Vec<(u64, Vec<u8>)> {
+    let geo = Geometry { mirror: blocks / 4 * 2, area: blocks / 4 };
     let mut header = Header { kind: KIND_SNAPSHOT, salt: 5, gen: 3, seq: first, count: 0, len: 0, chain: 0, payload_crc: 0, crc: 0 };
-    let mut tail = 0;
+    let (mut tail, mut out) = (0, vec![]);
     let batches = events.iter().map(|e| [&(e.len() as u32).to_le_bytes()[..], e].concat());
-    for payload in std::iter::once(snapshot.to_vec()).chain(batches) {
+    for payload in core::iter::once(snapshot.to_vec()).chain(batches) {
         (header.len, header.payload_crc) = (payload.len() as u32, crc32c(0, &payload));
         let mut raw = [&header.encode()[..], &payload].concat();
         raw.resize(raw.len().next_multiple_of(BLOCK), 0);
-        for mirror in 0..2 {
-            dev.write(geo.at(mirror, 1, tail), &raw).unwrap();
+        for block in raw.chunks(BLOCK) {
+            out.extend([0, 1].map(|mirror| (geo.at(mirror, 1, tail), block.to_vec())));
+            tail += 1;
         }
-        tail += (raw.len() / BLOCK) as u64;
         header = Header { kind: KIND_BATCH, seq: header.seq + header.count as u64, count: 1, chain: header.crc, ..header };
     }
+    out
 }

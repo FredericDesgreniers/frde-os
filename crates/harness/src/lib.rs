@@ -17,22 +17,29 @@
 //!
 //! Events are kept after the state has moved on, so the past can be looked at,
 //! searched and brought back. Old ticks are merged to save space.
+//!
+//! Owns: commands, events, state, effects, agent turns, what the model is shown, and what is retried.
+//! Never: talks to a device or the network, draws, or changes state except by applying an event or reading an older snapshot.
+//! Instead: requests go in `effects`, pixels in `ui` and `shell`, the disk format in `log`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod apps;
 mod archive;
+mod convert;
 mod model;
 mod past;
 mod runtime;
 mod state;
 mod types;
 
-pub use archive::read_state;
+#[cfg(feature = "simulator")]
+pub use archive::unpacked;
+pub use convert::convert;
 pub use model::{model_request, Reply, INSTRUCTIONS};
 pub use past::Hit;
-pub use fos_log::history::Moment;
+pub use fos_log::{history::Moment, BlockDevice};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Chat, ChatItem, Effect, EffectState, File, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
 pub use fos_app::{Input, Press};

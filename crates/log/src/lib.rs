@@ -23,12 +23,17 @@
 //! acknowledged) from damage to acknowledged data. It repairs damage from the
 //! other mirror, and refuses to open when both copies are bad. Damaged history
 //! never stops the log from opening: only that part of the past is gone.
+//!
+//! Owns: what is on disk: the layout, checksums, mirrors, repair, and when something counts as saved.
+//! Never: knows what an event means, or which device it is on.
+//! Instead: meaning goes in `harness`, drivers in `kernel`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod ahead;
 pub mod history;
+pub mod old;
 
 use ahead::Ahead;
 use alloc::{vec, vec::Vec};
@@ -37,7 +42,6 @@ use history::{Heads, History, TIERS};
 pub const BLOCK: usize = 4096;
 const HEADER: usize = 64;
 const MAGIC: &[u8; 8] = b"FRDELOG2";
-const OLD_MAGIC: &[u8; 8] = b"FRDELOG1";
 const LAYOUT_MAGIC: &[u8; 8] = b"FRDEDISK";
 const KIND_SNAPSHOT: u32 = 1;
 const KIND_BATCH: u32 = 2;
@@ -822,7 +826,7 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
 fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<OpenError, OpenError> {
     let mut b = vec![0u8; BLOCK];
     dev.read(0, &mut b).map_err(|_| OpenError::Io)?;
-    if b.starts_with(OLD_MAGIC) {
+    if b.starts_with(old::MAGIC) {
         return Ok(OpenError::Old);
     }
     for area in 0..2 {

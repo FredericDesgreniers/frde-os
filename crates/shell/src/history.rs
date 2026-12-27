@@ -7,8 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Program;
-use fos_harness::{date, Hit, Live, Moment, Runtime, State, FILES_LISTED};
-use fos_log::BlockDevice;
+use fos_harness::{date, BlockDevice, Hit, Live, Moment, Runtime, State, FILES_LISTED};
 use fos_ui::{Node, Shape, Tone};
 use serde_json::{json, Value};
 

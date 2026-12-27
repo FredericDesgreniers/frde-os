@@ -172,6 +172,13 @@ impl History {
     }
 }
 
+/// The content of the record that starts here, whichever log and time it's from.
+pub fn content_at(bytes: &[u8]) -> Option<&[u8]> {
+    let salt = u64_at(bytes.get(..ENTRY)?, 8);
+    let e = Entry::decode(bytes, salt)?;
+    bytes.get(ENTRY..ENTRY + e.len as usize)
+}
+
 impl Entry {
     fn encode(&self, salt: u64) -> [u8; ENTRY] {
         let mut b = [0u8; ENTRY];

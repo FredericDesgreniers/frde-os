@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{migrate::Copy, vm::{self, Machine}};
+use crate::{migrate::Image, vm::{self, Machine}};
 use fos_harness::{Moment, Runtime};
 use fos_sim::Rng;
 use std::{
@@ -334,7 +334,7 @@ fn goes_back_in_time(m: &mut Machine) {
     m.kill();
 
     // Look at what is really on the disk.
-    let disk = Copy(fs::read(m.dir.join("disk.img")).unwrap());
+    let disk = Image(fs::File::options().read(true).write(true).open(m.dir.join("disk.img")).unwrap());
     let mut rt = Runtime::open(disk, 0).ok().expect("the disk opens").0;
     assert_eq!(&*rt.state().files["todo"].content, "first");
     assert!(!rt.state().files.contains_key("secret"));

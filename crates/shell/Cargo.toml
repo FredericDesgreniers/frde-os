@@ -5,7 +5,6 @@ edition.workspace = true
 
 [dependencies]
 fos-harness.workspace = true
-fos-log.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
 serde_json.workspace = true

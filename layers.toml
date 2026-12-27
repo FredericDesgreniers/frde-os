@@ -1,0 +1,49 @@
+# Which layer may use what. `./os check` enforces it, in both directions: what
+# isn't listed is refused, and what is listed but unused has to go.
+#
+# A change here is a change to the architecture, so ask the owner first. What
+# each layer is for is at the top of its lib.rs or main.rs.
+#
+# `pure` layers have no operating system under them and no unsafe code, so the
+# simulator can run exactly what the machine runs. "crate/feature" is a feature
+# of one of our own crates that has to be allowed by name.
+
+[fos-log]
+pure = true
+uses = []
+
+[fos-net]
+pure = true
+uses = ["getrandom", "rustls", "rustls-rustcrypto", "sha2", "webpki-roots"]
+
+[fos-ui]
+pure = true
+uses = ["fontdue", "serde", "serde_json"]
+
+[fos-app]
+pure = true
+uses = ["fos-ui", "libm", "serde", "serde_json"]
+
+[fos-harness]
+pure = true
+uses = ["fos-app", "fos-log", "fos-ui", "miniz_oxide", "serde", "serde_json"]
+
+[fos-effects]
+pure = true
+uses = ["fos-harness", "fos-net", "serde_json"]
+
+[fos-shell]
+pure = true
+uses = ["fos-app", "fos-harness", "fos-ui", "serde_json"]
+
+[fos-kernel]
+uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
+
+[fos-sim]
+uses = [
+    "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-log", "fos-net", "fos-shell", "fos-ui",
+    "rcgen", "rustls", "serde_json", "smoltcp",
+]
+
+[xtask]
+uses = ["fos-app", "fos-harness", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]

@@ -138,6 +138,8 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn log(&self) -> &Log<D> {
         &self.log
     }
+    /// Writing here goes around the log, so only the simulator can.
+    #[cfg(feature = "simulator")]
     pub fn device(&mut self) -> &mut D {
         self.log.device()
     }
