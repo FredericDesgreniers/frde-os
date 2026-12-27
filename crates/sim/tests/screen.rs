@@ -1419,6 +1419,27 @@ fn undo_is_offered_when_it_works() {
     assert!(names(&rt) == ["a"] && !rt.state().undoable(1));
 }
 
+/// What requests changed can't fill the memory. Undo says when it doesn't know all of it.
+#[test]
+fn only_so_much_is_remembered_to_undo() {
+    let mut rt = runtime();
+    let mut ask = |files: usize| {
+        rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        for part in (0..files).collect::<Vec<_>>().chunks(20) {
+            let id = start(&mut rt, 2000).id;
+            let commands: Vec<_> = part.iter().map(|n| serde_json::json!({"do": "file.write", "path": format!("f{n}"), "content": files.to_string()})).collect();
+            let reply = serde_json::json!({"done": part.contains(&(files - 1)), "commands": commands});
+            rt.effect_done(2000, id, EffectResult::Ok(reply.to_string())).unwrap();
+        }
+        assert!(rt.state().turns.is_empty());
+        rt.state().clone()
+    };
+    let known = |s: &State| s.finished.iter().map(|f| (f.did.changed.len(), f.did.more)).collect::<Vec<_>>();
+    assert_eq!(known(&ask(510)), [(500, true)]);
+    assert_eq!(known(&ask(400)), [(500, true), (400, false)]);
+    assert_eq!(known(&ask(300)), [(0, true), (400, false), (300, false)]);
+}
+
 /// Requests change the same things over and over, and undo each other. Undoing
 /// one after the other always ends at the start.
 #[test]
