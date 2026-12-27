@@ -1,5 +1,5 @@
-// The person's Google Calendar, read only. It keeps a copy of the next 30 days
-// here, and as text in calendar.txt for other apps.
+// Calendar: the person's Google Calendar for the next 30 days, read only
+// It keeps a copy here, and as text in calendar.txt for other apps.
 const API = "https://www.googleapis.com/calendar/v3/";
 const DAY = 24 * 60 * 60 * 1000;
 

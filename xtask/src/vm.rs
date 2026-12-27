@@ -24,10 +24,17 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into()
 }
 
-pub fn build() -> PathBuf {
+/// The kernel, with the extensions in this list, or else those that everyone gets.
+pub fn build(edition: Option<&str>) -> PathBuf {
+    let file = edition.map_or(root().join("extensions/computer.rs"), PathBuf::from);
+    let file = file.canonicalize().unwrap_or_else(|e| {
+        eprintln!("{}: {e}", file.display());
+        std::process::exit(2);
+    });
     let ok = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args(["build", "--quiet", "--release", "-p", "fos-kernel", "--target", TARGET])
+        .env("FRDE_OS_EDITION", file)
         .status()
         .expect("run cargo")
         .success();

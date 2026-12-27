@@ -27,6 +27,8 @@ pub use sites::SERVICES;
 pub use tabs::{Note, Tab, Wanted};
 /// How long a screen stays that nobody looks at, so that a tab can be loaded again.
 const EMPTY_MS: u64 = 10_000;
+/// Always this list: a computer can be built with another one, which may be private.
+const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
 
 /// Something that happened in the page.
 #[derive(Deserialize)]
@@ -152,7 +154,7 @@ impl<D: BlockDevice> Machine<D> {
     pub fn open(mut dev: D, now: u64, salt: u64, durable: bool) -> Result<Self, Fatal> {
         let mut formatted = false;
         let rt = loop {
-            match Runtime::open(dev, now) {
+            match Runtime::open(dev, now, EXTENSIONS) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
                     dev = Runtime::format(d, salt | 1)?;

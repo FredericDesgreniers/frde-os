@@ -131,6 +131,18 @@ fn any_version_fits_the_page() {
     }
 }
 
+/// Everyone can download the machine, so only extensions from this repo are in it.
+#[cfg(test)]
+#[test]
+fn nothing_private_goes_online() {
+    let web = fs::read_to_string(root().join("extensions/web.rs")).unwrap();
+    for file in web.split("include").skip(1) {
+        let name = file.strip_prefix("_str!(\"").and_then(|f| f.split_once('"')).expect("only `include_str!(\"name.js\")`").0;
+        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo");
+        assert!(!name.contains('/'), "{name} isn't in `extensions`");
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn only_main_goes_online() {
