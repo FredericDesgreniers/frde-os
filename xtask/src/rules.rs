@@ -5,7 +5,7 @@
 //! only the test that guards a rule has to run without it.
 use crate::{
     check::{nice, repeats, usual},
-    passed::{hash, turn, Passed},
+    passed::{hash_with, turn, Passed},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -231,17 +231,18 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
     let all: Vec<Rule> = rules.iter().map(|(_, r)| r.clone()).collect();
     sync(&to, &copy(root, &all)?).map_err(|e| format!("copying the code: {e}"))?;
     let programs = build(&to, &own.join("build"), &all)?;
-    let (passed, list) = (Passed::at(own.join("passed")), own.join("rules.toml"));
-    fs::write(&list, text).map_err(|e| e.to_string())?;
-    let now = |file: &str| programs.get(file).map(|p| hash(&[p.as_ref(), &list]));
+    let passed = Passed::at(own.join("passed"));
+    let now = |file: &str| hash_with(&[programs[file].as_ref()], text);
     let entry = |file: &str| file.replace('/', "-");
     let program = |r: &Rule| r.test.split(' ').next().unwrap_or("").to_string();
-    let hashes: BTreeMap<String, String> = programs.keys().filter(|f| repeats(f)).filter_map(|f| Some((f.clone(), now(f)?))).collect();
-    rules.retain(|(_, r)| hashes.get(&program(r)).is_none_or(|h| !passed.has(&entry(&program(r)), h)));
-    if rules.is_empty() {
+    let hashes: BTreeMap<String, String> = programs.keys().map(|f| (f.clone(), now(f))).collect();
+    let left = |r: &Rule| hashes.get(&program(r)).is_none_or(|h| !repeats(&program(r)) || !passed.has(&entry(&program(r)), h));
+    if !rules.iter().any(|(_, r)| left(r)) {
         return Ok(vec![]);
     }
     let _turn = turn();
+    // Only now, because something can fail for someone else while we wait.
+    rules.retain(|(_, r)| left(r));
     rules.iter().for_each(|(_, r)| passed.remove(&entry(&program(r))));
     // Each test also runs with all rules in place: if it fails then, it says nothing.
     let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|(_, r)| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
@@ -285,11 +286,11 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
         wrong.extend(problem);
     }
     for (file, before) in fine.iter().filter_map(|f| Some((f, hashes.get(f)?))) {
-        // Someone can build another one while we wait or run, and then it's not known which one was fine.
-        if now(file).as_ref() == Some(before) {
-            passed.add(&entry(file), before);
-        } else {
+        if now(file) != *before {
+            // Someone built another one while we waited or ran, so it's not known which one was fine.
             wrong.push(format!("{file} was built again during the checks. Try again."));
+        } else if repeats(file) {
+            passed.add(&entry(file), before);
         }
     }
     Ok(wrong)
@@ -377,6 +378,14 @@ mod tests {
         assert_eq!([tried(&good), tried(&good)], [(1, 1), (1, 1)]);
         write("a/tests/t.rs", &tests);
         assert_eq!(tried(&good), (0, 1));
+        // One that is never remembered can't be exchanged either.
+        let exchange = || {
+            let all = "find \"$0\" -name 't-*' -type f -perm -u+x -exec sh -c 'printf x >> \"$0\"' {} \\;";
+            assert!(Command::new("sh").args(["-c", all]).arg(dir.join("target/rules/build")).status().unwrap().success());
+            None
+        };
+        let found = unguarded(&dir, &dir.join("target/rules"), &good, 3, &|_| false, &exchange).unwrap();
+        assert!(found.len() == 1 && found[0].contains("built again"), "{found:?}");
         // The real code still builds and runs without any of this.
         let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")
             .env("RULE_OFF", "0").args(["test", "--test", "t", "weak"]).output().unwrap();
