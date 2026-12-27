@@ -331,11 +331,11 @@ mod tests {
             assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
         }
-        assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
         // The real code still builds and runs without any of this.
         let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")
             .env("RULE_OFF", "0").args(["test", "--test", "t", "weak"]).output().unwrap();
         assert!(real.status.success() && !String::from_utf8_lossy(&real.stderr).contains("rule_is_off"), "{real:?}");
+        assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
         // A test that was deleted isn't found in the copy either.
         fs::remove_file(dir.join("a/tests/t.rs")).unwrap();
         assert!(look(&rule("small", "x < 10", "true", "small")).is_err());
