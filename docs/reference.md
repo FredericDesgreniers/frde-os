@@ -165,7 +165,8 @@ The page fills the screen, and the agent is a layer on top of it.
   caused the event in the log.
 - Below each request is what it changed. Undo, there or beside what the agent
   just said, brings its files and views back, except what someone else has changed
-  since. If more of it arrives later, such as a file, that can be undone too.
+  since, and an app that someone used since. If nothing is left of it, it isn't
+  offered. If more arrives later, such as a file, that can be undone too.
   Timers and sent messages stay.
 - During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
@@ -300,8 +301,8 @@ any moment in it can be looked at and brought back:
 - The **History** page (F3) has a line to press, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
   file, an app or everything.
-- `/undo` takes back what the agent changed in its last request, and again the one before. `/back 60` puts
-  everything back as it was a minute ago. An agent has `undo`, `rewind`,
+- `/undo` takes back what the agent changed in its last request, and again the one
+  before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
   `history.read` and `history.find`.
 - Going back is a new event, so it can be undone too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also

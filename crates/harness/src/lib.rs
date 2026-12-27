@@ -42,6 +42,6 @@ pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use past::{Hit, Past};
 pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
-pub use state::{date, Chat, ChatItem, Did, Effect, EffectState, File, Finished, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
+pub use state::{date, Changed, Chat, ChatItem, Did, Effect, EffectState, File, Finished, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
 pub use fos_app::{Input, Press};
 pub use types::*;

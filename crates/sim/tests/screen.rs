@@ -1318,24 +1318,44 @@ fn undo_is_offered_when_it_works() {
     assert!(rt.state().undoable(1), "{:?}", rt.state().did(1));
 
     // Someone wrote over all that the last request did, so undo is about the one before.
-    // If a request undid another, undoing that brings the other back.
-    let mut rt = ask(serde_json::json!([write("a")]), true);
-    let mut more = |command: serde_json::Value| {
+    let more = |rt: &mut Runtime<SimDisk>, command: serde_json::Value| {
         rt.submit(7000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
-        let s = start(&mut rt, 7000);
+        let s = start(rt, 7000);
         rt.effect_done(7000, s.id, EffectResult::Ok(serde_json::json!({"done": true, "commands": [command]}).to_string())).unwrap();
+        rt.state().finished.back().unwrap().turn
     };
-    more(write("b"));
-    more(serde_json::json!({"do": "undo", "turn": 1}));
-    let last = rt.state().finished[2].turn;
-    assert!(!rt.state().undoable(1) && rt.state().undoable(last));
     let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(8000, Actor::User, c).unwrap(), Outcome::Done(_)));
-    user(&mut rt, Command::Undo { turn: None });
-    assert_eq!(&*rt.state().files["a"].content, "a");
-    assert!(rt.state().undoable(1) && !rt.state().undoable(last));
+    let mut rt = ask(serde_json::json!([write("a")]), true);
+    let last = more(&mut rt, write("b"));
     user(&mut rt, Command::FileWrite { path: "b".into(), content: "mine".into() });
+    assert!(rt.state().undoable(1) && !rt.state().undoable(last));
     user(&mut rt, Command::Undo { turn: None });
     assert_eq!((&*rt.state().files["a"].content, &*rt.state().files["b"].content), ("before", "mine"));
+
+    // An undo by the agent is a change like any other.
+    let mut rt = ask(serde_json::json!([write("a")]), true);
+    let last = more(&mut rt, serde_json::json!({"do": "undo", "turn": 1}));
+    assert!(!rt.state().undoable(1) && rt.state().undoable(last));
+    user(&mut rt, Command::Undo { turn: None });
+    assert_eq!(&*rt.state().files["a"].content, "a");
+
+    // What a person does in an app is theirs, but what the app does by itself isn't.
+    let code = "let state = {n: 0, items: []}; let every = 100; function tick() { state.n++ }
+        function view() { return [{type: 'button', label: 'Add', action: () => state.items.push('milk')}] }";
+    let app = serde_json::json!({"do": "view.save", "name": "Todo", "code": code});
+    for used in [false, true] {
+        let mut rt = ask(serde_json::json!([app, {"do": "view.open", "name": "Todo"}]), true);
+        for n in 0..50 {
+            rt.pump(5000 + n * 100).unwrap();
+        }
+        assert!(rt.state().views["Todo"].vars["state"]["n"].as_u64() > Some(5));
+        if used {
+            let press = serde_json::from_value(serde_json::json!({"button": "Add"})).unwrap();
+            user(&mut rt, Command::AppPress { name: "Todo".into(), press });
+        }
+        assert_eq!((rt.state().undoable(1), undo(&mut rt)), (!used, !used));
+        assert_eq!(rt.state().views.contains_key("Todo"), used);
+    }
 
     // So much happened during the request that its start is in another part of the log.
     let mut rt = ask(serde_json::json!([write("a"), write("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
@@ -1656,7 +1676,7 @@ fn a_request_is_undone_with_a_press() {
     turn(&mut d, serde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
     assert!(glows(&d.draw()));
     let did = d.rt.state().finished.back().unwrap().did.clone();
-    assert_eq!((did.what, did.undoable, did.undone), (vec!["changed Count".to_string(), "wrote a".into()], true, false));
+    assert_eq!((did.what, did.changed.len(), did.undone), (vec!["changed Count".to_string(), "wrote a".into()], 2, false));
 
     // Undo is beside what it said. Find it like someone would, by pressing there.
     while d.shell.glide(100) {}

@@ -413,24 +413,6 @@ impl Event {
     }
 }
 
-impl Body {
-    /// The file that this changes.
-    pub fn file(&self) -> Option<&String> {
-        match self {
-            Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => Some(path),
-            _ => None,
-        }
-    }
-
-    /// The view that this changes, in a way that can be brought back.
-    pub fn view(&self) -> Option<&String> {
-        match self {
-            Body::ViewSaved { name, .. } | Body::ViewDeleted { name } | Body::AppChanged { name, .. } => Some(name),
-            _ => None,
-        }
-    }
-}
-
 fn one() -> u64 {
     1
 }

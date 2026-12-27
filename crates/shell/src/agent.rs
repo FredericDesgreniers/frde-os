@@ -445,7 +445,10 @@ impl Agent {
             items.push((item, turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty())));
         }
         items.reverse();
-        let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| o.item == **item && o.did.as_ref().map(|d| &d.did) == *did;
+        let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
+            let old = o.did.as_ref();
+            o.item == **item && old.map(|d| &d.did) == *did && old.and_then(|d| d.undo) == did.and_then(|_| undoable(state, item))
+        };
         if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
         }
