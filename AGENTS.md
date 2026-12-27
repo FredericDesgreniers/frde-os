@@ -14,7 +14,8 @@ the limits and the rules that the tests enforce.
   records who caused it, so that safeguards can be added later as their own layer.
 - **Durable first.** An effect starts only after its event is flushed to disk.
 - **Screens are built from the components in `crates/ui`**, also the system's own pages.
-  The shell itself draws only the status line and the agent's layer.
+  The shell itself draws only the backdrop (wallpaper, the light in the room, the
+  fade at the top), the status line and the agent's layer.
 - **The agent is a layer above everything**, and the only thing made of glass. Amber
   in the pill means that it's working, and nothing else.
 

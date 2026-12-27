@@ -5,7 +5,7 @@
 //! is drawn after it, so the status line and the pill always show what is
 //! really going on.
 //!
-//! Owns: the status line, the agent's layer, the system's own pages, and turning input into commands.
+//! Owns: the backdrop, the status line, the agent's layer, the system's own pages, which cards light up, and turning input into commands.
 //! Never: changes state itself, holds anything that matters after a restart, or draws a page without the components in `ui`.
 //! Instead: state and rules go in `harness`, components, colors and effects of light in `ui`, input devices in `kernel`.
 #![no_std]
@@ -27,7 +27,7 @@ use agent::{Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
 use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, State, Web};
-use fos_ui::{fill_action, layout, see_through, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
+use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
 use serde_json::{json, Value};
 
 /// Height of the status line.
@@ -590,14 +590,7 @@ impl Shell {
         let light = self.touch.get().min(256) as u32;
         let area = self.content.inset(-PAD).intersect(&Rect::new(0, TOP, c.size.w, c.size.h));
         c.clipped(area, |c| {
-            for (i, r) in self.scene.cards().enumerate() {
-                if self.touched.contains(&i) {
-                    let r = Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.scroll.get(), ..r };
-                    c.around(r, 16, 0, t.lamp, light * 90 / 256);
-                    c.rounded(r, 16, see_through(t.lamp, 100 - light * 9 / 256));
-                    c.outline(r, 16, t.accent | (255 - (light * 255 / 256)) << 24);
-                }
-            }
+            self.scene.light_cards(c, (self.content.x, self.content.y - self.scroll.get()), &self.touched, light, t);
         });
     }
 }

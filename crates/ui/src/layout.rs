@@ -1,4 +1,4 @@
-use crate::{canvas::CLEAR, Canvas, Font, Fonts, Node, Rect, Style, Theme, Tone};
+use crate::{canvas::{see_through, CLEAR}, Canvas, Font, Fonts, Node, Rect, Style, Theme, Tone};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -73,6 +73,16 @@ impl Scene {
             Some(Op::Panel { rect, .. }) => Some(*rect),
             _ => None,
         })
+    }
+
+    /// Light up these cards, by their place in `cards`. `light` goes up to 256.
+    pub fn light_cards(&self, c: &mut Canvas, by: (i32, i32), which: &[usize], light: u32, t: &Theme) {
+        for (_, r) in self.cards().enumerate().filter(|(i, _)| which.contains(i)) {
+            let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
+            c.around(r, RADIUS, 0, t.lamp, light * 90 / 256);
+            c.rounded(r, RADIUS, see_through(t.lamp, 100 - light * 9 / 256));
+            c.outline(r, RADIUS, t.accent | (255 - (light * 255 / 256)) << 24);
+        }
     }
 
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
