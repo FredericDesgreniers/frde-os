@@ -196,7 +196,10 @@ fn power_cuts(m: &mut Machine, seed: u64) {
         let events: u64 = open["OPEN events=".len()..].split(' ').next().unwrap().parse().unwrap();
         // The boot itself is one new event.
         assert!(events > saved, "round {round}: had {saved} events, recovered {events}");
-        assert!(open.contains("repaired=0"), "round {round}: {open}");
+        // A cut between the two mirrors leaves one to repair, but never for what
+        // was already reported as saved.
+        let unreported = events - 1 > saved;
+        assert!(open.contains("repaired=0") || unreported, "round {round}: had {saved} events, {open}");
         if rng.below(4) > 0 {
             m.expect("READY");
             for i in 0..1 + rng.below(4) {
