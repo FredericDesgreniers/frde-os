@@ -128,3 +128,9 @@ reads, and the open app.
 An early experiment that runs in QEMU. The agent has full access to everything in
 it, so keep important data elsewhere. The [reference](docs/reference.md) has more
 on running it, apps, the guarantees that the tests enforce, and the main limits.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. The fonts
+have [their own](assets/fonts/LICENSES.txt). What you send in to be included is
+under both, unless you say otherwise.
