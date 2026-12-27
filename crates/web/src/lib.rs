@@ -19,9 +19,9 @@ use std::collections::BTreeMap;
 /// Where the page finds the model and the way to other sites.
 pub const SERVICES: &str = "/os/api";
 const FRAME_MS: u64 = 16;
-/// Sizes of screen we draw. Smaller or larger windows see it scaled.
-const WIDTHS: (i32, i32) = (320, 1920);
-const HEIGHTS: (i32, i32) = (320, 1200);
+/// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
+const WIDTHS: (i32, i32) = (320, 5120);
+const HEIGHTS: (i32, i32) = (320, 2880);
 
 /// Something that happened in the page.
 #[derive(Debug, Deserialize)]
