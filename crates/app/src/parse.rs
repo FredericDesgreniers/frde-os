@@ -89,6 +89,20 @@ impl Key {
 }
 
 impl Pattern {
+    fn names(&self, out: &mut Vec<Sym>) {
+        match self {
+            Pattern::Name(n) => out.push(*n),
+            Pattern::Place(_) => {}
+            Pattern::Array(slots, rest) => {
+                slots.iter().flatten().for_each(|s| s.to.names(out));
+                rest.iter().for_each(|r| r.names(out));
+            }
+            Pattern::Object(slots, rest) => {
+                slots.iter().for_each(|(_, s)| s.to.names(out));
+                out.extend(rest);
+            }
+        }
+    }
     fn depth(&self) -> u32 {
         let slot = |s: &Slot| s.to.depth().max(s.default.as_ref().map_or(0, |e| e.depth));
         1 + match self {
@@ -599,12 +613,13 @@ impl Parser<'_> {
     }
 
     fn declared(&mut self, s: &Stmt, exported: bool) {
-        let mut add = |n: Sym| self.names.declares.push((self.names.list[n as usize].clone(), exported));
+        let mut new = vec![];
         match &s.kind {
-            StmtKind::Function(name, _) => add(*name),
-            StmtKind::Declare { items, .. } => items.iter().for_each(|(to, _)| if let Pattern::Name(n) = to { add(*n) }),
+            StmtKind::Function(name, _) => new.push(*name),
+            StmtKind::Declare { items, .. } => items.iter().for_each(|(to, _)| to.names(&mut new)),
             _ => {}
         }
+        self.names.declares.extend(new.into_iter().map(|n| (self.names.list[n as usize].clone(), exported)));
     }
 
     fn end_statement(&mut self) -> Result<()> {

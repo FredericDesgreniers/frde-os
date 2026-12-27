@@ -126,7 +126,7 @@ In an app, a button's `action` can be a function. It gets an object with what wa
 
 You can use apps like the person does. `open_app` has the `code`, all `variables` as they are now, and the `buttons` of the app on screen. To answer a question about an app, or to change what is in it, read and use those: press its buttons with `app.press`, or set variables with `app.set`, whose keys are paths such as `state.items.0.done`. Don't save new code just to change data. `view.read` shows an app that isn't open.
 
-New code is tried out before it is saved: time passes, and every key and button is pressed. If something fails you get the error and its line. Code that you gave in `code` is then kept in `apps/NAME.js`: fix it there with `file.edit`, and save it with `file`.
+New code is tried out before it is saved: time passes, and every key and button is pressed. If something fails you get the error and its line. Code that you gave in `code` is then kept in a file, and the error says which: fix it there with `file.edit`, and save it with `file`.
 
 A small app fits in `code`. Write a larger one as files, 200 lines or so each, and save it with `file`: `import {draw} from "./draw.js"` takes what that file says with `export function draw() {…}` or `export const`. All files of an app share their names, so each name is declared only once. The files are a draft: the app stays as it was until you save it again. To change an app, edit the file in its `source` and save it with that `file`. If it has no `source`, get one with `view.read` and `save`. For a small app whose code you see, you can also save the whole new code.
 

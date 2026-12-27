@@ -127,6 +127,9 @@ fn print(s: &State) -> String {
     s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
     // Neither may what an agent read in them.
     let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"") || l.contains("(this was about ");
+    for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| f.of.iter().any(|p| p.starts_with("secret") || p == ANY)) {
+        (f.did, f.text) = (String::new(), String::new());
+    }
     let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback).flat_map(|f| [&mut f.did, &mut f.text]));
     lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
     serde_json::to_string(&s).expect("a state is JSON")

@@ -119,7 +119,7 @@ fn what_it_did_stays_within_reach() {
     assert!(new["more"].is_null() && new["result"].as_str().unwrap().contains("some words"));
     let n = old["n"].clone();
     let again = d.give(json!({"do": "result.read", "n": n, "from": 2, "lines": 1}));
-    assert!(again.starts_with("page contains:\n(result 2 (lines 2 to 2 of 1302") && again.contains("first"), "{again}");
+    assert!(again.starts_with("Result 2 (lines 2 to 2 of 1302") && again.ends_with(":\nfirst\n"), "{again}");
     assert!(d.give(json!({"do": "result.read", "n": n, "text": "FIRST"})).contains("2: first"));
     assert!(d.give(json!({"do": "result.read", "n": 99})).contains("there are results 1 to"));
 
@@ -176,6 +176,9 @@ fn code_that_fails_is_kept_as_a_draft() {
     let said = d.give(json!({"do": "view.save", "name": "Hi", "code": code}));
     assert!(said.contains("nme isn't defined") && said.contains("apps/Hi.js"), "{said}");
     assert_eq!(d.file("apps/Hi.js"), code);
+    // What is there already stays.
+    assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": "nope"})).contains("apps/Hi (draft).js"));
+    assert_eq!(d.file("apps/Hi.js"), code);
     d.step(json!([{"do": "file.edit", "path": "apps/Hi.js", "old": "nme", "new": "\"me\""}, {"do": "view.save", "name": "Hi", "file": "apps/Hi.js"}]));
     assert!(d.rt.state().views["Hi"].is_app());
     // One that has no file gets one, and what is in it can be found.
@@ -189,7 +192,7 @@ fn a_script_does_many_things_at_once() {
     let mut d = Desk::new(&[("a.csv", "1\n2\n3"), ("lib.js", "export function sum(l) { return l.reduce((a, b) => a + Number(b), 0) }")]);
     let code = "import {sum} from './lib.js';\nconst rows = read('a.csv').split('\\n');\nprint('sum', sum(rows));\nfor (const r of rows) os({do: 'file.write', path: `out/${r}`, content: r});";
     let said = d.give(json!({"do": "run", "code": code}));
-    assert!(said.starts_with("It read [\"a.csv\"]") && said.contains("sum 6") && said.contains("Its 3 commands:"), "{said}");
+    assert!(said.contains("sum 6") && said.contains("Its 3 commands:"), "{said}");
     assert_eq!(d.file("out/2"), "2");
     // One that fails does nothing at all.
     let said = d.give(json!({"do": "run", "code": "print('hello'); os({do: 'file.delete', path: 'a.csv'});\nnope()"}));
@@ -207,30 +210,68 @@ fn a_script_does_many_things_at_once() {
 /// Whatever quoted a file goes when the file is erased.
 #[test]
 fn erasing_a_file_takes_every_quote_along() {
-    let mut d = Desk::new(&[("diary", "dear xyzzy\nmore")]);
-    d.step(json!([
-        {"do": "file.read", "path": "diary", "from": 1, "lines": 1},
-        {"do": "file.find", "text": "dear"},
-        {"do": "file.edit", "path": "diary", "old": "more", "new": "and xyzzy2"},
-        {"do": "result.read", "n": 1},
-        {"do": "result.read", "n": 2, "text": "dear"},
-        {"do": "run", "code": "print(read('diary'))"},
-        {"do": "run", "code": "print(read('diary')); nope()"},
-        {"do": "app.try", "code": "let s = read(\"diary\"); function view() { return s }"},
-        {"do": "run", "code": "throw read('diary')"},
-        {"do": "result.read", "n": 2, "from": 2, "skip": 9},
-        {"do": "file.write", "path": "diary", "content": "xyzzy3"},
-    ]));
-    assert!(d.call.request["results"].to_string().matches("xyzzy").count() > 8);
-    d.step(json!([{"do": "file.erase", "path": "diary"}]));
-    let left = d.call.request["results"].to_string();
-    assert!(!left.contains("xyzzy"), "{left}");
-    for n in 0..4000 {
-        d.rt.pump(1000 + n * 100).unwrap();
+    // Every way to quote one, by itself, so that no other hides a miss.
+    let long = " ".repeat(300);
+    let ways = json!([
+        [{"do": "file.read", "path": "diary", "from": 1, "lines": 1}, {"do": "result.read", "n": 1}],
+        [{"do": "file.find", "text": "dear"}, {"do": "result.read", "n": 1, "text": "dear"}, {"do": "result.read", "n": 1, "from": 2, "skip": 9}],
+        [{"do": "file.edit", "path": "diary", "old": "nope", "new": "xyzzy2"}],
+        [{"do": "file.write", "path": "diary", "content": "xyzzy3"}, {"do": "file.move", "path": "diary", "to": "diary"}],
+        [{"do": "run", "code": "print(read('diary'))"}],
+        [{"do": "run", "code": "print(read('diary')); nope()"}],
+        [{"do": "run", "code": "throw read('diary')"}],
+        // The file is itself the code, or a part of it.
+        [{"do": "run", "file": "diary"}],
+        [{"do": "run", "code": "import {a} from './code'; print(a)"}],
+        [{"do": "app.try", "code": "import {a} from './code'; function view() { return a }"}],
+        // Commands of a script, which a script may also refuse.
+        [{"do": "run", "code": "os({do: 'app.try', code: \"print(read('diary')); function view() { return 'x' }\"}); os({do: 'file.edit', path: 'diary', old: 'zz', new: 'xyzzy4'})"}],
+        [{"do": "run", "code": format!("const t = 'xyzzy5';{long} os({{do: 'file.write', path: 'diary', content: t}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzy6';{long} nope('diary')")}],
+        [{"do": "app.try", "code": "let s = read(\"diary\"); function view() { return s }"}],
+        [{"do": "view.save", "name": "A", "code": "throw read('diary')"}],
+        [{"do": "view.save", "name": "A", "file": "diary"}],
+        [{"do": "history.read", "ago": 0, "file": "diary"}],
+    ]);
+    for way in ways.as_array().unwrap() {
+        let mut d = Desk::new(&[("diary", "dear xyzzy\nmore"), ("code", "export const a = 'xyzzy'")]);
+        d.step(way.clone());
+        d.step(json!([{"do": "file.erase", "path": "diary"}, {"do": "file.erase", "path": "code"}]));
+        let left = serde_json::to_string(d.rt.state()).unwrap();
+        assert!(!left.contains("xyzzy"), "{way}: {left}");
+        for n in 0..4000 {
+            d.rt.pump(1000 + n * 100).unwrap();
+        }
+        assert!(d.rt.state().erasing.is_empty());
+        assert!(!d.rt.into_device().holds("xyzzy"), "{way}: it's still on the disk");
     }
-    assert!(d.rt.state().erasing.is_empty());
-    let mut disk = d.rt.into_device();
-    assert!(!disk.holds("xyzzy"));
+}
+
+/// A step ends in reasonable time and memory, whatever the model asks for.
+#[test]
+fn no_step_takes_forever() {
+    let a = "a".repeat(MAX_FILE);
+    let functions: String = (0..12_000).map(|n| format!("function f{n}() {{}}\n")).collect();
+    let app = format!("{functions}function tick() {{}}\nfunction view() {{ return [] }}");
+    let edit = |new: &str, all: bool| json!({"do": "file.edit", "path": "a", "old": "a", "new": new, "all": all});
+    let steps = [
+        ("edits that are refused", vec![edit("b", false); 32]),
+        // This would be 64 GB.
+        ("edits that grow", vec![edit(&a, true); 32]),
+        ("edits everywhere", vec![edit("a", true); 32]),
+        ("apps", vec![json!({"do": "app.try", "file": "app.js", "inputs": [{"ticks": 2000}, {"ticks": 2000}]}); 32]),
+        ("saves", vec![json!({"do": "view.save", "name": "x", "file": "app.js"}); 32]),
+        ("scripts", vec![json!({"do": "run", "code": "while (true) {}"}); 32]),
+        ("searches", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'zz'})"}); 32]),
+    ];
+    for (what, commands) in steps {
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app)]);
+        let start = std::time::Instant::now();
+        d.step(json!(commands));
+        println!("{what}: {:?}", start.elapsed());
+        // Without optimization, and next to other tests. The kernel gives up after 15 seconds.
+        assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", start.elapsed());
+    }
 }
 
 /// Files may be larger than one record of the log's history, and still come back.
@@ -248,6 +289,15 @@ fn the_largest_file_has_a_past() {
     assert!(d.rt.log().generation() > 1);
     d.rt.submit(9000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: Some("big".into()), view: None }).unwrap();
     assert!(d.file("big") == big);
+}
+
+/// A draft finds what the code found, because both are in the same folder.
+#[test]
+fn a_draft_imports_the_same_files() {
+    let mut d = Desk::new(&[("apps/lib.js", "export const a = 1")]);
+    d.give(json!({"do": "view.save", "name": "X", "code": "import {a} from './lib.js'; function view() { return [a + b] }"}));
+    let said = d.step(json!([{"do": "file.edit", "path": "apps/X.js", "old": " + b", "new": ""}, {"do": "view.save", "name": "X", "file": "apps/X.js"}]));
+    assert!(d.rt.state().views.contains_key("X"), "{said:?}");
 }
 
 /// A disk from before there were commands next to results still opens.

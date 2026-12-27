@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use fos_app::{Change, Input, Press};
 use fos_ui::Node;
 use serde::{Deserialize, Serialize};
@@ -287,6 +287,19 @@ impl When {
 }
 
 impl Command {
+    /// The files it names.
+    pub fn files(&self) -> Vec<&String> {
+        use Command::*;
+        match self {
+            FileWrite { path, .. } | FileRead { path, .. } | FileEdit { path, .. } | FileDelete { path } | FileErase { path } => vec![path],
+            FileMove { path, to } => vec![path, to],
+            HistoryRead { file, .. } | Rewind { file, .. } | Run { file, .. } | ViewSave { file, .. } | AppTry { file, .. } => file.iter().collect(),
+            ViewRead { save, .. } => save.iter().collect(),
+            Web(w) => w.save.iter().collect(),
+            _ => vec![],
+        }
+    }
+
     /// What this does, in words.
     pub fn describe(&self) -> String {
         use Command::*;
@@ -408,6 +421,9 @@ pub enum Body {
         /// The command, in short.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         did: String,
+        /// Files that these may quote, so that erasing one takes them along.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
     },
     TurnPlanned { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },

@@ -392,13 +392,14 @@ fn code_in_several_files() {
         assert!(e.contains(with), "{e}");
     };
     wrong("import {hidden} from './s.js'", Files(&[("s.js", "const hidden = 1")]), "m.js line 1: s.js doesn't export hidden");
-    wrong("\nimport './no.js'", Files(&[]), "m.js line 2: there's no file ./no.js");
-    wrong("import '../../x.js'", Files(&[("x.js", "")]), "there's no file");
+    wrong("\nimport './no.js'", Files(&[]), "m.js line 2: there's no file no.js");
+    wrong("import '../../x.js'", Files(&[("x.js", "")]), "above the top");
     wrong("import './s.js'; let a = 1", Files(&[("s.js", "let a = 2")]), "a is declared in both");
     wrong("import './s.js'", Files(&[("s.js", "\n\n(")]), "s.js line 3");
     wrong("import './s.js'; let b", Files(&[("s.js", "let a /* oops")]), "missing its */");
     wrong("import x from './s.js'", Files(&[("s.js", "")]), "write imports as");
     wrong("export default 1", Files(&[]), "only `export function`");
+    wrong("import {q} from './s.js'; let p", Files(&[("s.js", "export const {p, r: [q]} = {}")]), "p is declared in both");
     // They may import each other.
     let round = Files(&[("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
     let whole = fos_app::bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();

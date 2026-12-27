@@ -127,6 +127,9 @@ pub struct Program {
     /// The code runs from the top around every input. Giving it the same
     /// random numbers and time makes that come out the same.
     born: u64,
+    /// What it takes just to get going, in steps. All of the code runs from the
+    /// top each time, and defining a function counts as very little.
+    start: u64,
     pub ticks: bool,
     pub keys: bool,
     pub hears: bool,
@@ -151,8 +154,9 @@ impl Program {
         if code.len() > MAX_CODE {
             return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
         }
+        let start = code.len() as u64;
         let (names, code) = read(code)?;
-        let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false };
+        let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
@@ -237,7 +241,7 @@ impl Program {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let commands = vec![fos_ui::fill_action(&action, &fields)];
-                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent, printed: String::new() });
+                    return Ok(Did { vars: None, commands, every: self.every_in(&mut m), cost: m.spent + self.start, printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
@@ -258,7 +262,7 @@ impl Program {
         }
         m.refill(STEPS);
         let printed = core::mem::take(&mut m.printed);
-        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent, printed })
+        Ok(Did { vars: new, commands, every: self.every_in(&mut m), cost: m.spent + self.start, printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -513,7 +517,8 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
         }
         let node = app.view(host)?;
         node.validate(&mut |a| if a["do"] == CALL { Ok(()) } else { valid(a) }).map_err(|e| e.0)?;
-        cost += did.cost;
+        // Showing it starts it once more.
+        cost += did.cost + app.program.start;
         Ok(cost < TRIAL_STEPS)
     };
     let (mut app, did) = App::start(code, saved, host)?;

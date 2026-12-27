@@ -2,8 +2,9 @@
 //! searches, edits in place, and trying code out. Nothing here changes
 //! anything; `runtime` does that with what it returns.
 //!
-//! What quotes a file says so in its first line, in a form that `state::forget`
-//! knows, so that erasing the file takes the quote along.
+//! Whatever quotes a file adds it to `Quoted`, so that erasing the file takes
+//! the quote along. The first line of a result never quotes one, because it also
+//! goes in the list of what happened.
 use crate::{
     apps::{describe, explain},
     state::{clip, cut, Live, State},
@@ -21,12 +22,13 @@ use serde_json::{json, Value};
 
 /// Bytes of a text to give at once.
 pub const PAGE: usize = 16 << 10;
+pub const TOO_LARGE: &str = "files can be at most 256 KiB";
 const FOUND: usize = 100;
 const LISTED: usize = 200;
 const TRIALS: usize = 60;
 const MAX_TICKS: u32 = 2000;
 /// Steps that trying an app out may take in all.
-const TRIAL_COST: u64 = 10_000_000;
+const TRIAL_COST: u64 = 12_000_000;
 
 /// Part of a text, and where it's from if it isn't all of it.
 pub fn page(text: &str, part: &Part) -> Result<(String, String), String> {
@@ -41,7 +43,7 @@ pub fn page(text: &str, part: &Part) -> Result<(String, String), String> {
     let (mut out, mut skip, mut next) = (String::new(), part.skip.unwrap_or(0), None);
     let mut last = first;
     for (n, line) in (1..).zip(text.lines()).skip(first - 1) {
-        if n - first >= part.lines.unwrap_or(usize::MAX) {
+        if n - first >= part.lines.map_or(usize::MAX, |n| n.max(1)) {
             next = Some(format!("\"from\": {n}"));
             break;
         }
@@ -70,19 +72,19 @@ pub fn read_file(s: &State, path: &str, part: &Part) -> Result<String, String> {
     Ok(format!("{path}{place} contains:\n{text}"))
 }
 
-/// Part of an earlier result, or its lines with some text. It keeps the first
-/// line, which says what the result quotes.
-pub fn read_result(t: &crate::Turn, n: u64, text: Option<&str>, part: &Part) -> Result<String, String> {
+/// Part of an earlier result, or its lines with some text.
+pub fn read_result(t: &crate::Turn, quoted: &Quoted, n: u64, text: Option<&str>, part: &Part) -> Result<String, String> {
     let have = || format!("there are results {} to {}", t.gone + 1, t.gone + t.feedback.len() as u64);
     let i = n.checked_sub(t.gone + 1).ok_or_else(have)? as usize;
-    let all = &t.feedback.get(i).ok_or_else(have)?.text;
-    let first = all.lines().next().unwrap_or("");
+    let from = t.feedback.get(i).ok_or_else(have)?;
+    quoted.borrow_mut().extend(from.of.iter().cloned());
+    let all = &from.text;
     if let Some(text) = text {
         let (lines, count) = grep(all, text);
-        return Ok(format!("{first}\n(result {n}, the {count} lines with \"{}\")\n{}", clip(text), lines.join("\n")));
+        return Ok(format!("Result {n} has {count} lines with \"{}\":\n{}", clip(text), lines.join("\n")));
     }
     let (text, place) = page(all, part)?;
-    Ok(format!("{first}\n(result {n}{place})\n{text}"))
+    Ok(format!("Result {n}{place}:\n{text}"))
 }
 
 /// The first lines with some text, by number, and how many there are.
@@ -110,16 +112,15 @@ fn inside(path: &str, within: &str) -> bool {
     within.is_empty() || path == within || path.strip_prefix(within).is_some_and(|rest| rest.starts_with('/'))
 }
 
-pub fn find_files(s: &State, text: &str, within: &str) -> String {
+pub fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str) -> String {
     let low = text.to_lowercase();
     let (mut hits, mut lines, mut files) = (Vec::new(), 0, 0);
-    let mut quoted = BTreeSet::new();
     let mut look = |name: String, named: bool, content: &str| {
         let (found, count) = grep(content, text);
         files += (named || count > 0) as usize;
         lines += count;
         if count > 0 && hits.len() < FOUND {
-            quoted.insert(name.clone());
+            quoted.borrow_mut().insert(name.clone());
         }
         if named {
             hits.push(format!("{name} ({} bytes)", content.len()));
@@ -134,7 +135,7 @@ pub fn find_files(s: &State, text: &str, within: &str) -> String {
     }
     let more = if hits.len() > FOUND { format!(" The first {FOUND}, so look for something longer or in one folder:") } else { String::new() };
     hits.truncate(FOUND);
-    format!("Found \"{}\" in {lines} lines of {files} files. {}{more}\n{}", clip(text), quotes(&quoted), hits.join("\n"))
+    format!("Found \"{}\" in {lines} lines of {files} files{}{more}\n{}", clip(text), if hits.is_empty() { "." } else { ":" }, hits.join("\n"))
 }
 
 /// What is directly in a folder. Folders are only the `/` in names.
@@ -166,8 +167,19 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
         return Ok(([content.unwrap_or(""), new].concat(), "added at the end".into()));
     }
     let content = content.ok_or("it doesn't exist")?;
-    let line = |at: usize| content[..at].matches('\n').count() + 1;
-    let places: Vec<usize> = content.match_indices(old).map(|(at, _)| line(at)).collect();
+    let (mut places, mut count, mut line, mut done) = (Vec::new(), 0, 1, 0);
+    for (at, _) in content.match_indices(old) {
+        count += 1;
+        if places.len() < 10 {
+            line += content[done..at].matches('\n').count();
+            done = at;
+            places.push(line);
+        }
+    }
+    // Before it's made, because many small places can make a very large text.
+    if (count == 1 || all) && content.len() - count * old.len() + count * new.len() > MAX_FILE {
+        return Err(TOO_LARGE.into());
+    }
     match places[..] {
         [] => {
             // Most often a space or a later line is different.
@@ -179,10 +191,10 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
             })
         }
         [n] => Ok((content.replacen(old, new, 1), format!("changed at line {n}"))),
-        _ if all => Ok((content.replace(old, new), format!("changed in {} places", places.len()))),
+        _ if all => Ok((content.replace(old, new), format!("changed in {count} places"))),
         _ => {
-            let shown: Vec<String> = places.iter().take(10).map(usize::to_string).collect();
-            Err(format!("`old` is in it {} times, at lines {}: give more of the text around it, or \"all\": true", places.len(), shown.join(", ")))
+            let shown: Vec<String> = places.iter().map(usize::to_string).collect();
+            Err(format!("`old` is in it {count} times, at lines {}{}: give more of the text around it, or \"all\": true", shown.join(", "), if count > places.len() { " and more" } else { "" }))
         }
     }
 }
@@ -193,6 +205,13 @@ pub fn brief(command: &Value) -> String {
         match v {
             Value::String(s) if s.len() > 240 => format!("{} ({} bytes)", cut(s, 160), s.len()).into(),
             Value::Array(a) => a.iter().map(short).collect(),
+            // Code can name a file far from what it's about to write there.
+            Value::Object(o) if o.get("code").and_then(Value::as_str).is_some_and(|c| c.len() > 240) => {
+                let mut o = o.clone();
+                let size = o["code"].as_str().map_or(0, str::len);
+                o.insert("code".into(), format!("({size} bytes)").into());
+                short(&Value::Object(o))
+            }
             Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), short(v))).collect::<serde_json::Map<_, _>>().into(),
             v => v.clone(),
         }
@@ -200,23 +219,13 @@ pub fn brief(command: &Value) -> String {
     cut(&short(command).to_string(), 1200)
 }
 
-/// Remembers which files code reads, because what it says may quote them.
-struct Noting<'a> {
-    live: Live<'a>,
-    read: RefCell<BTreeSet<String>>,
-}
-impl<'a> Noting<'a> {
-    fn new(s: &'a State, now: u64) -> Self {
-        Noting { live: Live(s, now), read: RefCell::default() }
-    }
-    fn note(&self) -> String {
-        quotes(&self.read.borrow())
-    }
-    /// An error for the log, which `forget` doesn't look through. So it may not
-    /// repeat what is in a file.
-    fn short(&self, e: &str) -> String {
-        if self.read.borrow().is_empty() { e.into() } else { "code that read files failed".into() }
-    }
+/// Files that what is being done now may quote.
+pub type Quoted = RefCell<BTreeSet<String>>;
+
+/// Runs code, and remembers which files it reads.
+pub struct Noting<'a> {
+    pub live: Live<'a>,
+    pub quoted: &'a Quoted,
 }
 impl Host for Noting<'_> {
     fn now(&self) -> u64 {
@@ -224,7 +233,9 @@ impl Host for Noting<'_> {
     }
     fn read(&self, path: &str) -> Option<String> {
         let text = Host::read(&self.live, path)?;
-        self.read.borrow_mut().insert(path.into());
+        if !self.quoted.borrow().contains(path) {
+            self.quoted.borrow_mut().insert(path.into());
+        }
         Some(text)
     }
     fn files(&self) -> Vec<String> {
@@ -232,52 +243,29 @@ impl Host for Noting<'_> {
     }
 }
 
-/// Which files a result quotes. This goes in its first line.
-fn quotes(files: &BTreeSet<String>) -> String {
-    let list = json!(files).to_string();
-    match files.len() {
-        0 => String::new(),
-        _ if list.len() > 4000 => format!("{READ_MANY}. "),
-        _ => format!("{READ}{list}. "),
-    }
-}
-const READ: &str = "It read ";
-const READ_MANY: &str = "It read many files";
-
-/// Whether a result with this first line may quote a file.
-pub fn quoted(first: &str, path: &str) -> bool {
-    let named = |(_, files): (&str, &str)| files.contains(&Value::from(path).to_string());
-    first.contains(READ_MANY) || first.split_once(READ).is_some_and(named)
-}
-
-/// Run a script: what to say about it, and the commands it gave. When it fails,
-/// why in short, and with what it printed.
-pub fn script(s: &State, now: u64, code: &str) -> Result<(String, Vec<Value>), (String, String)> {
-    let host = Noting::new(s, now);
-    let ran = fos_app::script(code, &host);
+/// Run a script: what to say about it, and the commands it gave. The error is
+/// why it failed, with what it printed.
+pub fn script(host: &Noting, code: &str) -> Result<(String, Vec<Value>), String> {
+    let ran = fos_app::script(code, host);
     let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("It printed:\n{}", ran.printed) };
-    let note = host.note();
     match ran.error {
-        Some(e) => Err((host.short(&e), format!("{note}The script failed, so none of its commands ran: {e}\n{printed}"))),
-        None => Ok((format!("{note}The script is done. {printed}"), ran.commands)),
+        Some(e) => Err(format!("the script failed, so none of its commands ran:\n{e}\n{printed}")),
+        None => Ok((format!("The script is done. {printed}"), ran.commands)),
     }
 }
 
 /// Use an app that isn't part of the system, and tell what happens.
-pub fn try_app(s: &State, now: u64, code: &str, saved: &Value, inputs: &[Trial]) -> Result<String, (String, String)> {
-    let host = Noting::new(s, now);
-    let mut out = String::new();
-    let failed = trials(&host, code, saved, inputs, &mut out).err();
-    let out = host.note() + &out;
-    match failed {
-        Some(e) => Err((host.short(&e), format!("{out}\nThen it failed: {e}"))),
-        None => Ok(out),
+pub fn try_app(host: &Noting, code: &str, saved: &Value, inputs: &[Trial]) -> Result<String, String> {
+    let mut out = "Tried it out:\n".into();
+    match trials(host, code, saved, inputs, &mut out) {
+        Ok(()) => Ok(out),
+        Err(e) => Err(format!("{out}\nThen it failed: {e}")),
     }
 }
 
 fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut String) -> Result<(), String> {
     let (mut app, did) = App::start(code, saved, host)?;
-    *out = "It starts.".into();
+    *out += "- it starts.";
     tell(&did.commands, &did.printed, out);
     let mut cost = 0;
     for trial in inputs.iter().take(TRIALS) {

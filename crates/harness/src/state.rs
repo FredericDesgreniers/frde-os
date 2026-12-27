@@ -116,20 +116,29 @@ pub struct Feedback {
     /// The command, in short. Empty for what arrives later.
     pub did: String,
     pub text: String,
+    /// Files that these may quote. If there are too many to name, `ANY`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<String>,
 }
+pub const ANY: &str = "*";
 
 /// Old snapshots have only the text.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AnyFeedback {
     Old(String),
-    New { did: String, text: String },
+    New {
+        did: String,
+        text: String,
+        #[serde(default)]
+        of: Vec<String>,
+    },
 }
 impl From<AnyFeedback> for Feedback {
     fn from(f: AnyFeedback) -> Feedback {
         match f {
-            AnyFeedback::Old(text) => Feedback { did: String::new(), text },
-            AnyFeedback::New { did, text } => Feedback { did, text },
+            AnyFeedback::Old(text) => Feedback { text, ..Default::default() },
+            AnyFeedback::New { did, text, of } => Feedback { did, text, of },
         }
     }
 }
@@ -493,7 +502,9 @@ impl State {
                 self.say(Chat::User, prompt.clone());
             }
             Body::AgentSaid { text, .. } => self.say(Chat::Agent, text.clone()),
-            Body::TurnFeedback { turn, text, did } => self.feed(*turn, did.clone(), text.clone()),
+            Body::TurnFeedback { turn, text, did, of } => {
+                self.feed(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
+            }
             Body::TurnPlanned { turn, text } => {
                 if let Some(t) = self.turns.get_mut(turn) {
                     t.plan = text.clone();
@@ -670,9 +681,9 @@ impl State {
     }
 
     /// Tell a turn how something it did turned out.
-    fn feed(&mut self, turn: u64, did: String, text: String) {
+    fn feed(&mut self, turn: u64, new: Feedback) {
         if let Some(t) = self.turns.get_mut(&turn) {
-            t.feedback.push(Feedback { did, text });
+            t.feedback.push(new);
             let size = |f: &Feedback| f.did.len() + f.text.len();
             let mut all: usize = t.feedback.iter().map(size).sum();
             while all > MAX_FEEDBACK && t.feedback.len() > 1 {
@@ -703,7 +714,7 @@ impl State {
         });
         for by in restarted {
             if let Actor::Agent { turn } = by {
-                self.feed(turn, String::new(), "The computer restarted.".into());
+                self.feed(turn, Feedback { text: "The computer restarted.".into(), ..Default::default() });
             }
         }
         for id in lost {
@@ -748,7 +759,7 @@ impl State {
         match by {
             // The agent hears about its own requests and can speak for itself.
             Actor::Agent { turn } if self.turns.contains_key(&turn) => {
-                self.feed(turn, String::new(), full);
+                self.feed(turn, Feedback { text: full, ..Default::default() });
                 if sending || *result == EffectResult::Unknown {
                     self.say(from, short);
                 }
@@ -876,12 +887,27 @@ pub fn date(at: u64) -> String {
 impl Feedback {
     /// Take out what quotes a file.
     pub(crate) fn forget(&mut self, path: &str) -> bool {
-        forget_command(&mut self.did, path) | forget(&mut self.text, path)
+        forget_result(&mut self.did, &mut self.text, &self.of, path)
     }
 }
 
+pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
+    if of.iter().any(|p| p == path || p == ANY) {
+        // The first line never quotes a file, and history shows it.
+        let first = text.lines().next().unwrap_or("");
+        if text[first.len()..].starts_with("\n(this quoted ") {
+            return false;
+        }
+        did.clear();
+        *text = format!("{first}\n(this quoted {path}, which was erased)");
+        return true;
+    }
+    // Old results don't say what they quote, and code may name a file that it never got to.
+    forget_command(did, path) | forget(text, path)
+}
+
 /// Take a command out that names a file, since what it wrote may be in it.
-pub(crate) fn forget_command(did: &mut String, path: &str) -> bool {
+fn forget_command(did: &mut String, path: &str) -> bool {
     // Inside JSON, and inside code inside JSON.
     let name = Value::from(path).to_string();
     let name = &name[1..name.len() - 1];
@@ -894,13 +920,11 @@ pub(crate) fn forget_command(did: &mut String, path: &str) -> bool {
 }
 
 /// Take what a file held out of the result of a command that quoted it, which
-/// is how `file.read` and `history.read` answer, and `file.find` in old logs.
-/// Everything else that quotes files lists them in its first line.
-pub(crate) fn forget(text: &mut String, path: &str) -> bool {
+/// is how `file.read`, `history.read` and `file.find` answered in old logs.
+fn forget(text: &mut String, path: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
-    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" (lines ") && l.ends_with(") contains:") || l.starts_with(" at ") && l.ends_with(" contained:"));
+    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" at ") && l.ends_with(" contained:"));
     let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
-    let read = read || crate::tools::quoted(first, path);
     if read || found {
         *text = format!("(this quoted {path}, which was erased)");
     }

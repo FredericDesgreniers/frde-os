@@ -8,7 +8,8 @@ const MARK: &str = "//# file ";
 const MAX_FILES: usize = 64;
 
 /// The code with everything it imports. Without imports it's returned as it is.
-/// `path` is the file it's from, or empty, and decides what `./` means.
+/// `path` is the file it's from, which decides what `./` means. For code that
+/// isn't in a file it's empty, or a folder with a `/` at the end.
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
@@ -42,11 +43,12 @@ impl Bundle<'_> {
         if self.done.len() >= MAX_FILES {
             return Err(format!("an app can have at most {MAX_FILES} files"));
         }
-        let called = if path.is_empty() { "the code" } else { path };
+        let loose = path.is_empty() || path.ends_with('/');
+        let called = if loose { "the code" } else { path };
         let mut names = Names::default();
-        parse(code, &mut names).map_err(|(line, why)| match path {
-            "" => format!("line {line}: {why}"),
-            _ => format!("{path} line {line}: {why}"),
+        parse(code, &mut names).map_err(|(line, why)| match loose {
+            true => format!("line {line}: {why}"),
+            false => format!("{path} line {line}: {why}"),
         })?;
         for (name, _) in &names.declares {
             if let Some(other) = self.taken.insert(name.clone(), called.into()).filter(|o| o != called) {
@@ -57,7 +59,7 @@ impl Bundle<'_> {
         self.done.insert(path.into(), names.declares);
         for i in &names.imports {
             let place = format!("{called} line {}", i.line);
-            let (from, code) = self.find(path, &i.from).ok_or_else(|| format!("{place}: there's no file {}", i.from))?;
+            let (from, code) = self.find(path, &i.from).map_err(|why| format!("{place}: {why}"))?;
             if !self.done.contains_key(&from) {
                 self.add(&from, &code)?;
             }
@@ -74,7 +76,7 @@ impl Bundle<'_> {
         Ok(())
     }
 
-    fn find(&self, importer: &str, from: &str) -> Option<(String, String)> {
+    fn find(&self, importer: &str, from: &str) -> Result<(String, String), String> {
         let mut at: Vec<&str> = vec![];
         if from.starts_with('.') {
             at = importer.split('/').collect();
@@ -83,12 +85,13 @@ impl Bundle<'_> {
         for part in from.split('/') {
             match part {
                 "" | "." => {}
-                ".." => drop(at.pop()?),
+                ".." => drop(at.pop().ok_or("that is above the top folder")?),
                 p => at.push(p),
             }
         }
         let path = at.join("/");
-        [path.clone(), format!("{path}.js")].into_iter().find_map(|p| self.host.read(&p).map(|code| (p, code)))
+        let there = [path.clone(), format!("{path}.js")].into_iter().find_map(|p| self.host.read(&p).map(|code| (p, code)));
+        there.ok_or_else(|| format!("there's no file {path}"))
     }
 }
 
