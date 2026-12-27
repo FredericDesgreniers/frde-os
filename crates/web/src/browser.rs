@@ -21,6 +21,8 @@ extern "C" {
     fn request(json: *const u8, len: usize);
     /// Show part of the picture: its pixels, size, and the part.
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
+    /// Where the texts are that can be typed in, as a list of [x, y, w, h] in JSON.
+    fn texts(json: *const u8, len: usize);
     /// Text for the clipboard.
     fn copied(text: *const u8, len: usize);
     fn power(reboot: i32);
@@ -184,6 +186,11 @@ extern "C" fn step(now: f64, up: f64) {
         let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
+    }
+    if let Some(texts) = out.texts {
+        let json = serde_json::json!(texts.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { self::texts(json.as_ptr(), json.len()) }
     }
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.

@@ -236,6 +236,18 @@ impl Agent {
         }
     }
 
+    /// Where a click is for the prompt, as it was last drawn.
+    pub fn prompt_at(&self) -> Rect {
+        let p = self.panel;
+        let top = self.lines.first().map_or(p.y, |l| p.y.max(l.y - PILL / 2));
+        Rect { y: top, w: if has_button(p) { p.w - PILL } else { p.w }, h: p.y + p.h - top, ..p }
+    }
+
+    /// How far down the page can be clicked, before this layer is in front.
+    pub fn top(&self) -> i32 {
+        self.panel.y
+    }
+
     /// The place in the prompt that is nearest to this one on screen.
     pub fn place(&self, x: i32, y: i32) -> usize {
         let line = self.lines.iter().rev().find(|l| y >= l.y).or(self.lines.first());

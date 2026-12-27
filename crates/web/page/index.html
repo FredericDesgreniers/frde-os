@@ -128,6 +128,7 @@ async function start(after = "") {
       if (google) send({ google: { token: google.token, seconds: Math.floor((google.until - Date.now()) / 1000) } });
       $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
     } else if (data.copied !== undefined) copied(data.copied);
+    else if (data.texts) texts = data.texts;
     else if (data.power === false) stop("The machine is off.", true);
     else if (data.power) again("Restarting…");
     else if (data.crashed) crashed();
@@ -311,9 +312,13 @@ const place = (e) => {
   const r = canvas.getBoundingClientRect(), [w, h] = size();
   return [Math.round((e.clientX - r.left) * w / r.width), Math.round((e.clientY - r.top) * h / r.height)];
 };
+// Where the machine has texts to type in. It works elsewhere, and a phone only
+// shows its keyboard if we ask during the tap, so we have to know this before.
+let texts = [];
 let touch;
 screen.addEventListener("pointerdown", (e) => {
   alone = false;
+  touch = undefined;
   if (!off.hidden) return;
   if (e.pointerType === "touch") touch = { y: e.clientY, moved: false };
   else if (e.button === 0) {
@@ -330,10 +335,14 @@ screen.addEventListener("pointermove", (e) => {
   if (d) send({ wheel: d });
 });
 screen.addEventListener("click", (e) => {
-  if (e.pointerType !== "touch" || !off.hidden || touch?.moved) return;
-  send({ click: place(e) });
-  // The prompt is at the bottom, and a phone only shows its keyboard for a field.
-  if (screen.getBoundingClientRect().bottom - e.clientY < 90) typed.focus({ preventScroll: true });
+  // Not every browser says in a click that it was a touch.
+  if (!touch || !off.hidden || touch.moved) return;
+  const [x, y] = place(e);
+  send({ click: [x, y] });
+  if (!texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) return;
+  // If the keyboard was put away, the field can still have the focus, and only getting it anew brings it back.
+  typed.blur();
+  typed.focus({ preventScroll: true });
 });
 let turned = 0;
 screen.addEventListener("wheel", (e) => {

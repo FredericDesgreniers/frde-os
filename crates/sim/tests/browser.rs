@@ -519,3 +519,49 @@ fn what_broke_off_fades_as_it_was() {
     looks.dedup();
     assert!(looks.len() > 3, "it doesn't fade");
 }
+
+/// A phone shows its keyboard for a tap in these places, so typing must work after it.
+#[test]
+fn the_page_knows_where_texts_are() {
+    let mut p = Page::new(9);
+    p.event(Event::Size(390, 700), b"").unwrap();
+    let texts = |p: &mut Page| {
+        let mut last = None;
+        for _ in 0..200 {
+            p.up += 16;
+            let (now, up) = (NOW + p.up, p.up);
+            last = p.m().step(now, up).unwrap().texts.or(last);
+        }
+        last
+    };
+    let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
+    // What is copied is what was typed there.
+    let typed = |p: &mut Page, text: &str| {
+        for key in text.chars().map(String::from).chain(["All".into(), "Copy".into()]) {
+            p.event(Event::Key(key), b"").unwrap();
+        }
+        let (now, up) = (NOW + p.up, p.up);
+        p.m().step(now, up).unwrap().copied
+    };
+    let prompt = texts(&mut p).unwrap();
+    assert_eq!(prompt.len(), 1);
+    assert!(texts(&mut p).is_none(), "it's told again without a change");
+
+    let ui = json!({"type": "column", "children": [{"type": "input", "name": "who", "label": "Who"}]});
+    let command = json!({"do": "view.save", "name": "Form", "tree": ui});
+    p.event(Event::Ask("a form".into()), b"").unwrap();
+    p.step().unwrap();
+    let id = p.waiting.pop().unwrap().0;
+    let reply = json!({"say": "", "commands": [command, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    let both = texts(&mut p).unwrap();
+    assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
+    tap(&mut p, both[1]);
+    assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
+    tap(&mut p, both[0]);
+    assert_eq!(typed(&mut p, "hi").as_deref(), Some("hi"));
+
+    // An open conversation is in front of the page.
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    assert_eq!(texts(&mut p).unwrap().len(), 1);
+}
