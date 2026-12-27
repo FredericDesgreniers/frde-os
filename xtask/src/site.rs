@@ -97,6 +97,12 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
         fs::remove_dir_all(copy).map_err(|e| e.to_string())?;
     }
     git(dir, &["clone", "--quiet", "--depth=1", "--branch=main", website, &copy.to_string_lossy()])?;
+    // A new copy doesn't know who we are, if only this folder says so.
+    for key in ["user.name", "user.email"] {
+        if let Ok(who) = git(dir, &["config", key]) {
+            git(copy, &["config", key, &who])?;
+        }
+    }
     make(copy)?;
     git(copy, &["add", "--all", "public/os", "src/os"])?;
     if git(copy, &["diff", "--cached", "--name-only"])?.is_empty() {
@@ -126,13 +132,13 @@ fn only_main_goes_online() {
     };
     start(&os, "a");
     start(&site, "public/os/old.js");
+    git(&os, &["config", "user.name", "t"]).unwrap();
+    git(&os, &["config", "user.email", "t@localhost"]).unwrap();
     let url = online.to_str().unwrap();
     git(&dir, &["clone", "-q", "--bare", site.to_str().unwrap(), url]).unwrap();
     let shown = || git(&online, &["ls-tree", "-r", "--name-only", "main"]).unwrap();
     let count = || git(&online, &["rev-list", "--count", "main"]).unwrap();
     let make = |site: &Path| {
-        git(site, &["config", "user.name", "t"])?;
-        git(site, &["config", "user.email", "t@localhost"])?;
         fs::remove_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("public/os")).unwrap();
         fs::create_dir_all(site.join("src/os")).unwrap();
