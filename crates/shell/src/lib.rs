@@ -405,11 +405,13 @@ impl Shell {
     fn enter(&mut self, state: &State) -> Option<Intent> {
         match self.focus {
             Some(i) => self.press(i, None, state),
-            None => {
-                let text = core::mem::take(&mut self.prompt);
-                self.say(&text, state)
-            }
+            None => self.send(state),
         }
+    }
+
+    fn send(&mut self, state: &State) -> Option<Intent> {
+        let text = core::mem::take(&mut self.prompt);
+        self.say(&text, state)
     }
 
     /// As if the user had typed this and pressed Enter. What they were typing stays.
@@ -436,6 +438,11 @@ impl Shell {
             "about" if self.demo.is_some() => Some(Page::About),
             _ => None,
         })
+    }
+
+    /// On Home, a suggestion goes to the prompt first, where everything is asked.
+    fn suggested<'a>(&self, action: &'a Value) -> Option<&'a str> {
+        action["suggest"].as_str().filter(|_| self.scene_page == Page::Home)
     }
 
     /// Put this in the prompt, to be sent or changed.
@@ -561,8 +568,7 @@ impl Shell {
                     // After bringing something back, show how things are.
                     self.history.see(Look::Now);
                 }
-                // On Home, a suggestion goes to the prompt first, where everything is asked.
-                if let (Page::Home, Some(text)) = (&self.scene_page, action["suggest"].as_str()) {
+                if let Some(text) = self.suggested(action) {
                     let text = text.to_string();
                     self.suggest(&text);
                     return None;
@@ -610,6 +616,10 @@ impl Shell {
                 return None;
             }
             Touch::Offer(Offer::About) => return self.go(Page::About),
+            Touch::Send => {
+                (self.focus, self.playing) = (None, false);
+                return self.send(state);
+            }
             touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
@@ -710,13 +720,19 @@ impl Shell {
         }
     }
 
-    /// Where a click puts the caret in a text, as it was last drawn: the prompt
-    /// and the inputs of the page. A phone shows its keyboard for these.
+    /// Where a click puts the caret in a text, as it was last drawn: the prompt,
+    /// the inputs of the page, and what fills the prompt, which is then sent or
+    /// changed. A phone shows its keyboard for these.
     pub fn texts(&self) -> Vec<Rect> {
         let mut texts = Vec::from(self.agent.prompt_at());
         if !self.agent.is_open() {
-            let inputs = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Input { .. }));
-            texts.extend(inputs.flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
+            texts.extend(self.agent.tries());
+            let types = |h: &&Hit| match &h.target {
+                Target::Input { .. } => true,
+                Target::Button { action } => self.suggested(action).is_some(),
+                Target::Canvas { .. } => false,
+            };
+            texts.extend(self.scene.hits.iter().filter(types).flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
         }
         texts.retain(|r| !r.is_empty());
         texts
@@ -822,7 +838,7 @@ impl Shell {
         }
         let (words, ask) = match self.prompt.is_empty() {
             true => tour.says(state, open),
-            false => ("Press Enter to ask me this, or change it first.", None),
+            false => ("Send me this, or change it first.", None),
         };
         let tries = ask.map(|ask| Offer::Try(ask.into()));
         Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))

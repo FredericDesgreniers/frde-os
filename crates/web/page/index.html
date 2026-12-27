@@ -234,6 +234,8 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
+  // That was sent, and a phone's keyboard would only cover what comes of it.
+  if (e.key === "Enter") typed.blur();
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
@@ -290,10 +292,10 @@ screen.addEventListener("click", (e) => {
   if (!touch || !off.hidden || touch.moved) return;
   const [x, y] = place(e);
   send({ click: [x, y] });
-  if (!texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) return;
-  // If the keyboard was put away, the field can still have the focus, and only getting it anew brings it back.
+  // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
+  // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
-  typed.focus({ preventScroll: true });
+  if (texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) typed.focus({ preventScroll: true });
 });
 let turned = 0;
 screen.addEventListener("wheel", (e) => {

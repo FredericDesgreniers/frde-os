@@ -3,9 +3,13 @@
 //! Building the code again for every rule would take many minutes. So a copy is
 //! built once, in which every rule in `rules.toml` can be switched off, and then
 //! only the test that guards a rule has to run without it.
+use crate::{
+    check::{nice, repeats, usual},
+    passed::{hash_with, turn, Passed},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -154,7 +158,7 @@ fn build(copy: &Path, target: &Path, rules: &[Rule]) -> Result<BTreeMap<String, 
         let name = file.split_once("/tests/").and_then(|(_, f)| f.strip_suffix(".rs"));
         args.extend(["--test".into(), name.ok_or(format!("{file} isn't in the `tests` folder of a crate."))?.into()]);
     }
-    let out = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
+    let out = nice(&std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(copy)
         .env("CARGO_TARGET_DIR", target)
         .args(&args)
@@ -219,14 +223,30 @@ fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64)
 
 /// Every rule that no test guards, with what to do about it. The copy is built in a
 /// folder of its own: Cargo can't tell it from the real code, and would mix the two.
-fn unguarded(root: &Path, own: &Path, text: &str, secs: u64) -> Result<Vec<String>, String> {
-    let rules = parse(text)?;
+/// What was fine with the same rules and the same program isn't tried again, if that
+/// program `repeats` what it did. `turn` waits until we may use the whole computer.
+fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&str) -> bool, turn: &dyn Fn() -> Option<File>) -> Result<Vec<String>, String> {
+    let mut rules: Vec<(usize, Rule)> = parse(text)?.into_iter().enumerate().collect();
     let to = own.join("code");
-    sync(&to, &copy(root, &rules)?).map_err(|e| format!("copying the code: {e}"))?;
-    let programs = build(&to, &own.join("build"), &rules)?;
+    let all: Vec<Rule> = rules.iter().map(|(_, r)| r.clone()).collect();
+    sync(&to, &copy(root, &all)?).map_err(|e| format!("copying the code: {e}"))?;
+    let programs = build(&to, &own.join("build"), &all)?;
+    let passed = Passed::at(own.join("passed"));
+    let now = |file: &str| hash_with(&[programs[file].as_ref()], text);
+    let entry = |file: &str| file.replace('/', "-");
+    let program = |r: &Rule| r.test.split(' ').next().unwrap_or("").to_string();
+    let hashes: BTreeMap<String, String> = programs.keys().map(|f| (f.clone(), now(f))).collect();
+    let left = |r: &Rule| hashes.get(&program(r)).is_none_or(|h| !repeats(&program(r)) || !passed.has(&entry(&program(r)), h));
+    if !rules.iter().any(|(_, r)| left(r)) {
+        return Ok(vec![]);
+    }
+    let _turn = turn();
+    // Only now, because something can fail for someone else while we wait.
+    rules.retain(|(_, r)| left(r));
+    rules.iter().for_each(|(_, r)| passed.remove(&entry(&program(r))));
     // Each test also runs with all rules in place: if it fails then, it says nothing.
-    let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|r| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
-    runs.extend(rules.iter().enumerate().map(|(n, r)| (r.test.as_str(), Some(n))));
+    let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|(_, r)| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
+    runs.extend(rules.iter().map(|(n, r)| (r.test.as_str(), Some(*n))));
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = vec![];
@@ -245,9 +265,10 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64) -> Result<Vec<Strin
         all.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     let mut wrong = vec![];
-    for (n, r) in rules.iter().enumerate() {
+    let mut fine: BTreeSet<String> = rules.iter().map(|(_, r)| program(r)).collect();
+    for (n, r) in &rules {
         let (rule, test) = (&r.rule, &r.test);
-        wrong.extend(match (ran[&(test.as_str(), None)], ran[&(test.as_str(), Some(n))]) {
+        let problem = match (ran[&(test.as_str(), None)], ran[&(test.as_str(), Some(*n))]) {
             (Ran::Passed, Ran::Failed) => None,
             (Ran::Missing, _) => Some(format!("\"{rule}\" is guarded by \"{test}\", but no such test runs. If it moved, change it in rules.toml.")),
             (Ran::Failed, _) => Some(format!("\"{test}\" fails in the copy of the code, with every rule in place. So it can't guard \"{rule}\".")),
@@ -258,14 +279,26 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64) -> Result<Vec<Strin
                 "Nothing guards \"{rule}\": without it, \"{test}\" still passes. Either that test got weaker, or it never tested this. \
                  Make it fail without the rule. Don't remove the rule."
             )),
-        });
+        };
+        if problem.is_some() {
+            fine.remove(&program(r));
+        }
+        wrong.extend(problem);
+    }
+    for (file, before) in fine.iter().filter_map(|f| Some((f, hashes.get(f)?))) {
+        if now(file) != *before {
+            // Someone built another one while we waited or ran, so it's not known which one was fine.
+            wrong.push(format!("{file} was built again during the checks. Try again."));
+        } else if repeats(file) {
+            passed.add(&entry(file), before);
+        }
     }
     Ok(wrong)
 }
 
 pub fn problems(root: &Path) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
-    unguarded(root, &root.join("target/rules"), &text, TEST_SECS).unwrap_or_else(|e| vec![e])
+    unguarded(root, &root.join("target/rules"), &text, TEST_SECS, &|file| usual() && repeats(file), &|| Some(turn("tests"))).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]
@@ -322,7 +355,7 @@ mod tests {
             #[test] fn slow() { while a::even(2) { std::thread::sleep(std::time::Duration::from_millis(9)) } }
             #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
         assert!(Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
-        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), rules, 3);
+        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), rules, 3, &|_| true, &|| None);
         for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             // The second rule is on during the first, or `small` would fail for another reason.
@@ -331,6 +364,28 @@ mod tests {
             assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
         }
+        // What was fine is remembered, but only with the same rules and the same tests.
+        let good = rule("small", "x < 10", "true", "small");
+        let tried = |rules: &str| {
+            let turns = std::cell::Cell::new(0);
+            let found = unguarded(&dir, &dir.join("target/rules"), rules, 3, &|_| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
+            (found.len(), turns.get())
+        };
+        assert_eq!([tried(&good), tried(&good)], [(0, 1), (0, 0)]);
+        assert_eq!([tried(&good.replace("true", "x < 9")), tried(&good)], [(1, 1), (0, 1)]);
+        let tests = fs::read_to_string(dir.join("a/tests/t.rs")).unwrap();
+        write("a/tests/t.rs", &tests.replace("&& !a::small(30)", ""));
+        assert_eq!([tried(&good), tried(&good)], [(1, 1), (1, 1)]);
+        write("a/tests/t.rs", &tests);
+        assert_eq!(tried(&good), (0, 1));
+        // One that is never remembered can't be exchanged either.
+        let exchange = || {
+            let all = "find \"$0\" -name 't-*' -type f -perm -u+x -exec sh -c 'printf x >> \"$0\"' {} \\;";
+            assert!(Command::new("sh").args(["-c", all]).arg(dir.join("target/rules/build")).status().unwrap().success());
+            None
+        };
+        let found = unguarded(&dir, &dir.join("target/rules"), &good, 3, &|_| false, &exchange).unwrap();
+        assert!(found.len() == 1 && found[0].contains("built again"), "{found:?}");
         // The real code still builds and runs without any of this.
         let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")
             .env("RULE_OFF", "0").args(["test", "--test", "t", "weak"]).output().unwrap();

@@ -1,12 +1,15 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, rules, site,
+    e2e,
+    passed::{hash, turn, Passed},
+    rules, site,
     vm::{root, TARGET},
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File},
+    path::Path,
     process::Command,
     thread,
 };
@@ -50,10 +53,15 @@ impl Crate {
     }
 }
 
-fn cargo() -> Command {
-    let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
-    c.current_dir(root());
+/// Whatever a person does on this computer goes first.
+pub fn nice(program: &str) -> Command {
+    let mut c = Command::new("nice");
+    c.args(["-n10", program]).current_dir(root());
     c
+}
+
+fn cargo() -> Command {
+    nice(&std::env::var("CARGO").unwrap_or("cargo".into()))
 }
 
 pub fn crates() -> Vec<Crate> {
@@ -110,22 +118,113 @@ fn not_ignored(program: &str) -> BTreeSet<String> {
     &list(&[]) - &list(&["--ignored"])
 }
 
+struct Program {
+    /// Its source, from the root of the repo.
+    file: String,
+    /// The folder of its crate, where cargo would run it too.
+    folder: String,
+    path: String,
+}
+
+/// Build every test program. The examples are left to clippy.
+fn programs() -> Result<Vec<Program>, String> {
+    let out = cargo()
+        .args(["test", "--no-run", "--quiet", "--message-format=json-render-diagnostics", "--workspace", "--exclude", "fos-kernel", "--lib", "--bins", "--tests"])
+        .output()
+        .expect("run cargo");
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into());
+    }
+    let local = |path: &str| path.strip_prefix(root().to_str().unwrap()).unwrap_or(path).trim_start_matches('/').to_string();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let all = text.lines().filter_map(|line| {
+        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        let path = v["executable"].as_str().filter(|_| v["profile"]["test"] == true)?;
+        Some(Program {
+            file: local(v["target"]["src_path"].as_str()?),
+            folder: local(v["manifest_path"].as_str()?).replace("Cargo.toml", ""),
+            path: path.into(),
+        })
+    });
+    Ok(all.collect())
+}
+
+/// Whether this code can see more than what is built into it. Then the same
+/// program can pass now and fail later.
+fn looks_outside(code: &str) -> bool {
+    ["fs::", "std::fs", "File::", "process::", "Command::new", "std::net", "TcpStream", "TcpListener", "UdpSocket", "SystemTime", "Instant::now"]
+        .iter()
+        .any(|word| code.contains(word))
+}
+
+/// Whether this code encrypts, for which both sides choose new keys in every run.
+fn uses_chance(code: &str) -> bool {
+    ["fos_net", "net::", "net}", "net,"].iter().any(|word| code.contains(word))
+}
+
+fn code(folder: &Path) -> String {
+    let Ok(all) = fs::read_dir(folder) else { return String::new() };
+    all.map(|e| e.unwrap().path())
+        .map(|p| if p.is_dir() { code(&p) } else if p.extension().is_some_and(|e| e == "rs") { fs::read_to_string(p).unwrap() } else { String::new() })
+        .collect()
+}
+
+/// Whether running the test program with this source again can't tell anything new:
+/// its seeds are always the same, and it sees nothing else that changes.
+pub fn repeats(file: &str) -> bool {
+    let of = |folder: &str| code(&root().join(folder));
+    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
+    let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
+    // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
+    let all = ["crates/sim/src", "crates/web/src", &format!("{its}/src"), &format!("{its}/tests")].map(of);
+    !all.iter().any(|c| looks_outside(c)) && !uses_chance(&own)
+}
+
+/// Without these, which ask for other runs than usual.
+pub fn usual() -> bool {
+    ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none())
+}
+
+/// Run the test programs that haven't passed exactly as they are now, and those
+/// that can end differently. `turn` waits until we may use the whole computer.
+fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<File>) -> bool {
+    let built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
+    // Only then look at what passed, because it can fail for someone else while we wait.
+    let _turn = turn();
+    let (mut ok, mut ran) = (true, 0);
+    for (p, before) in built {
+        let name = p.file.replace('/', "-");
+        let remember = usual() && repeats(&p.file);
+        if remember && passed.has(&name, &before) {
+            continue;
+        }
+        ran += 1;
+        // Also when someone stops us, an earlier pass says nothing any more.
+        passed.remove(&name);
+        let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
+        if !out.status.success() {
+            ok = false;
+            println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
+        } else if hash(&[p.path.as_ref()]) != before {
+            // Someone built another one while we waited or ran, so it's not known which one passed.
+            ok = false;
+            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+        } else if remember {
+            passed.add(&name, &before);
+        }
+    }
+    if ok {
+        println!("ok     tests ({ran} programs ran, {} are the same as when they passed)", programs.len() - ran);
+    }
+    ok
+}
+
 /// Every test that really runs, as the file of its program and its name, and
 /// every e2e case. The programs say so themselves, so nothing can hide it.
-fn running() -> BTreeSet<String> {
-    let out = cargo().args(["test", "--no-run", "--quiet", "--message-format=json", "--workspace", "--exclude", "fos-kernel"]).output().expect("run cargo");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let mut all: BTreeSet<String> = e2e::CASES.iter().map(|c| format!("e2e {}", c.0)).collect();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let v: Value = serde_json::from_str(line).unwrap_or_default();
-        if v["profile"]["test"] != true {
-            continue; // an example, which has no tests to list
-        }
-        let (Some(program), Some(file)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) else { continue };
-        let file = file.strip_prefix(root().to_str().unwrap()).unwrap_or(file).trim_start_matches('/');
-        all.extend(not_ignored(program).iter().map(|test| format!("{file} {test}")));
-    }
-    all
+fn running(programs: &[Program]) -> BTreeSet<String> {
+    let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
+    let tests = programs.iter().flat_map(|p| not_ignored(&p.path).into_iter().map(move |test| format!("{} {test}", p.file)));
+    cases.chain(tests).collect()
 }
 
 /// Attacks that the layers count on, but that don't happen.
@@ -197,18 +296,23 @@ pub fn run() {
         ("clippy", [&clippy[..], &strict].concat()),
         ("clippy, kernel", [&kernel[..], &strict].concat()),
         ("clippy, web page", [&web[..], &strict].concat()),
-        ("tests", vec!["test", "--quiet", "--workspace", "--exclude", "fos-kernel"]),
+        ("examples in the documentation", vec!["test", "--quiet", "--doc", "--workspace", "--exclude", "fos-kernel"]),
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
-    let ok = thread::scope(|s| {
+    let (ok, programs) = thread::scope(|s| {
         let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
-        running.map(|r| r.join().unwrap())
+        let programs = programs();
+        let tests = match &programs {
+            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests"))),
+            Err(why) => {
+                println!("FAILED to build the tests\n{why}");
+                false
+            }
+        };
+        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && tests, programs)
     });
-    if ok.contains(&false) {
-        std::process::exit(1);
-    }
-    // The tests are built by now, so this is quick.
-    stop_if("attacks", &missing(&layers(), &running()));
+    let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
+    stop_if("attacks", &missing(&layers(), &running(&programs)));
     rules_only();
 }
 
@@ -267,6 +371,55 @@ mod tests {
     #[test]
     #[ignore = "it is here to be skipped, for the test below"]
     fn skipped() {}
+
+    /// These may be remembered as passed, and our own tests never.
+    #[test]
+    fn only_tests_that_see_nothing_else_are_remembered() {
+        assert!(!repeats("xtask/src/main.rs"));
+        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("extensions", true), ("browser", false), ("net", false), ("effects", false)] {
+            assert_eq!(repeats(&format!("crates/sim/tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        }
+    }
+
+    /// While we wait for our turn, others can change what we were about to rely on.
+    #[test]
+    fn nothing_passes_that_did_not_run() {
+        let dir = std::env::temp_dir().join(format!("fos-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, ran) = (dir.join("program"), dir.join("ran"));
+        // Another process writes it, because a file that we have open can't be started.
+        let build = |end: &str| {
+            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+            assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
+        };
+        let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
+        // One that is remembered, and one that never is.
+        for file in ["crates/sim/tests/history.rs", "crates/sim/tests/net.rs"] {
+            let passed = Passed::at(dir.join("passed"));
+            let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+            let look = |meanwhile: &dyn Fn()| {
+                let before = runs();
+                let ok = test(&all, &passed, &|| {
+                    meanwhile();
+                    None
+                });
+                (ok, runs() - before)
+            };
+            let remembered = usual() && repeats(file);
+            build("exit 0");
+            assert_eq!(look(&|| {}), (true, 1));
+            assert_eq!(look(&|| {}), (true, !remembered as usize));
+            // It fails for someone else.
+            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"))), (true, 1));
+            // A fix comes while the broken one waits, and is taken back.
+            build("exit 1");
+            assert_eq!(look(&|| build("exit 0")), (false, 1), "{file}");
+            build("exit 1");
+            assert_eq!(look(&|| {}), (false, 1), "{file}");
+            assert_eq!(look(&|| {}), (false, 1), "{file}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_skipped_attack_does_not_count() {

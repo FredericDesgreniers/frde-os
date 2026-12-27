@@ -75,7 +75,9 @@ impl SimDisk {
 
     /// Whether some text can still be found anywhere, also inside packed history.
     pub fn holds(&mut self, text: &str) -> bool {
-        let has = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());
+        let text = text.as_bytes();
+        // Looking at one byte first is many times faster, and this reads whole disks.
+        let has = |b: &[u8]| b.windows(text.len()).any(|w| w[0] == text[0] && w == text);
         let mut all = vec![0; self.blocks as usize * BLOCK];
         self.read(0, &mut all).expect("a working disk");
         has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))

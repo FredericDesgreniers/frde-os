@@ -196,10 +196,11 @@ fn nothing_runs_away() {
         // Files that make putting them together slow. Even without optimization it's
         // less than a second, unless something looks at everything for everything.
         let quick = |code: &str, files: Vec<(&str, &str)>| {
-            let start = std::time::Instant::now();
+            let start = worked();
             let host = self::files(files);
             let made = fos_app::bundle("m.js", code, &host);
-            assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+            let took = (worked() - start) / 1_000_000;
+            assert!(took < 5000, "{took} ms");
             // Whoever gave it is charged for it.
             assert!(host.1.get() >= code.len() as u64);
             made
@@ -342,7 +343,7 @@ fn worst_calls() {
     ];
     let one = |make: &str| {
         let first = format!("const v = {make}, o = {{a: 1}}; const l = Array.isArray(v) ? v : Array(3000).fill(v);");
-        let made = timed(&format!("{first} now()")).1;
+        let made = timed(&format!("{first} now()"), 0).1;
         let worst = |what: &str| {
             let code = format!("{first} while (now() < 10) try {{ {what} }} catch (e) {{}}");
             within_limits(&code, made);
@@ -428,7 +429,7 @@ fn long_code_is_paid_for() {
     ];
     let one = |(before, again): &(String, String)| {
         let first = format!("const o = {{a: 1}}, l = Array({n}), e = []; {{ let z = 1; {before}\n");
-        let made = timed(&format!("{first} while (now() < 0) try {{ {again} }} catch (e) {{}} }}")).1;
+        let made = timed(&format!("{first} while (now() < 0) try {{ {again} }} catch (e) {{}} }}"), 0).1;
         within_limits(&format!("{first} while (now() < 10) try {{ {again} }} catch (e) {{}} }}"), made);
     };
     std::thread::scope(|s| code.chunks(8).for_each(|some| drop(s.spawn(move || some.iter().for_each(one)))));
@@ -584,13 +585,14 @@ fn large_apps_are_paid_for() {
 }
 
 fn within_limits(code: &str, made: u64) {
-    // Other work shares the memory with it, which slows it down now and then.
+    // Some things cost more just once, such as a list that has to move. So what
+    // looks slow gets more and more time: work that isn't counted stays slow.
     let mut last = String::new();
-    for _ in 0..4 {
-        let (nanos, steps, most) = timed(code);
+    for time in [2_000_000, 8_000_000, 30_000_000] {
+        let (nanos, steps, most) = timed(code, time);
         assert!(steps >= made, "this isn't code: {}", &code[code.len().saturating_sub(200)..]);
         let steps = steps - made;
-        if nanos < 1_000_000 + 300 * steps && most < 200 {
+        if nanos < time / 2 + 300 * steps && most < 200 {
             return;
         }
         last = format!("{} ms and {most} MB for {steps} steps", nanos / 1_000_000);
@@ -599,8 +601,8 @@ fn within_limits(code: &str, made: u64) {
 }
 
 /// Nanoseconds since the first `now()` in the code, all steps, and the most memory in MB.
-fn timed(code: &str) -> (u64, u64, isize) {
-    struct Clock(Cell<u32>, Cell<Option<u64>>, Cell<u64>);
+fn timed(code: &str, time: u64) -> (u64, u64, isize) {
+    struct Clock(Cell<u32>, Cell<Option<u64>>, Cell<u64>, u64);
     impl Host for Clock {
         /// 10 when it has been long enough. The first to ask is the machine, before it starts.
         fn now(&self) -> u64 {
@@ -608,7 +610,7 @@ fn timed(code: &str) -> (u64, u64, isize) {
             if self.0.get() == 2 {
                 self.1.set(Some(worked()));
             }
-            self.1.get().is_some_and(|start| worked() - start >= 2_000_000) as u64 * 10
+            self.1.get().is_some_and(|start| worked() - start >= self.3) as u64 * 10
         }
         fn read(&self, _: &str) -> Option<String> {
             Some("x".repeat(200_000))
@@ -620,7 +622,7 @@ fn timed(code: &str) -> (u64, u64, isize) {
             self.2.set(self.2.get() + steps);
         }
     }
-    let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0));
+    let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0), time);
     let mut ran = Default::default();
     let most = used(|| ran = fos_app::script(code, &host));
     // Without a word from the code there was none.
