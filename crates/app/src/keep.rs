@@ -397,8 +397,8 @@ pub struct Change {
 
 /// What turns `old` into `new`.
 pub fn diff(old: &Json, new: &Json) -> Vec<Change> {
-    let mut out = vec![];
-    compare(old, new, &mut vec![], &mut out);
+    let mut out = compare(old, new, true);
+    out.iter_mut().for_each(|c| c.at.reverse());
     out
 }
 
@@ -413,8 +413,20 @@ fn equal(a: &Json, b: &Json) -> bool {
     }
 }
 
-fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) {
-    let start = out.len();
+/// The paths start at their end, so that each level only adds one step to them.
+fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
+    let mut out = vec![];
+    let whole = |at: Vec<Json>, v: &Json| Change { at, to: v.clone(), gone: false };
+    // What changed inside, one level up. Naming a long key for each of many changes
+    // can take far more than the whole, so then it's the whole.
+    let up = |mut inner: Vec<Change>, step: Json, v: &Json| {
+        let named = step.as_str().map_or(0, str::len) * inner.len();
+        if inner.len() > 1 && named > 1000 && named > v.to_string().len() {
+            inner = vec![whole(vec![], v)];
+        }
+        inner.iter_mut().for_each(|c| c.at.push(step.clone()));
+        inner
+    };
     let size = match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
             // Changes can only add at the end, so the rest must be in order.
@@ -423,46 +435,37 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
                 0
             } else {
                 for k in a.keys().filter(|k| !b.contains_key(*k)) {
-                    let mut at = path.clone();
-                    at.push(json!(k));
-                    out.push(Change { at, to: Json::Null, gone: true });
+                    out.push(Change { at: vec![json!(k)], to: Json::Null, gone: true });
                 }
                 for (k, v) in b {
-                    path.push(json!(k));
                     match a.get(k) {
-                        Some(old) => compare(old, v, path, out),
-                        None => out.push(Change { at: path.clone(), to: v.clone(), gone: false }),
+                        Some(old) => out.extend(up(compare(old, v, false), json!(k), v)),
+                        None => out.push(whole(vec![json!(k)], v)),
                     }
-                    path.pop();
                 }
                 b.len()
             }
         }
         (Json::Array(a), Json::Array(b)) => {
             for (n, v) in b.iter().enumerate() {
-                path.push(json!(n));
                 match a.get(n) {
-                    Some(old) => compare(old, v, path, out),
-                    None => out.push(Change { at: path.clone(), to: v.clone(), gone: false }),
+                    Some(old) => out.extend(up(compare(old, v, false), json!(n), v)),
+                    None => out.push(whole(vec![json!(n)], v)),
                 }
-                path.pop();
             }
             if b.len() < a.len() {
-                let mut at = path.clone();
-                at.push(json!(b.len()));
-                out.push(Change { at, to: Json::Null, gone: true });
+                out.push(Change { at: vec![json!(b.len())], to: Json::Null, gone: true });
             }
             b.len()
         }
-        _ if equal(old, new) => return,
+        _ if equal(old, new) => return out,
         _ => 0,
     };
     // When most of it changed, the whole is shorter. At the top, name each variable.
-    let count = out.len() - start;
-    if size == 0 && !equal(old, new) || (count > 3 && count > size / 2 && !path.is_empty()) {
-        out.truncate(start);
-        out.push(Change { at: path.clone(), to: new.clone(), gone: false });
+    if size == 0 && !equal(old, new) || (out.len() > 3 && out.len() > size / 2 && !top) {
+        return vec![whole(vec![], new)];
     }
+    out
 }
 
 /// Fold changes in. Those that don't fit are ignored.

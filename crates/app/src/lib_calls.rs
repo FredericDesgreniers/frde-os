@@ -52,9 +52,10 @@ const MAX_PRINTED: usize = 64 << 10;
 const CUT: &str = "(more was printed than fits)\n";
 
 pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
-    NATIVES.iter().copied().find(|n| match n.split_once('.') {
-        None => group.is_empty() && *n == name,
-        Some((g, rest)) => g == group && rest == name,
+    // This is asked very often, and the length already tells most of them apart.
+    let start = if group.is_empty() { 0 } else { group.len() + 1 };
+    NATIVES.iter().copied().find(|n| {
+        n.len() == start + name.len() && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
     })
 }
 

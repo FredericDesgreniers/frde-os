@@ -1,4 +1,7 @@
 //! How an agent works on things larger than what it can see at once.
+#[path = "../../app/tests/cost/mod.rs"]
+mod cost;
+use cost::{used, worked};
 use fos_harness::*;
 use fos_sim::disk::SimDisk;
 use serde_json::{json, Value};
@@ -6,6 +9,8 @@ use serde_json::{json, Value};
 struct Desk {
     rt: Runtime<SimDisk>,
     call: Start,
+    /// Milliseconds of work and megabytes that the last step took.
+    cost: (u64, isize),
 }
 
 impl Desk {
@@ -20,15 +25,28 @@ impl Desk {
         }
         rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let call = rt.pump(1000).unwrap().pop().unwrap();
-        Desk { rt, call }
+        Desk { rt, call, cost: (0, 0) }
     }
     /// The agent gives these commands. Returns what it sees next about each.
     fn step(&mut self, commands: Value) -> Vec<Value> {
         let n = commands.as_array().unwrap().len();
-        self.rt.effect_done(1000, self.call.id, EffectResult::Ok(json!({"commands": commands}).to_string())).unwrap();
-        self.call = self.rt.pump(1000).unwrap().pop().unwrap();
+        let reply = EffectResult::Ok(json!({"commands": commands}).to_string());
+        let start = worked();
+        let most = used(|| self.rt.effect_done(1000, self.call.id, reply).map(|_| ()).unwrap());
+        self.cost = ((worked() - start) / 1_000_000, most);
+        // What apps ask of the web comes to nothing, until it's the model's turn.
+        self.call = loop {
+            let (mut asked, others): (Vec<_>, Vec<_>) = self.rt.pump(1000).unwrap().into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
+            for other in &others {
+                self.rt.effect_done(1000, other.id, EffectResult::Failed("offline".into())).unwrap();
+            }
+            match asked.pop() {
+                Some(call) => break call,
+                None => assert!(!others.is_empty(), "nobody asks the model"),
+            }
+        };
         let results = self.call.request["results"].as_array().unwrap();
-        results[results.len() - n..].to_vec()
+        results[results.len().saturating_sub(n)..].to_vec()
     }
     /// One command, and what came of it.
     fn give(&mut self, command: Value) -> String {
@@ -284,6 +302,9 @@ fn no_step_takes_forever() {
     let names = format!("function f() {{ return [{}0] }}{end}", (0..36_000).map(|n| format!("a{n},")).collect::<String>());
     let marks = "//# file a\n".repeat(22_000) + end;
     let script = |command: &str| json!({"do": "run", "code": format!("for (let i = 0; i < 200; i++) os({command})")});
+    let work = format!("for (let i = 0; i < 45000; i++) {{ {} }}", "typeof zz;".repeat(7));
+    let events = format!("let state = {{n: 0}}; for (let i = 0; i < 20; i++) os({{do: 'web.request', url: 'https://a.b', tag: 't' + i}}); function event(e) {{ {work} state.n++ }} function view() {{ if (state.n) {{ {work} }} return ['x'] }}");
+    let paths = "const k = 'x'.repeat(60000); let state = {[k]: Array(20000).fill(0)}; function key() { state[k] = state[k].map((x, i) => i % 3 ? x : x + 1) } function view() { return ['x'] }";
     let steps = [
         ("slow saves", vec![json!({"do": "view.save", "name": "Slow", "file": "slow.js"}); 32]),
         ("restarts", vec![script("{do: 'app.restart', name: 'Slow'}"); 32]),
@@ -304,17 +325,23 @@ fn no_step_takes_forever() {
         ("scripts", vec![json!({"do": "run", "code": "while (true) {}"}); 32]),
         ("searches", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'zz'})"}); 32]),
         ("searches in empty lines", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'ab'.repeat(100)})"}); 32]),
+        ("deep code", vec![json!({"do": "view.save", "name": "x", "code": format!("{}{}{end}", "for(let[a=()=>{".repeat(24), "}]=[];;)break;".repeat(24))}); 32]),
+        ("many events", vec![json!({"do": "view.save", "name": "Slow", "code": events}); 32]),
+        ("long names", vec![json!({"do": "app.try", "code": paths, "inputs": vec![json!({"key": "a"}); 20]}); 32]),
+        ("long names on screen", [vec![json!({"do": "view.save", "name": "Slow", "code": paths})], vec![json!({"do": "app.key", "name": "Slow", "key": "a"}); 31]].concat()),
         ("long texts", vec![json!({"do": "run", "code": "const c = 'é'.repeat(500000); for (let i = 0; i < 15000; i++) 'a'.localeCompare(c)"}); 32]),
     ];
     for (what, commands) in steps {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}("))]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
-        let start = std::time::Instant::now();
         d.step(json!(commands));
-        println!("{what}: {:?}", start.elapsed());
-        // Without optimization, and next to other tests. The kernel gives up after 15 seconds.
-        assert!(start.elapsed().as_secs() < 60, "{what}: {:?}", start.elapsed());
+        let (took, most) = d.cost;
+        println!("{what}: {took} ms, {most} MB");
+        // Without optimization. The kernel gives up after 15 seconds.
+        assert!(took < 15_000, "{what}: {took} ms");
+        // The smallest machines that we start have 512.
+        assert!(most < 200, "{what}: {most} MB");
     }
 }
 

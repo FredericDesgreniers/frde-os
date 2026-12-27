@@ -316,6 +316,20 @@ without = "let _ = step; m.charge(0)?;"
 test = "crates/app/tests/language.rs large_apps_are_paid_for"
 
 [[rule]]
+rule = "Saying what changed in an app never takes much more than all of it"
+file = "crates/app/src/keep.rs"
+code = "named > 1000 && named > v.to_string().len()"
+without = "false"
+test = "crates/app/tests/language.rs large_apps_are_paid_for"
+
+[[rule]]
+rule = "Trying an app out stops when it took enough"
+file = "crates/app/src/lib.rs"
+code = "if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }"
+without = "Ok(())"
+test = "crates/app/tests/language.rs trying_out_stops"
+
+[[rule]]
 rule = "A step of an agent can only do so much work"
 file = "crates/harness/src/runtime.rs"
 code = "self.steps.get() > MAX_WORK"

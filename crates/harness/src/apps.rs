@@ -60,15 +60,16 @@ pub fn actions(state: &State) -> Value {
 
 /// What changed in an app's variables, in words.
 pub fn explain(before: &Value, after: &Value) -> String {
-    let mut said = Vec::new();
-    compare(before, after, "", &mut said);
+    let mut said = Said::default();
+    compare(before, after, &mut Vec::new(), &mut said);
+    let Said { said, count } = said;
     if said.is_empty() {
         return "Nothing changed.".into();
     }
     let mut out = String::from("Now ");
     for (i, s) in said.iter().enumerate() {
-        if i == 12 || out.len() > 1500 {
-            out += &format!(" and {} more", said.len() - i);
+        if i == SAID || out.len() > 1500 {
+            out += &format!(" and {} more", count - i);
             break;
         }
         if i > 0 {
@@ -79,25 +80,60 @@ pub fn explain(before: &Value, after: &Value) -> String {
     out + "."
 }
 
-fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
+/// How many changes are told in full.
+const SAID: usize = 12;
+
+/// There can be very many changes, with long names, so only those that are told
+/// are written. The rest is counted.
+#[derive(Default)]
+struct Said {
+    said: Vec<String>,
+    count: usize,
+}
+impl Said {
+    fn say(&mut self, at: &[Step], what: impl FnOnce() -> String) {
+        self.count += 1;
+        // One more shows that there are more.
+        if self.said.len() <= SAID {
+            let at: Vec<String> = at.iter().map(|s| match s {
+                Step::Key(k) => cut(k, 100),
+                Step::Place(n) => n.to_string(),
+            }).collect();
+            self.said.push(format!("{} {}", cut(&at.join("."), 300), what()));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Key(&'a str),
+    Place(usize),
+}
+
+fn compare<'a>(old: &'a Value, new: &'a Value, at: &mut Vec<Step<'a>>, said: &mut Said) {
     let short = |v: &Value| cut(&v.to_string(), 300);
-    let inside = |step: &str| if at.is_empty() { step.to_string() } else { format!("{at}.{step}") };
     match (old, new) {
         _ if old == new => {}
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in a {
+                at.push(Step::Key(k));
                 match b.get(k) {
-                    Some(new) => compare(v, new, &inside(k), said),
-                    None => said.push(format!("{} = removed (was {})", inside(k), short(v))),
+                    Some(new) => compare(v, new, at, said),
+                    None => said.say(at, || format!("= removed (was {})", short(v))),
                 }
+                at.pop();
             }
             for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
-                said.push(format!("{} = {}", inside(k), short(v)));
+                at.push(Step::Key(k));
+                said.say(at, || format!("= {}", short(v)));
+                at.pop();
             }
         }
         (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
             for (n, (a, b)) in a.iter().zip(b).enumerate() {
-                compare(a, b, &inside(&n.to_string()), said);
+                at.push(Step::Place(n));
+                compare(a, b, at, said);
+                at.pop();
             }
         }
         // When something leaves a list the rest moves up, and place by place it
@@ -105,11 +141,11 @@ fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
         (Value::Array(a), Value::Array(b)) => {
             for (what, list) in [("lost", missing(a, b)), ("got", missing(b, a))] {
                 if !list.is_empty() {
-                    said.push(format!("{at} {what} {}", short(&list.into())));
+                    said.say(at, || format!("{what} {}", short(&list.into())));
                 }
             }
         }
-        _ => said.push(format!("{at} = {} (was {})", short(new), short(old))),
+        _ => said.say(at, || format!("= {} (was {})", short(new), short(old))),
     }
 }
 

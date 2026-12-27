@@ -241,6 +241,37 @@ struct Token {
     fresh: bool,
 }
 
+mod ahead {
+    use super::{Tok, Token};
+    use alloc::vec::Vec;
+
+    /// The code that hasn't been read yet. It can only go forward: reading a part
+    /// again, with parts in it that are read again, takes twice as long for each
+    /// level, so a few hundred bytes could take forever.
+    pub struct Ahead {
+        toks: Vec<Token>,
+        at: usize,
+    }
+    impl Ahead {
+        pub fn new(toks: Vec<Token>) -> Self {
+            Ahead { toks, at: 0 }
+        }
+        pub fn next(&mut self) -> Tok {
+            let t = self.look(0).tok.clone();
+            self.at = (self.at + 1).min(self.toks.len() - 1);
+            t
+        }
+        /// What comes after this many others, or the end.
+        pub fn look(&self, n: usize) -> &Token {
+            &self.toks[(self.at + n).min(self.toks.len() - 1)]
+        }
+        pub fn rest(&self) -> &[Token] {
+            &self.toks[self.at..]
+        }
+    }
+}
+use ahead::Ahead;
+
 const PUNCT: [&str; 57] = [
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&",
     "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "{", "}", "(",
@@ -458,7 +489,7 @@ fn closing(chars: &[char], i: &mut usize, line: &mut u32) -> Option<usize> {
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let mut p = Parser { toks: tokens(src, 1)?, at: 0, names, nesting: 0, deepest: 0, functions: 0 };
+    let mut p = Parser { ahead: Ahead::new(tokens(src, 1)?), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
     while !p.is_end() {
         if p.is("import") {
@@ -477,8 +508,7 @@ pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
 }
 
 struct Parser<'a> {
-    toks: Vec<Token>,
-    at: usize,
+    ahead: Ahead,
     names: &'a mut Names,
     nesting: u32,
     deepest: u32,
@@ -507,28 +537,25 @@ fn strength(op: &str) -> Option<u8> {
 
 impl Parser<'_> {
     fn tok(&self) -> &Tok {
-        &self.toks[self.at].tok
+        &self.ahead.look(0).tok
     }
     fn line(&self) -> u32 {
-        self.toks[self.at].line
+        self.ahead.look(0).line
     }
     fn is_end(&self) -> bool {
         *self.tok() == Tok::End
     }
     fn next(&mut self) -> Tok {
-        let t = self.toks[self.at].tok.clone();
-        if self.at + 1 < self.toks.len() {
-            self.at += 1;
-        }
-        t
+        self.ahead.next()
     }
     fn is(&self, p: &str) -> bool {
-        self.is_at(self.at, p)
+        self.is_after(0, p)
     }
-    fn is_at(&self, i: usize, p: &str) -> bool {
-        match self.toks.get(i).map(|t| &t.tok) {
-            Some(Tok::Punct(q)) => *q == p,
-            Some(Tok::Word(w)) => **w == *p,
+    /// Whether this comes after so many others.
+    fn is_after(&self, n: usize, p: &str) -> bool {
+        match &self.ahead.look(n).tok {
+            Tok::Punct(q) => *q == p,
+            Tok::Word(w) => **w == *p,
             _ => false,
         }
     }
@@ -642,7 +669,7 @@ impl Parser<'_> {
     }
 
     fn end_statement(&mut self) -> Result<()> {
-        if self.eat(";") || self.is("}") || self.toks[self.at].fresh {
+        if self.eat(";") || self.is("}") || self.ahead.look(0).fresh {
             Ok(())
         } else {
             self.fail(&format!("unexpected {}", self.found()))
@@ -690,7 +717,7 @@ impl Parser<'_> {
             }
             "return" => {
                 self.next();
-                let none = self.is(";") || self.is("}") || self.toks[self.at].fresh;
+                let none = self.is(";") || self.is("}") || self.ahead.look(0).fresh;
                 let value = if none { None } else { Some(self.expression()?) };
                 self.end_statement()?;
                 Ok(StmtKind::Return(value))
@@ -724,7 +751,7 @@ impl Parser<'_> {
             }
             "break" | "continue" => {
                 self.next();
-                let named = !self.toks[self.at].fresh && matches!(self.tok(), Tok::Word(_));
+                let named = !self.ahead.look(0).fresh && matches!(self.tok(), Tok::Word(_));
                 let label = if named { Some(self.symbol()?) } else { None };
                 self.end_statement()?;
                 Ok(if &*word == "break" { StmtKind::Break(label) } else { StmtKind::Continue(label) })
@@ -757,7 +784,7 @@ impl Parser<'_> {
             "class" => self.fail("classes aren't supported: use plain objects and functions"),
             "import" | "export" => self.fail("import and export aren't supported: everything is built in"),
             "async" | "await" => self.fail("async code isn't supported: react to event(e) instead"),
-            _ if self.is_at(self.at + 1, ":") && !RESERVED.contains(&&*word) => {
+            _ if self.is_after(1, ":") && !RESERVED.contains(&&*word) => {
                 let label = self.symbol()?;
                 self.next();
                 self.deeper(|p| p.statement_kind(Some(label)))
@@ -775,14 +802,20 @@ impl Parser<'_> {
     fn declaration(&mut self) -> Result<StmtKind> {
         let constant = self.is("const");
         self.next();
+        let first = self.pattern()?;
+        self.declare(constant, first)
+    }
+
+    /// The rest of a declaration, after its first name.
+    fn declare(&mut self, constant: bool, mut to: Pattern) -> Result<StmtKind> {
         let mut items = vec![];
         loop {
-            let to = self.pattern()?;
             let value = if self.eat("=") { Some(self.assignment()?) } else { None };
             items.push((to, value));
             if !self.eat(",") {
                 return Ok(StmtKind::Declare { constant, items: Many(items) });
             }
+            to = self.pattern()?;
         }
     }
 
@@ -790,9 +823,8 @@ impl Parser<'_> {
         self.next();
         self.expect("(")?;
         let line = self.line();
-        let declares = ["let", "const", "var"].iter().any(|w| self.is(w));
-        if declares {
-            let (back, constant) = (self.at, self.is("const"));
+        let init = if ["let", "const", "var"].iter().any(|w| self.is(w)) {
+            let constant = self.is("const");
             self.next();
             let to = self.pattern()?;
             if self.is("of") || self.is("in") {
@@ -802,14 +834,13 @@ impl Parser<'_> {
                 self.expect(")")?;
                 return Ok(StmtKind::ForEach { to, constant, keys, list, body: Box::new(self.statement()?), label });
             }
-            self.at = back;
-        }
-        let init = if self.is(";") {
+            Some(self.declare(constant, to)?)
+        } else if self.is(";") {
             None
         } else {
-            let kind = if declares { self.declaration()? } else { StmtKind::Expr(self.expression()?) };
-            Some(Box::new(Stmt { line, kind }))
+            Some(StmtKind::Expr(self.expression()?))
         };
+        let init = init.map(|kind| Box::new(Stmt { line, kind }));
         self.expect(";")?;
         let test = if self.is(";") { None } else { Some(self.expression()?) };
         self.expect(";")?;
@@ -884,6 +915,10 @@ impl Parser<'_> {
 
     fn slot(&mut self) -> Result<Slot> {
         let to = self.pattern()?;
+        self.default(to)
+    }
+
+    fn default(&mut self, to: Pattern) -> Result<Slot> {
         let default = if self.eat("=") { Some(self.assignment()?) } else { None };
         Ok(Slot { to, default })
     }
@@ -913,13 +948,16 @@ impl Parser<'_> {
                         p.expect("}")?;
                         return Ok(Pattern::Object(Many(slots), Some(rest)));
                     }
-                    let start = p.at;
+                    // `{a}` is short for `{a: a}`.
+                    let short = matches!(p.tok(), Tok::Word(w) if !RESERVED.contains(&&**w));
                     let key = p.key()?;
-                    let slot = if p.eat(":") {
-                        p.slot()?
-                    } else {
-                        p.at = start;
-                        p.slot()?
+                    let slot = match &key {
+                        _ if p.eat(":") => p.slot()?,
+                        Key::Name(name) if short => {
+                            let to = Pattern::Name(p.names.get(name));
+                            p.default(to)?
+                        }
+                        _ => return p.fail(&format!("expected : but found {}", p.found())),
                     };
                     slots.push((key, slot));
                     if !p.is("}") {
@@ -933,18 +971,17 @@ impl Parser<'_> {
     }
 
     fn key(&mut self) -> Result<Key> {
+        if !matches!(self.tok(), Tok::Word(_) | Tok::Str(_) | Tok::Num(_) | Tok::Punct("[")) {
+            return self.fail(&format!("expected a property name but found {}", self.found()));
+        }
         match self.next() {
             Tok::Word(w) => Ok(Key::Name(w)),
             Tok::Str(s) => Ok(Key::Name(s)),
             Tok::Num(n) => Ok(Key::Name(crate::run::number(n).into())),
-            Tok::Punct("[") => {
+            _ => {
                 let e = self.assignment()?;
                 self.expect("]")?;
                 Ok(Key::Computed(e))
-            }
-            _ => {
-                self.at -= 1;
-                self.fail(&format!("expected a property name but found {}", self.found()))
             }
         }
     }
@@ -968,7 +1005,7 @@ impl Parser<'_> {
 
     fn assignment_inner(&mut self) -> Result<Expr> {
         let line = self.line();
-        if self.is("async") && !self.toks[self.at + 1].fresh && matches!(self.toks[self.at + 1].tok, Tok::Word(_) | Tok::Punct("(")) {
+        if self.is("async") && !self.ahead.look(1).fresh && matches!(self.ahead.look(1).tok, Tok::Word(_) | Tok::Punct("(")) {
             return self.fail("async code isn't supported: react to event(e) instead");
         }
         if self.arrow_ahead() {
@@ -1045,19 +1082,19 @@ impl Parser<'_> {
 
     fn arrow_ahead(&self) -> bool {
         if matches!(self.tok(), Tok::Word(w) if !RESERVED.contains(&&**w)) {
-            return self.is_at(self.at + 1, "=>");
+            return self.is_after(1, "=>");
         }
         if !self.is("(") {
             return false;
         }
         let mut depth = 0;
-        for i in self.at..self.toks.len() {
-            match self.toks[i].tok {
+        for (i, t) in self.ahead.rest().iter().enumerate() {
+            match t.tok {
                 Tok::Punct("(" | "[" | "{") => depth += 1,
                 Tok::Punct(")" | "]" | "}") => {
                     depth -= 1;
                     if depth == 0 {
-                        return self.is_at(i + 1, "=>");
+                        return self.is_after(i + 1, "=>");
                     }
                 }
                 _ => {}
@@ -1111,8 +1148,8 @@ impl Parser<'_> {
     fn postfix(&mut self) -> Result<Expr> {
         let e = self.chain()?;
         let add = match self.tok() {
-            Tok::Punct("++") if !self.toks[self.at].fresh => 1.0,
-            Tok::Punct("--") if !self.toks[self.at].fresh => -1.0,
+            Tok::Punct("++") if !self.ahead.look(0).fresh => 1.0,
+            Tok::Punct("--") if !self.ahead.look(0).fresh => -1.0,
             _ => return Ok(e),
         };
         let line = self.line();
@@ -1136,12 +1173,12 @@ impl Parser<'_> {
                 self.expect("]")?;
                 e = self.make(line, Kind::Index(Box::new(e), Box::new(i), maybe))?;
             } else if maybe || self.eat(".") {
-                let Tok::Word(name) = self.next() else {
-                    self.at -= 1;
+                let Tok::Word(name) = self.tok().clone() else {
                     return self.fail(&format!("expected a property name but found {}", self.found()));
                 };
+                self.next();
                 e = self.make(line, Kind::Member(Box::new(e), name, maybe))?;
-            } else if matches!(self.tok(), Tok::Template(..)) && !self.toks[self.at].fresh {
+            } else if matches!(self.tok(), Tok::Template(..)) && !self.ahead.look(0).fresh {
                 return self.fail("tagged texts aren't supported");
             } else if optional {
                 return self.make(line, Kind::Chain(Box::new(e)));
@@ -1165,6 +1202,9 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
+        if matches!(self.tok(), Tok::End) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
+            return self.fail(&format!("unexpected {}", self.found()));
+        }
         let kind = match self.next() {
             Tok::Num(n) => Kind::Num(n),
             Tok::Str(s) => Kind::Str(s),
@@ -1172,11 +1212,11 @@ impl Parser<'_> {
                 let mut values = vec![];
                 for (src, line) in parts {
                     // Read the inner code with the same parser, so that limits still hold.
-                    let outer = (core::mem::replace(&mut self.toks, tokens(&src, line)?), core::mem::take(&mut self.at));
+                    let outer = core::mem::replace(&mut self.ahead, Ahead::new(tokens(&src, line)?));
                     let e = self.expression();
                     let whole = self.is_end();
                     let found = self.found();
-                    (self.toks, self.at) = outer;
+                    self.ahead = outer;
                     values.push(e?);
                     if !whole {
                         return Err((line, format!("unexpected {found} inside ${{ }}")));
@@ -1190,7 +1230,7 @@ impl Parser<'_> {
                 return Ok(e);
             }
             Tok::Punct("[") => Kind::Array(self.args("]")?),
-            Tok::Punct("{") => self.object()?,
+            Tok::Punct(_) | Tok::End => self.object()?,
             Tok::Word(w) => match &*w {
                 "true" => Kind::Bool(true),
                 "false" => Kind::Bool(false),
@@ -1209,10 +1249,6 @@ impl Parser<'_> {
                 w if RESERVED.contains(&w) => return Err((line, format!("unexpected {w}"))),
                 w => Kind::Var(self.names.get(w)),
             },
-            _ => {
-                self.at -= !self.is_end() as usize;
-                return self.fail(&format!("unexpected {}", self.found()));
-            }
         };
         self.make(line, kind)
     }
@@ -1224,7 +1260,7 @@ impl Parser<'_> {
                 props.push(Prop::Spread(self.assignment()?));
             } else {
                 let line = self.line();
-                if (self.is("get") || self.is("set") || self.is("async")) && matches!(self.toks[self.at + 1].tok, Tok::Word(_)) {
+                if (self.is("get") || self.is("set") || self.is("async")) && matches!(self.ahead.look(1).tok, Tok::Word(_)) {
                     return self.fail("get, set and async aren't supported in objects");
                 }
                 let shorthand = match self.tok() {

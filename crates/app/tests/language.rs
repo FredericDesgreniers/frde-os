@@ -2,50 +2,10 @@
 use fos_app::{apply, diff, fits, try_out, App, Host, Input, Press};
 use fos_ui::Node;
 use serde_json::{json, Value};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-/// Counts what each thread has in use, to see that no code can take all of it.
-struct Counted;
-thread_local! {
-    static USED: Cell<isize> = const { Cell::new(0) };
-    static MOST: Cell<isize> = const { Cell::new(0) };
-}
-fn count(bytes: isize) {
-    // At the end of a thread there is nothing left to count with.
-    let _ = USED.try_with(|used| {
-        used.set(used.get() + bytes);
-        let _ = MOST.try_with(|most| most.set(most.get().max(used.get())));
-    });
-}
-// SAFETY: everything is passed on to the system's as it is.
-unsafe impl GlobalAlloc for Counted {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        count(l.size() as isize);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        count(-(l.size() as isize));
-        unsafe { System.dealloc(p, l) }
-    }
-}
-#[global_allocator]
-static MEMORY: Counted = Counted;
-
-/// Nanoseconds that this thread has worked. Unlike a clock, it doesn't matter to
-/// this how busy the computer is with other things.
-fn worked() -> u64 {
-    #[repr(C)]
-    struct Time(i64, i64);
-    extern "C" {
-        fn clock_gettime(clock: i32, to: *mut Time) -> i32;
-    }
-    const THREAD_CPUTIME: i32 = 3;
-    let mut t = Time(0, 0);
-    // SAFETY: this is the function's signature on 64-bit Linux, and `t` is ours.
-    assert_eq!(unsafe { clock_gettime(THREAD_CPUTIME, &mut t) }, 0);
-    t.0 as u64 * 1_000_000_000 + t.1 as u64
-}
+mod cost;
+use cost::{used, worked};
 
 struct Nothing;
 impl Host for Nothing {
@@ -474,6 +434,79 @@ fn long_code_is_paid_for() {
     std::thread::scope(|s| code.chunks(8).for_each(|some| drop(s.spawn(move || some.iter().for_each(one)))));
 }
 
+/// Short code can be slow too, if something in it is read again for each level that
+/// it's in. So this puts everything that can hold other code into everything else.
+#[test]
+fn deep_code_is_paid_for() {
+    let parts = [
+        ("for (let [a = () => {", "}] = []; ;) break;"),
+        ("for (const [a = () => {", "}] of []) break;"),
+        ("for (const {a = () => {", "}} of []) break;"),
+        ("for (let a = () => {", "}; ;) break;"),
+        ("for (a = () => {", "}; ;) break;"),
+        ("for (;; (() => {", "})()) break;"),
+        ("let {[(() => {", "})()]: b} = 0;"),
+        ("let {a: b = () => {", "}} = 0;"),
+        ("let {a: {b = () => {", "}}} = 0;"),
+        ("let {b = () => {", "}} = 0;"),
+        ("let [[[b = () => {", "}]]] = 0;"),
+        ("let a = 1, b = () => {", "};"),
+        ("(a = () => {", "}) => 1;"),
+        ("((((((a = () => {", "}))))));"),
+        ("(([a = () => {", "}]) => 1);"),
+        ("(({a = () => {", "}}) => 1);"),
+        ("(({[() => {", "}]: b}) => 1);"),
+        ("[a = () => {", "}] = [];"),
+        ("({a: b = () => {", "}} = {});"),
+        ("({a = () => {", "}} = {});"),
+        ("[[[b = () => {", "}]]] = [];"),
+        ("({a: () => {", "}, b: {c: 1}});"),
+        ("({a() {", "}});"),
+        ("function f(a = () => {", "}, ...[b]) {}"),
+        ("function f() {", "}"),
+        ("a ? b : (() => {", "})();"),
+        ("a = b = c = () => {", "};"),
+        ("a?.b?.[() => {", "}]?.();"),
+        ("-(!(() => {", "}));"),
+        ("`${`${(() => {", "})()}`}`;"),
+        ("switch (() => {", "}) { case 1: default: }"),
+        ("switch (1) { case () => {", "}: }"),
+        ("try {", "} catch ({a}) {} finally {}"),
+        ("try {} catch ({a = () => {", "}}) {}"),
+        ("if (() => {", "}) {} else {}"),
+        ("if (1) {} else {", "}"),
+        ("a: b: {", "}"),
+        ("do {", "} while (0);"),
+        ("while (0) {", "}"),
+        ("new Set(() => {", "});"),
+        ("return () => {", "};"),
+    ];
+    let read = |code: &str| {
+        let host = Files(vec![], Default::default());
+        let start = worked();
+        let mut error = None;
+        // It's only read, since the whole is in a function.
+        let most = used(|| error = fos_app::script(code, &host).error);
+        let nanos = worked() - start;
+        assert!(error.as_ref().is_none_or(|e| e.contains("nested too deeply") || e.contains("split it up")), "{error:?}: {code}");
+        nanos < 3_000_000 + 300 * host.1.get() && most < 100
+    };
+    let mut slow = vec![];
+    for (n, a) in parts.iter().enumerate() {
+        for b in &parts[n..] {
+            // First a little, or what is slow would take forever.
+            for levels in [6, 8, 12, 50] {
+                let code = format!("function all() {{ {}{} }}", [a.0, b.0].concat().repeat(levels), [b.1, a.1].concat().repeat(levels));
+                if !(0..4).any(|_| read(&code)) {
+                    slow.push(format!("{levels} times {} … and {} …", a.0, b.0));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{} are slow: {slow:#?}", slow.len());
+}
+
 /// What an app leaves in its variables is saved and loaded around every input,
 /// and what it shows is made into components.
 #[test]
@@ -491,6 +524,9 @@ fn large_apps_are_paid_for() {
         "state = {}; state[k] = () => 1",
         "actions[k]()",
         "throw {name: 'Error', message: k}",
+        // Many changes under a long name.
+        "state = {[k.slice(0, 60000)]: Array(20000).fill(state.old ? 0 : 1)}",
+        "state = state.old ? {[k.slice(0, 60000)]: Array(20000).fill(0)} : {[k.slice(0, 60000)]: Object.values(state)[0].map((x, i) => i % 3 ? x : x + 1)}",
     ];
     let views = [
         "Array(100000).fill({type: 'text', text: 'a'})",
@@ -509,10 +545,9 @@ fn large_apps_are_paid_for() {
     let mut fine = |what: &str, host: &Files, run: &mut dyn FnMut()| {
         let fine = (0..4).any(|_| {
             host.1.set(0);
-            let (start, before) = (worked(), USED.get());
-            MOST.set(before);
-            run();
-            let (nanos, most) = (worked() - start, (MOST.get() - before) >> 20);
+            let start = worked();
+            let most = used(&mut *run);
+            let nanos = worked() - start;
             last = format!("{what}: {} ms and {most} MB for {} steps", nanos / 1_000_000, host.1.get());
             nanos < 1_000_000 + 300 * host.1.get() && most < 200
         });
@@ -534,7 +569,15 @@ fn large_apps_are_paid_for() {
             let (mut app, _) = App::start(&code, &Value::Null, &host).unwrap();
             // Twice, since the second starts from what the first one left.
             for _ in 0..2 {
+                let before = app.vars.clone();
                 fine(&format!("{size}, {what}"), &host, &mut || drop(app.input(&host, Input::Key("a".into()))));
+                // What changed is kept in the log, so it can't be much larger than all of it.
+                let mut changes = vec![];
+                assert!(used(|| changes = diff(&before, &app.vars)) < 20, "{size}, {what}");
+                assert!(serde_json::to_string(&changes).unwrap().len() < 200_000, "{size}, {what}");
+                let mut after = before;
+                apply(&mut after, &changes);
+                assert!(after == app.vars, "{size}, {what}");
             }
         }
     }
@@ -578,13 +621,12 @@ fn timed(code: &str) -> (u64, u64, isize) {
         }
     }
     let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0));
-    let before = USED.get();
-    MOST.set(before);
-    let ran = fos_app::script(code, &host);
+    let mut ran = Default::default();
+    let most = used(|| ran = fos_app::script(code, &host));
     // Without a word from the code there was none.
     assert!(host.0.get() > 1 || ran.error.is_some_and(|e| e.contains("too")), "this isn't code: {}", code.chars().take(300).collect::<String>());
     let took = host.1.get().map_or(0, |start| worked() - start);
-    (took, host.2.get(), (MOST.get() - before) >> 20)
+    (took, host.2.get(), most)
 }
 
 const COUNTER: &str = r#"
@@ -645,6 +687,24 @@ fn trying_out_finds_what_would_break_later() {
     try_out(&web("if (e.status == 200) JSON.parse(e.body)"), &Value::Null, &Nothing, &ok).unwrap();
     let e = try_out(COUNTER, &Value::Null, &Nothing, &|_| Err("no".into())).unwrap_err();
     assert!(e.contains("no"));
+}
+
+/// However many ways there are to use it, and whichever of them is slow.
+#[test]
+fn trying_out_stops() {
+    let work = "for (let i = 0; i < 100000; i++) {}";
+    let asks = "for (let i = 0; i < 20; i++) os({do: 'web.request', url: 'https://a.test', tag: 't' + i});";
+    for slow in [
+        format!("{asks} function event(e) {{ {work} }} function view() {{ return ['x'] }}"),
+        format!("{asks} function event(e) {{}} function view() {{ {work} return ['x'] }}"),
+        format!("function tick() {{ {work} }} function view() {{ {work} return ['x'] }}"),
+        format!("function key() {{ {work} }} function view() {{ {work} return ['x'] }}"),
+        format!("function view() {{ {work} return Array(24).fill(0).map((x, i) => ({{type: 'button', label: 'b' + i, action: () => {{ {work} }}}})) }}"),
+    ] {
+        let host = Files(vec![], Default::default());
+        try_out(&slow, &Value::Null, &host, &|_| Ok(())).unwrap();
+        assert!(host.1.get() < 15_000_000, "{} steps: {slow}", host.1.get());
+    }
 }
 
 /// An app can be of use to others without a screen.

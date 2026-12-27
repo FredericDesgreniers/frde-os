@@ -616,13 +616,32 @@ impl Host for Counting<'_> {
     }
 }
 
+/// Why trying an app out ends early. As an error, so that `?` passes it on and no
+/// loop can go on by mistake.
+enum End {
+    /// It took as much as it may, and nothing was wrong until then.
+    Enough,
+    Wrong(String),
+}
+impl From<String> for End {
+    fn from(e: String) -> Self {
+        End::Wrong(e)
+    }
+}
+
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.
 pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
+    match try_all(code, saved, host, valid) {
+        Err(End::Wrong(e)) => Err(e),
+        Ok(()) | Err(End::Enough) => Ok(()),
+    }
+}
+
+fn try_all(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), End> {
     let host = &Counting { host, steps: Cell::new(0) };
-    // False when it has been tried enough.
     let tags = RefCell::new(Vec::<Json>::new());
-    let check = |did: Did, app: &App| -> Result<bool, String> {
+    let check = |did: Did, app: &App| -> Result<(), End> {
         for c in &did.commands {
             let mut tags = tags.borrow_mut();
             if c["tag"].is_string() && !tags.contains(&c["tag"]) && tags.len() < 20 {
@@ -632,7 +651,7 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
         }
         let node = app.view(host)?;
         node.validate(&mut |a| if a["do"] == CALL { Ok(()) } else { valid(a) }).map_err(|e| e.0)?;
-        Ok(host.steps.get() < TRIAL_STEPS)
+        if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }
     };
     let (mut app, did) = App::start(code, saved, host)?;
     check(did, &app)?;
@@ -641,16 +660,12 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
     for round in 0..3 {
         for _ in 0..if app.program.ticks { 20 } else { 0 } {
             let did = app.tick(host)?;
-            if !check(did, &app)? {
-                return Ok(());
-            }
+            check(did, &app)?;
         }
         if app.program.keys && round < 2 {
             for k in ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft", " ", "Enter", "w", "a"] {
                 let did = app.key(host, k)?;
-                if !check(did, &app)? {
-                    return Ok(());
-                }
+                check(did, &app)?;
             }
         }
         // Buttons may only make sense on the screen they are on, so start from there.
@@ -666,9 +681,7 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
             for p in presses.into_iter().take(24) {
                 app.vars = begun.clone();
                 let did = app.input(host, Input::Press(p))?;
-                if !check(did, &app)? {
-                    return Ok(());
-                }
+                check(did, &app)?;
             }
             app.vars = later;
         }
