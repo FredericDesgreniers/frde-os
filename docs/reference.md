@@ -37,6 +37,12 @@ same code, compiled to WebAssembly. `./os site ~/Code/frde.me` builds it
 into the website, whose server has the model's key and the limits on spending.
 It needs `wasm-opt`, from the package `binaryen`.
 
+`./os land` puts every version of `main` on https://frde.me/os. It builds it into
+a new copy of the website in `run/site`, runs the website's own tests with `bun`,
+pushes, and waits until the page shows it. If that fails, `main` has still moved
+and the website keeps the version before. `./os publish` tries again. It only
+publishes `main`, and needs the right to push to the website.
+
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. A second tab can't have it too, so that one runs from memory.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
@@ -68,7 +74,7 @@ world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
-`./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
+`./os check` and `./os e2e`, moves `main`, and publishes it. Any edit needs a new review,
 and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
