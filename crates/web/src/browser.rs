@@ -252,7 +252,10 @@ extern "C" fn step(now: f64, up: f64) {
         unsafe { trouble(text.as_ptr(), text.len()) }
     }
     if let Some(name) = out.give {
-        tab(|t| Ok(drop(t.give())));
+        tab(|t| {
+            t.give();
+            Ok(())
+        });
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { give(name.as_ptr(), name.len()) }
     }

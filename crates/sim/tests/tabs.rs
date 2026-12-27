@@ -396,11 +396,13 @@ fn chaos(seeds: std::ops::Range<u64>) {
         b.agree();
         let s = b.state(b.host.as_ref().unwrap());
         let mut labels: Vec<_> = s.timers.values().map(|t| t.label.clone()).collect();
-        (labels.sort(), sure.sort());
+        labels.sort();
+        sure.sort();
         assert_eq!(labels, sure, "seed {seed}");
         assert!(s.turns.is_empty(), "seed {seed}");
         let mut screens: Vec<_> = b.tabs.values().map(|(t, _)| t.screen().unwrap()).collect();
-        (screens.sort(), screens.dedup());
+        screens.sort();
+        screens.dedup();
         assert_eq!(screens.len(), b.tabs.len(), "seed {seed}: two tabs share a screen");
         moves += b.moves;
     }
