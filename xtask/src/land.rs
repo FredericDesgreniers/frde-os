@@ -128,6 +128,12 @@ pub fn review() {
     if changed.iter().any(|f| f == "layers.toml") {
         println!("It changes layers.toml, which says who may use what. Say whether each change there is needed.");
     }
+    let rules = |commit: &str| git(&dir, &["show", &format!("{commit}:rules.toml")]).unwrap_or_default();
+    let base = or_stop(git(&dir, &["merge-base", "main", "HEAD"]));
+    let entries = rules::changed(&rules(&base), &rules("HEAD"));
+    if !entries.is_empty() {
+        println!("It adds or changes these rules in rules.toml. For each, say whether `without` takes out exactly that rule, and whether its test then fails because of that:\n- {}", entries.join("\n- "));
+    }
     println!("Earlier reviews, if any: {}", file.parent().unwrap().display());
     for c in check::crates() {
         let contract = c.contract();

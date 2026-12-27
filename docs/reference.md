@@ -116,10 +116,11 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. Any edit needs a new review,
-and so does a change on `main` to the same files. Two things are taken on trust:
-that someone else wrote the review, and that `--owner-said-yes` is true. It is
+and so does a change on `main` to the same files. Three things are taken on trust:
+that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
+`rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests and e2e cases that got weaker,
+`review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 

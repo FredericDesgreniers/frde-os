@@ -152,6 +152,13 @@ code = "a.code == b.code && a.tree == b.tree"
 without = "{ let _ = (a, b); true }"
 test = "crates/sim/tests/screen.rs undo_keeps_a_view_that_changed_since"
 
+[[rule]]
+rule = "Dropped history isn't overwritten before the drop is saved"
+file = "crates/log/src/history.rs"
+code = "self.history.done.rings[tier].tail + len"
+without = "self.history.now.rings[tier].tail + len"
+test = "crates/sim/tests/log_chaos.rs dropped_history_stays_until_that_is_saved"
+
 # Erasing
 
 [[rule]]
@@ -169,7 +176,7 @@ without = ""
 test = "crates/sim/tests/history.rs erasing_takes_what_an_agent_read"
 
 [[rule]]
-rule = "Dropped history is only cleared once that is saved"
+rule = "Clearing old data isn't called done while some of it has to wait"
 file = "crates/log/src/history.rs"
 code = '''
 match self.commit_history() {

@@ -16,7 +16,7 @@ use std::{
 /// A test that takes longer is too slow to guard a rule.
 const TEST_SECS: u64 = 60;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
     /// What always holds, in plain words.
@@ -49,6 +49,13 @@ fn parse(text: &str) -> Result<Vec<Rule>, String> {
 pub fn gone(old: &str, new: &str) -> Vec<String> {
     let names = |text| -> BTreeSet<String> { parse(text).unwrap_or_default().into_iter().map(|r| r.rule).collect() };
     names(old).difference(&names(new)).cloned().collect()
+}
+
+/// The rules that are new or have another entry than before. Whether such an entry
+/// is honest takes judgement, so the reviewer hears of them.
+pub fn changed(old: &str, new: &str) -> Vec<String> {
+    let old = parse(old).unwrap_or_default();
+    parse(new).unwrap_or_default().into_iter().filter(|r| !old.contains(r)).map(|r| r.rule).collect()
 }
 
 /// A file in which every rule has a switch. They are numbered as in the list.
@@ -287,6 +294,11 @@ mod tests {
         assert_eq!(gone(&format!("{one}{two}"), &two), ["one"]);
         assert_eq!(gone(&one, "not a list"), ["one"]);
         assert!(parse(&format!("{one}{one}")).is_err());
+        assert_eq!(changed(&one, &format!("{one}{two}")), ["two"]);
+        assert_eq!(changed(&format!("{one}{two}"), &two), [""; 0]);
+        for other in [rule("one", "c", "b", "t"), rule("one", "a", "c", "t"), rule("one", "a", "b", "other")] {
+            assert_eq!((gone(&one, &other).len(), changed(&one, &other)), (0, vec!["one".to_string()]));
+        }
     }
 
     /// On a small system of its own, with every way in which a rule can be without a guard.
