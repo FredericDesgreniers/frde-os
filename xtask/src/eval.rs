@@ -216,9 +216,9 @@ fn tasks() -> Vec<Task> {
             let Some(mut p) = Player::new(a) else { return false };
             let add = |p: &mut Player, what: &str| {
                 p.typed = what.into();
-                p.press("add") && p.text().contains(what)
+                p.press("add") && p.names(what)
             };
-            add(&mut p, "milk") && add(&mut p, "bread") && p.text().contains("milk") && p.fine
+            add(&mut p, "milk") && add(&mut p, "bread") && p.names("milk") && p.fine
         }),
         task("make a stopwatch with start, stop and reset", vec![], |a| {
             let Some(mut p) = Player::new(a) else { return false };
@@ -374,6 +374,12 @@ impl<'a> Player<'a> {
     }
     fn picture(&mut self) -> String {
         format!("{:?}", self.tree())
+    }
+    /// Whether it shows this, also as a button, such as one that ticks it off.
+    fn names(&mut self, what: &str) -> bool {
+        let mut found = self.text().contains(what);
+        self.tree().walk(&mut |n| found |= matches!(n, Node::Button { label, .. } if label.contains(what)));
+        found
     }
     /// Everything it says, except on buttons.
     fn text(&mut self) -> String {

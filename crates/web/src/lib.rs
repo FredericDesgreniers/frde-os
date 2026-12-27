@@ -13,7 +13,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Intent, Key, Shell, Status, To};
+use fos_shell::{Demo, Edit, Intent, Key, Outside, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 use sites::Fetches;
@@ -36,8 +36,6 @@ pub enum Event {
     Drag(i32, i32),
     /// Pixels, downwards.
     Wheel(i32),
-    /// One of the requests that the page suggests.
-    Ask(String),
     Size(i32, i32),
     Online(bool),
     /// The answer to a request. Its body comes separately.
@@ -48,6 +46,11 @@ pub enum Event {
     Failed { id: u64, reason: String },
     /// The visitor signed in to Google, and this proves it for so many seconds.
     Google { token: String, seconds: u64 },
+    /// The page can connect a Google account.
+    #[serde(rename = "can_connect")]
+    CanConnect,
+    /// Whether that worked, for someone who just tried.
+    Connected(bool),
 }
 
 /// The key we know for a browser's name of it.
@@ -95,14 +98,26 @@ fn edit(name: &str) -> Option<Key> {
     }))
 }
 
+/// The model that the website's server asks.
+#[derive(Deserialize)]
+struct Model {
+    name: String,
+    maker: String,
+    id: String,
+}
+
 /// What the page has to do after a step.
 #[derive(Default)]
 pub struct Step {
     pub requests: Vec<(u64, Request)>,
     /// The part of the picture that changed.
     pub drawn: Option<Rect>,
+    /// Where the texts are that can be typed in, if that changed.
+    pub texts: Option<Vec<Rect>>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
+    /// What only the page can do for someone who asks for it.
+    pub outside: Option<Outside>,
     /// Turn off, or on again.
     pub power: Option<bool>,
 }
@@ -119,6 +134,7 @@ pub struct Machine<D> {
     frame: Vec<u32>,
     dirty: bool,
     seen: (u64, u64),
+    texts: Vec<Rect>,
     glided: u64,
     drawn_second: u64,
 }
@@ -139,10 +155,11 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let shell = Shell::new(rt.state());
+        let Model { name, maker, id } = serde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
+        let shell = Shell::new(rt.state()).demo(Demo { model: name, maker, id, credits: sites::credits(), can_connect: false });
         Ok(Machine {
             rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
-            size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
+            size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), texts: Vec::new(), glided: 0, drawn_second: 0,
         })
     }
 
@@ -156,6 +173,10 @@ impl<D: BlockDevice> Machine<D> {
     pub fn notify(&mut self, text: String) {
         self.shell.notify(text);
         self.dirty = true;
+    }
+    /// Where the texts are that can be typed in.
+    pub fn texts(&self) -> &[Rect] {
+        &self.texts
     }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
@@ -181,7 +202,6 @@ impl<D: BlockDevice> Machine<D> {
                 self.shell.wheel(d);
                 None
             }
-            Event::Ask(text) => self.shell.say(&text, self.rt.state()),
             Event::Size(w, h) => {
                 self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1));
                 None
@@ -202,6 +222,15 @@ impl<D: BlockDevice> Machine<D> {
                 self.fetches.failed(id, reason);
                 None
             }
+            Event::CanConnect => {
+                self.shell.can_connect();
+                None
+            }
+            Event::Connected(all) => {
+                // The page may say so, but only the proof counts.
+                self.shell.notify(if all && self.fetches.knows_visitor() { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
+                None
+            }
             Event::Google { token, seconds } => {
                 self.fetches.signed_in(token, seconds);
                 None
@@ -220,7 +249,7 @@ impl<D: BlockDevice> Machine<D> {
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step { copied: self.shell.take_copied(), ..Step::default() };
+        let mut out = Step { copied: self.shell.take_copied(), outside: self.shell.take_outside(), ..Step::default() };
         if let Some(c) = self.shell.left(self.rt.state()) {
             self.rt.submit(now, Actor::User, c)?;
         }
@@ -263,6 +292,11 @@ impl<D: BlockDevice> Machine<D> {
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
             self.fonts.warm();
+        }
+        let texts = self.shell.texts();
+        if texts != self.texts {
+            out.texts = Some(texts.clone());
+            self.texts = texts;
         }
         out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
