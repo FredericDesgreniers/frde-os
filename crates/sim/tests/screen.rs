@@ -600,17 +600,43 @@ fn the_agent_knows_what_a_press_led_to() {
     }
     let acts = d.rt.state().acts.clone();
     let find = |what: &str| acts.iter().find(|a| a.what.contains(what)).unwrap_or_else(|| panic!("{what}: {acts:?}"));
-    let removed = &find("pressed Remove").changed;
+    let removed = &find("pressed Remove").changed[0];
     assert!(removed.starts_with("Now state.items lost [{") && removed.contains("number 7"), "{removed}");
     assert_eq!(removed.matches("number").count(), 1, "{removed}");
-    assert_eq!(find("pressed Clean up").changed, "It deleted notes.txt.");
+    assert_eq!(find("pressed Clean up").changed, ["Then: deleted notes.txt."]);
     assert!(find("pressed yyy").what.len() < 200);
     find("send to Sam: hello");
+    assert!(!format!("{:?}", d.rt.state().recent).contains("hello"));
     // What it does later by itself is not from the press.
     d.rt.submit(d.now, Actor::User, press("Clean up", 0)).unwrap();
     d.pass(5000);
     assert!(d.rt.state().files.contains_key("tick.txt"));
     assert!(!format!("{:?}", d.rt.state().acts).contains("tick.txt"));
+
+    // A press that goes through another app shows all of it. A crash belongs
+    // to a press that caused it, and not to one from long before.
+    let code = "let state = {n: 0}; let every = 1000; let left = 3; const e = 'é'.repeat(400);
+        function tick() { if (state.n && --left < 0) state.n.x.y = 1 }
+        function view() { return [{type: 'button', label: 'Go', action: () => { state.n++; state.long = e;
+            os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
+        {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
+    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
+    let first = |button: &str| Command::AppPress { name: "First".into(), press: serde_json::from_value(serde_json::json!({"button": button})).unwrap() };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    for c in [save, write, Command::ViewOpen { name: "First".into() }, first("Go")] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let went = d.rt.state().acts.back().unwrap().clone();
+    let all = went.changed.join(" ");
+    assert!(all.starts_with("Now state.n = 1 (was 0), state.long = "), "{all}");
+    assert!(all.contains("Then: Long: pressed Clean up. Then: deleted notes.txt. Then: wrote a.txt (1 B)."), "{all}");
+    d.pass(6000);
+    assert!(d.rt.state().views["First"].error.is_some());
+    assert_eq!(d.rt.state().acts.back(), Some(&went));
+    d.rt.submit(d.now, Actor::User, Command::AppRestart { name: "First".into(), fresh: false }).unwrap();
+    d.rt.submit(d.now, Actor::User, first("Break")).unwrap();
+    let broke = d.rt.state().acts.back().unwrap();
+    assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
 }
 
 /// Disks from before apps were reductions still open, with their data.

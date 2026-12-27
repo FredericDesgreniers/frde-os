@@ -46,7 +46,7 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
             .map(|c| json!({"from": c.from, "text": preview(&c.text), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
-            .map(|a| json!({"did": a.what, "changed": a.changed, "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
+            .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
         "files": state.files.iter()
             .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
         "timers": state.timers.iter()
