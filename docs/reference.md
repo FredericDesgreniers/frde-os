@@ -45,6 +45,10 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. A second tab can't have it too, so that one runs from memory.
+- The display sets the pace: the machine goes around once for each picture it
+  shows, and ten times a second when nobody sees the page. The shell only draws
+  what changed. `little_is_drawn_again` limits how much that is, and
+  `random_input` compares it with drawing everything.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - Only the model goes through the website, because it costs money. Everything else

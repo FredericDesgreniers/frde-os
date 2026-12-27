@@ -297,6 +297,44 @@ fn scrolling_glides_to_its_place() {
     assert!(picture(&mut shell) == last);
 }
 
+/// Smooth means little work for each frame, so only what changed is drawn
+/// again. Time depends on the machine, but the size of that doesn't.
+#[test]
+fn little_is_drawn_again() {
+    let mut d = Desk::new("Walk", WALKER);
+    let mut now = 1000;
+    let mut frame = |d: &mut Desk, ms: u64, new: bool| {
+        now += ms;
+        let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+        match d.shell.glide(ms) {
+            _ if new => d.shell.draw(d.rt.state(), now, STATUS, &mut c, &mut d.fonts),
+            true => d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts),
+            false => fos_ui::Rect::default(),
+        }
+    };
+    let mut settle = |d: &mut Desk| {
+        frame(d, 0, true);
+        (0..200).for_each(|_| drop(frame(d, 50, false)));
+        frame(d, 0, true);
+        frame(d, 0, true)
+    };
+    let pill = |r: fos_ui::Rect| r.w <= 440 && r.h <= 54 && r.y > H - 80;
+    // Nothing is new, except the light on the ring.
+    d.key(Key::Esc);
+    let r = settle(&mut d);
+    assert!(pill(r), "{r:?}");
+    d.key(Key::Char('a'));
+    let r = settle(&mut d);
+    assert!(pill(r), "{r:?}");
+
+    // The agent works, with the conversation open: only its ring turns.
+    d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    d.key(Key::Enter);
+    d.key(Key::Agent);
+    let r = settle(&mut d);
+    assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
+}
+
 /// The model is told about every command and component there is, and every
 /// example it sees is one the system accepts.
 #[test]

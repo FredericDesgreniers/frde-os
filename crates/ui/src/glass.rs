@@ -253,22 +253,24 @@ pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         h * top + tall * h / 256 * (at(wide) + at(wide * 5 / 2) / 3)
     };
     let lines: Vec<[i32; 3]> = (0..w).map(|x| HILLS.map(|hill| line(x, hill))).collect();
+    // Each hill's colour, by how far below its top. The crest catches a little of the sky's light.
+    let deepest = h / 4;
+    let shades = t.hills.map(|color| -> Vec<u32> {
+        (0..=deepest).map(|d| mix(color, t.sky[2], soft(d, deepest, 60))).collect()
+    });
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
         let part = y * 512 / h;
         let sky = if part < 256 { mix(t.sky[0], t.sky[1], part as u32) } else { mix(t.sky[1], t.sky[2], part as u32 - 256) };
-        for tops in &lines {
-            let mut p = sky;
-            for (top, color) in tops.iter().zip(t.hills) {
+        out.extend(lines.iter().map(|tops| {
+            tops.iter().zip(&shades).fold(sky, |p, (top, shades)| {
                 let inside = y * 256 + 128 - top;
-                if inside > 0 {
-                    // The crest catches a little of the sky's light.
-                    let crest = soft((inside >> 8).min(h / 4), h / 4, 60);
-                    p = mix(p, mix(color, t.sky[2], crest), inside.min(256) as u32);
+                if inside <= 0 {
+                    return p;
                 }
-            }
-            out.push(p);
-        }
+                mix(p, shades[(inside >> 8).min(deepest) as usize], inside.min(256) as u32)
+            })
+        }));
     }
     out
 }
