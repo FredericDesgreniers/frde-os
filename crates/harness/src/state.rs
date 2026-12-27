@@ -316,8 +316,9 @@ impl State {
             // The chat has these.
             Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
-                if let (Input::Key(_), Actor::User, Some(last)) = (input, &ev.by, self.acts.back_mut()) {
-                    self.typing = Some(name.clone());
+                let typed = matches!((input, &ev.by), (Input::Key(_), Actor::User));
+                self.typing = typed.then(|| name.clone());
+                if let (true, Some(last)) = (typed, self.acts.back_mut()) {
                     let typing = typing.as_ref() == Some(name) && ev.at.saturating_sub(last.at) < TYPING_MS;
                     if typing && last.what.len() < 300 {
                         last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));

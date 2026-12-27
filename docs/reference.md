@@ -158,7 +158,7 @@ of the screen is drawn again.
 Everything, without asking: files, timers, views, messages, web requests with
 any method, prompting itself, and restarting. Every event records who caused it,
 and which event led to it: a press leads to the commands that an app then gives, and
-to the answers that these get later.
+to the answers that these get later. What the agent does has the number of its request instead.
 `Runtime::run` in `crates/harness` is the one place every command passes, so
 that is where a later layer could judge them.
 

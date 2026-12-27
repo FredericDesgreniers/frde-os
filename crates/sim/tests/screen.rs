@@ -865,6 +865,15 @@ fn acts_are_neither_split_nor_merged() {
     assert_eq!(d.rt.state().acts.len(), before + 1);
     assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
 
+    // Also the very first ones.
+    let mut rt = runtime();
+    let agent = Actor::Agent { turn: 9 };
+    rt.submit(1000, agent, Command::ViewSave { name: "Walk".into(), tree: None, code: Some(WALKER.into()) }).unwrap();
+    for key in ["a", "b"] {
+        rt.submit(1000, Actor::User, Command::AppKey { name: "Walk".into(), key: key.into() }).unwrap();
+    }
+    assert_eq!(rt.state().acts.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["Walk: key a, b"]);
+
     let key = |d: &mut Desk| {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Walk".into(), key: "ArrowRight".into() }).unwrap();
         d.pass(500);
