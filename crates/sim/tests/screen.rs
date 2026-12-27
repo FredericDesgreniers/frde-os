@@ -876,6 +876,27 @@ fn acts_are_neither_split_nor_merged() {
     d.rt.submit(d.now, Actor::Agent { turn: 9 }, set).unwrap();
     assert_eq!(key(&mut d), "Walk: key ArrowRight");
     assert_eq!(d.data("Walk")["x"], 60);
+    // Neither does a question, nor a button that gives the same key.
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "why?".into() }).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
+    assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+}
+
+/// Who repeats something that was interrupted did what comes of it.
+#[test]
+fn a_repeated_message_is_whose_who_repeats_it() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::Agent { turn: 9 }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Unknown).unwrap();
+    assert!(rt.state().acts.is_empty());
+    rt.submit(2000, Actor::User, Command::Resolve { id, again: true }).unwrap();
+    assert_eq!(rt.pump(2000).unwrap()[0].id, id);
+    rt.effect_done(3000, id, EffectResult::Ok(String::new())).unwrap();
+    let act = rt.state().acts.back().unwrap();
+    assert!(act.what.contains("repeated: send to Sam: hi") && act.changed.join(" ").contains("finished: ok"), "{act:?}");
 }
 
 /// Clicks through the real screen: the agent can tell the person's button from
@@ -933,6 +954,28 @@ fn old_logs_still_open() {
     rt.submit(1000, Actor::User, key("Two")).unwrap();
     assert_eq!(rt.state().views["Walk"].vars["state"]["x"], 90);
     assert_eq!(rt.state().views["Two"].vars["state"]["x"], 19);
+}
+
+/// Disks from before events knew what led to them still open, also with a
+/// request under way, and nothing is credited to the wrong act.
+#[test]
+fn old_disks_without_causes_still_open() {
+    let mut state = serde_json::to_value(State::default()).unwrap();
+    state["next_id"] = 8.into();
+    state["events"] = 5.into();
+    state["answering"] = true.into();
+    state["acts"] = serde_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
+    state["effects"] = serde_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
+    state.as_object_mut().unwrap().remove("typing");
+    let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    log.append(&[serde_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
+    rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert!(rt.state().files.contains_key("old.txt"));
+    let acts: Vec<_> = rt.state().acts.iter().map(|a| (a.what.as_str(), a.changed.len())).collect();
+    assert_eq!(acts, [("Old: pressed Go", 1), ("Old: pressed a button: theme light", 0)]);
 }
 
 /// Typing goes to a game while it's in use, and to the prompt otherwise.

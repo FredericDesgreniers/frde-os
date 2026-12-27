@@ -200,9 +200,9 @@ pub struct State {
     /// The latest things the person did directly, for the agent to know about.
     #[serde(default)]
     pub acts: VecDeque<Act>,
-    /// Whether the last act was a key, and the agent did nothing since.
+    /// The app that the last act was a key in, while nobody else did anything since.
     #[serde(default)]
-    typing: bool,
+    typing: Option<String>,
 }
 
 impl Default for State {
@@ -227,7 +227,7 @@ impl Default for State {
             ticked: 0,
             signals: VecDeque::new(),
             acts: VecDeque::new(),
-            typing: false,
+            typing: None,
         }
     }
 }
@@ -286,7 +286,9 @@ impl State {
     /// Keep what the person did, in words. Comes before the event is folded in,
     /// because afterwards nobody can tell what was removed.
     fn witness(&mut self, ev: &Event) {
-        self.typing &= !matches!(ev.by, Actor::Agent { .. });
+        if matches!(ev.by, Actor::Agent { .. }) {
+            self.typing = None;
+        }
         if let Some(cause) = ev.cause {
             if let Some(i) = self.acts.iter().position(|a| a.events.contains(&cause)) {
                 let then = format!("Then: {}.", self.tell(&ev.body));
@@ -297,6 +299,7 @@ impl State {
         if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
             return;
         }
+        let typing = self.typing.take();
         let changed = match &ev.body {
             Body::AppRan { name, changes, .. } | Body::AppChanged { name, changes } if !changes.is_empty() => {
                 self.views.get(name).map_or(String::new(), |v| {
@@ -313,9 +316,9 @@ impl State {
             // The chat has these.
             Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
-                let typing = core::mem::replace(&mut self.typing, matches!(input, Input::Key(_)));
-                if let (Input::Key(_), Some(last)) = (input, self.acts.back_mut()) {
-                    let typing = typing && last.what.starts_with(&format!("{name}: key ")) && ev.at.saturating_sub(last.at) < TYPING_MS;
+                if let (Input::Key(_), Actor::User, Some(last)) = (input, &ev.by, self.acts.back_mut()) {
+                    self.typing = Some(name.clone());
+                    let typing = typing.as_ref() == Some(name) && ev.at.saturating_sub(last.at) < TYPING_MS;
                     if typing && last.what.len() < 300 {
                         last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));
                         last.at = ev.at;
@@ -530,6 +533,8 @@ impl State {
             Body::EffectResolved { id, again } => {
                 if *again {
                     if let Some(e) = self.effects.get_mut(id) {
+                        // What comes of it now is because of this.
+                        e.cause = ev.cause.unwrap_or(self.events);
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
                 } else {
