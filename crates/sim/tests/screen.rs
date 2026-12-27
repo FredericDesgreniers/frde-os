@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true };
+const STATUS: Status = Status { durable: true, saying: None };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
@@ -281,6 +281,8 @@ fn scrolling_glides_to_its_place() {
     "/show long".chars().for_each(|c| drop(shell.key(Key::Char(c), rt.state())));
     shell.key(Key::Enter, rt.state());
     let mut picture = |shell: &mut Shell| {
+        // Whenever this is, the caret is in sight.
+        shell.key(Key::Edit(Edit::Move(To::End)), rt.state());
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
         px.clone()
     };
@@ -343,6 +345,105 @@ fn little_is_drawn_again() {
     d.key(Key::Agent);
     let r = settle(&mut d);
     assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
+}
+
+/// The agent's mark is an f in a ring while it rests. The f is pulled out into
+/// the ring while it works, and comes back after.
+#[test]
+fn the_f_opens_into_a_ring() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.key(Key::Esc);
+    d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
+    let look = |d: &mut Desk| {
+        let px = d.draw();
+        let at = |dx: i32, dy: i32| px[((H - 47 + dy) * W + W / 2 - 193 + dx) as usize];
+        let apart = |a: u32, b: u32| (0..3).map(|i| (a >> (8 * i) & 0xff).abs_diff(b >> (8 * i) & 0xff)).max().unwrap();
+        let inside = (-6..6).flat_map(|y: i32| (-6..6).map(move |x: i32| (x, y))).filter(|(x, y)| (2 * x + 1).pow(2) + (2 * y + 1).pow(2) < 144);
+        (inside.filter(|(x, y)| apart(at(*x, *y), at(16, *y)) > 24).count(), at(-7, -6))
+    };
+    let follow = |d: &mut Desk| {
+        look(d);
+        (0..60).map(|_| (d.shell.glide(16), look(d)).1).collect::<Vec<_>>()
+    };
+    // The soft edge of its end can add a pixel or two on the way.
+    let sizes = |seen: &[(usize, u32)]| seen.iter().map(|s| s.0).collect::<Vec<_>>();
+    let rest = follow(&mut d)[59];
+    assert!(rest.0 > 20 && rest.1 == Theme::DARK.text, "{rest:x?}");
+
+    "hello".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    let opens = follow(&mut d);
+    let left = sizes(&opens);
+    assert!(left.is_sorted_by(|a, b| a + 2 >= *b) && left[59] == 0, "{left:?}");
+    let between = |sizes: &[usize]| sizes.iter().filter(|n| (1..rest.0).contains(n)).count();
+    assert!(between(&left) > 5, "it jumped: {left:?}");
+    let (red, blue) = (opens[59].1 >> 16, opens[59].1 & 0xff);
+    assert!(red > blue + 20, "not amber: {:x}", opens[59].1);
+    d.rt.submit(d.now, Actor::User, Command::CancelTurn { turn: *d.rt.state().turns.keys().next().unwrap() }).unwrap();
+    let closes = follow(&mut d);
+    assert!(sizes(&closes).is_sorted_by(|a, b| *a <= b + 2) && closes[59] == rest, "{closes:x?}");
+    assert!(between(&sizes(&closes)) > 5, "it jumped: {closes:x?}");
+}
+
+/// The caret blinks where typing goes, stays in sight while you type, and
+/// costs only a little drawing.
+#[test]
+fn the_caret_blinks() {
+    let mut d = Desk::new("Walk", WALKER);
+    // Ten seconds pass: what was drawn each time that anything moved, and how that looks.
+    let watch = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {
+            d.draw();
+        }
+        d.key(Key::Edit(Edit::Move(To::End)));
+        let shown = d.draw();
+        let mut seen = Vec::new();
+        for _ in 0..1000 {
+            if d.shell.glide(10) {
+                let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+                let r = d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
+                seen.push((r, d.px == shown));
+            }
+        }
+        (shown, seen)
+    };
+    let in_turns = |seen: &[(fos_ui::Rect, bool)]| seen.len() == 18 && seen.iter().enumerate().all(|(i, s)| s.1 == (i % 2 == 1));
+
+    // The prompt, with and without text in it.
+    d.key(Key::Esc);
+    for _ in 0..2 {
+        let (_, seen) = watch(&mut d);
+        assert!(in_turns(&seen), "{seen:?}");
+        d.key(Key::Char('a'));
+    }
+    // Typing brings it back at once, and keeps it there.
+    let (shown, _) = watch(&mut d);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    d.shell.glide(600);
+    assert!(d.draw() != shown);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(d.draw() == shown);
+    for _ in 0..10 {
+        d.shell.glide(300);
+        d.key(Key::Edit(Edit::Move(To::End)));
+        assert!(d.draw() == shown);
+    }
+
+    // An input on the page. Before it in the order is the picture, which has no caret.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
+    d.key(Key::Tab);
+    d.key(Key::Char('b'));
+    let (_, seen) = watch(&mut d);
+    assert!(in_turns(&seen), "{seen:?}");
+    // The pill is always drawn, so it's part of what changed.
+    let far = |r: &fos_ui::Rect| r.w > 640;
+    assert!(!seen.iter().any(|(r, _)| far(r)), "{seen:?}");
+    // While keys go to the game, there's nothing to blink.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
 }
 
 /// The model is told about every command and component there is, and every
@@ -583,7 +684,7 @@ fn an_agent_drives_an_app() {
     let vars = d.rt.state().views["List"].vars.clone();
     assert_eq!(vars, serde_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
     let results = seen["results"].to_string();
-    for said in ["state.items.1 = \\\"eggs", "only: Add", "oat milk", "shown"] {
+    for said in ["state.items got [\\\"eggs", "only: Add", "oat milk", "shown"] {
         assert!(results.contains(said), "{said}: {results}");
     }
     assert_eq!(seen["open_app"]["variables"], vars);
@@ -607,6 +708,283 @@ fn an_agent_drives_an_app() {
     assert!(d.rt.state().events - before < 50);
 }
 
+/// What the person does directly, the agent knows: what, when and what it changed.
+#[test]
+fn the_agent_knows_what_was_done_by_hand() {
+    let code = "let state = {items: ['eggs', 'milk']}; let every = 1000;
+        function tick() { os({do: 'file.write', path: 'log.txt', content: String(now())}) }
+        function view() { return [{type: 'input', name: 'what'}, {type: 'button', label: 'Add', action: f => { state.items.push(f.what) }},
+        ...state.items.map((it, i) => ({type: 'button', label: 'Remove', action: () => { state.items.splice(i, 1) }}))] }
+        function key(k) { if (k === 'a') state.items.pop() }";
+    let mut d = Desk::new("Groceries", code);
+    let press = |button: &str, n, form| Command::AppPress {
+        name: "Groceries".into(),
+        press: serde_json::from_value(serde_json::json!({"button": button, "n": n, "form": form})).unwrap(),
+    };
+    d.rt.submit(d.now, Actor::User, press("Add", 0, serde_json::json!({"what": "bread"}))).unwrap();
+    d.pass(5000);
+    d.rt.submit(d.now, Actor::User, press("Remove", 1, serde_json::json!({}))).unwrap();
+    assert_eq!(d.data("Groceries")["items"], serde_json::json!(["milk", "bread"]));
+    for key in ["a", " ", "b"] {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Groceries".into(), key: key.into() }).unwrap();
+    }
+    // A button on a fixed screen is the person's too, but not what the agent does.
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None }).unwrap();
+    d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
+    d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
+    d.now += 7000;
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "what did I do?".into() }).unwrap();
+
+    let seen = start(&mut d.rt, d.now).request["by_hand"].clone();
+    let acts = seen.as_array().unwrap();
+    let find = |did: &str| acts.iter().find(|a| a["did"].as_str().unwrap().contains(did)).unwrap_or_else(|| panic!("{did}: {seen}"));
+    let added = find("Groceries: pressed Add, with {\"what\":\"bread\"}");
+    assert!(added["changed"].as_str().unwrap().contains("bread"), "{seen}");
+    let removed = find("Groceries: pressed Remove");
+    assert_eq!(removed["changed"], "Now state.items lost [\"eggs\"].");
+    assert_eq!(removed["seconds_ago"], 7);
+    assert!(added["seconds_ago"].as_u64() >= Some(12), "{seen}");
+    assert_eq!(find("key a, Space, b")["changed"], "Now state.items lost [\"bread\"].");
+    find("Tea");
+    // Neither what an app did by itself nor what the agent did is the person's.
+    assert!(d.rt.state().files.contains_key("log.txt"));
+    for other in ["log.txt", "light", "tick"] {
+        assert!(!seen.to_string().contains(other), "{other}: {seen}");
+    }
+
+    // It survives a restart, and doesn't grow without end.
+    let acts = d.rt.state().acts.clone();
+    let mut rt = Runtime::open(d.rt.into_device(), d.now).ok().unwrap().0;
+    assert_eq!(rt.state().acts, acts);
+    for i in 0..100 {
+        rt.submit(d.now, Actor::User, press("Add", 0, serde_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
+    }
+    assert_eq!(rt.state().acts.len(), 30);
+    assert!(serde_json::to_string(&rt.state().acts).unwrap().len() < 40_000);
+}
+
+/// In a long list the log keeps the whole new list, and the agent still learns
+/// which one went. What the press made the app do belongs to it too.
+#[test]
+fn the_agent_knows_what_a_press_led_to() {
+    let code = "let state = {items: []}; for (let i = 0; i < 12; i++) state.items.push({what: 'a thing with a long name, number ' + i, done: false});
+        let every = 1000; function tick() { os({do: 'file.write', path: 'tick.txt', content: 'x'}) }
+        function view() { return [{type: 'button', label: 'Clean up', action: () => { os({do: 'file.delete', path: 'notes.txt'}) }},
+        {type: 'button', label: 'y'.repeat(3000), action: () => {}},
+        ...state.items.map((it, i) => ({type: 'button', label: 'Remove', action: () => { state.items.splice(i, 1) }}))] }";
+    let mut d = Desk::new("Long", code);
+    let press = |button: &str, n| Command::AppPress {
+        name: "Long".into(),
+        press: serde_json::from_value(serde_json::json!({"button": button, "n": n})).unwrap(),
+    };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    let send = Command::MessageSend { to: "Sam".into(), body: "hello".into() };
+    for c in [write, press("Remove", 9), press("Clean up", 0), press(&"y".repeat(3000), 1), send] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let acts = d.rt.state().acts.clone();
+    let find = |what: &str| acts.iter().find(|a| a.what.contains(what)).unwrap_or_else(|| panic!("{what}: {acts:?}"));
+    let removed = &find("pressed Remove").changed[0];
+    assert!(removed.starts_with("Now state.items lost [{") && removed.contains("number 7"), "{removed}");
+    assert_eq!(removed.matches("number").count(), 1, "{removed}");
+    assert_eq!(find("pressed Clean up").changed, ["Then: deleted notes.txt."]);
+    assert!(find("pressed yyy").what.len() < 200);
+    find("send to Sam: hello");
+    assert!(!format!("{:?}", d.rt.state().recent).contains("hello"));
+    // What it does later by itself is not from the press.
+    d.rt.submit(d.now, Actor::User, press("Clean up", 0)).unwrap();
+    d.pass(5000);
+    assert!(d.rt.state().files.contains_key("tick.txt"));
+    assert!(!format!("{:?}", d.rt.state().acts).contains("tick.txt"));
+
+    // A press that goes through another app shows all of it. A crash belongs
+    // to a press that caused it, and not to one from long before.
+    let code = "let state = {n: 0}; let every = 1000; let left = 3; const e = 'é'.repeat(400);
+        function tick() { if (state.n && --left < 0) state.n.x.y = 1 }
+        function view() { return [{type: 'button', label: 'Go', action: () => { state.n++; state.long = e;
+            os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
+        {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
+    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
+    let first = |button: &str| Command::AppPress { name: "First".into(), press: serde_json::from_value(serde_json::json!({"button": button})).unwrap() };
+    let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
+    for c in [save, write, Command::ViewOpen { name: "First".into() }, first("Go")] {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    let went = d.rt.state().acts.back().unwrap().clone();
+    let all = went.changed.join(" ");
+    assert!(all.starts_with("Now state.n = 1 (was 0), state.long = "), "{all}");
+    assert!(all.contains("Then: Long: pressed Clean up. Then: deleted notes.txt. Then: wrote a.txt (1 B)."), "{all}");
+    d.pass(6000);
+    assert!(d.rt.state().views["First"].error.is_some());
+    assert_eq!(d.rt.state().acts.back(), Some(&went));
+    d.rt.submit(d.now, Actor::User, Command::AppRestart { name: "First".into(), fresh: false }).unwrap();
+    d.rt.submit(d.now, Actor::User, first("Break")).unwrap();
+    let broke = d.rt.state().acts.back().unwrap();
+    assert!(broke.what == "First: pressed Break" && broke.changed[0].starts_with("The app stopped: "), "{broke:?}");
+}
+
+/// What led to what is in the log, so it doesn't matter what else happens at the
+/// same time, how long an answer takes, or whether the power fails before it.
+#[test]
+fn an_answer_belongs_to_what_asked_for_it() {
+    let code = "let state = {n: 0}; let every = 100; const get = f => os({do: 'web.request', url: 'https://a.test/' + f, save: f});
+        function tick() { if (++state.n === 3) get('own.txt') }
+        function key(k) { if (k === 'g') get('key.txt') }
+        function view() { return [{type: 'button', label: 'Get', action: () => get('press.txt')}, {type: 'button', label: 'Other', action: () => { state.other = 1 }}] }";
+    let mut d = Desk::new("Web", code);
+    // As `pass`, but returns what goes out.
+    let run = |d: &mut Desk| -> Vec<Start> {
+        let one = |_| {
+            d.now += 10;
+            d.rt.pump(d.now).unwrap()
+        };
+        (0..50).flat_map(one).collect()
+    };
+    let press = |b: &str| Command::AppPress { name: "Web".into(), press: serde_json::from_value(serde_json::json!({"button": b})).unwrap() };
+    let answer = || EffectResult::Answer { status: 200, body: "x".into(), truncated: false };
+    let mut waiting = run(&mut d);
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    d.rt.submit_raw(d.now, "Web", &serde_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
+    for key in ["a", "g", "b"] {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Web".into(), key: key.into() }).unwrap();
+    }
+    waiting.extend(run(&mut d));
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    assert_eq!(waiting.len(), 4);
+    // The answers come in another order, and right after an unrelated press.
+    for s in waiting.iter().rev() {
+        d.rt.effect_done(d.now, s.id, answer()).unwrap();
+    }
+    assert_eq!(d.rt.state().files.len(), 4);
+    let acts = d.rt.state().acts.clone();
+    let of = |file: &str| -> Vec<&str> {
+        let wrote = format!("Then: wrote {file} (1 B).");
+        acts.iter().filter(|a| a.changed.contains(&wrote)).map(|a| a.what.as_str()).collect()
+    };
+    assert_eq!(of("press.txt"), ["Web: pressed Get"]);
+    assert_eq!(of("plain.txt"), ["Web: pressed a button: asked to GET https://a.test/plain.txt"]);
+    assert_eq!(of("key.txt"), ["Web: key a, g, b"]);
+    assert!(!format!("{acts:?}").contains("own.txt"), "{acts:?}");
+    let last = acts.back().unwrap();
+    assert_eq!((last.what.as_str(), last.changed.len()), ("Web: pressed Other", 1));
+
+    // The power fails while a request is out. It goes out again, and is still known.
+    d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
+    assert_eq!(run(&mut d).len(), 1);
+    let mut disk = d.rt.into_device();
+    disk.power_cycle();
+    d.rt = Runtime::open(disk, d.now).ok().unwrap().0;
+    d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
+    d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
+    let again = run(&mut d);
+    d.now += 60_000;
+    d.rt.effect_done(d.now, again[0].id, answer()).unwrap();
+    let acts = &d.rt.state().acts;
+    let get = acts.iter().rfind(|a| a.what == "Web: pressed Get").unwrap();
+    assert!(get.changed.contains(&"Then, 61 seconds later: wrote press.txt (1 B).".into()), "{acts:?}");
+    assert_eq!(acts.back().unwrap().what, "Web: pressed Other");
+}
+
+/// One command is one act, and what the agent does comes between two.
+#[test]
+fn acts_are_neither_split_nor_merged() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
+    let before = d.rt.state().acts.len();
+    d.rt.submit_raw(d.now, "Walk", &serde_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
+    let moved = d.rt.state().acts.back().unwrap();
+    assert_eq!(d.rt.state().acts.len(), before + 1);
+    assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
+
+    // Also the very first ones.
+    let mut rt = runtime();
+    let agent = Actor::Agent { turn: 9 };
+    rt.submit(1000, agent, Command::ViewSave { name: "Walk".into(), tree: None, code: Some(WALKER.into()) }).unwrap();
+    for key in ["a", "b"] {
+        rt.submit(1000, Actor::User, Command::AppKey { name: "Walk".into(), key: key.into() }).unwrap();
+    }
+    assert_eq!(rt.state().acts.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["Walk: key a, b"]);
+
+    let key = |d: &mut Desk| {
+        d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Walk".into(), key: "ArrowRight".into() }).unwrap();
+        d.pass(500);
+        d.rt.state().acts.back().unwrap().what.clone()
+    };
+    key(&mut d);
+    assert_eq!(key(&mut d), "Walk: key ArrowRight, ArrowRight");
+    let set = Command::AppSet { name: "Walk".into(), values: serde_json::from_str(r#"{"state.x": 50}"#).unwrap() };
+    d.rt.submit(d.now, Actor::Agent { turn: 9 }, set).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    assert_eq!(d.data("Walk")["x"], 60);
+    // Neither does a question, nor a button that gives the same key.
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "why?".into() }).unwrap();
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+    d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
+    assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
+    assert_eq!(key(&mut d), "Walk: key ArrowRight");
+}
+
+/// Stopping a request isn't something that failed.
+#[test]
+fn stopping_the_agent_is_no_failure() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let turn = *rt.state().turns.keys().next().unwrap();
+    rt.submit(1000, Actor::Agent { turn }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    rt.submit(1000, Actor::User, Command::CancelTurn { turn }).unwrap();
+    let acts = &rt.state().acts;
+    assert!(acts.len() == 1 && acts[0].what.contains("dropped: send to Sam: hi") && acts[0].changed.is_empty(), "{acts:?}");
+}
+
+/// Who repeats something that was interrupted did what comes of it.
+#[test]
+fn a_repeated_message_is_whose_who_repeats_it() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::Agent { turn: 9 }, Command::MessageSend { to: "Sam".into(), body: "hi".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Unknown).unwrap();
+    assert!(rt.state().acts.is_empty());
+    rt.submit(2000, Actor::User, Command::Resolve { id, again: true }).unwrap();
+    assert_eq!(rt.pump(2000).unwrap()[0].id, id);
+    rt.effect_done(3000, id, EffectResult::Ok(String::new())).unwrap();
+    let act = rt.state().acts.back().unwrap();
+    assert!(act.what.contains("repeated: send to Sam: hi") && act.changed.join(" ").contains("finished: ok"), "{act:?}");
+}
+
+/// Clicks through the real screen: the agent can tell the person's button from
+/// what the app does by itself, also when both give the same command.
+#[test]
+fn a_click_is_the_persons() {
+    let code = "let state = {n: 0, notes: ['a']}; let every = 100;
+        function tick() { if (++state.n % 40 === 0) os({do: 'message.send', to: 'Robot', body: 'tick'}) }
+        function key(k) { if (k === 'x') state.n.x.y = 1 }
+        function view() { return [{type: 'input', name: 'to'}, {type: 'button', label: 'Send', action: {do: 'message.send', to: '{{to}}', body: 'hello'}}] }";
+    let mut d = Desk::new("Mail", code);
+    d.pass(6000);
+    d.draw();
+    d.key(Key::Tab);
+    "Kim".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Tab);
+    d.key(Key::Enter);
+    d.pass(5000);
+    let seen = format!("{:?}", d.rt.state().acts);
+    assert!(d.rt.state().acts.back().unwrap().what == "Mail: pressed a button: asked to send to Kim: hello", "{seen}");
+    assert!(!seen.contains("Robot"), "{seen}");
+    assert!(d.rt.state().recent.iter().any(|l| l.starts_with("view:Mail") && l.contains("send")));
+
+    // Starting over says what was lost.
+    let restart = serde_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: serde_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
+    d.rt.submit_raw(d.now, "Mail", &restart).unwrap();
+    let last = d.rt.state().acts.back().unwrap();
+    assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "{last:?}");
+
+    // What doesn't fit is marked, not silently gone.
+    let set = |v: serde_json::Value| Command::AppSet { name: "Mail".into(), values: v.as_object().unwrap().clone() };
+    d.rt.submit(d.now, Actor::User, set(serde_json::json!({"state.notes": ["é".repeat(5000)]}))).unwrap();
+    assert!(d.rt.state().acts.back().unwrap().changed[0].contains('…'));
+}
+
 /// Disks from before apps were reductions still open, with their data.
 #[test]
 fn old_logs_still_open() {
@@ -628,6 +1006,28 @@ fn old_logs_still_open() {
     rt.submit(1000, Actor::User, key("Two")).unwrap();
     assert_eq!(rt.state().views["Walk"].vars["state"]["x"], 90);
     assert_eq!(rt.state().views["Two"].vars["state"]["x"], 19);
+}
+
+/// Disks from before events knew what led to them still open, also with a
+/// request under way, and nothing is credited to the wrong act.
+#[test]
+fn old_disks_without_causes_still_open() {
+    let mut state = serde_json::to_value(State::default()).unwrap();
+    state["next_id"] = 8.into();
+    state["events"] = 5.into();
+    state["answering"] = true.into();
+    state["acts"] = serde_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
+    state["effects"] = serde_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
+    state.as_object_mut().unwrap().remove("typing");
+    let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    log.append(&[serde_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
+    rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
+    assert!(rt.state().files.contains_key("old.txt"));
+    let acts: Vec<_> = rt.state().acts.iter().map(|a| (a.what.as_str(), a.changed.len())).collect();
+    assert_eq!(acts, [("Old: pressed Go", 1), ("Old: pressed a button: theme light", 0)]);
 }
 
 /// Typing goes to a game while it's in use, and to the prompt otherwise.
@@ -825,6 +1225,76 @@ fn an_agent_looks_back() {
     assert!(matches!(undone, Outcome::Rejected(_)), "{undone:?}");
 }
 
+/// A reply is saved as a whole, but what it did first is already the past for what it does next.
+#[test]
+fn an_agent_goes_back_within_its_own_reply() {
+    let write = |content: &str| serde_json::json!({"do": "file.write", "path": "a", "content": content});
+    let reply = |more: Option<serde_json::Value>| {
+        let mut rt = runtime();
+        rt.submit(2000, Actor::User, Command::FileWrite { path: "a".into(), content: "before".into() }).unwrap();
+        rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let s = start(&mut rt, 3000);
+        let commands: Vec<_> = [write("one"), write("two")].into_iter().chain(more).collect();
+        rt.effect_done(3000, s.id, EffectResult::Ok(serde_json::json!({"commands": commands}).to_string())).unwrap();
+        rt
+    };
+    let a = |s: &State| s.files.get("a").map(|f| f.content.to_string());
+    // Events have the same numbers each time, so look where the first one is.
+    let mut rt = reply(None);
+    let n = (1..rt.state().events).find(|n| rt.past(Moment::Event(*n)).is_some_and(|s| a(&s).as_deref() == Some("one"))).unwrap();
+    let rt = reply(Some(serde_json::json!({"do": "rewind", "event": n, "file": "a"})));
+    assert_eq!(a(rt.state()).as_deref(), Some("one"));
+}
+
+/// Undoing a request leaves a view alone that someone saved after it.
+#[test]
+fn undo_keeps_a_view_that_changed_since() {
+    for changed in [false, true] {
+        let mut rt = runtime();
+        let save = |code: &str| Command::ViewSave { name: "v".into(), tree: None, code: Some(format!("function view() {{ return {{type: 'text', text: '{code}'}} }}")) };
+        let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(4000, Actor::User, c).unwrap(), Outcome::Done(_)));
+        user(&mut rt, save("first"));
+        user(&mut rt, Command::Prompt { text: "go".into() });
+        let s = start(&mut rt, 5000);
+        let view = serde_json::to_value(save("of the agent")).unwrap();
+        let commands = [view, serde_json::json!({"do": "file.write", "path": "f", "content": "x"})];
+        rt.effect_done(5000, s.id, EffectResult::Ok(serde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+        assert!(rt.state().files.contains_key("f") && rt.state().turns.is_empty(), "{:?}", rt.state().turns);
+        if changed {
+            user(&mut rt, save("mine"));
+        }
+        user(&mut rt, Command::Undo { turn: None });
+        assert!(!rt.state().files.contains_key("f"));
+        let code = rt.state().views["v"].code.clone();
+        assert!(code.contains(if changed { "mine" } else { "first" }), "{code}");
+    }
+}
+
+/// Bringing files back counts as storage too.
+#[test]
+fn going_back_stops_when_storage_is_full() {
+    let mut rt = runtime();
+    let done = |o: Outcome| matches!(o, Outcome::Done(_));
+    let content = "x".repeat(10_000);
+    let write = |rt: &mut Runtime<SimDisk>, path: String| rt.submit(2000, Actor::User, Command::FileWrite { path, content: content.clone() }).unwrap();
+    let fits = (0..1000).take_while(|n| done(write(&mut rt, format!("a{n:03}")))).count();
+    let (most, then) = (rt.state().stored_bytes(), rt.state().events);
+    assert!((3..1000).contains(&fits));
+    for n in 0..fits {
+        assert!(done(rt.submit(2000, Actor::User, Command::FileDelete { path: format!("a{n:03}") }).unwrap()));
+    }
+    for n in 0..fits - 1 {
+        assert!(done(write(&mut rt, format!("b{n:03}"))));
+    }
+    // There is room for one.
+    for n in 0..fits {
+        let point = When { event: Some(then), ..Default::default() };
+        let back = rt.submit(2000, Actor::User, Command::Rewind { point, file: Some(format!("a{n:03}")), view: None }).unwrap();
+        assert!(if n == 0 { done(back) } else { matches!(&back, Outcome::Rejected(why) if why.contains("full")) }, "file {n}");
+        assert!(rt.state().stored_bytes() <= most);
+    }
+}
+
 /// The pill opens into the conversation, which leads to every page.
 #[test]
 fn the_pill_opens_and_leads_everywhere() {
@@ -880,6 +1350,8 @@ fn asking_closes_the_conversation() {
     let look = |d: &mut Desk| {
         d.draw();
         while d.shell.glide(100) {}
+        // Whenever this is, the caret is in sight.
+        d.key(Key::Edit(Edit::Move(To::End)));
         d.draw()
     };
     d.key(Key::Esc);
@@ -1056,7 +1528,7 @@ fn long_lists_of_files_end() {
     for n in 0..500u64 {
         // The last ones by name are the oldest.
         let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into() };
-        s.apply(&Event { at: n, by: Actor::User, body });
+        s.apply(&Event { at: n, by: Actor::User, cause: None, body });
     }
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();

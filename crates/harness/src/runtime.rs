@@ -1,7 +1,7 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     library::LIBRARY,
-    model::{model_request, parse_command, parse_reply},
+    model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{clip, date, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     types::*,
@@ -54,6 +54,8 @@ pub struct Runtime<D> {
     log: Log<D>,
     state: State,
     batch: Vec<Event>,
+    /// The event that leads to what is happening now.
+    cause: Option<u64>,
     /// Keeps time moving forward if the hardware clock went back.
     skew: u64,
     now: u64,
@@ -83,6 +85,9 @@ pub struct Runtime<D> {
     looked: u64,
     /// The first moment that is kept, and what the log was like when we found it.
     oldest: Option<((u64, u64), (u64, u64))>,
+    /// What an unfinished answer says so far, and to which effect. It's only for
+    /// the screen: the log gets the answer once it's whole.
+    saying: Option<(u64, String)>,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -115,8 +120,8 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None,
+            log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), last_tick: None, asker: None, beat: 0, runs: 0,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None,
         };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
@@ -137,6 +142,11 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn beat(&self) -> u64 {
         self.beat
     }
+    /// What the agent is saying right now, before it has finished.
+    pub fn saying(&self) -> Option<&str> {
+        let (id, text) = self.saying.as_ref()?;
+        self.state.effects.contains_key(id).then_some(text)
+    }
     pub fn log(&self) -> &Log<D> {
         &self.log
     }
@@ -156,7 +166,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
-        let ev = Event { at: self.now, by: by.clone(), body };
+        let cause = self.cause.filter(|c| *c <= self.state.events);
+        let ev = Event { at: self.now, by: by.clone(), cause, body };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
@@ -434,13 +445,22 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(out)
     }
 
-    /// Run a command written by a view's author. It is checked like any untrusted input.
+    /// Run a command that a view's author put on a button, which the person pressed. It is checked like any untrusted input.
     pub fn submit_raw(&mut self, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
         self.tick(now);
-        let actor = Actor::View { name: view.into() };
+        let actor = Actor::Press { view: view.into() };
         let out = self.run_raw(&actor, command);
         self.commit()?;
         Ok(out)
+    }
+
+    /// Do something that `cause` led to, unless all this began even earlier.
+    fn led_by<T>(&mut self, cause: u64, what: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.cause;
+        self.cause = outer.or(Some(cause));
+        let out = what(self);
+        self.cause = outer;
+        out
     }
 
     fn run_raw(&mut self, actor: &Actor, command: &Value) -> Outcome {
@@ -465,7 +485,8 @@ impl<D: BlockDevice> Runtime<D> {
         if let Actor::Agent { turn } = actor {
             self.asker = Some(*turn);
         }
-        let out = self.perform(actor, command);
+        // The first event of a command leads to all others.
+        let out = self.led_by(self.state.events + 1, |rt| rt.perform(actor, command));
         self.asker = before;
         out
     }
@@ -573,13 +594,16 @@ impl<D: BlockDevice> Runtime<D> {
                     self.beat += 1;
                     return (Outcome::Done(what), None);
                 }
-                let done = match (&did.answer, &input) {
-                    (Some(answer), Input::Run { action, .. }) => format!("{name} answered to {action}: {answer}"),
-                    _ => format!("{what}. {}", crate::apps::explain(&changes)),
+                let done = match (&did.answer, &input, &did.vars) {
+                    (Some(answer), Input::Run { action, .. }, _) => format!("{name} answered to {action}: {answer}"),
+                    // Nobody reads what a tick or an event did.
+                    _ if alone => what,
+                    (.., Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
+                    _ => format!("{what}. Nothing changed."),
                 };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
-                self.obey(name, did.commands);
+                self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 (Outcome::Done(done), did.answer)
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
@@ -882,8 +906,9 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
-                    done = format!("{done}. {}", crate::apps::explain(&changes));
-                    self.emit(by, Body::AppChanged { name, changes })
+                    let before = self.state.views[&name].vars.clone();
+                    self.emit(by, Body::AppChanged { name: name.clone(), changes });
+                    done = format!("{done}. {}", crate::apps::explain(&before, &self.state.views[&name].vars));
                 }
                 Err(e) => return self.reject(by, &done, e),
             },
@@ -931,11 +956,25 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
-    fn finish(&mut self, id: u64, result: EffectResult) {
-        let Some(effect) = self.state.effects.get(&id).cloned() else { return };
-        if effect.attempts == 0 {
-            return;
+    /// The start of an answer has arrived, up to and including `text`.
+    pub fn answering(&mut self, id: u64, text: &str) {
+        let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
+        // With two at once, the words of the last question stay, instead of taking turns.
+        let newer = self.saying().is_some() && self.saying.as_ref().is_some_and(|(of, _)| *of > id);
+        if !newer && self.state.effects.get(&id).is_some_and(running) {
+            self.saying = said_so_far(text).map(|s| (id, speakable(&s))).filter(|(_, s)| !s.is_empty());
         }
+    }
+
+    fn finish(&mut self, id: u64, result: EffectResult) {
+        self.saying.take_if(|(of, _)| *of == id);
+        let Some(effect) = self.state.effects.get(&id).cloned() else { return };
+        if effect.attempts > 0 {
+            self.led_by(effect.cause, |rt| rt.take_result(id, effect, result));
+        }
+    }
+
+    fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
             (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
@@ -1008,9 +1047,8 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
-                let said = reply.say.trim();
-                if !said.is_empty() {
-                    let text = said.chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect();
+                let text = speakable(&reply.say);
+                if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
@@ -1114,6 +1152,11 @@ impl<D: BlockDevice> Runtime<D> {
             })
             .collect())
     }
+}
+
+/// What an agent says, as we keep and show it.
+fn speakable(said: &str) -> String {
+    said.trim().chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect()
 }
 
 fn printable(c: char) -> bool {

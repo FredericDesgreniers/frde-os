@@ -3,13 +3,14 @@
 use fos_harness::{EffectKind, Fatal};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
+use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_web::{Event, Machine, SERVICES};
 use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;
 
 struct Page {
-    m: Option<Machine<SimDisk>>,
+    m: Option<Machine<Sparse<SimDisk>>>,
     up: u64,
     /// Requests on their way.
     waiting: Vec<(u64, Request)>,
@@ -17,10 +18,10 @@ struct Page {
 
 impl Page {
     fn new(seed: u64) -> Self {
-        let m = Machine::open(SimDisk::new(2048, seed), NOW, seed, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
         Page { m: Some(m), up: 0, waiting: vec![] }
     }
-    fn m(&mut self) -> &mut Machine<SimDisk> {
+    fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
     }
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
@@ -59,10 +60,10 @@ impl Page {
     }
     /// Start again from what the disk has.
     fn restart(&mut self) {
-        let mut disk = self.m.take().unwrap().into_device();
+        let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
         self.waiting.clear();
-        self.m = Some(Machine::open(disk, NOW + self.up, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
     }
 }
 
@@ -266,6 +267,13 @@ fn a_hostile_page_changes_nothing() {
                     let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
                     Event::Key(format!("{way}{to}"))
                 }
+                7 => {
+                    if rng.below(2) == 0 {
+                        let start = *rng.pick(&["{\"say\":\"", "{\"say\":\"a\\u12", "{\"say\":\"\u{202e}\\n\\", "{\"commands\":[{\"say\":\""]);
+                        p.event(Event::Part { id }, start.as_bytes()).unwrap();
+                    }
+                    Event::Part { id }
+                }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
@@ -273,8 +281,12 @@ fn a_hostile_page_changes_nothing() {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
+            let part = matches!(e, Event::Part { .. });
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
+            if part {
+                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer did something");
+            }
             if answer && known {
                 p.waiting.retain(|(w, _)| *w != id);
                 answered += 1;
@@ -338,9 +350,9 @@ fn chaos() {
     let mut cuts = 0;
     for seed in 0..60 {
         let mut rng = Rng::new(seed);
-        let mut disk = SimDisk::new(2048, seed);
+        let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
-        let Ok(m) = Machine::open(disk, NOW, seed, true) else {
+        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![] };
@@ -381,4 +393,129 @@ fn the_past_is_shown() {
     p.run(200);
     let then = p.m().frame().0.to_vec();
     assert!(now.iter().zip(&then).filter(|(a, b)| a != b).count() > 1000, "it looks the same");
+}
+
+/// Counts what is read of a disk.
+struct Counted(SimDisk, u64);
+
+impl BlockDevice for Counted {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.1 += (buf.len() / BLOCK) as u64;
+        self.0.read(block, buf)
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(block, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}
+
+/// The page starts quickly because of this: the log looks at its whole disk, and
+/// in a browser every look takes long.
+#[test]
+fn little_is_read_to_start() {
+    const ALL: u64 = 16384;
+    let start = |disk, new| {
+        let m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let Counted(disk, read) = m.into_device().into_device();
+        (disk, read)
+    };
+    let (disk, first) = start(SimDisk::new(ALL + 2, 1), true);
+    let (mut disk, second) = start(disk, false);
+    assert!(first < ALL / 50 && second < ALL / 20, "{first} and {second} blocks of {ALL}");
+    // Without its map it looks at everything, but only once.
+    disk.write(0, &[7; 2 * BLOCK]).unwrap();
+    let (disk, third) = start(disk, false);
+    let (_, fourth) = start(disk, false);
+    assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
+}
+
+fn above_the_pill(p: &mut Page) -> Vec<u32> {
+    let (frame, w) = p.m().frame();
+    frame[frame.len() - 200 * w as usize..frame.len() - 80 * w as usize].to_vec()
+}
+
+/// What the agent says is on the screen before the rest of its answer is there,
+/// in the pill's bubble and in the conversation, and stays the same after.
+#[test]
+fn words_show_while_the_answer_is_coming() {
+    for open in [false, true] {
+        let mut p = Page::new(1);
+        p.event(Event::Ask("make a game".into()), b"").unwrap();
+        if open {
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+        }
+        for _ in 0..100 {
+            p.step().unwrap();
+        }
+        let (id, r) = p.waiting.remove(0);
+        let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
+        assert!(reply.contains("\"say\""), "{reply}");
+        // Half of a character, and then the rest.
+        let whole = "{\"say\":\"Voilà\",\"commands\":[".as_bytes();
+        let (one, two) = whole.split_at(13);
+        assert!(std::str::from_utf8(one).is_err());
+        let events = p.m().state().events;
+        let mut seen = vec![];
+        for part in [&b""[..], one, two] {
+            p.event(Event::Part { id }, part).unwrap();
+            // Until nothing moves but the light in the pill.
+            for _ in 0..100 {
+                p.step().unwrap();
+            }
+            seen.push(above_the_pill(&mut p));
+        }
+        assert!(seen[0] != seen[1] && seen[1] != seen[2], "open: {open}");
+        assert_eq!(p.m().state().events, events, "only a whole answer goes in the log");
+        // If it breaks off, what it said goes too, and it's asked again.
+        p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+        for _ in 0..100 {
+            p.step().unwrap();
+        }
+        assert!(above_the_pill(&mut p) == seen[0], "open: {open}");
+        p.run(400);
+        assert!(p.m().state().turns.is_empty() && p.m().state().open_view.is_some());
+    }
+}
+
+/// While words that broke off fade out, nothing said before them comes back.
+#[test]
+fn what_broke_off_fades_as_it_was() {
+    let mut pages = ["one thing", "other"].map(|before| {
+        let mut p = Page::new(1);
+        for (n, ask) in ["first", "second"].into_iter().enumerate() {
+            p.event(Event::Ask(ask.into()), b"").unwrap();
+            // Long enough for what was said to go away.
+            for _ in 0..600 {
+                p.step().unwrap();
+            }
+            let (id, _) = p.waiting.remove(0);
+            if n == 0 {
+                let reply = json!({"say": before}).to_string();
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            } else {
+                p.event(Event::Part { id }, br#"{"say":"Half"#).unwrap();
+                for _ in 0..50 {
+                    p.step().unwrap();
+                }
+                p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+            }
+        }
+        p
+    });
+    let mut looks = vec![];
+    for step in 0..30 {
+        let [a, b] = pages.each_mut().map(|p| {
+            p.step().unwrap();
+            above_the_pill(p)
+        });
+        assert!(a == b, "step {step} shows what was said before");
+        looks.push(a);
+    }
+    looks.dedup();
+    assert!(looks.len() > 3, "it doesn't fade");
 }

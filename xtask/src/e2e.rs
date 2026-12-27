@@ -110,7 +110,7 @@ fn agent_builds_a_view(m: &mut Machine) {
         m.keys(&[k]);
     }
     m.keys(&["ret"]);
-    m.expect("view:Today wrote update.md (4 B)");
+    m.expect("press:Today wrote update.md (4 B)");
 
     // It must all come back after the plug is pulled.
     m.kill();

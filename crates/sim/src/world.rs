@@ -120,7 +120,7 @@ fn print(s: &State) -> String {
             l.truncate(l.find(" (").unwrap_or(l.len()));
         }
     };
-    s.recent.iter_mut().for_each(sizeless);
+    s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
     // Neither may what an agent read in them.
     let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
     let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
@@ -186,7 +186,7 @@ impl World {
                         for (i, &at) in tried.iter().enumerate() {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
-                                s.apply(&Event { at, by: Actor::System, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, body: Body::Booted });
                             }
                         }
                         s
@@ -341,6 +341,7 @@ impl World {
                 };
                 let was = self.rt().past(Moment::Event(event));
                 let all = file.is_none() && view.is_none();
+                let had = self.rt().state().timers.clone();
                 if let Some(Outcome::Done(_)) = self.submit(Command::Rewind { point, file, view }) {
                     self.stats.rewinds += 1;
                     let (was, is) = (was.expect("it was there"), &self.acked);
@@ -352,10 +353,11 @@ impl World {
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
                         assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
-                        let now = is.now; // the clock outside can jump back, but time inside doesn't
-                        let timers = was.timers.iter().filter(|(_, t)| t.due > now).map(|(id, t)| (id, t.due));
-                        let set: Vec<_> = is.timers.iter().map(|(id, t)| (id, t.due)).collect();
-                        assert!(timers.eq(set), "seed {}: timers", self.seed);
+                        // One that is due already may go off, or has. The clock outside can
+                        // jump back, but time inside doesn't.
+                        let coming = |s: &State| -> Vec<_> { s.timers.iter().filter(|(_, t)| t.due > is.now).map(|(id, t)| (*id, t.due)).collect() };
+                        assert_eq!(coming(&was), coming(is), "seed {}: timers", self.seed);
+                        assert!(is.timers.iter().all(|(id, t)| t.due > is.now || had.contains_key(id)), "seed {}: a timer from the past goes off again", self.seed);
                         assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
                     }
                 }

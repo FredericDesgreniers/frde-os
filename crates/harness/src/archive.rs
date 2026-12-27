@@ -375,8 +375,8 @@ impl Thin {
                 self.broken = true;
                 return Ok(());
             };
-            let tick = match &ev.body {
-                Body::AppRan { name, input: Input::Tick, heard: None, gave: 0, .. } => Some(name),
+            let tick = match &ev {
+                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave: 0, .. }, .. } => Some(name),
                 _ => None,
             };
             if let (Some(name), Some(run)) = (tick, &mut self.run) {
@@ -418,7 +418,7 @@ impl Thin {
             _ => vec![],
         };
         let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave: 0, times: r.times };
-        let ev = Event { at: r.at, by: r.by, body };
+        let ev = Event { at: r.at, by: r.by, cause: None, body };
         self.pack.add(r.first, &ev, &to_json(&ev), None);
     }
 }

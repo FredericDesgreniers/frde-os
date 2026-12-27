@@ -66,6 +66,8 @@ pub struct Fetches {
     busy: BTreeMap<u64, (Request, Option<usize>)>,
     recent: VecDeque<(u64, String, Response)>,
     done: Vec<(u64, Result<Response, Failure>)>,
+    /// The start of answers from our own server, and whether that is news.
+    parts: BTreeMap<u64, (Vec<u8>, bool)>,
     now: u64,
     /// Proof of who the visitor is at Google, and until when. Only in memory, and never in an answer that is kept.
     google: Option<(String, u64)>,
@@ -75,7 +77,7 @@ impl Default for Fetches {
     fn default() -> Self {
         let sites: Vec<Site> = serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites");
         let lines = sites.iter().map(|_| Default::default()).collect();
-        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], now: 0, google: None }
+        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0, google: None }
     }
 }
 
@@ -125,9 +127,20 @@ impl Fetches {
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
     }
 
+    /// More of an answer that is still coming. Only our own server's are worth
+    /// showing early. The whole answer comes at the end all the same.
+    pub fn grew(&mut self, id: u64, more: &[u8]) {
+        if self.busy.get(&id).is_some_and(|(r, _)| r.url.starts_with(SERVICES)) {
+            let (part, news) = self.parts.entry(id).or_default();
+            part.extend(&more[..more.len().min(MAX_BODY - part.len())]);
+            *news = true;
+        }
+    }
+
     /// The page has an answer to one of its requests. Others are ignored.
     pub fn answered(&mut self, id: u64, mut r: Response) {
         let Some((request, site)) = self.busy.remove(&id) else { return };
+        self.parts.remove(&id);
         r.truncated |= r.body.len() > MAX_BODY;
         r.body.truncate(MAX_BODY);
         if site.is_some() && r.status == 200 {
@@ -142,6 +155,7 @@ impl Fetches {
     /// One of the page's requests got no answer.
     pub fn failed(&mut self, id: u64, reason: String) {
         if let Some((request, _)) = self.busy.remove(&id) {
+            self.parts.remove(&id);
             self.done.push((id, Err(Failure::of(&request, true, reason))));
         }
     }
@@ -153,6 +167,7 @@ impl Wire for Fetches {
             return self.done.push((id, Ok(self.pass(now, &request.body))));
         }
         if to == To::Service {
+            self.parts.remove(&id);
             self.busy.insert(id, (request.clone(), None));
             return self.new.push((id, request));
         }
@@ -189,6 +204,13 @@ impl Wire for Fetches {
     }
     fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
         std::mem::take(&mut self.done)
+    }
+    fn growing(&mut self) -> Vec<(u64, Vec<u8>)> {
+        let news = self.parts.iter_mut().filter(|(_, (_, news))| *news);
+        news.map(|(id, (part, news))| {
+            *news = false;
+            (*id, part.clone())
+        }).collect()
     }
 }
 
@@ -248,6 +270,23 @@ mod tests {
             ask(&mut f, 3, method, url);
             assert!(f.due(0).is_empty() && f.finished()[0].1.as_ref().is_err_and(|e| !e.maybe), "{method} {url}");
         }
+    }
+
+    #[test]
+    fn a_second_try_starts_with_nothing() {
+        let mut f = Fetches::default();
+        let ask = |f: &mut Fetches| f.start(0, 1, To::Service, Request::get("/os/api/model"));
+        ask(&mut f);
+        f.grew(1, b"ab");
+        f.grew(2, b"nobody asked");
+        f.grew(1, b"c");
+        assert_eq!(f.growing(), [(1, b"abc".to_vec())]);
+        assert_eq!(f.growing(), []);
+        f.grew(1, &vec![0; MAX_BODY + 1]);
+        assert_eq!(f.growing()[0].1.len(), MAX_BODY);
+        ask(&mut f);
+        f.grew(1, b"d");
+        assert_eq!(f.growing(), [(1, b"d".to_vec())]);
     }
 
     #[test]

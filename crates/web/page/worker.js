@@ -1,8 +1,11 @@
 // The machine's hardware, in a worker: its disk, clock, screen and way out.
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
-const FILE = "frde_os.img", BYTES = 64 << 20;
+// A map of what was written comes before the disk itself, except in the old file.
+const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
 
+let arrived;
+const program = new Promise((r) => (arrived = r));
 let wasm, context, file, timer, image, stepped = 0;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
@@ -81,27 +84,47 @@ function send(event, body = new Uint8Array()) {
 
 /** Which requests may go out, and when, was decided before they come here. */
 async function carry({ id, method, url, headers, body }) {
+  // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
+  const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
   try {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = headers.some(([name]) => name === "Authorization") ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials: "omit", redirect, signal });
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
     const type = r.headers.get("content-type") ?? "";
-    const answer = new Uint8Array(await r.arrayBuffer());
+    const parts = [], reader = r.body?.getReader();
+    for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
+      // The model takes seconds to finish, so the machine hears what there is already.
+      if (ours && r.ok) send({ part: { id } }, p.value);
+    }
+    const answer = new Uint8Array(await new Blob(parts).arrayBuffer());
     send({ answer: { id, status: r.status, headers: [["content-type", type]], truncated: false } }, answer);
   } catch {
     send({ failed: { id, reason: "it can't be reached" } });
   }
 }
 
+/** The disk's file. A machine from before the map keeps the one it has. */
+async function open() {
+  const folder = await navigator.storage.getDirectory();
+  const has = (name) => folder.getFileHandle(name).then(() => true, (e) => {
+    // Any other reason says nothing, and taking it for "no" could hide a machine for good.
+    if (e.name === "NotFoundError") return false;
+    throw e;
+  });
+  const old = !(await has(FILE)) && (await has(OLD));
+  const handle = await (await folder.getFileHandle(old ? OLD : FILE, { create: true })).createSyncAccessHandle();
+  const isNew = handle.getSize() === 0;
+  const size = old ? BYTES : BYTES + MAP;
+  if (handle.getSize() < size) handle.truncate(size);
+  return { handle, isNew, old };
+}
+
 /** The disk, or nothing if the browser has none for us. After a power cut it can take a moment to be free again. */
 async function disk() {
   for (let tries = 0; tries < 12; tries++) {
     try {
-      const folder = await navigator.storage.getDirectory();
-      const handle = await (await folder.getFileHandle(FILE, { create: true })).createSyncAccessHandle();
-      if (handle.getSize() < BYTES) handle.truncate(BYTES);
-      return handle;
+      return await open();
     } catch (e) {
       if (e.name !== "NoModificationAllowedError") return undefined;
       await new Promise((r) => setTimeout(r, 150));
@@ -110,19 +133,24 @@ async function disk() {
 }
 
 onmessage = async ({ data }) => {
-  if (!data.start) return send(data);
-  const { canvas, code, size, online } = data.start;
-  context = canvas.getContext("2d", { alpha: false });
+  if (data.program) return arrived(data.program);
+  if (!data.canvas) return send(data);
+  context = data.canvas.getContext("2d", { alpha: false });
+  let found, size, online;
   try {
+    // The disk opens while the program is still on its way.
+    const opening = disk(), { code, ...now } = await program;
+    ({ size, online } = now);
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
-    file = await disk();
+    found = await opening;
+    file = found?.handle;
   } catch (e) {
     console.error(e);
     return off({ crashed: true });
   }
   const from = performance.now();
   run(() => {
-    wasm.start(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0);
+    wasm.start(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0);
     // A page that nobody sees gets no pictures, but its work goes on.
     timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
     send({ size });

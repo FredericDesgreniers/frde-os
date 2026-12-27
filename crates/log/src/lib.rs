@@ -31,6 +31,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod sparse;
 
 mod ahead;
 pub mod history;
@@ -41,6 +42,8 @@ use ahead::Ahead;
 use alloc::{vec, vec::Vec};
 pub use pack::{Packed, Packer};
 use history::{Heads, History, TIERS};
+
+pub use sparse::Sparse;
 
 pub const BLOCK: usize = 4096;
 const HEADER: usize = 64;

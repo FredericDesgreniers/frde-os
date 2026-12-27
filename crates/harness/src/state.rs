@@ -15,6 +15,11 @@ const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
+const ACTS_KEPT: usize = 30;
+/// Bytes of one thing that an act changed.
+const ACT_SIZE: usize = 600;
+/// Keys this soon after each other are one act.
+const TYPING_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
@@ -125,6 +130,9 @@ pub enum EffectState {
 pub struct Effect {
     #[serde(default = "system")]
     pub by: Actor,
+    /// The event that led to it.
+    #[serde(default)]
+    pub cause: u64,
     pub kind: EffectKind,
     pub state: EffectState,
     pub attempts: u32,
@@ -151,6 +159,37 @@ pub struct ChatItem {
     pub at: u64,
     pub from: Chat,
     pub text: String,
+}
+
+/// Something the person did directly, not by asking the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Act {
+    pub at: u64,
+    /// The events in which they did it. Whatever has one of these as its cause belongs to it.
+    #[serde(default)]
+    events: Vec<u64>,
+    pub what: String,
+    /// What it changed in an app, and what the app then did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+}
+
+impl Act {
+    /// Add something it changed. When that's too much, the first and the latest stay.
+    fn add(&mut self, text: String) {
+        const MORE: &str = "(more, left out here)";
+        if text.is_empty() {
+            return;
+        }
+        self.changed.push(cut(&text, ACT_SIZE));
+        while self.changed.len() > 3 && self.changed.iter().map(String::len).sum::<usize>() > 2 * ACT_SIZE {
+            if self.changed[1] == MORE {
+                self.changed.remove(2);
+            } else {
+                self.changed[1] = MORE.into();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +229,12 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
+    /// The latest things the person did directly, for the agent to know about.
+    #[serde(default)]
+    pub acts: VecDeque<Act>,
+    /// The app that the last act was a key in, while the agent did nothing since.
+    #[serde(default)]
+    typing: Option<String>,
     /// Bytes of files and views.
     #[serde(skip)]
     bytes: usize,
@@ -218,6 +263,8 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
+            acts: VecDeque::new(),
+            typing: None,
             bytes: 0,
         }
     }
@@ -321,6 +368,92 @@ impl State {
         }
     }
 
+    /// Keep what the person did, in words. Comes before the event is folded in,
+    /// because afterwards nobody can tell what was removed.
+    fn witness(&mut self, ev: &Event) {
+        if matches!(ev.by, Actor::Agent { .. }) {
+            self.typing = None;
+        }
+        if let Some(cause) = ev.cause {
+            // The chat has how a request ended.
+            let own = self.acts.iter().position(|a| a.events.contains(&cause) && !matches!(ev.body, Body::TurnEnded { .. }));
+            if let Some(i) = own {
+                let what = self.tell(&ev.body);
+                let then = match ev.at.saturating_sub(self.acts[i].at) / 1000 {
+                    0 => format!("Then: {what}."),
+                    secs => format!("Then, {secs} seconds later: {what}."),
+                };
+                self.acts[i].add(then);
+            }
+            return;
+        }
+        if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
+            return;
+        }
+        let typing = self.typing.take();
+        let changed = match &ev.body {
+            Body::AppRan { name, changes, .. } | Body::AppChanged { name, changes } if !changes.is_empty() => {
+                self.views.get(name).map_or(String::new(), |v| {
+                    let mut after = v.vars.clone();
+                    fos_app::apply(&mut after, changes);
+                    crate::apps::explain(&v.vars, &after)
+                })
+            }
+            Body::AppFailed { error, .. } => format!("The app stopped: {error}"),
+            Body::AppRestarted { name, vars } => self.views.get(name).map_or(String::new(), |v| crate::apps::explain(&v.vars, vars)),
+            _ => String::new(),
+        };
+        let what = match &ev.body {
+            // The chat has these.
+            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
+            Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
+                let typed = matches!((input, &ev.by), (Input::Key(_), Actor::User));
+                self.typing = typed.then(|| name.clone());
+                if let (true, Some(last)) = (typed, self.acts.back_mut()) {
+                    let typing = typing.as_ref() == Some(name) && ev.at.saturating_sub(last.at) < TYPING_MS;
+                    if typing && last.what.len() < 300 {
+                        last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));
+                        last.at = ev.at;
+                        last.events.push(self.events);
+                        last.add(changed);
+                        return;
+                    }
+                }
+                let form = match input {
+                    Input::Press(p) if !p.form.is_empty() => format!(", with {}", json!(p.form)),
+                    _ => String::new(),
+                };
+                format!("{name}: {}{}", clip(&input.describe()), cut(&form, 400))
+            }
+            body => self.tell(body),
+        };
+        let what = match &ev.by {
+            Actor::Press { view } => format!("{view}: pressed a button: {what}"),
+            _ => what,
+        };
+        let mut act = Act { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
+        act.add(changed);
+        self.acts.push_back(act);
+        while self.acts.len() > ACTS_KEPT {
+            self.acts.pop_front();
+        }
+    }
+
+    /// An event for the agent, which wants to know more than the activity on
+    /// screen shows. Comes before the event is folded in.
+    fn tell(&self, body: &Body) -> String {
+        match body {
+            Body::TimerCancelled { id } => {
+                format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
+            }
+            Body::EffectRequested { effect, .. } => format!("asked to {}", wanted(effect)),
+            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => {
+                format!("{}: {}", describe(body, Some(self)), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
+            }
+            body => describe(body, Some(self)),
+        }
+    }
+
     fn signal(&mut self, event: Value) {
         self.signals.push_back(Signal { n: self.events, event });
         while self.signals.len() > SIGNALS_KEPT {
@@ -344,6 +477,7 @@ impl State {
         let first = self.events + 1;
         self.events += ev.count();
         self.note(ev, first);
+        self.witness(ev);
         let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
         match &ev.body {
             Body::Booted => {
@@ -481,7 +615,7 @@ impl State {
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
             Body::CommandRejected { reason, .. } => {
-                if matches!(ev.by, Actor::User | Actor::View { .. }) {
+                if matches!(ev.by, Actor::User | Actor::Press { .. } | Actor::View { .. }) {
                     self.say(Chat::Error, reason.clone());
                 }
             }
@@ -496,7 +630,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), kind: effect.clone(), state, attempts: 0, turn: *turn });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -527,6 +661,8 @@ impl State {
             Body::EffectResolved { id, again } => {
                 if *again {
                     if let Some(e) = self.effects.get_mut(id) {
+                        // What comes of it now is because of this.
+                        e.cause = ev.cause.unwrap_or(self.events);
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
                 } else {
@@ -653,10 +789,25 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
     let by = match &ev.by {
         Actor::User => "user".to_string(),
         Actor::Agent { turn } => format!("agent#{turn}"),
+        Actor::Press { view } => format!("press:{view}"),
         Actor::View { name } => format!("view:{name}"),
         Actor::System => "system".to_string(),
     };
-    let what = match &ev.body {
+    format!("{by:<9} {}", describe(&ev.body, before))
+}
+
+/// What an effect is for.
+fn wanted(effect: &EffectKind) -> String {
+    match effect {
+        EffectKind::Model { .. } => "call the model".to_string(),
+        EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
+        EffectKind::Web(w) => clip(&w.describe()),
+        EffectKind::Power { reboot } => if *reboot { "restart" } else { "shut down" }.to_string(),
+    }
+}
+
+fn describe(body: &Body, before: Option<&State>) -> String {
+    match body {
         Body::Booted => "booted".to_string(),
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
         Body::AgentSaid { .. } => "agent said something".to_string(),
@@ -714,8 +865,7 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })
         }
-    };
-    format!("{by:<9} {what}")
+    }
 }
 
 /// The names of the variables that changed.
@@ -750,6 +900,11 @@ pub(crate) fn forget(text: &mut String, path: &str) -> bool {
         *text = format!("(this quoted {path}, which was erased)");
     }
     read || found
+}
+
+/// The start of a text, and a sign when there was more.
+pub(crate) fn cut(s: &str, most: usize) -> String {
+    if s.len() <= most { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(most)]) }
 }
 
 pub(crate) fn clip(s: &str) -> String {

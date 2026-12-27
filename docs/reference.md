@@ -17,7 +17,8 @@ Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-
 and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
-OpenRouter gets what the agent sees: prompts, chat, the start of each file, whole
+OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
+yourself (what you pressed and typed in apps, and what it changed), the start of each file, whole
 files and pages that it reads, the open app or view with its variables, timers,
 and messages and web requests that aren't settled. We only use services there with
 zero data retention. Some of those still keep what looks like abuse. With your Google account
@@ -48,14 +49,26 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. A second tab can't have it too, so that one runs from memory.
+  In front of it is a map of which parts were ever written (`log/src/sparse.rs`), because
+  the log looks at its whole disk to start, and each read is slow in a browser.
+  A disk from before the map is a file with another name.
   A disk from before there was history isn't converted here: it's left alone until
   the user starts over.
+- The page starts the worker, which opens the disk, while the program still
+  downloads. The website compresses that, and `.bin` in its name is what makes
+  Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
   `random_input` compares it with drawing everything.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
+- The website passes the model's answer on as it comes, and the pill shows what it
+  says before the rest is there. That is only on the screen: the log gets an
+  answer once it's whole, and one that breaks off is asked for again. On its own
+  kernel the machine still waits for the whole answer.
+- When you start typing, at most once a minute, the page asks the website to
+  connect to the model already.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
@@ -76,7 +89,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 46 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 48 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -135,21 +148,22 @@ implementations (ring and AWS-LC).
 
 The page fills the screen, and the agent is a layer on top of it.
 
-- You talk to it in the pill at the bottom. Its ring turns amber and the room
-  lights up while it works. What it says shows above the pill for a moment, and
+- You talk to it in the pill at the bottom. The f in it opens into an
+  amber ring and the room lights up while it works. What it says shows above the pill for a moment, and
   problems stay until you press Esc.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
-  select, double-click for a word. There is no undo. In a web page on a Mac, the keys
+  select, double-click for a word. The caret blinks, and stays in sight while you type.
+  There is no undo. In a web page on a Mac, the keys
   are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
 - An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
-- During a game the pill shrinks to its ring. Esc or Super brings it back.
+- During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
@@ -160,7 +174,9 @@ of the screen is drawn again.
 ## What an agent can do
 
 Everything, without asking: files, timers, views, messages, web requests with
-any method, prompting itself, and restarting. Every event records who caused it.
+any method, prompting itself, and restarting. Every event records who caused it,
+and which event led to it: a press leads to the commands that an app then gives, and
+to the answers that these get later. What the agent does has the number of its request instead.
 `Runtime::run` in `crates/harness` is the one place every command passes, so
 that is where a later layer could judge them.
 

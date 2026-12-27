@@ -40,6 +40,8 @@ pub enum Event {
     Online(bool),
     /// The answer to a request. Its body comes separately.
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
+    /// More of an answer that is still coming, as the body.
+    Part { id: u64 },
     /// A request got no answer, so nobody knows whether it arrived.
     Failed { id: u64, reason: String },
     /// The visitor signed in to Google, and this proves it for so many seconds.
@@ -135,11 +137,9 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let mut fonts = Fonts::new();
-        fonts.warm();
         let shell = Shell::new(rt.state());
         Ok(Machine {
-            rt, shell, fonts, carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
+            rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
             size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
         })
     }
@@ -192,6 +192,10 @@ impl<D: BlockDevice> Machine<D> {
                 self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
                 None
             }
+            Event::Part { id } => {
+                self.fetches.grew(id, body);
+                None
+            }
             Event::Failed { id, reason } => {
                 self.fetches.failed(id, reason);
                 None
@@ -219,6 +223,9 @@ impl<D: BlockDevice> Machine<D> {
             self.rt.submit(now, Actor::User, c)?;
         }
         self.rt.network(now, self.online.then(|| "through your browser".into()))?;
+        for (id, text) in self.carrier.growing(&mut self.fetches) {
+            self.rt.answering(id, &text);
+        }
         for (id, result) in self.carrier.finished(&mut self.fetches, up) {
             self.rt.effect_done(now, id, result)?;
         }
@@ -245,12 +252,16 @@ impl<D: BlockDevice> Machine<D> {
         let state = self.rt.state();
         let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
-            self.shell.draw(state, now, Status { durable: self.durable }, &mut canvas, &mut self.fonts)
+            self.shell.draw(state, now, Status { durable: self.durable, saying: self.rt.saying() }, &mut canvas, &mut self.fonts)
         } else if moved {
             self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
         } else {
             Rect::default()
         };
+        if drawn.is_empty() {
+            // Between pictures, because the first one shouldn't have to wait for this.
+            self.fonts.warm();
+        }
         out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
     }

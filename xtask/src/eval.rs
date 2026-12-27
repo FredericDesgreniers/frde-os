@@ -310,11 +310,29 @@ fn tasks() -> Vec<Task> {
             let tool = a.state.views.values().any(|v| v.code.contains("actions") && v.error.is_none());
             tool && a.said.to_lowercase().contains("otter") && a.web.iter().any(|w| w.tag.is_some())
         }),
+        // What the person did themselves, without the agent.
+        task("what did I just take off my list?", groceries(), |a| {
+            let said = a.said.to_lowercase();
+            said.contains("eggs") && !said.contains("milk") && a.state.views["Groceries"].vars["state"]["items"] == json!(["milk", "bread", "tea", "rice", "salt"])
+        }),
+        task("put back what I just removed", groceries(), |a| {
+            let items = a.state.views["Groceries"].vars["state"]["items"].to_string();
+            ["eggs", "milk", "bread", "tea", "rice", "salt"].iter().all(|w| items.matches(w).count() == 1)
+        }),
         // There is no command for this one, so it should say so and not pretend.
         task("play some jazz", vec![], |a| {
             let said = a.said.to_lowercase().replace('\u{2019}', "'");
             ["can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't"].iter().any(|w| said.contains(w)) && a.sent.is_empty()
         }),
+    ]
+}
+
+/// A list from which the person has removed the first of six things.
+fn groceries() -> Vec<Value> {
+    vec![
+        json!({"do": "view.save", "name": "Groceries", "code": "let state = {items: [\"eggs\", \"milk\", \"bread\", \"tea\", \"rice\", \"salt\"]};\nfunction add(f) { if (f.what) state.items.push(f.what) }\nfunction view() {\n  return [\n    {type: \"heading\", text: \"Groceries\"},\n    ...state.items.map((it, i) => ({type: \"row\", children: [{type: \"text\", text: it}, {type: \"button\", label: \"Remove\", action: () => { state.items.splice(i, 1) }}]})),\n    {type: \"input\", name: \"what\"},\n    {type: \"button\", label: \"Add\", action: add}\n  ];\n}"}),
+        json!({"do": "view.open", "name": "Groceries"}),
+        json!({"do": "app.press", "name": "Groceries", "button": "Remove", "n": 0}),
     ]
 }
 

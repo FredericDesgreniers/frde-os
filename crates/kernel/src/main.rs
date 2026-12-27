@@ -139,7 +139,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let mut network = Network::start();
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
-    fonts.warm();
+    while fonts.warm() {}
     let mut shell = Shell::new(rt.state());
     if let Some(n) = notice {
         shell.notify(n);
@@ -226,7 +226,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
             logged = events;
         }
-        let status = Status { durable };
+        // `net` only hands over whole answers.
+        let status = Status { durable, saying: None };
         let up = cpu::uptime();
         // While something moves, draw it at most this often.
         let mut moved = false;

@@ -18,6 +18,8 @@ const PACE: i64 = 70;
 const FADE: i64 = 110;
 /// How long the hint stays before the pill makes room for a game.
 const HINT_MS: u64 = 3000;
+/// How the f in the pill opens into a ring, and comes back.
+const ORBIT_MS: i64 = 130;
 /// The ring's light goes round once in this time.
 const TURN_MS: u64 = 1600;
 
@@ -32,10 +34,14 @@ pub struct Agent {
     said: Option<ChatItem>,
     said_ms: u64,
     bubble: Ease,
+    /// What it's saying while its answer is still coming.
+    saying: Option<ChatItem>,
     /// The last thing in the conversation when we last looked.
     seen: Option<ChatItem>,
     angle: i32,
     working: bool,
+    /// How far the f has opened into a ring, up to 256.
+    orbit: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
     /// Each line of the prompt on screen: its y, the places where the caret can
@@ -113,6 +119,8 @@ pub struct Talk<'a> {
     pub marked: Selection,
     pub notice: Option<&'a str>,
     pub active: bool,
+    /// Whether the blinking caret is there right now.
+    pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
 }
@@ -128,10 +136,12 @@ impl Agent {
             said: None,
             said_ms: 0,
             bubble: Ease::default(),
+            saying: None,
             seen: state.chat.back().cloned(),
             // Lit from the top left, like everything else.
             angle: 0xa000,
             working: false,
+            orbit: Ease::default(),
             playing_ms: 0,
             lines: Vec::new(),
             panel: Rect::default(),
@@ -161,6 +171,18 @@ impl Agent {
         self.said_ms = 0;
     }
 
+    /// What it's saying now, if it hasn't finished.
+    pub fn hear(&mut self, saying: Option<&str>) {
+        if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
+            let new = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0 });
+            let old = core::mem::replace(&mut self.saying, new);
+            if self.said_ms == 0 {
+                // If it broke off, this is what fades out, and not what was said before.
+                self.said = old.or(self.said.take());
+            }
+        }
+    }
+
     /// Notice what was just said.
     pub fn listen(&mut self, state: &State) {
         let last = state.chat.back();
@@ -181,7 +203,9 @@ impl Agent {
     pub fn step(&mut self, ms: u64, playing: bool) -> bool {
         let mut moved = self.w.step(ms, PACE / 3) | self.h.step(ms, PACE) | self.scroll.step(ms, crate::GLIDE_MS);
         moved |= self.bubble.step(ms, FADE) | self.opened.step(ms, PACE);
-        if self.working {
+        moved |= self.orbit.step(ms, ORBIT_MS);
+        // The light keeps going round until the ring has closed.
+        if self.working || self.orbit.get() > 0 {
             self.angle = (self.angle + (ms * 65536 / TURN_MS) as i32) & 0xffff;
             moved = true;
         }
@@ -224,6 +248,7 @@ impl Agent {
         let full = c.size;
         let waiting = !state.turns.is_empty() && state.network.is_none();
         self.working = !state.turns.is_empty() && !waiting;
+        self.orbit.aim(if self.working { 256 } else { 0 });
 
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
@@ -274,7 +299,7 @@ impl Agent {
         if let Some(n) = talk.notice {
             words = wrap(fonts, body, n, 480.min(full.w - 72));
             color = t.warn;
-        } else if let Some(item) = &self.said {
+        } else if let Some(item) = self.saying.as_ref().or(self.said.as_ref()) {
             words = wrap(fonts, body, &item.text, 480.min(full.w - 72));
             color = if item.from == Chat::Error { t.bad } else { t.text };
         }
@@ -282,7 +307,7 @@ impl Agent {
             words.truncate(5);
             words[4].push('…');
         }
-        let shown = !self.open && (talk.notice.is_some() || self.said_ms > 0);
+        let shown = !self.open && (talk.notice.is_some() || self.said_ms > 0 || self.saying.is_some());
         self.bubble.aim(if shown { 256 } else { 0 });
         let bubble_w = words.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0) + 36;
         let bubble_h = words.len() as i32 * body.line_height() + 20;
@@ -377,7 +402,8 @@ impl Agent {
 
     /// Break what is new in the conversation into lines. True if anything changed.
     fn listen_again(&mut self, state: &State, w: i32, fonts: &mut Fonts) -> bool {
-        if self.told_w == w && self.told.iter().map(|o| &o.item).eq(&state.chat) {
+        let items = || state.chat.iter().chain(&self.saying);
+        if self.told_w == w && self.told.iter().map(|o| &o.item).eq(items()) {
             return false;
         }
         let body = Style::BODY;
@@ -386,7 +412,12 @@ impl Agent {
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
             Told { item: item.clone(), lines, w: widest }
         };
-        self.told = state.chat.iter().map(tell).collect();
+        // While an answer is coming, only its last lines are new.
+        let mut told = core::mem::take(&mut self.told);
+        let same = told.iter().zip(items()).take_while(|(o, item)| self.told_w == w && o.item == **item).count();
+        told.truncate(same);
+        told.extend(items().skip(same).map(tell));
+        self.told = told;
         self.told_w = w;
         true
     }
@@ -441,11 +472,12 @@ impl Agent {
         end - y
     }
 
-    /// The ring, what's being typed, and the button.
+    /// The mark, what's being typed, and the button.
     #[allow(clippy::too_many_arguments)]
     fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
-        c.ring(p.x + PILL / 2, middle, if self.working { t.accent } else { t.text }, self.angle);
+        let open = self.orbit.get();
+        c.mark((p.x + PILL / 2, middle), self.angle, open, t);
         let body = Style::BODY;
         let (x, y) = (p.x + PILL - 2, top + (PILL - body.line_height()) / 2);
         c.clipped(Rect::new(p.x, top, (p.w - PILL).max(0), foot), |c| {
@@ -466,7 +498,7 @@ impl Agent {
             }
             // Where a line wraps, the caret goes to the start of the next.
             let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
-            if let Some((y, x)) = caret.filter(|_| talk.active) {
+            if let Some((y, x)) = caret.filter(|_| talk.active && talk.caret) {
                 c.fill(Rect::new(x + 1, y + 1, 2, 18), t.text);
             }
         });
