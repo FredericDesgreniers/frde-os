@@ -842,6 +842,42 @@ fn what_broke_off_fades_as_it_was() {
     assert!(looks.len() > 3, "it doesn't fade");
 }
 
+/// The round button sends what is in the pill, and opens the conversation when there is nothing.
+#[test]
+fn the_round_button_sends_or_opens_the_conversation() {
+    let mut p = Page::new(9);
+    let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
+    // The open conversation is wider than the pill.
+    let press = |p: &mut Page, open: bool| {
+        p.event(Event::Click(if open { 933 } else { 833 }, 753), b"").unwrap();
+        settle(p);
+    };
+    // Dimmed, because the conversation is in front.
+    let corner = |p: &mut Page| p.m().frame().0[300 * 1280 + 20];
+    settle(&mut p);
+    let home = corner(&mut p);
+    press(&mut p, false);
+    assert_ne!(corner(&mut p), home, "the conversation didn't open");
+    press(&mut p, true);
+    assert_eq!(corner(&mut p), home, "it didn't close");
+    // Only spaces are nothing to send.
+    p.event(Event::Key(" ".into()), b"").unwrap();
+    settle(&mut p);
+    press(&mut p, false);
+    assert!(corner(&mut p) != home && p.waiting.is_empty());
+
+    // With the conversation open too, it sends, and shows what comes of it.
+    for c in "make a game".chars() {
+        p.event(Event::Key(c.into()), b"").unwrap();
+    }
+    settle(&mut p);
+    press(&mut p, true);
+    p.run(100);
+    let s = p.m().state();
+    assert_eq!(s.chat.front().map(|c| c.text.as_str()), Some("make a game"));
+    assert_eq!(s.open_view.as_deref(), Some("Ring"));
+}
+
 /// A tap on a suggestion fills the prompt, so the page has to know that a phone
 /// needs its keyboard there. The other buttons aren't for typing.
 #[test]

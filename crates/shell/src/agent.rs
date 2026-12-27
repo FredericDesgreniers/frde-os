@@ -42,6 +42,8 @@ pub struct Agent {
     working: bool,
     /// How far the f has opened into a ring, up to 256.
     orbit: Ease,
+    /// How far the round button has turned into one that sends, up to 256.
+    sends: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
     /// What the bubble shows, or last showed while it fades.
@@ -155,6 +157,8 @@ pub enum Touch {
     Prompt,
     /// What opens the conversation, and closes it again.
     Switch,
+    /// The same button, while there is something to send.
+    Send,
     /// The conversation itself.
     Talk,
     Page(Page),
@@ -192,6 +196,7 @@ impl Agent {
             angle: 0xa000,
             working: false,
             orbit: Ease::default(),
+            sends: Ease::default(),
             playing_ms: 0,
             words: Words::default(),
             offers: Vec::new(),
@@ -257,7 +262,7 @@ impl Agent {
     pub fn step(&mut self, ms: u64, playing: bool) -> bool {
         let mut moved = self.w.step(ms, PACE / 3) | self.h.step(ms, PACE) | self.scroll.step(ms, crate::GLIDE_MS);
         moved |= self.bubble.step(ms, FADE) | self.opened.step(ms, PACE);
-        moved |= self.orbit.step(ms, ORBIT_MS);
+        moved |= self.orbit.step(ms, ORBIT_MS) | self.sends.step(ms, PACE);
         // The light keeps going round until the ring has closed.
         if self.working || self.orbit.get() > 0 {
             self.angle = (self.angle + (ms * 65536 / TURN_MS) as i32) & 0xffff;
@@ -289,7 +294,9 @@ impl Agent {
         let p = self.panel;
         match () {
             _ if !p.contains(x, y) => Touch::Elsewhere,
-            _ if has_button(p) && x >= p.x + p.w - PILL && y >= p.y + p.h - PILL => Touch::Switch,
+            _ if has_button(p) && x >= p.x + p.w - PILL && y >= p.y + p.h - PILL => {
+                if self.sends.target() > 0 { Touch::Send } else { Touch::Switch }
+            }
             _ if self.prompt_at().iter().any(|r| r.contains(x, y)) => Touch::Prompt,
             _ => Touch::Talk,
         }
@@ -329,6 +336,7 @@ impl Agent {
         let waiting = !state.turns.is_empty() && state.network.is_none();
         self.working = !state.turns.is_empty() && !waiting;
         self.orbit.aim(if self.working { 256 } else { 0 });
+        self.sends.aim(if talk.prompt.trim().is_empty() { 0 } else { 256 });
 
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
@@ -606,9 +614,24 @@ impl Agent {
         if has_button(p) {
             let (x, y) = (p.x + p.w - PILL / 2, middle);
             c.rounded(Rect::new(x - 17, y - 17, 34, 34), 17, t.control);
-            let tip = if self.open { 3 } else { -3 };
-            c.line((x - 5, y - tip), (x, y + tip), 2, t.text);
-            c.line((x, y + tip), (x + 5, y - tip), 2, t.text);
+            let sends = self.sends.get();
+            let r = 17 * sends / 256;
+            c.rounded(Rect::new(x - r, y - r, 2 * r, 2 * r), r, t.text);
+            if sends >= 128 {
+                // An arrow up.
+                c.line((x, y - 6), (x, y + 7), 2, t.bg);
+                c.line((x - 5, y - 1), (x, y - 6), 2, t.bg);
+                c.line((x, y - 6), (x + 5, y - 1), 2, t.bg);
+            } else if self.open {
+                c.line((x - 5, y - 3), (x, y + 3), 2, t.text);
+                c.line((x, y + 3), (x + 5, y - 3), 2, t.text);
+            } else {
+                // A speech bubble, with what was said in it.
+                c.rounded(Rect::new(x - 8, y - 7, 17, 12), 4, t.text);
+                (0..4).for_each(|i| c.fill(Rect::new(x - 4, y + 5 + i, 4 - i, 1), t.text));
+                c.fill(Rect::new(x - 5, y - 4, 11, 2), t.bg);
+                c.fill(Rect::new(x - 5, y, 7, 2), t.bg);
+            }
         }
     }
 
