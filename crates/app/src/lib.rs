@@ -17,6 +17,7 @@
 //! Owns: the language, its limits, and what one run of an app changes.
 //! Never: keeps the system's copy of an app's variables, or carries out its commands. `App` keeps them only to try one out.
 //! Instead: both go in `harness`; components go in `ui`.
+//! Distrusts: the code of every app, and the values it's given.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

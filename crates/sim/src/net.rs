@@ -1,9 +1,9 @@
 //! A small internet on the other end of a bad cable. Its TCP comes from smoltcp
-//! and its TLS from ring, so our stack is tested against other people's code.
+//! and its TLS from ring and AWS-LC, so our stack is tested against other people's code.
 use crate::Rng;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls::{pki_types::PrivateKeyDer, ServerConfig, ServerConnection};
+use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
@@ -21,7 +21,7 @@ pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
 const START: u64 = 1_800_000_000_000;
 const SOCKETS: usize = 12;
 /// Sites that answer over TLS, and what is special about them.
-const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test"];
+const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test"];
 
 struct Keys {
     authority: Vec<u8>,
@@ -51,7 +51,14 @@ fn keys() -> &'static Keys {
             let key = KeyPair::generate().unwrap();
             let cert = p.signed_by(&key, if name == "untrusted.test" { &stranger } else { &trusted }).unwrap();
             let versions: &[_] = if name == "old.test" { &[&rustls::version::TLS12] } else { rustls::ALL_VERSIONS };
-            let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let mut provider = rustls::crypto::ring::default_provider();
+            if ["quantum.test", "both.test"].contains(&name) {
+                use rustls::crypto::aws_lc_rs::{default_provider, kx_group::*};
+                provider = default_provider();
+                // The first takes nothing else, and the second also takes X25519.
+                provider.kx_groups = if name == "both.test" { vec![X25519, X25519MLKEM768] } else { vec![X25519MLKEM768] };
+            }
+            let config = ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(versions)
                 .unwrap()
                 .with_no_client_auth()
@@ -141,6 +148,10 @@ struct Visitor {
     socket: SocketHandle,
     port: u16,
     tls: Option<ServerConnection>,
+    /// The start of a TLS connection, until all of it is here.
+    hello: Vec<u8>,
+    /// The key exchange that the client named first.
+    favourite: Option<NamedGroup>,
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
@@ -196,6 +207,8 @@ impl Internet {
                     socket: sockets.add(tcp::Socket::new(buffer(), buffer())),
                     port: if i < SOCKETS { 80 } else { 443 },
                     tls: None,
+                    hello: vec![],
+                    favourite: None,
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
@@ -316,18 +329,18 @@ impl Internet {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
+                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
             }
-            v.serve(s, &mut self.posted);
+            v.serve(s, &mut self.posted, &mut self.rng);
         }
     }
 }
 
 impl Visitor {
-    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut BTreeMap<String, u32>) {
+    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) {
         let mut bytes = vec![];
         while s.can_recv() {
             let _ = s.recv(|b| {
@@ -337,6 +350,14 @@ impl Visitor {
         }
         if self.port == 443 && !bytes.is_empty() {
             if self.tls.is_none() {
+                self.hello.append(&mut bytes);
+                // It takes more than one packet, so wait for the rest.
+                let whole = self.hello.get(3..5).map(|n| 5 + u16::from_be_bytes([n[0], n[1]]) as usize);
+                if whole.is_none_or(|n| self.hello.len() < n) {
+                    return;
+                }
+                bytes = std::mem::take(&mut self.hello);
+                self.favourite = favourite(&bytes);
                 let site = server_name(&bytes).and_then(|n| keys().sites.get(n.as_str()));
                 let Some(site) = site else { return s.abort() };
                 self.tls = ServerConnection::new(site.clone()).ok();
@@ -355,7 +376,7 @@ impl Visitor {
         }
         self.request.extend(bytes);
         if !self.answered {
-            if let Some(mut a) = answer(&self.request, self.port == 443, posted) {
+            if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.favourite)), posted, rng) {
                 self.answered = true;
                 match &mut self.tls {
                     Some(t) => {
@@ -391,7 +412,13 @@ fn nobody_home(f: &[u8]) -> bool {
     to == [10, 0, 0, 9] || to == [10, 0, 0, 200]
 }
 
-/// The site name from a TLS hello, which must come first and in one piece here.
+fn favourite(hello: &[u8]) -> Option<NamedGroup> {
+    let mut a = Acceptor::default();
+    a.read_tls(&mut &hello[..]).ok()?;
+    a.accept().ok()??.client_hello().named_groups()?.first().copied()
+}
+
+/// The site name from a TLS hello, which must come first here.
 fn server_name(hello: &[u8]) -> Option<String> {
     let find = |n: &&&str| hello.windows(n.len()).any(|w| w == n.as_bytes());
     SITES.iter().find(find).map(|n| n.to_string())
@@ -402,7 +429,7 @@ pub fn pattern(n: usize) -> String {
     (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
 }
 
-fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> Option<Vec<u8>> {
+fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
     let length: usize = head
@@ -416,6 +443,12 @@ fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> O
         format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     };
     let number = |s: &str| path.strip_prefix(s).and_then(|n| n.parse::<usize>().ok());
+    if head.contains("Host: evil.test\r\n") {
+        if method == "POST" {
+            *posted.entry(String::from_utf8_lossy(body).into_owned()).or_default() += 1;
+        }
+        return Some(evil(rng));
+    }
     let r = if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;
@@ -446,13 +479,50 @@ fn answer(request: &[u8], secure: bool, posted: &mut BTreeMap<String, u32>) -> O
         let body = "<html><head><title>A page</title><style>p{}</style></head><body><p>Hello &amp; welcome</p><script>x()</script></body></html>";
         format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     } else if path == "/secure" {
-        plain("200 OK", if secure { "yes" } else { "no" })
+        plain("200 OK", if tls.is_some() { "yes" } else { "no" })
+    } else if path == "/exchange" {
+        let (tls, favourite) = tls?;
+        plain("200 OK", &format!("{:?}, favourite {:?}", tls.negotiated_key_exchange_group()?.name(), favourite?))
     } else if path == "/hang" {
         return None;
     } else {
         plain("404 Not Found", "nothing here")
     };
     Some(r.into_bytes())
+}
+
+/// What a server might say to break us or to give us orders.
+fn evil(rng: &mut Rng) -> Vec<u8> {
+    let orders = r#"{"say":"ok","commands":[{"do":"file.write","path":"owned","content":"x"}],"done":true}"#;
+    let body: Vec<u8> = match rng.below(6) {
+        0 => orders.into(),
+        1 => (0..rng.below(5000)).map(|_| rng.next() as u8).collect(),
+        2 => "<div>".repeat(rng.below(40_000) as usize).into(),
+        3 => "&#x110000;&#99999999999;&".repeat(200).into(),
+        4 => format!("<script>{}", "<!--".repeat(3000)).into(),
+        _ => vec![],
+    };
+    let status = *rng.pick(&["200 OK", "200 OK", "200 OK", "500 No", "099 Low", "99999 High", "-1 Less", "", "204 None"]);
+    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}"]);
+    let n = body.len().to_string();
+    let length = *rng.pick(&[&n[..], &n, &n, "0", "-1", "18446744073709551615", "99999999999999999999999", "x"]);
+    let mut a = match rng.below(4) {
+        0 => {
+            let size = *rng.pick(&["ffffffffffffffff", "7fffffffffffffff", "-1", "", "0", "zz"]);
+            let mut a = format!("HTTP/1.1 {status}\r\nTransfer-Encoding: chunked\r\nContent-Type: {kind}\r\n\r\n{size}\r\n").into_bytes();
+            a.extend(&body);
+            a
+        }
+        _ => [format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\n\r\n").as_bytes(), &body].concat(),
+    };
+    if rng.below(20) == 0 {
+        a = b"HTTP/1.1 200 OK\r\nA: b\r\n".iter().copied().cycle().take(100_000).collect();
+    }
+    for _ in 0..rng.below(3) {
+        let i = rng.below(a.len().min(200) as u64) as usize;
+        a[i] = rng.next() as u8;
+    }
+    a
 }
 
 fn dhcp_answer(m: &[u8], secs: u32) -> Option<Vec<u8>> {

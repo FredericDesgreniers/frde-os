@@ -160,6 +160,48 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
 }
 
+/// Whatever the page passes on, the machine goes on, and only answers to what it
+/// asked count.
+#[test]
+fn a_hostile_page_changes_nothing() {
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let mut p = Page::new(seed);
+        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::Ask("look at a.test".into()), b"").unwrap();
+        let mut answered = 0;
+        for _ in 0..150 {
+            let n = rng.next() as i32;
+            let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
+            let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
+            let known = p.waiting.iter().any(|(w, _)| *w == id);
+            let e = match rng.below(6) {
+                0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
+                1 => Event::Wheel(n),
+                2 => Event::Size(n % 500, n % 400),
+                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into(), refused: n % 2 == 0 },
+                _ => {
+                    let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
+                    Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
+                }
+            };
+            let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
+            let before = p.m().state().events;
+            p.event(e, &body).unwrap();
+            if answer && known {
+                p.waiting.retain(|(w, _)| *w != id);
+                answered += 1;
+            } else if answer {
+                assert_eq!(p.m().state().events, before, "seed {seed}: an answer to nothing did something");
+            }
+            p.step().unwrap();
+        }
+        assert!(answered > 0, "seed {seed}: nothing was ever answered");
+        assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at a.test"));
+        p.restart();
+    }
+}
+
 /// The plug is pulled at any write, also while the model is at work, and the
 /// request is still finished in the end.
 #[test]

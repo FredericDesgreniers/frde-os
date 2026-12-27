@@ -15,7 +15,3 @@ fos-shell.workspace = true
 fos-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-# Encryption is the browser's work here, but `net` still has to compile.
-[target.wasm32-unknown-unknown.dependencies]
-getrandom = { version = "0.2", features = ["custom"] }

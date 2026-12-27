@@ -165,6 +165,31 @@ fn an_agent_can_do_anything() {
     assert!(kinds.iter().any(|k| matches!(k, EffectKind::Model { .. })), "{kinds:?}");
 }
 
+/// An agent that thinks it's done still hears that something was rejected, so
+/// that it can't say something is on screen when it isn't.
+#[test]
+fn a_turn_does_not_end_on_a_rejected_command() {
+    let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let show = |button: serde_json::Value| {
+        let commands = [
+            serde_json::json!({"do": "view.save", "name": "Design", "tree": button}),
+            serde_json::json!({"do": "view.open", "name": "Design"}),
+        ];
+        EffectResult::Ok(serde_json::json!({"say": "It's on your screen.", "commands": commands, "done": true}).to_string())
+    };
+    let first = start(&mut rt, 1000);
+    rt.effect_done(1000, first.id, show(serde_json::json!({"type": "button", "label": "Example"}))).unwrap();
+    assert_eq!(rt.state().open_view, None);
+    let second = start(&mut rt, 1000);
+    let results = second.request["results"].to_string();
+    assert!(results.contains("view.save: rejected") && results.contains("action"), "{results}");
+    let right = serde_json::json!({"type": "button", "label": "Example", "action": {"do": "view.close"}});
+    rt.effect_done(1000, second.id, show(right)).unwrap();
+    assert_eq!(rt.state().open_view.as_deref(), Some("Design"));
+    assert!(rt.state().turns.is_empty());
+}
+
 /// A turn waits for what it asked the web, and then sees the answer, also
 /// when the power fails in between.
 #[test]

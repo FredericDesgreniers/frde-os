@@ -1,18 +1,21 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
 use crate::vm::{self, Machine, DISK_BYTES};
-use fos_sim::Rng;
+use fos_sim::{net::fix_checksums, Rng};
 use std::{
+    collections::VecDeque,
     fs,
-    os::unix::fs::FileExt,
+    os::unix::{fs::FileExt, net::UnixDatagram},
     panic::{catch_unwind, AssertUnwindSafe},
+    path::Path,
+    process::Command,
     sync::atomic::Ordering::SeqCst,
     thread,
     time::{Duration, Instant},
 };
 
-type Case = (&'static str, fn(&mut Machine));
-const CASES: &[Case] = &[
+pub type Case = (&'static str, fn(&mut Machine));
+pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
     ("freedom", agent_acts_without_asking),
@@ -23,6 +26,7 @@ const CASES: &[Case] = &[
     ("uncertain", interrupted_message_is_never_resent),
     ("offline", works_without_a_model),
     ("bad-disk", damaged_and_foreign_disks),
+    ("bad-net", hostile_network),
     ("restart", restart_and_shutdown),
     ("mouse", mouse_presses_a_button),
     ("panic", kernel_panic_recovers),
@@ -33,6 +37,7 @@ const PARALLEL: usize = 4;
 
 pub fn run(only: &[String]) {
     let efi = vm::build();
+    no_vector_registers(&efi);
     let cases: Vec<Case> =
         CASES.iter().filter(|c| only.is_empty() || only.iter().any(|o| c.0.starts_with(o.as_str()))).copied().collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -57,6 +62,18 @@ pub fn run(only: &[String]) {
     let failed = failed.into_inner().unwrap();
     println!("{} passed, {} failed", cases.len() - failed.len(), failed.len());
     if !failed.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+/// The kernel doesn't save these registers. A library that uses them anyway
+/// could spoil its own results, or keys, whenever an interrupt comes.
+fn no_vector_registers(efi: &Path) {
+    let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
+    let code = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
+    if let Some(l) = code.lines().find(|l| ["%xmm", "%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
+        eprintln!("The kernel uses vector registers, which it doesn't save. A crate probably renamed its switch in .cargo/config.toml:\n{l}");
         std::process::exit(1);
     }
 }
@@ -286,6 +303,69 @@ fn damaged_and_foreign_disks(m: &mut Machine) {
     m.attach_disk = false;
     boot(m);
     m.expect("disk: none found");
+}
+
+/// Someone on the same network repeats its packets with changes, and sends junk
+/// of every size as fast as it can. The real driver has to survive that.
+fn hostile_network(m: &mut Machine) {
+    let tap = m.dir.join("tap");
+    let wire = UnixDatagram::bind(&tap).expect("listen on the cable");
+    wire.set_nonblocking(true).unwrap();
+    m.tapped = true;
+    boot_online(m);
+    let mut rng = Rng::new(1);
+    let (mut seen, mut changed, mut junk) = (VecDeque::new(), 0, 0);
+    let mut card = None;
+    for round in 0..6 {
+        // Real traffic to change, and proof that it still works meanwhile.
+        let from = m.seen.len();
+        m.type_line("/get http://10.0.2.100/page local");
+        let end = Instant::now() + Duration::from_millis(1000);
+        while Instant::now() < end {
+            let mut b = [0; 65536];
+            while let Ok(n) = wire.recv(&mut b) {
+                // The machine asks for an address by broadcast, so it is the first to speak.
+                if n >= 14 {
+                    card = card.or(Some(<[u8; 6]>::try_from(&b[6..12]).unwrap()));
+                    seen.push_back(b[..n].to_vec());
+                }
+                if seen.len() > 64 {
+                    seen.pop_front();
+                }
+            }
+            let known = rng.below(3) > 0 && !seen.is_empty();
+            let mut f: Vec<u8> = if known {
+                seen[rng.below(seen.len() as u64) as usize].clone()
+            } else {
+                (0..*rng.pick(&[1, 13, 14, 60, 1514, 1515, 2036, 2037, 4096, 60_000])).map(|_| rng.next() as u8).collect()
+            };
+            if known {
+                for _ in 0..1 + rng.below(4) {
+                    let at = 12 + rng.below(f.len().min(80) as u64 - 12) as usize;
+                    f[at] = *rng.pick(&[0, 1, 0x7f, 0x80, 0xff]);
+                }
+                fix_checksums(&mut f);
+            }
+            if let (Some(to), true) = (card, f.len() >= 6) {
+                f[..6].copy_from_slice(&to);
+            }
+            if wire.send_to(&f, m.dir.join("wire")).is_ok() {
+                *if known { &mut changed } else { &mut junk } += 1;
+            }
+        }
+        m.type_line(&format!("/write still {round}"));
+        m.expect_after(from, "wrote still");
+    }
+    assert!(changed > 1000 && junk > 1000, "only {changed} changed packets and {junk} of junk arrived");
+    // Once the attacker is gone, everything works again.
+    let from = m.seen.len();
+    m.plug(false);
+    m.expect_after(from, "network down");
+    m.plug(true);
+    m.expect_after(from, "network up, address 10.0.2.15");
+    m.type_line("/get http://10.0.2.100/page after");
+    m.expect_after(from, "wrote after (34 B)");
+    assert_eq!(m.seen.iter().filter(|l| l.contains("READY")).count(), 1, "it had to restart");
 }
 
 fn restart_and_shutdown(m: &mut Machine) {
