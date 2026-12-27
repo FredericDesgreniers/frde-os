@@ -130,7 +130,7 @@ implementations (ring and AWS-LC).
 
 The page fills the screen, and the agent is a layer on top of it.
 
-- You talk to it in the pill at the bottom. The dot in it opens into an
+- You talk to it in the pill at the bottom. The f in it opens into an
   amber ring and the room lights up while it works. What it says shows above the pill for a moment, and
   problems stay until you press Esc.
 - Click the pill to type in it. The button at its end, a click on what it just said,
@@ -145,7 +145,7 @@ The page fills the screen, and the agent is a layer on top of it.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.
-- During a game the pill shrinks to its dot. Esc or Super brings it back.
+- During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
