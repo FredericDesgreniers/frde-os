@@ -8,6 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod sites;
+mod sparse;
 
 use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
+pub use sparse::Sparse;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
@@ -133,11 +135,9 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let mut fonts = Fonts::new();
-        fonts.warm();
         let shell = Shell::new(rt.state());
         Ok(Machine {
-            rt, shell, fonts, carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
+            rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
             size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
         })
     }
@@ -245,6 +245,10 @@ impl<D: BlockDevice> Machine<D> {
         } else {
             Rect::default()
         };
+        if drawn.is_empty() {
+            // Between pictures, because the first one shouldn't have to wait for this.
+            self.fonts.warm();
+        }
         out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
     }

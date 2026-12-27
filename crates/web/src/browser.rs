@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 #![warn(clippy::undocumented_unsafe_blocks)]
-use crate::{Event, Machine};
+use crate::{Event, Machine, Sparse};
 use fos_harness::Fatal;
 use fos_log::{BlockDevice, IoError, OpenError, BLOCK};
 use std::cell::RefCell;
@@ -26,9 +26,31 @@ extern "C" {
     fn power(reboot: i32);
 }
 
+/// The page's own file, with its size in blocks.
+struct File(u64);
+
+impl BlockDevice for File {
+    fn blocks(&self) -> u64 {
+        self.0
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        // SAFETY: JavaScript writes exactly `len` bytes, into a slice that we hold.
+        done(unsafe { disk_read((block * BLOCK as u64) as f64, buf.as_mut_ptr(), buf.len()) })
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        // SAFETY: JavaScript only reads `len` bytes, from a slice that we hold.
+        done(unsafe { disk_write((block * BLOCK as u64) as f64, buf.as_ptr(), buf.len()) })
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        // SAFETY: it takes nothing and gives a number.
+        done(unsafe { disk_flush() })
+    }
+}
+
 enum Disk {
-    /// The page's own file, with its size in blocks.
-    File(u64),
+    File(Sparse<File>),
+    /// From before there was a map of what was written.
+    Old(File),
     Memory(Vec<u8>),
 }
 
@@ -39,15 +61,16 @@ fn done(ok: i32) -> Result<(), IoError> {
 impl BlockDevice for Disk {
     fn blocks(&self) -> u64 {
         match self {
-            Disk::File(blocks) => *blocks,
+            Disk::File(f) => f.blocks(),
+            Disk::Old(f) => f.blocks(),
             Disk::Memory(m) => (m.len() / BLOCK) as u64,
         }
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
         let at = block as usize * BLOCK;
         match self {
-            // SAFETY: JavaScript writes exactly `len` bytes, into a slice that we hold.
-            Disk::File(_) => done(unsafe { disk_read(at as f64, buf.as_mut_ptr(), buf.len()) }),
+            Disk::File(f) => f.read(block, buf),
+            Disk::Old(f) => f.read(block, buf),
             Disk::Memory(m) => {
                 buf.copy_from_slice(m.get(at..at + buf.len()).ok_or(IoError)?);
                 Ok(())
@@ -57,8 +80,8 @@ impl BlockDevice for Disk {
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         let at = block as usize * BLOCK;
         match self {
-            // SAFETY: JavaScript only reads `len` bytes, from a slice that we hold.
-            Disk::File(_) => done(unsafe { disk_write(at as f64, buf.as_ptr(), buf.len()) }),
+            Disk::File(f) => f.write(block, buf),
+            Disk::Old(f) => f.write(block, buf),
             Disk::Memory(m) => {
                 m.get_mut(at..at + buf.len()).ok_or(IoError)?.copy_from_slice(buf);
                 Ok(())
@@ -67,8 +90,8 @@ impl BlockDevice for Disk {
     }
     fn flush(&mut self) -> Result<(), IoError> {
         match self {
-            // SAFETY: it takes nothing and gives a number.
-            Disk::File(_) => done(unsafe { disk_flush() }),
+            Disk::File(f) => f.flush(),
+            Disk::Old(f) => f.flush(),
             Disk::Memory(_) => Ok(()),
         }
     }
@@ -103,15 +126,18 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
     })
 }
 
-/// Turn on. Without a disk (`bytes` is 0), run from memory.
+/// Turn on. Without a disk (`bytes` is 0), run from memory. `new` is 1 if the
+/// disk was never used, and `old` if it's from before `Sparse`.
 #[no_mangle]
-extern "C" fn start(now: f64, salt: u32, bytes: f64) {
+extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     let blocks = bytes as u64 / BLOCK as u64;
     let mut notice = "This browser doesn't let the page keep a disk, or it's open in another tab. Nothing will be saved.";
     let mut opened = None;
     if blocks > 0 {
-        match Machine::open(Disk::File(blocks), now as u64, salt as u64, true) {
+        let file = File(blocks);
+        let disk = if old == 1 { Disk::Old(file) } else { Disk::File(Sparse::open(file, new == 1)) };
+        match Machine::open(disk, now as u64, salt as u64, true) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),

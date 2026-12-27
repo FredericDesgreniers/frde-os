@@ -68,7 +68,7 @@ const [sign, on] = off.children;
 const IDEAS = ["make a snake game", "plan my day", "show the top stories on Hacker News", "make a tic-tac-toe game", "make a pomodoro timer"];
 const LARGEST = [5120, 2880];
 
-const code = WebAssembly.compileStreaming(fetch("/os/os.wasm?v=VERSION"));
+const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
 let worker, canvas, crashes = [];
 
 const size = () => {
@@ -90,12 +90,6 @@ function stop(why, canStart) {
 }
 
 async function start(after = "") {
-  let compiled;
-  try {
-    compiled = await code;
-  } catch {
-    return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
-  }
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
@@ -114,7 +108,15 @@ async function start(after = "") {
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
-  worker.postMessage({ start: { canvas: drawing, code: compiled, size: size(), online: navigator.onLine } }, [drawing]);
+  // It has things to do before the program is here.
+  worker.postMessage({ canvas: drawing }, [drawing]);
+  let compiled;
+  try {
+    compiled = await code;
+  } catch {
+    return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
+  }
+  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine } });
 }
 
 function crashed() {
@@ -143,10 +145,14 @@ $("#over").onclick = async (e) => {
   // The file is busy until the browser has cleaned up after the worker.
   for (let tries = 0; tries < 20; tries++) {
     try {
-      await (await navigator.storage.getDirectory()).removeEntry("frde_os.img");
+      const folder = await navigator.storage.getDirectory();
+      for (const name of ["frde_os.img", "frde_os.disk"]) {
+        await folder.removeEntry(name).catch((e) => {
+          if (e.name !== "NotFoundError") throw e;
+        });
+      }
       break;
     } catch (e) {
-      if (e.name === "NotFoundError") break;
       if (tries === 19) return stop("The disk is in use, probably by another tab. Close that and try again.", true);
       await new Promise((r) => setTimeout(r, 150));
     }

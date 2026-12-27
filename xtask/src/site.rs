@@ -23,14 +23,15 @@ pub fn build(site: &Path) -> Res<()> {
     // Everyone can download this, so it leaves out the names of folders here.
     // Drawing handles four pixels at once, which every browser since 2023 can.
     let flags = format!("--config=target.{TARGET}.rustflags=['--remap-path-prefix={home}=~', '-Ctarget-feature=+simd128']");
-    let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true"];
+    let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true", "--config=profile.release.codegen-units=1"];
     run(&root(), Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .args(["build", "--quiet", "--release", "-p", "fos-web", "--target", TARGET])
         .args(small)
         .arg(flags))?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
-    let machine = public.join("os.wasm");
+    // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
+    let machine = public.join("os.bin");
     // From the package `binaryen`.
     run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(root().join("target").join(TARGET).join("release/fos_web.wasm")))?;
 
