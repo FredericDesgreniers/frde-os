@@ -173,7 +173,9 @@ pub enum StmtKind {
     Empty,
 }
 
-#[derive(Clone, Default, Debug)]
+/// All names in some code. There may be very many and the code runs very often,
+/// so runs share them: this can't be cloned.
+#[derive(Default, Debug)]
 pub struct Names {
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
@@ -193,6 +195,9 @@ pub struct Import {
 }
 
 impl Names {
+    pub fn find(&self, name: &str) -> Option<Sym> {
+        self.index.get(name).copied()
+    }
     pub fn get(&mut self, name: &str) -> Sym {
         if let Some(s) = self.index.get(name) {
             return *s;

@@ -133,6 +133,7 @@ impl Machine<'_> {
             "now" | "Date.now" => Value::Num(self.host.now() as f64),
             "parseInt" | "Number.parseInt" => {
                 let s = self.text(&arg(0))?;
+                self.work(s.len() / 4)?;
                 let radix = match args.get(1) {
                     Some(r) if (2.0..=36.0).contains(&self.num(r)) => self.num(r) as u32,
                     _ => 10,
@@ -150,6 +151,7 @@ impl Machine<'_> {
             }
             "parseFloat" | "Number.parseFloat" => {
                 let s = self.text(&arg(0))?;
+                self.work(s.len() / 4)?;
                 let s = s.trim();
                 let end = s.char_indices().find(|(_, c)| !(c.is_ascii_digit() || "+-.eE".contains(*c))).map_or(s.len(), |(i, _)| i);
                 // The longest start that is a number.
@@ -315,6 +317,7 @@ impl Machine<'_> {
                 Ok(Value::Date(match (&first, args.len()) {
                     (_, 0) => self.host.now() as f64,
                     (Value::Str(s), _) => {
+                        self.work(s.len() / 4)?;
                         let mut parts = s.split(|c: char| !c.is_ascii_digit()).filter_map(|p| p.parse::<i64>().ok()).map(|n| n.min(99_999));
                         let mut next = |d: i64| parts.next().unwrap_or(d);
                         let day = days(next(1970), next(1) - 1, next(1));
@@ -337,6 +340,7 @@ impl Machine<'_> {
         let len = entries.len();
         let at = entries.iter().position(|(e, _)| Self::same(e, k));
         self.work(at.unwrap_or(len) / 4)?;
+        self.comparing(k, at.map_or(len, |n| n + 1));
         Ok(at)
     }
 
@@ -422,6 +426,10 @@ impl Machine<'_> {
                 let n = self.num(&arg(0));
                 let n = if n < 0.0 { n + len as f64 } else { n };
                 return Ok(Some(if n >= 0.0 { self.list(i).get(n as usize).cloned() } else { None }.unwrap_or(Value::Undefined)));
+            }
+            "indexOf" | "lastIndexOf" | "includes" => {
+                self.work(len / 8)?;
+                self.comparing(&arg(0), len);
             }
             _ => self.work(len / 8)?,
         }
@@ -675,6 +683,7 @@ impl Machine<'_> {
                 let mut out = String::new();
                 let mut rest = &**s;
                 while let Some(at) = rest.find(&*first) {
+                    self.work(8)?;
                     out.push_str(&rest[..at]);
                     let new = match &with {
                         Value::Function(_) => self.call(&with, vec![Value::Str(first.clone())], None)?,
@@ -753,6 +762,11 @@ impl Machine<'_> {
 
     fn table_method(&mut self, t: u32, of: &Value, name: &str, args: &[Value]) -> Res<Option<Value>> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or(Value::Undefined);
+        if matches!(name, "forEach" | "keys" | "values" | "entries") {
+            // These copy it.
+            let len = self.table(t).1.len();
+            self.work(len)?;
+        }
         Ok(Some(match name {
             "add" => {
                 self.put(t, arg(0), Value::Undefined)?;

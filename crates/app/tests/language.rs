@@ -196,6 +196,100 @@ fn nothing_runs_away() {
         let chain: Vec<(String, String)> = (0..200).map(|n| (format!("f{n}"), format!("import 'f{}'", n + 1))).collect();
         let chain = chain.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
         assert!(quick("import 'f0'", chain).unwrap_err().contains("at most 64 files"));
+
+        // What code costs has to be counted, whatever makes it slow. Otherwise
+        // nobody knows when it has been enough. So a step can't take long.
+        let many = |n: usize, part: &str| part.repeat(n);
+        let rest = "\nfunction tick() {} function view() { return ['x'] }";
+        let slow = [
+            ("nothing", String::new()),
+            ("names", format!("function f() {{ return [{}0] }}", (0..36_000).map(|n| format!("a{n},")).collect::<String>())),
+            ("marks", many(22_000, "//# file a\n")),
+            ("functions", (0..12_000).map(|n| format!("function f{n}() {{}}\n")).collect()),
+            ("variables", format!("let {}z", (0..6000).map(|n| format!("v{n} = {n},")).collect::<String>())),
+            ("constants", (0..9000).map(|n| format!("const c{n} = [{n}]\n")).collect()),
+            ("a text", "let s = 'x'.repeat(120000)".into()),
+            ("quotes", "let s = '\"'.repeat(60000)".into()),
+            ("a list", "let l = Array(20000).fill(1)".into()),
+            ("objects", "let l = []; for (let i = 0; i < 6000; i++) l.push({a: i})".into()),
+            ("a deep one", "let l = 1; for (let i = 0; i < 50; i++) l = [l, [l]]".into()),
+            ("a map", "const m = new Map(); for (let i = 0; i < 1500; i++) m.set('k' + i, i)".into()),
+            ("work", "for (let i = 0; i < 90000; i++) {}".into()),
+        ];
+        for (what, code) in slow {
+            let host = Files(vec![], Default::default());
+            let start = std::time::Instant::now();
+            let (mut app, _) = App::start(&(code + rest), &Value::Null, &host).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let mut ticks = 0;
+            while host.1.get() < 10_000_000 {
+                app.tick(&host).unwrap();
+                ticks += 1;
+            }
+            let nanos = start.elapsed().as_nanos() as u64 / host.1.get();
+            println!("{what}: {nanos} ns for a step, {ticks} ticks");
+            assert!(nanos < 300, "{what}: {nanos} ns for a step, {ticks} ticks");
+        }
+        let long = "let a = 'x'.repeat(900000), b = 'x'.repeat(899999) + 'x', l = Array(1000).fill(a), m = new Map([[a, 1]]), n = '1'.repeat(900000);";
+        let variables = format!("let {}z = 1;", (0..30_000).map(|n| format!("v{n},")).collect::<String>());
+        let slow = [
+            ("finding a variable", format!("{variables} while (true) z")),
+            ("finding a built-in", format!("{variables} while (true) Math")),
+            ("setting a variable", format!("{variables} while (true) z = 2")),
+            ("its own variables", format!("function f() {{ let {}y = 1; while (true) y }} f()", (0..20_000).map(|n| format!("w{n},")).collect::<String>())),
+            ("equal texts", format!("{long} while (true) a === b")),
+            ("texts in order", format!("{long} while (true) a < b")),
+            ("equal enough", format!("{long} while (true) a == b")),
+            ("a switch", format!("{long} while (true) switch (a) {{ case b: }}")),
+            ("a text in a list", format!("{long} while (true) l.indexOf(b)")),
+            ("a text in a map", format!("{long} while (true) m.get(b)")),
+            ("a long number", format!("{long} while (true) +n")),
+            ("numbers in it", format!("{long} while (true) parseInt(n)")),
+            ("a fraction in it", format!("{long} while (true) parseFloat(n)")),
+            ("a date in it", format!("{long} while (true) new Date(n)")),
+            ("a place in it", format!("{long} n = '0'.repeat(900000); while (true) l[n]")),
+            ("spaces", format!("{long} n = ' '.repeat(900000); while (true) parseInt(n)")),
+            ("replacing", format!("{long} while (true) a.replaceAll('x', 'y')")),
+            ("capitals", format!("{long} while (true) a.toUpperCase()")),
+            ("parts of a text", format!("{long} while (true) a.slice(1, 2)")),
+            ("places in a text", format!("{long} while (true) a[5]")),
+            ("words in a text", format!("{long} while (true) a.includes('y')")),
+            ("splitting", format!("{long} while (true) a.split('y')")),
+            ("joining", format!("{long} while (true) a + b")),
+            ("the first", "const l = Array(90000).fill(1); while (true) { l.shift(); l.push(1) }".into()),
+            ("sorting", "const l = Array(3000).fill(1); while (true) l.sort()".into()),
+            ("an object", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) o.k999z".into()),
+            ("another way", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) o.k999?.()".into()),
+            ("its text", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) '' + o".into()),
+            ("a part of it", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { const {k4999} = o }".into()),
+            ("the rest of it", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { const {k1, ...r} = o }".into()),
+            ("a copy", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) Object.assign({}, o)".into()),
+            ("deleting", "const o = {}; for (let i = 0; i < 5000; i++) o['k' + i] = 1; while (true) { delete o.k4999; o.k4999 = 1 }".into()),
+            ("a rest", "const l = Array(50000).fill(1); while (true) { const [a, ...b] = l }".into()),
+            ("spreading", "const l = Array(50000).fill(1); while (true) [...l]".into()),
+            ("a loop", "const l = Array(50000).fill(1); while (true) for (const a of l) break".into()),
+            ("many arguments", "const l = Array(50000).fill(1); const f = () => 1; while (true) f(...l)".into()),
+            ("a list as text", "const l = Array(50000).fill(1); while (true) '' + l".into()),
+            ("a length", "const l = Array(50000).fill(1); while (true) l.length = 50000".into()),
+            ("a map's walk", "const m = new Map(); for (let i = 0; i < 1000; i++) m.set(i, i); while (true) for (const a of m) break".into()),
+            ("a map's keys", "const m = new Map(); for (let i = 0; i < 1000; i++) m.set(i, i); while (true) m.keys()".into()),
+            ("a map each", "const m = new Map(); for (let i = 0; i < 1000; i++) m.set(i, i); while (true) try { m.forEach(null) } catch (e) {}".into()),
+            ("templates", "const s = 'x'.repeat(100000); while (true) `${s}`".into()),
+            ("commands", "for (let i = 0; i < 200; i++) os({do: 'x'.repeat(9)}); while (true) 1".into()),
+            ("a wide file", "const s = read('l.js'); while (true) read('l.js')".into()),
+            ("its keys", "const o = {}; for (let i = 0; i < 9000; i++) o['k' + i] = 1; while (true) Object.keys(o)".into()),
+            ("JSON", "const l = Array(9000).fill('abc'); while (true) JSON.parse(JSON.stringify(l))".into()),
+            ("calls", "const f = (a, b) => a; while (true) f(1, 2)".into()),
+            ("printing", "while (true) print('hello')".into()),
+        ];
+        for (what, code) in slow {
+            let host = files(vec![("l.js", &large)]);
+            let start = std::time::Instant::now();
+            let ran = fos_app::script(&code, &host);
+            assert!(ran.error.is_some());
+            let nanos = start.elapsed().as_nanos() as u64 / host.1.get();
+            println!("{what}: {nanos} ns for a step ({})", ran.error.unwrap());
+            assert!(nanos < 300, "{what}: {nanos} ns for a step");
+        }
     };
     std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
 }

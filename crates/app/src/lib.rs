@@ -31,6 +31,7 @@ mod parse;
 mod run;
 
 use alloc::{
+    rc::Rc,
     format,
     string::{String, ToString},
     vec,
@@ -53,7 +54,9 @@ pub const MAX_DATA: usize = 128 * 1024;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
 /// What each statement at the top adds to that whenever the code starts.
-const STATEMENT: u64 = 200;
+const STATEMENT: u64 = 20;
+/// And how many of its names, or bytes of its variables, make one more.
+const PER_STEP: u64 = 8;
 /// Steps for trying an app out before it's saved.
 const TRIAL_STEPS: u64 = 10_000_000;
 
@@ -122,7 +125,7 @@ pub struct Did {
 
 /// An app's code, ready to run on any state of it.
 pub struct Program {
-    names: parse::Names,
+    names: Rc<parse::Names>,
     code: Vec<parse::Stmt>,
     constants: Map<String, Json>,
     /// The code runs from the top around every input. Giving it the same
@@ -160,7 +163,7 @@ impl Program {
         }
         host.spent(files::PARSING * code.len() as u64);
         let (names, code) = read(code)?;
-        let start = STATEMENT * code.len() as u64;
+        let start = STATEMENT * code.len() as u64 + names.list.len() as u64 / PER_STEP;
         let mut p = Program { names, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
@@ -195,7 +198,10 @@ impl Program {
         m.host = host;
         m.refill(STEPS);
         // Every input gets its own random numbers.
-        m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ (vars.to_string().len() as u64) << 40;
+        let size = vars.to_string().len() as u64;
+        // They are read and written as text a few times in each run.
+        host.spent(size / PER_STEP);
+        m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ size << 40;
         Ok((m, initial))
     }
 
@@ -280,14 +286,14 @@ impl Program {
 }
 
 /// Parse code, which may be made of several files.
-fn read(code: &str) -> Result<(parse::Names, Vec<parse::Stmt>), String> {
+fn read(code: &str) -> Result<(Rc<parse::Names>, Vec<parse::Stmt>), String> {
     let mut names = parse::Names::default();
     names.files = files::marks(code);
     let out = parse::parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", files::place(&names.files, line)))?;
     // Only needed to put files together.
     names.imports.clear();
     names.declares.clear();
-    Ok((names, out))
+    Ok((Rc::new(names), out))
 }
 
 /// What a script did.

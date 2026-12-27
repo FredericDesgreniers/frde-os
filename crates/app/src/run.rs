@@ -88,10 +88,12 @@ pub trait Host {
 }
 
 pub struct Machine<'h> {
-    pub names: Names,
+    pub names: Rc<Names>,
     pub cells: Vec<Cell>,
     /// The scope of the top level.
     globals: u32,
+    /// Where each name is at the top level, plus one: large code has very many.
+    places: Vec<u32>,
     pub steps: u64,
     granted: u64,
     /// Steps taken before the last refill.
@@ -148,9 +150,10 @@ impl Drop for Machine<'_> {
 }
 
 impl<'h> Machine<'h> {
-    pub fn new(mut names: Names, host: &'h dyn Host, random: u64) -> Self {
+    pub fn new(names: Rc<Names>, host: &'h dyn Host, random: u64) -> Self {
         Machine {
-            this: names.get("this"),
+            this: names.find("this").unwrap_or(Sym::MAX),
+            places: vec![0; names.list.len()],
             names,
             cells: vec![Cell::Scope { vars: vec![], parent: None }],
             globals: 0,
@@ -209,9 +212,9 @@ impl<'h> Machine<'h> {
     }
 
     /// The top-level variables in order: name, value, and whether it's constant.
-    pub fn globals(&mut self) -> Vec<(Rc<str>, Value, bool)> {
-        let names = self.names.list.clone();
-        self.vars(self.globals).iter().map(|v| (names[v.name as usize].clone(), v.value.clone(), v.constant)).collect()
+    pub fn globals(&self) -> Vec<(Rc<str>, Value, bool)> {
+        let Cell::Scope { vars, .. } = &self.cells[self.globals as usize] else { return vec![] };
+        vars.iter().map(|v| (self.names.list[v.name as usize].clone(), v.value.clone(), v.constant)).collect()
     }
     pub fn set_global(&mut self, n: usize, v: Value) {
         self.vars(self.globals)[n].value = v;
@@ -316,7 +319,8 @@ impl<'h> Machine<'h> {
         Ok(self.table(i).1)
     }
 
-    pub fn prop(&self, i: u32, name: &str) -> Option<Value> {
+    pub fn prop(&mut self, i: u32, name: &str) -> Option<Value> {
+        self.steps = self.steps.saturating_sub(self.props(i).len() as u64 / 16);
         self.props(i).iter().find(|(k, _)| **k == *name).map(|(_, v)| v.clone())
     }
 
@@ -349,6 +353,10 @@ impl<'h> Machine<'h> {
             Value::Bool(b) => *b as u8 as f64,
             Value::Null => 0.0,
             Value::Str(s) => {
+                // Nobody writes a longer number, and reading one takes a while.
+                if s.len() > 400 {
+                    return f64::NAN;
+                }
                 let s = s.trim();
                 if let Some(h) = s.strip_prefix("0x") {
                     return u64::from_str_radix(h, 16).map_or(f64::NAN, |n| n as f64);
@@ -381,7 +389,10 @@ impl<'h> Machine<'h> {
             Value::Undefined => out.push_str("undefined"),
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Value::Num(n) => out.push_str(&number(*n)),
+            Value::Num(n) => {
+                self.work(3)?;
+                out.push_str(&number(*n));
+            }
             Value::Str(s) => out.push_str(s),
             Value::Array(i) => {
                 if depth > 20 {
@@ -413,6 +424,17 @@ impl<'h> Machine<'h> {
         Ok(())
     }
 
+    /// The same, counting what it takes to compare a long text, this many times.
+    pub fn equal(&mut self, a: &Value, b: &Value) -> bool {
+        self.comparing(a, 1);
+        Self::same(a, b)
+    }
+    pub fn comparing(&mut self, a: &Value, times: usize) {
+        if let Value::Str(s) = a {
+            self.steps = self.steps.saturating_sub(s.len() as u64 / 64 * times as u64);
+        }
+    }
+
     pub fn same(a: &Value, b: &Value) -> bool {
         match (a, b) {
             (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
@@ -437,7 +459,7 @@ impl<'h> Machine<'h> {
             (Array(_) | Object(_), Str(_) | Num(_)) | (Str(_) | Num(_), Array(_) | Object(_)) => {
                 self.text(a)? == self.text(b)?
             }
-            _ => Self::same(a, b),
+            _ => self.equal(a, b),
         })
     }
 
@@ -467,15 +489,23 @@ impl<'h> Machine<'h> {
     }
 
     fn define(&mut self, scope: u32, name: Sym, value: Value, constant: bool) -> Res<()> {
+        let top = scope == self.globals;
+        let at = match self.places.get(name as usize) {
+            Some(at) if top => (*at as usize).checked_sub(1),
+            _ => self.vars(scope).iter().position(|v| v.name == name),
+        };
         let vars = self.vars(scope);
-        match vars.iter_mut().find(|v| v.name == name) {
-            Some(v) => (v.value, v.constant) = (value, constant),
-            None => {
-                vars.push(Var { name, value, constant });
-                self.charge(48)?;
+        let many = vars.len();
+        if let Some(at) = at {
+            vars[at] = Var { name, value, constant };
+        } else {
+            vars.push(Var { name, value, constant });
+            self.charge(48)?;
+            if let Some(at) = self.places.get_mut(name as usize).filter(|_| top) {
+                *at = many as u32 + 1;
             }
         }
-        Ok(())
+        self.work(if top { 0 } else { many / 32 })
     }
 
     fn find(&mut self, scope: u32, name: Sym) -> Option<&mut Var> {
@@ -486,7 +516,14 @@ impl<'h> Machine<'h> {
     fn find_in(&mut self, mut scope: u32, name: Sym) -> Option<(u32, &mut Var)> {
         loop {
             let Cell::Scope { vars, parent } = &self.cells[scope as usize] else { return None };
-            if let Some(i) = vars.iter().position(|v| v.name == name) {
+            let at = if scope == self.globals {
+                (self.places.get(name as usize).copied().unwrap_or(0) as usize).checked_sub(1)
+            } else {
+                let at = vars.iter().position(|v| v.name == name);
+                self.steps = self.steps.saturating_sub(at.unwrap_or(vars.len()) as u64 / 32);
+                at
+            };
+            if let Some(i) = at {
                 return self.vars(scope).get_mut(i).map(|v| (scope, v));
             }
             scope = (*parent)?;
@@ -494,7 +531,7 @@ impl<'h> Machine<'h> {
     }
 
     pub fn global(&mut self, name: &str) -> Option<Value> {
-        let s = self.names.get(name);
+        let s = self.names.find(name)?;
         self.find(self.globals, s).map(|v| v.value.clone())
     }
 
@@ -531,7 +568,7 @@ impl<'h> Machine<'h> {
             }
             Some((at, _)) => {
                 self.touch(at)?;
-                if let Some(v) = self.vars(at).iter_mut().find(|v| v.name == name) {
+                if let Some(v) = self.find(at, name) {
                     v.value = value;
                 }
                 Ok(())
@@ -685,7 +722,8 @@ impl<'h> Machine<'h> {
                 let mut start = None;
                 for (i, (test, _)) in cases.iter().enumerate() {
                     if let Some(t) = test {
-                        if Self::same(&self.eval(t, scope)?, &value) {
+                        let test = self.eval(t, scope)?;
+                        if self.equal(&test, &value) {
                             start = Some(i);
                             break;
                         }
@@ -846,10 +884,10 @@ impl<'h> Machine<'h> {
             return Ok(if at as f64 == *n { self.list(*i).get(at).cloned().unwrap_or(Value::Undefined) } else { Value::Undefined });
         }
         let name = self.text(key)?;
+        self.work(name.len() / 16)?;
         let index = || name.parse::<usize>().ok();
         Ok(match of {
             Value::Object(i) => {
-                self.work(self.props(*i).len() / 16)?;
                 self.prop(*i, &name).unwrap_or(Value::Undefined)
             }
             Value::Array(i) if *name == *"length" => Value::Num(self.list(*i).len() as f64),
@@ -994,7 +1032,6 @@ impl<'h> Machine<'h> {
                     return Ok(Value::Undefined);
                 }
                 if let Value::Object(i) = of {
-                    self.work(self.props(i).len() / 16)?;
                     return Ok(self.prop(i, name).unwrap_or(Value::Undefined));
                 }
                 self.get(&of, &Value::Str(name.clone()))
@@ -1125,8 +1162,8 @@ impl<'h> Machine<'h> {
             }
         }
         Ok(match op {
-            "===" => Value::Bool(Self::same(a, b)),
-            "!==" => Value::Bool(!Self::same(a, b)),
+            "===" => Value::Bool(self.equal(a, b)),
+            "!==" => Value::Bool(!self.equal(a, b)),
             "==" => Value::Bool(self.loosely(a, b)?),
             "!=" => Value::Bool(!self.loosely(a, b)?),
             "+" => {
@@ -1144,6 +1181,7 @@ impl<'h> Machine<'h> {
                 self.string(&s)?
             }
             "<" | ">" | "<=" | ">=" => {
+                self.comparing(a, 1);
                 let order = match (a, b) {
                     (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
                     _ => self.num(a).partial_cmp(&self.num(b)),

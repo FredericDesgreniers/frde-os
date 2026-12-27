@@ -278,6 +278,9 @@ fn no_step_takes_forever() {
     let edit = |new: &str, all: bool| json!({"do": "file.edit", "path": "a", "old": "a", "new": new, "all": all});
     // Slow in every way that an app can be, but never more than one input may take.
     let slow = "let state = {n: 0}; function slow() { for (let i = 0; i < 150000; i++) {} }\nslow(); function key() { state.n++; slow() } function view() { slow(); return ['x'] }";
+    let end = "\nfunction tick() {} function view() { return ['x'] }";
+    let names = format!("function f() {{ return [{}0] }}{end}", (0..36_000).map(|n| format!("a{n},")).collect::<String>());
+    let marks = "//# file a\n".repeat(22_000) + end;
     let script = |command: &str| json!({"do": "run", "code": format!("for (let i = 0; i < 200; i++) os({command})")});
     let steps = [
         ("slow saves", vec![json!({"do": "view.save", "name": "Slow", "file": "slow.js"}); 32]),
@@ -293,12 +296,14 @@ fn no_step_takes_forever() {
         ("edits that grow", vec![edit(&a, true); 32]),
         ("edits everywhere", vec![edit("a", true); 32]),
         ("apps", vec![json!({"do": "app.try", "file": "app.js", "inputs": [{"ticks": 2000}, {"ticks": 2000}]}); 32]),
+        ("many names", vec![json!({"do": "app.try", "file": "names.js", "inputs": vec![json!({"ticks": 2000}); 60]}); 32]),
+        ("many files", vec![json!({"do": "app.try", "file": "marks.js", "inputs": vec![json!({"ticks": 2000}); 60]}); 32]),
         ("saves", vec![json!({"do": "view.save", "name": "x", "file": "app.js"}); 32]),
         ("scripts", vec![json!({"do": "run", "code": "while (true) {}"}); 32]),
         ("searches", vec![json!({"do": "run", "code": "for (let i = 0; i < 200; i++) os({do: 'file.find', text: 'zz'})"}); 32]),
     ];
     for (what, commands) in steps {
-        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("broken.js", &format!("{functions}("))]);
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("broken.js", &format!("{functions}("))]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"));
         let start = std::time::Instant::now();
