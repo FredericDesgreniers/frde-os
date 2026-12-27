@@ -1,10 +1,12 @@
 // The machine's hardware, in a worker: its disk, clock, screen and way out.
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
+import { way } from "./web.js?v=VERSION";
+
 const FILE = "frde_os.img", BYTES = 64 << 20;
 const AS_JSON = { "content-type": "application/json" };
 
-let wasm, context, file, timer, image;
+let wasm, context, file, timer, image, other;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
@@ -66,26 +68,20 @@ function send(event, body = new Uint8Array()) {
   });
 }
 
-/** Our own services get the request itself. Other sites are reached through the server. */
-async function carry({ id, method, url, headers, body }) {
+/** Our own services are on the server. Everything else goes straight to the site. */
+async function carry({ id, method, url, body }) {
   const own = url.startsWith("/os/api/");
   try {
-    const r = await fetch(own ? url : "/os/api/web", {
-      method: "POST",
-      headers: AS_JSON,
-      body: own ? body : JSON.stringify({ method, url, headers, body }),
-      signal: AbortSignal.timeout(100_000),
-    });
-    const answer = new Uint8Array(await r.arrayBuffer());
-    if (own) return send({ answer: { id, status: r.status, headers: [], truncated: false } }, answer);
-    const status = Number(r.headers.get("x-os-status"));
-    if (!status) {
-      return send({ failed: { id, reason: new TextDecoder().decode(answer).slice(0, 300), refused: r.status < 500 } });
+    if (!own) {
+      const { site, status, type, body } = await other(method, url);
+      postMessage({ used: site.name });
+      return send({ answer: { id, status, headers: [["content-type", type]], truncated: false } }, body);
     }
-    const type = r.headers.get("x-os-type") ?? "";
-    send({ answer: { id, status, headers: [["content-type", type]], truncated: r.headers.has("x-os-truncated") } }, answer);
-  } catch {
-    send({ failed: { id, reason: "the demo's server can't be reached", refused: false } });
+    const r = await fetch(url, { method, headers: AS_JSON, body, signal: AbortSignal.timeout(100_000) });
+    send({ answer: { id, status: r.status, headers: [], truncated: false } }, new Uint8Array(await r.arrayBuffer()));
+  } catch (e) {
+    const reason = e.refused ? e.message : own ? "the demo's server can't be reached" : "the site can't be reached";
+    send({ failed: { id, reason, refused: e.refused === true } });
   }
 }
 
@@ -106,7 +102,8 @@ async function disk() {
 
 onmessage = async ({ data }) => {
   if (!data.start) return send(data);
-  const { canvas, code, size, online } = data.start;
+  const { canvas, code, sites, size, online } = data.start;
+  other = way(sites);
   context = canvas.getContext("2d", { alpha: false });
   try {
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));

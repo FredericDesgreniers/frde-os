@@ -11,9 +11,11 @@ RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release -p fos-web --targe
 mkdir -p "$site/public/os" "$site/src/os"
 wasm-opt -O3 --all-features -o "$site/public/os/os.wasm" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/fos_web.wasm"
 version=$(cat "$site/public/os/os.wasm" crates/web/page/* | sha256sum | cut -c1-12)
-for f in index.html worker.js; do
+for f in index.html worker.js web.js; do
     sed "s/VERSION/$version/" "crates/web/page/$f" > "$site/public/os/$f"
 done
 # The server puts these in front of every question, so that nobody can change them.
+cp crates/web/page/sites.json "$site/public/os/sites.json"
+cp crates/web/page/sites.json "$site/src/os/sites.json"
 cp crates/harness/src/instructions.md "$site/src/os/instructions.md"
 ls -l "$site/public/os"

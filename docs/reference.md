@@ -40,10 +40,12 @@ It needs `wasm-opt`, from the package `binaryen`.
   for the page. A second tab can't have it too, so that one runs from memory.
 - "Pull the plug" ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
-- Requests go through the website, with the browser's own encryption. It allows GET
-  to a few sites, and delivers no messages.
-- The page and `worker.js` have no automatic test. The rest is tested in
-  `crates/sim/tests/browser.rs`.
+- Only the model goes through the website, because it costs money. Everything else
+  goes from the browser straight to the service. `page/sites.json` lists those: they
+  have an API for this and allow it. `page/web.js` keeps to the pace that they ask
+  for, and the page credits them. No other site is contacted, and no message delivered.
+- The website tests `web.js`. The page and `worker.js` have no automatic test. The
+  rest is tested in `crates/sim/tests/browser.rs`.
 
 ## Test it
 
