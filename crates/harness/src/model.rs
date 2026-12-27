@@ -12,6 +12,8 @@ const MAX_TREE: usize = 16 * 1024;
 
 /// What a model needs to know to run this computer. Goes before every request.
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
+/// What comes after them when the machine runs in a web page, which reaches less.
+pub const IN_A_PAGE: &str = include_str!("in_a_page.md");
 
 /// What a model answers with: something to say, and commands to run. A turn
 /// ends when it sends no commands, or sets `done` and none is rejected.

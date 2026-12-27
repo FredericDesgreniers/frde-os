@@ -23,17 +23,26 @@ use fos_harness::{EffectKind, EffectResult, Start};
 use fos_net::{readable, Failure, Net, Request, Response};
 use serde_json::json;
 
+/// Who chose the address of a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum To {
+    /// We did: the model, or delivery of messages.
+    Service,
+    /// The agent, an app or a visitor did, so it can be anything.
+    Site,
+}
+
 /// Whatever moves requests: our own network stack, or a web page's.
 pub trait Wire {
     /// Begin a request. It replaces an earlier one with the same id.
-    fn start(&mut self, now: u64, id: u64, request: Request);
+    fn start(&mut self, now: u64, id: u64, to: To, request: Request);
     /// Drop requests nobody is waiting for any more.
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool);
     fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)>;
 }
 
 impl Wire for Net {
-    fn start(&mut self, now: u64, id: u64, request: Request) {
+    fn start(&mut self, now: u64, id: u64, _: To, request: Request) {
         Net::start(self, now, id, request);
     }
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
@@ -88,7 +97,11 @@ impl Carrier {
         };
         self.pending.retain(|(id, _)| *id != s.id);
         self.pending.push((s.id, kind));
-        net.start(now, s.id, request);
+        let to = match kind {
+            Kind::Service => To::Service,
+            Kind::Web { .. } => To::Site,
+        };
+        net.start(now, s.id, to, request);
         true
     }
 
