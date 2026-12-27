@@ -207,6 +207,62 @@ fn fuzz_open_garbage() {
         }
         let _ = Log::open(run.disk);
     }
+    // The same with a map in front, which may be damaged too.
+    for seed in 0..2000u64 {
+        let mut log = Log::format(Sparse::open(SimDisk::new(BLOCKS + 2, seed), true).ok().unwrap(), seed, b"x").unwrap();
+        log.append(&[b"y"]).unwrap();
+        let mut disk = log.into_device().into_device();
+        for _ in 0..1 + disk.rng.below(40) {
+            let b = disk.rng.below(BLOCKS + 2);
+            disk.rot(b);
+        }
+        let new = disk.rng.below(2) == 0;
+        if let Ok(disk) = Sparse::open(disk, new) {
+            assert!(!matches!(Log::open(disk), Err((OpenError::Blank, _))), "seed {seed}: something was saved here");
+        }
+    }
+}
+
+/// Whoever opens a disk may be wrong about what it is. That must not cost anything.
+#[test]
+fn a_map_goes_by_what_is_on_the_disk() {
+    let saved = |r: Result<Opened<Sparse<SimDisk>>, _>| r.map(|o| o.events).map_err(|(e, _): (OpenError, _)| e);
+    // It isn't new.
+    let mut log = Log::format(Sparse::open(SimDisk::new(BLOCKS + 2, 1), true).ok().unwrap(), 1, b"").unwrap();
+    log.append(&[b"kept"]).unwrap();
+    let disk = log.into_device().into_device();
+    assert_eq!(saved(Log::open(Sparse::open(disk.clone(), true).ok().unwrap())), Ok(vec![b"kept".to_vec()]));
+    // One copy of the map stayed as it was before this was saved, although the disk said otherwise.
+    for stale in 0..2 {
+        let mut empty = Sparse::open(SimDisk::new(BLOCKS + 2, 1), false).ok().unwrap().into_device();
+        let mut map = [0; BLOCK];
+        empty.read(stale, &mut map).unwrap();
+        let mut d = disk.clone();
+        d.write(stale, &map).unwrap();
+        let mut other = d.clone();
+        other.write(1 - stale, &[7; BLOCK]).unwrap();
+        assert_eq!(saved(Log::open(reopen(other, false))), Ok(vec![b"kept".to_vec()]), "only copy {stale} is left");
+        for seed in 0..50 {
+            let mut other = d.clone();
+            (other.read_error_permille, other.rng) = (500, Rng::new(seed));
+            let mut other = reopen(other, false).into_device();
+            other.read_error_permille = 0;
+            assert_eq!(saved(Log::open(reopen(other, false))), Ok(vec![b"kept".to_vec()]), "copy {stale}, seed {seed}");
+        }
+        let mut stuck = d.clone();
+        stuck.crash_in = Some(0);
+        assert!(matches!(Sparse::open(stuck, false), Err((OpenError::Io, _))), "copy {stale} wasn't repaired");
+        assert_eq!(saved(Log::open(Sparse::open(d, false).ok().unwrap())), Ok(vec![b"kept".to_vec()]), "copy {stale}");
+    }
+    // It has no map.
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, b"").unwrap();
+    log.append(&[b"kept"]).unwrap();
+    for new in [false, true] {
+        let Err((e, disk)) = Sparse::open(log.into_device(), new) else { panic!("took a log for a map") };
+        assert_eq!(e, OpenError::Foreign);
+        log = Log::open(disk).unwrap().log;
+        assert_eq!(log.next_seq(), 2);
+    }
 }
 
 #[test]
@@ -215,4 +271,95 @@ fn refuses_someone_elses_disk() {
     d.write(0, &[7u8; BLOCK]).unwrap();
     assert_eq!(Log::open(d).unwrap_err().0, OpenError::Foreign);
     assert_eq!(Log::open(SimDisk::new(BLOCKS, 1)).unwrap_err().0, OpenError::Blank);
+}
+
+/// Until it works, as a page does.
+fn reopen(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
+    loop {
+        match Sparse::open(disk, new) {
+            Ok(d) => return d,
+            Err((e, d)) => {
+                assert_eq!(e, OpenError::Io);
+                disk = d;
+            }
+        }
+    }
+}
+
+/// The disk that remembers what was written holds the same as one that doesn't,
+/// whenever the power goes, and also when its map is damaged. Saying that saved
+/// data was never written is what it must not do.
+#[test]
+fn a_map_never_hides_what_was_saved() {
+    let (mut cuts, mut rotten, mut kept) = (0, 0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        // Not a whole number of parts.
+        let mut inner = SimDisk::new(2 + 64 * 5 + 7, seed);
+        inner.io_error_permille = rng.below(2) * 30;
+        inner.read_error_permille = rng.below(2) * 100;
+        let mut disk = reopen(inner, true);
+        let blocks = disk.blocks();
+        // For each block, what it may hold. One value once it's saved.
+        let mut may: Vec<Vec<u8>> = vec![vec![0]; blocks as usize];
+        for _ in 0..6 {
+            for _ in 0..rng.below(12) {
+                let at = rng.below(blocks);
+                let n = 1 + rng.below((blocks - at).min(100));
+                let fill = rng.below(4) as u8 * 50;
+                // A write that failed may still land, in part.
+                let went = disk.write(at, &vec![fill; n as usize * BLOCK]);
+                let flushed = rng.below(2) == 0 && disk.flush().is_ok();
+                for m in &mut may[at as usize..(at + n) as usize] {
+                    m.push(fill);
+                    if went.is_ok() && flushed {
+                        *m = vec![fill];
+                    }
+                }
+            }
+            let mut inner = disk.into_device();
+            if rng.below(2) == 0 {
+                // The power goes while it finds its map, or writes.
+                inner.crash_in = Some(rng.below(4));
+                inner = match Sparse::open(inner, false) {
+                    Ok(mut d) => {
+                        let at = rng.below(blocks);
+                        if d.write(at, &[99; BLOCK]).and_then(|()| d.flush()).is_ok() {
+                            may[at as usize] = vec![99];
+                        } else {
+                            may[at as usize].push(99);
+                        }
+                        d.into_device()
+                    }
+                    Err((e, d)) => {
+                        assert_eq!(e, OpenError::Io);
+                        d
+                    }
+                };
+            }
+            inner.crash_in = None;
+            inner.power_cycle();
+            cuts += 1;
+            if rng.below(4) == 0 {
+                inner.rot(rng.below(2));
+                if rng.below(2) == 0 {
+                    let _ = inner.write(0, &[7; 2 * BLOCK]); // It lands also when it says that it failed.
+                }
+                rotten += 1;
+            }
+            disk = reopen(inner, false);
+            let mut b = vec![0; blocks as usize * BLOCK];
+            while disk.read(0, &mut b).is_err() {}
+            for (i, b) in b.chunks(BLOCK).enumerate() {
+                // What wasn't saved may be anything after the power went, and stays that.
+                if let [saved] = may[i][..] {
+                    assert!(b.iter().all(|x| *x == saved), "seed {seed}: block {i} lost {saved}");
+                    kept += (saved != 0) as u32;
+                } else {
+                    may[i] = if b.iter().all(|x| *x == b[0]) { vec![b[0]] } else { vec![1, 2] };
+                }
+            }
+        }
+    }
+    assert!(cuts > 1000 && rotten > 300 && kept > 10_000, "{cuts} {rotten} {kept}");
 }

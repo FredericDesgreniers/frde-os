@@ -46,6 +46,12 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. A second tab can't have it too, so that one runs from memory.
+  In front of it is a map of which parts were ever written (`log/src/sparse.rs`), because
+  the log looks at its whole disk to start, and each read is slow in a browser.
+  A disk from before the map is a file with another name, and works as it did.
+- The page starts the worker, which opens the disk, while the program still
+  downloads. The website compresses that, and `.bin` in its name is what makes
+  Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and

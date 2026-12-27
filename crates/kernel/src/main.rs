@@ -136,7 +136,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let mut network = Network::start();
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
-    fonts.warm();
+    while fonts.warm() {}
     let mut shell = Shell::new(rt.state());
     if let Some(n) = notice {
         shell.notify(n);
