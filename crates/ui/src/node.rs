@@ -165,6 +165,31 @@ impl Node {
         });
     }
 
+    /// The width that suits a view built around a picture, such as a game, so
+    /// that it can sit in the middle. `None` if there is no picture in it.
+    pub fn snug(&self) -> Option<i32> {
+        let mut picture = false;
+        self.walk(&mut |n| picture |= matches!(n, Node::Canvas { .. }));
+        picture.then(|| self.wants().max(400))
+    }
+
+    fn wants(&self) -> i32 {
+        match self {
+            Node::Column { children } => children.iter().map(Node::wants).max().unwrap_or(0),
+            Node::Card { children, .. } => children.iter().map(Node::wants).max().unwrap_or(0) + 32,
+            Node::Row { children } => children.iter().map(|c| c.wants() + 12).sum(),
+            Node::Canvas { width, .. } => *width,
+            // About as wide as its text, which is close enough here.
+            Node::Button { label, .. } | Node::Badge { text: label, .. } => (label.chars().count() as i32 * 9 + 28).min(400),
+            _ => 130,
+        }
+    }
+
+    /// Whether it's drawn as a panel of its own.
+    pub fn is_card(&self) -> bool {
+        matches!(self, Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. })
+    }
+
     pub fn walk<'a>(&'a self, visit: &mut dyn FnMut(&'a Node)) {
         visit(self);
         if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = self {

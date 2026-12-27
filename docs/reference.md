@@ -52,14 +52,34 @@ and so does a change on `main` to the same files. Two things are taken on trust:
 that someone else wrote the review, and that `--owner-said-yes` is true. It is
 needed to change `layers.toml`, a contract, `AGENTS.md`, or the code of `check`,
 `review` and `land`. The reviewer looks for tests and e2e cases that got weaker,
-and for changes to the code that runs those. Nothing
-stops anyone from moving `main` with plain git.
+and for changes to the code that runs those. Nothing stops anyone from moving
+`main` with plain git.
 
 ## Network stack
 
 It is ours except for encryption, which comes from rustls and RustCrypto. The
 simulator tests it against a different TCP (smoltcp) and a different TLS
 implementation (ring).
+
+## The screen
+
+The page fills the screen, and the agent is a layer on top of it.
+
+- You talk to it in the pill at the bottom. Its ring turns amber and the room
+  lights up while it works. What it says shows above the pill for a moment, and
+  problems stay until you press Esc.
+- Click the pill, or press Super, and it grows into the whole conversation, with
+  every screen at its top. Super again, Esc or a click beside it closes it.
+- Type the name of a screen to go there, without asking the model.
+- Cards that an agent changed glow for a moment. That comes from who saved the
+  view in the log. In an app, only new code counts, not a changed variable.
+- During a game the pill shrinks to its ring. Esc or Super brings it back.
+- A view with a picture in it, such as a game, sits in the middle.
+- Only the agent is made of glass. It limits how bright or dark it gets, so that
+  text on it stays readable over any picture, and the tests check that.
+
+Everything is drawn by the processor. While only the agent moves, only its part
+of the screen is drawn again.
 
 ## What an agent can do
 

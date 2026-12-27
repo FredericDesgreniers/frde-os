@@ -1,4 +1,4 @@
-//! The screen: hostile component trees, random input and the trusted bar.
+//! The screen: hostile component trees, random input, and the agent on top.
 use fos_harness::*;
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, model, Rng};
@@ -73,6 +73,7 @@ fn fuzz_replies() {
 fn random_input(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
+    let mut partial = 0;
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut rt = runtime();
@@ -93,7 +94,7 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 let key = *rng.pick(&[
                     Key::Char('/'), Key::Char('é'), Key::Char(' '), Key::Enter, Key::Backspace, Key::Tab, Key::Tab,
                     Key::BackTab, Key::Esc, Key::Up, Key::Down, Key::PageDown, Key::F(1), Key::F(2), Key::F(3),
-                    Key::F(4), Key::Left, Key::Right,
+                    Key::F(4), Key::Left, Key::Right, Key::Agent,
                 ]);
                 shell.key(key, rt.state())
             };
@@ -109,9 +110,21 @@ fn random_input(seeds: std::ops::Range<u64>) {
             }
             if rng.below(6) == 0 {
                 shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+                // Drawing only the agent again must look like drawing everything.
+                if shell.glide(30) == Moved::Agent {
+                    partial += 1;
+                    let before = px.clone();
+                    let r = shell.draw_agent(rt.state(), &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+                    let same = |i: usize| r.contains(i as i32 % W, i as i32 / W) || px[i] == before[i];
+                    assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
+                    let mut whole = px.clone();
+                    shell.draw(rt.state(), now, STATUS, &mut Canvas::new(&mut whole, W, H, W as usize), &mut fonts);
+                    assert!(px == whole, "seed {seed}: the agent left something behind");
+                }
             }
         }
     }
+    assert!(partial > 50, "only {partial} partial frames");
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
@@ -224,23 +237,23 @@ fn scrolling_glides_to_its_place() {
         px.clone()
     };
     let start = picture(&mut shell);
-    assert!(!shell.glide(8), "nothing to do yet");
+    assert_eq!(shell.glide(8), Moved::Nothing);
     shell.wheel(400);
-    assert!(shell.glide(8));
+    assert_eq!(shell.glide(8), Moved::Everything);
     let mut last = picture(&mut shell);
     assert!(last != start);
     let mut frames = 1;
-    while shell.glide(8) {
+    while shell.glide(8) != Moved::Nothing {
         last = picture(&mut shell);
         frames += 1;
     }
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
     shell.wheel(-400);
-    while shell.glide(100) {}
+    while shell.glide(100) != Moved::Nothing {}
     assert!(picture(&mut shell) == start);
     shell.wheel(400);
-    while shell.glide(100) {}
+    while shell.glide(100) != Moved::Nothing {}
     assert!(picture(&mut shell) == last);
 }
 
@@ -584,4 +597,107 @@ fn an_app_changed_from_outside() {
     d.key(Key::Right);
     d.pass(1100);
     assert_eq!((&d.data("Walk")["x"], &d.data("Walk")["extra"]), (&111.into(), &true.into()));
+}
+
+/// The pill opens into the conversation, which leads to every page.
+#[test]
+fn the_pill_opens_and_leads_everywhere() {
+    let mut d = Desk::new("Walk", WALKER);
+    let settle = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) != Moved::Nothing {}
+        d.draw()
+    };
+    let closed = settle(&mut d);
+    // The app has the keys, so the first press only takes them back.
+    d.key(Key::Agent);
+    d.key(Key::Agent);
+    let open = settle(&mut d);
+    assert!(open != closed);
+    // Arrows now scroll the conversation instead of moving the app.
+    d.key(Key::Right);
+    assert_eq!(d.data("Walk")["x"], 0);
+    // A click beside it closes it, and does nothing else.
+    let click = d.shell.click(300, 200, d.rt.state());
+    assert_eq!(click, None);
+    settle(&mut d);
+    // A click on the pill opens it again, and its first button is Home.
+    assert_eq!(d.shell.click(W / 2, H - 40, d.rt.state()), None);
+    assert!(settle(&mut d) == open);
+    let mut home = None;
+    for y in (0..H).step_by(10) {
+        if home.is_none() && d.rt.state().open_view.is_some() {
+            d.shell.click(W / 2 - 280, y, d.rt.state());
+            d.pass(0);
+            home = d.rt.state().open_view.is_none().then_some(y);
+            if home.is_none() && settle(&mut d) != open {
+                d.shell.click(W / 2, H - 40, d.rt.state());
+                settle(&mut d);
+            }
+        }
+    }
+    assert!(home.is_some(), "no way home");
+    // The name of a page is enough to get there, without a model.
+    "walk".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    assert_eq!(d.rt.state().open_view.as_deref(), Some("Walk"));
+    assert!(d.rt.state().turns.is_empty());
+}
+
+/// A small game sits in the middle, and a wide one still fits.
+#[test]
+fn pictures_sit_in_the_middle() {
+    for (width, left, right) in [(300, W / 2 - 200, W / 2 + 100), (600, W / 2 - 300, W / 2 + 300), (3000, 100, W - 100)] {
+        let code = format!(
+            "function view() {{ return [{{type: 'heading', text: 'A'}}, {{type: 'canvas', width: {width}, height: 300, background: '#ff0000', shapes: []}}, {{type: 'button', label: 'Go', action: () => 0}}] }}"
+        );
+        let px = Desk::new("Pic", &code).draw();
+        let red: Vec<i32> = (0..px.len()).filter(|i| px[*i] == 0xff0000).map(|i| i as i32 % W).collect();
+        assert_eq!((*red.iter().min().unwrap(), *red.iter().max().unwrap() + 1), (left, right), "{width}");
+    }
+}
+
+/// Whatever a view draws, the agent and the status line are on top of it.
+#[test]
+fn nothing_covers_the_agent() {
+    let code = "function view() { return [{type: 'canvas', width: 4000, height: 4000, background: '#ff0000', shapes: []}] }";
+    let mut d = Desk::new("Red", code);
+    let px = d.draw();
+    let red = |x: i32, y: i32| px[(y * W + x) as usize] == 0xff0000;
+    assert!(red(W / 2, H / 2));
+    assert!((0..40).all(|y| (0..W).all(|x| !red(x, y))));
+    assert!((W / 2 - 200..W / 2 + 200).all(|x| !red(x, H - 40)));
+}
+
+/// Cards light up when an agent changed them, and only those.
+#[test]
+fn what_the_agent_changed_glows() {
+    let mut rt = runtime();
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut shell = Shell::new(rt.state());
+    let tree = |a: &str, b: &str| {
+        let stat = |v: &str| serde_json::json!({"type": "stat", "label": "x", "value": v});
+        serde_json::json!({"type": "column", "children": [{"type": "row", "children": [stat(a), stat(b)]}]})
+    };
+    // How much of the left and the right half is in the colour of the glow's edge.
+    let mut glowing = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+        let lit = |i: &usize| px[*i] == Theme::DARK.accent && (*i as i32 / W) < 300;
+        let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
+        (left.len() > 100, right.len() > 100)
+    };
+    let save = |tree: serde_json::Value| Command::ViewSave { name: "a".into(), tree: serde_json::from_value(tree).unwrap(), code: None };
+    rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into() }).unwrap();
+    assert_eq!(glowing(&rt, &mut shell), (false, false));
+    rt.submit(1000, Actor::User, save(tree("3", "2"))).unwrap();
+    assert_eq!(glowing(&rt, &mut shell), (false, false), "a person did that");
+
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let reply = serde_json::json!({"commands": [{"do": "view.save", "name": "a", "tree": tree("3", "4")}], "done": true});
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
+    assert_eq!(glowing(&rt, &mut shell), (false, true));
+    while shell.glide(100) != Moved::Nothing {}
+    assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
 }

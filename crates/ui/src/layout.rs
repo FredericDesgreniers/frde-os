@@ -1,4 +1,4 @@
-use crate::{Canvas, Font, Fonts, Node, Rect, Style, Theme, Tone};
+use crate::{canvas::CLEAR, Canvas, Font, Fonts, Node, Rect, Style, Theme, Tone};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -9,7 +9,8 @@ use serde_json::Value;
 
 pub const GAP: i32 = 12;
 const PAD: i32 = 16;
-const RADIUS: i32 = 8;
+const RADIUS: i32 = 16;
+const CONTROL_RADIUS: i32 = 11;
 const CONTROL: i32 = 36;
 /// So that buttons with a letter or nothing on them still line up, as on a board.
 const MIN_BUTTON: i32 = 44;
@@ -60,10 +61,20 @@ pub struct Hit {
 pub struct Scene {
     pub ops: Vec<Op>,
     pub hits: Vec<Hit>,
+    /// Which ops are the backs of cards, stats and charts, in the order of `Node::walk`.
+    cards: Vec<usize>,
     pub height: i32,
 }
 
 impl Scene {
+    /// Where the cards, stats and charts are, in the order of `Node::walk`.
+    pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.cards.iter().filter_map(|i| match self.ops.get(*i) {
+            Some(Op::Panel { rect, .. }) => Some(*rect),
+            _ => None,
+        })
+    }
+
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
         canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, (area.x, area.y - scroll)))
@@ -258,7 +269,7 @@ impl Ctx<'_> {
             let cw = natural.unwrap_or_else(|| free / flexible);
             let first = self.scene.ops.len();
             let h = self.node(c, cx, y, cw);
-            spans.push((first, matches!(c, Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. })));
+            spans.push((first, c.is_card()));
             tallest = tallest.max(h);
             cx += cw + GAP;
         }
@@ -277,7 +288,8 @@ impl Ctx<'_> {
     /// Draw a panel sized to whatever `body` puts in it.
     fn panel(&mut self, x: i32, y: i32, w: i32, body: impl FnOnce(&mut Self, i32, i32, i32) -> i32) -> i32 {
         let at = self.scene.ops.len();
-        let (border, fill) = (self.theme.border, self.theme.surface);
+        let (border, fill) = (self.theme.edge, self.theme.card);
+        self.scene.cards.push(at);
         self.scene.ops.push(Op::Panel { rect: Rect::default(), radius: RADIUS, border, fill });
         // Panels deep inside each other run out of width. Give up the margin first.
         let side = PAD.min((w - 1) / 2).max(0);
@@ -298,7 +310,7 @@ impl Ctx<'_> {
         let whole = whole.max(1);
         // Values come from a model, so they can be as large as i64 allows.
         let filled = (w as i128 * part.clamp(0, whole) as i128 / whole as i128) as i32;
-        let (track, accent) = (self.theme.raised, self.theme.accent);
+        let (track, accent) = (self.theme.control, self.theme.accent);
         self.scene.ops.push(Op::Panel { rect: Rect::new(x, y, w, h), radius: h / 2, border: track, fill: track });
         if filled > 0 {
             let rect = Rect::new(x, y, filled, h);
@@ -314,7 +326,7 @@ impl Ctx<'_> {
         let mut h = 0;
         for (i, (title, detail, side, tone)) in rows.iter().enumerate() {
             if i > 0 {
-                let color = self.theme.border;
+                let color = self.theme.edge;
                 self.scene.ops.push(Op::Fill { rect: Rect::new(x, y + h + 7, w, 1), color });
                 h += 15;
             }
@@ -361,7 +373,7 @@ impl Ctx<'_> {
                 let text = self.fitted(text, Style::CAPTION, w - 16);
                 let bw = self.fonts.width(Style::CAPTION, &text) + 16;
                 let rect = Rect::new(x, y, bw, 24);
-                self.scene.ops.push(Op::Panel { rect, radius: 6, border: t.raised, fill: t.raised });
+                self.scene.ops.push(Op::Panel { rect, radius: 12, border: t.control, fill: t.control });
                 self.line(x + 8, y + 3, Style::CAPTION, self.tone(*tone), &text);
                 24
             }
@@ -400,7 +412,7 @@ impl Ctx<'_> {
                 self.rows(&rows, "Nothing here yet.", x, y, w)
             }
             Node::Divider => {
-                self.scene.ops.push(Op::Fill { rect: Rect::new(x, y, w, 1), color: t.border });
+                self.scene.ops.push(Op::Fill { rect: Rect::new(x, y, w, 1), color: t.edge });
                 1
             }
             Node::Input { name, label, placeholder, value } => {
@@ -411,7 +423,7 @@ impl Ctx<'_> {
                 let rect = Rect::new(x, y + h, w, CONTROL);
                 let focused = self.hit(rect, Target::Input { name: name.clone() });
                 let border = if focused { t.accent } else { t.muted };
-                self.scene.ops.push(Op::Panel { rect, radius: 6, border, fill: t.bg });
+                self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
                 let typed = self.fields.get(name).unwrap_or(value).clone();
                 let room = w - 24;
                 let ty = y + h + 8;
@@ -440,17 +452,17 @@ impl Ctx<'_> {
                 let bw = (text + 28).max(MIN_BUTTON).min(w);
                 let rect = Rect::new(x, y, bw, CONTROL);
                 let focused = self.hit(rect, Target::Button { action: action.clone() });
-                let (fill, fg) = if *primary { (t.accent, t.on_accent) } else { (t.raised, t.text) };
+                let (fill, fg) = if *primary { (t.accent, t.on_accent) } else { (t.control, t.text) };
                 let border = match (focused, primary) {
                     (true, _) => t.text,
                     (false, true) => t.accent,
-                    (false, false) => t.border,
+                    (false, false) => t.edge,
                 };
-                self.scene.ops.push(Op::Panel { rect, radius: 6, border, fill });
+                self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill });
                 if focused {
                     // A second line, so focus shows without relying on colour.
                     let rect = rect.inset(1);
-                    self.scene.ops.push(Op::Panel { rect, radius: 5, border, fill });
+                    self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS - 1, border, fill: CLEAR });
                 }
                 self.line(x + (bw - text) / 2, y + 8, Style::STRONG, fg, &label);
                 CONTROL
@@ -465,7 +477,7 @@ impl Ctx<'_> {
                 }
                 let fill = t.color(background).unwrap_or(t.bg);
                 let mut ops = Vec::with_capacity(shapes.len() + 1);
-                ops.push(Op::Fill { rect: Rect::new(0, 0, rect.w, rect.h), color: fill });
+                ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
                 for shape in shapes {
                     let color = t.color(&shape.color).unwrap_or(t.text);
                     if let Some([x, y, w, h]) = shape.rect {

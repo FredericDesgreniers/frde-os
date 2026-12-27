@@ -1,17 +1,20 @@
 //! The screen: turns keys and clicks into commands, and state into pixels.
 //! It holds only what is fine to lose in a restart, such as half-typed text.
 //!
-//! Generated views are clipped to the content area, so the top bar and the
-//! conversation always show what is really going on.
+//! The page fills the screen. Generated views are clipped to it, and the agent
+//! is drawn after it, so the status line and the pill always show what is
+//! really going on.
 //!
-//! Owns: the frame around every view (bar, prompt, conversation, tabs), the system's own pages, and turning input into commands.
+//! Owns: the status line, the agent's layer, the system's own pages, and turning input into commands.
 //! Never: changes state itself, holds anything that matters after a restart, or draws a page without the components in `ui`.
-//! Instead: state and rules go in `harness`, components and colors in `ui`, input devices in `kernel`.
+//! Instead: state and rules go in `harness`, components, colors and effects of light in `ui`, input devices in `kernel`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod agent;
 mod apps;
+mod ease;
 
 use alloc::{
     collections::BTreeMap,
@@ -20,17 +23,23 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use agent::{Agent, Talk, Touch, FOOT};
 use apps::Shown;
-use fos_harness::{Chat, Command, Effect, EffectKind, EffectState, Live, State, Web};
-use fos_ui::{fill_action, layout, wrap, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
+use ease::Ease;
+use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, State, Web};
+use fos_ui::{fill_action, layout, see_through, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
 use serde_json::{json, Value};
 
-const BAR: i32 = 44;
-const SIDE: i32 = 380;
-const TABS: i32 = 48;
+/// Height of the status line.
+const TOP: i32 = 48;
+const WIDEST: i32 = 1080;
 const PAD: i32 = 24;
 /// Time in which a scroll covers about two thirds of what is left.
 const GLIDE_MS: i64 = 45;
+/// How the light fades from what the agent changed.
+const TOUCH_MS: i64 = 500;
+/// How the room lights up while the agent works.
+const GLOW_MS: i64 = 220;
 const MAX_FIELD: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +57,17 @@ pub enum Key {
     PageUp,
     PageDown,
     F(u8),
+    /// The key that always reaches the agent.
+    Agent,
+}
+
+/// What looks different after some time has passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Moved {
+    Nothing,
+    /// Only the agent, so `draw_agent` is enough.
+    Agent,
+    Everything,
 }
 
 /// What the user asked for, and whether it came through a view an agent wrote.
@@ -80,13 +100,21 @@ pub struct Shell {
     /// Index into the page's hits. `None` means the prompt has focus.
     focus: Option<usize>,
     fields: BTreeMap<String, String>,
-    /// Where the page is scrolled to, and where it is on its way there, in 1/256 pixel.
-    scroll: i32,
-    glide: i64,
+    scroll: Ease,
     max_scroll: i32,
     seen_open: u64,
     notice: Option<String>,
-    tabs: Vec<(Rect, Page)>,
+    agent: Agent,
+    /// How strongly the agent's light shines, up to 256.
+    glow: Ease,
+    /// The cards an agent just changed, and how much they still glow.
+    touched: Vec<usize>,
+    touch: Ease,
+    /// When the code of the app that was last drawn was started.
+    born: u64,
+    /// The wallpaper, and the page drawn on it.
+    wall: (String, Vec<u32>),
+    drawn: Vec<u32>,
     scene: Scene,
     /// The page `scene` was laid out for: clicks act on what was on screen.
     scene_page: Page,
@@ -106,12 +134,17 @@ impl Shell {
             page: page.clone(),
             focus: None,
             fields: BTreeMap::new(),
-            scroll: 0,
-            glide: 0,
+            scroll: Ease::default(),
             max_scroll: 0,
             seen_open: state.opened_at,
             notice: None,
-            tabs: Vec::new(),
+            agent: Agent::new(state),
+            glow: Ease::default(),
+            touched: Vec::new(),
+            touch: Ease::default(),
+            born: 0,
+            wall: Default::default(),
+            drawn: Vec::new(),
             scene: Scene::default(),
             scene_page: page,
             content: Rect::default(),
@@ -131,12 +164,12 @@ impl Shell {
         }
         self.page = page;
         self.focus = None;
-        self.scroll = 0;
-        self.glide = 0;
+        self.scroll = Ease::default();
     }
 
     /// Follow changes in state, such as an agent opening a view.
     fn sync(&mut self, state: &State) {
+        self.agent.listen(state);
         if state.opened_at != self.seen_open {
             self.seen_open = state.opened_at;
             match &state.open_view {
@@ -170,6 +203,7 @@ impl Shell {
     /// Go to a page because the user asked. Which view is open is part of the
     /// system's state, so that takes a command.
     fn go(&mut self, page: Page) -> Option<Intent> {
+        self.agent.set_open(false);
         if let Page::View(name) = page {
             return Some(Intent::User(Command::ViewOpen { name }));
         }
@@ -186,7 +220,7 @@ impl Shell {
 
     /// Give a key to the app, if it's for it.
     fn play(&mut self, key: Key) -> Option<Intent> {
-        let app = self.app.as_ref().filter(|a| a.wants_keys() && self.focus.is_none())?;
+        let app = self.app.as_ref().filter(|a| a.wants_keys() && self.focus.is_none() && !self.agent.is_open())?;
         let mut letter = [0; 4];
         let key = match key {
             Key::Up => "ArrowUp",
@@ -207,12 +241,20 @@ impl Shell {
             return Some(i);
         }
         match key {
+            Key::Agent if self.focus.is_none() && !self.playing => self.agent.set_open(!self.agent.is_open()),
+            Key::Agent => {
+                self.focus = None;
+                self.playing = false;
+            }
+            Key::Esc if self.agent.is_open() => self.agent.set_open(false),
             Key::Esc => {
+                self.agent.hush();
                 self.focus = None;
                 self.playing = false;
                 self.notice = None;
             }
             Key::Tab | Key::BackTab => {
+                self.agent.set_open(false);
                 let n = self.scene.hits.len();
                 self.focus = match (self.focus, key == Key::Tab) {
                     (None, true) => (n > 0).then_some(0),
@@ -257,15 +299,32 @@ impl Shell {
             None => {
                 let text = core::mem::take(&mut self.prompt);
                 self.notice = None;
+                self.agent.hush();
+                self.agent.scroll.aim(0);
                 self.typed(text.trim(), state)
             }
         }
     }
 
-    /// Lines starting with `/` run commands directly, so everything still works
-    /// without a model.
+    /// The page with this name, however it's capitalised.
+    fn named(&self, name: &str, state: &State) -> Option<Page> {
+        let view = state.views.keys().find(|v| v.eq_ignore_ascii_case(name));
+        view.map(|v| Page::View(v.clone())).or(match name.to_ascii_lowercase().as_str() {
+            "home" => Some(Page::Home),
+            "files" => Some(Page::Files),
+            "events" => Some(Page::Events),
+            "help" => Some(Page::Help),
+            _ => None,
+        })
+    }
+
+    /// The name of a page goes there. Lines starting with `/` run commands
+    /// directly, so everything still works without a model.
     fn typed(&mut self, text: &str, state: &State) -> Option<Intent> {
         let Some(line) = text.strip_prefix('/') else {
+            if let Some(page) = self.named(text, state) {
+                return self.go(page);
+            }
             return (!text.is_empty()).then(|| Intent::User(Command::Prompt { text: text.into() }));
         };
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -353,11 +412,26 @@ impl Shell {
 
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
-        if let Some((_, page)) = self.tabs.iter().find(|(r, _)| r.contains(x, y)).cloned() {
-            return self.go(page);
+        match self.agent.click(x, y) {
+            Touch::Page(page) => return self.go(page),
+            Touch::Pill => {
+                let open = self.agent.is_open();
+                // While a game has the keys, the first click only takes them back.
+                if !open && !self.playing || open && self.agent.on_button(x, y) {
+                    self.agent.set_open(!open);
+                }
+                self.focus = None;
+                self.playing = false;
+                return None;
+            }
+            Touch::Elsewhere if self.agent.is_open() => {
+                self.agent.set_open(false);
+                return None;
+            }
+            Touch::Elsewhere => {}
         }
         if self.content.contains(x, y) {
-            let (px, py) = (x - self.content.x, y - self.content.y + self.offset());
+            let (px, py) = (x - self.content.x, y - self.content.y + self.scroll.get());
             let Some(i) = self.scene.hits.iter().position(|h| h.rect.contains(px, py)) else {
                 self.playing = self.app.as_ref().is_some_and(|a| a.wants_keys());
                 self.focus = self.focus.filter(|_| !self.playing);
@@ -371,18 +445,15 @@ impl Shell {
         None
     }
 
-    /// Move `ms` milliseconds closer to where the page should be. True until it's there.
-    pub fn glide(&mut self, ms: u64) -> bool {
-        let left = ((self.scroll as i64) << 8) - self.glide;
-        let ms = ms.min(100) as i64;
-        // The last bit moves at a steady pace, so that it doesn't creep.
-        let step = (left.abs() / (ms + GLIDE_MS) * ms).max(ms * 24).min(left.abs());
-        self.glide += step * left.signum();
-        left != 0
-    }
-
-    fn offset(&self) -> i32 {
-        ((self.glide + 128) >> 8) as i32
+    /// Let `ms` milliseconds pass for everything that moves.
+    pub fn glide(&mut self, ms: u64) -> Moved {
+        let agent = self.agent.step(ms, self.playing);
+        let page = self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS);
+        match (page, agent) {
+            (true, _) => Moved::Everything,
+            (_, true) => Moved::Agent,
+            _ => Moved::Nothing,
+        }
     }
 
     /// The mouse wheel turned, by this many pixels.
@@ -391,31 +462,70 @@ impl Shell {
     }
 
     fn scroll_by(&mut self, d: i32) {
-        self.scroll = (self.scroll + d).clamp(0, self.max_scroll);
+        if self.agent.is_open() {
+            let to = self.agent.scroll.target() - d;
+            self.agent.scroll.aim(to.max(0));
+        } else {
+            self.scroll.aim((self.scroll.target() + d).clamp(0, self.max_scroll));
+        }
     }
 
     fn reveal_focus(&mut self) {
         if let Some(h) = self.focus.and_then(|i| self.scene.hits.get(i)) {
-            if h.rect.y < self.scroll {
-                self.scroll = (h.rect.y - 12).max(0);
-            } else if h.rect.y + h.rect.h > self.scroll + self.content.h {
-                self.scroll = h.rect.y + h.rect.h + 12 - self.content.h;
+            let (at, room) = (self.scroll.target(), self.content.h - FOOT);
+            if h.rect.y < at {
+                self.scroll.aim((h.rect.y - 12).max(0));
+            } else if h.rect.y + h.rect.h > at + room {
+                self.scroll.aim(h.rect.y + h.rect.h + 12 - room);
             }
         }
     }
 
+    /// Draw everything.
     pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) {
         self.sync(state);
         let t = Theme::named(&state.theme);
         let full = c.size;
-        c.fill(full, t.bg);
-        self.draw_side(state, c, fonts, &t);
+        if self.wall.0 != state.theme || self.wall.1.len() != (full.w * full.h) as usize {
+            self.wall = (state.theme.clone(), wallpaper(&t, full.w, full.h));
+        }
+        let mut drawn = core::mem::take(&mut self.drawn);
+        drawn.clear();
+        drawn.extend_from_slice(&self.wall.1);
+        let mut page = Canvas::new(&mut drawn, full.w, full.h, full.w as usize);
+        self.draw_page(state, now, status, &mut page, fonts, &t);
+        let far = self.agent.is_open() || self.agent.opened.get() > 0;
+        self.agent.far = far.then(|| Blur::of(&page, full, 2).tint(t.bg, 80));
+        self.drawn = drawn;
+        self.agent.everywhere();
+        self.draw_agent(state, c, fonts);
+    }
 
-        let main = Rect::new(SIDE, BAR, full.w - SIDE, full.h - BAR);
-        self.draw_tabs(state, c, fonts, &t, main);
-        self.content = Rect::new(main.x + PAD, main.y + TABS + 12, main.w - 2 * PAD, main.h - TABS - 12);
+    /// Draw only the agent again, over the page as it was. Returns the part of
+    /// the screen that may have changed.
+    pub fn draw_agent(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
+        let t = Theme::named(&state.theme);
+        let talk = Talk {
+            prompt: &self.prompt,
+            notice: self.notice.as_deref(),
+            active: self.focus.is_none() && !self.playing,
+            playing: self.playing,
+            page: &self.page,
+        };
+        self.agent.draw(state, &talk, &self.drawn, c, fonts, &t)
+    }
+
+    fn draw_page(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+        let full = c.size;
+        let working = !state.turns.is_empty() && state.network.is_some();
+        self.glow.aim(if working { 256 } else { 0 });
+        if self.glow.get() > 0 {
+            let (w, h) = (full.w * 9 / 10, full.h * 9 / 10);
+            c.glow(Rect::new((full.w - w) / 2, full.h - h / 2, w, h), t.lamp, t.glow() * self.glow.get() as u32 / 256);
+        }
+
         let live = Live(state, now);
-        self.tree = match &self.page {
+        let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
@@ -423,146 +533,98 @@ impl Shell {
             },
             page => built_in_page(page, state),
         };
-        self.scene = layout(&self.tree, self.content.w, fonts, &t, &live, &self.fields, self.focus);
+        let old = core::mem::replace(&mut self.tree, tree);
+        let w = (full.w - 2 * PAD).min(WIDEST).min(self.tree.snug().unwrap_or(WIDEST));
+        self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
+        self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus);
+        self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
-        self.max_scroll = (self.scene.height + PAD - self.content.h).max(0);
-        self.scroll = self.scroll.min(self.max_scroll);
-        self.glide = self.glide.clamp(0, (self.max_scroll as i64) << 8);
-        self.scene.draw(c, fonts, self.content, self.offset());
+        self.max_scroll = (self.scene.height + FOOT - self.content.h).max(0);
+        self.scroll.clamp(0, self.max_scroll);
+        self.scene.draw(c, fonts, self.content, self.scroll.get());
+        if self.touch.get() > 0 {
+            self.draw_touched(c, t);
+        }
 
-        self.draw_bar(state, now, status, c, fonts, &t);
+        // What scrolls out at the top fades into the wallpaper.
+        for i in 0..self.scroll.get().min(16) {
+            let y = TOP + i;
+            let row = Rect::new(0, y, full.w, 1);
+            let page = c.read(row);
+            c.fade(0, y, &self.wall.1[(y * full.w) as usize..][..full.w as usize], &page, i as u32 * 16);
+        }
+        draw_status(state, now, status, c, fonts, t);
     }
 
-    fn draw_bar(&self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-        let w = c.size.w;
-        c.fill(Rect::new(0, 0, w, BAR), t.surface);
-        c.fill(Rect::new(0, BAR - 1, w, 1), t.border);
-        c.text(fonts, Style::STRONG, 20, 11, t.text, "frde_os");
-        let secs = now / 1000 % 86400;
-        let clock = format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60);
-        let mut x = w - 20;
-        let mut item = |color: u32, text: &str| {
-            x -= fonts.width(Style::CAPTION, text);
-            c.text(fonts, Style::CAPTION, x, 13, color, text);
-            x -= 24;
-        };
-        item(t.text, &clock);
-        match &state.network {
-            Some(address) => item(t.good, &format!("Online, {address}")),
-            None => item(t.warn, "No network"),
+    /// See which cards an agent has just changed.
+    fn notice_changes(&mut self, old: &Node, state: &State) {
+        let Page::View(name) = &self.page else { return };
+        let Some(view) = state.views.get(name) else { return };
+        // What an app shows changes all the time, so there only new code counts.
+        let changed = if view.is_app() { self.born != view.born } else { self.tree != *old };
+        self.born = view.born;
+        if !changed || self.scene_page != self.page || !matches!(view.by, Actor::Agent { .. }) {
+            return;
         }
-        if !status.durable {
-            item(t.bad, "Nothing is being saved");
+        let mut before = Vec::new();
+        old.walk(&mut |n| before.extend(n.is_card().then_some(n)));
+        let mut after = Vec::new();
+        self.tree.walk(&mut |n| after.extend(n.is_card().then_some(n)));
+        let mut around = Rect::default();
+        self.touched.clear();
+        for (i, (node, r)) in after.iter().zip(self.scene.cards()).enumerate() {
+            // Inside a card that already glows, nothing else needs to.
+            if !before.contains(node) && !around.contains(r.x, r.y) {
+                self.touched.push(i);
+                around = r;
+            }
         }
-        if !state.turns.is_empty() {
-            item(t.accent, "Working…");
-        }
-        let held = |e: &&Effect| matches!(e.state, EffectState::Waiting { .. }) && e.kind.needs_network();
-        let held = state.effects.values().filter(held).count();
-        if held > 0 && state.network.is_none() {
-            item(t.warn, &format!("{held} waiting for the network"));
-        }
-        let unsure = state.effects.values().filter(|e| e.state == EffectState::Unknown).count();
-        if unsure > 0 {
-            item(t.warn, &format!("{unsure} to settle on Home"));
+        if !self.touched.is_empty() {
+            // Starting above the brightest holds it there for a moment.
+            self.touch = Ease::rest(1024);
+            self.touch.aim(0);
         }
     }
 
-    fn draw_side(&self, state: &State, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-        let h = c.size.h;
-        c.fill(Rect::new(SIDE - 1, BAR, 1, h - BAR), t.border);
-        let (x, w) = (20, SIDE - 41);
-
-        // Prompt, growing upwards as it wraps.
-        let mut lines = wrap(fonts, Style::BODY, &self.prompt, w - 28);
-        // `wrap` trims trailing spaces, but the caret should still follow them.
-        let spaces = self.prompt.len() - self.prompt.trim_end_matches(' ').len();
-        if let Some(l) = lines.last_mut() {
-            l.extend(core::iter::repeat_n(' ', spaces.min(20)));
-        }
-        let shown = &lines[lines.len().saturating_sub(6)..];
-        let line_h = Style::BODY.line_height();
-        let box_h = shown.len() as i32 * line_h + 20;
-        let input = Rect::new(x, h - box_h - 20, w, box_h);
-        let active = self.focus.is_none() && !self.playing;
-        c.panel(input, 8, if active { t.accent } else { t.muted }, t.surface);
-        for (i, l) in shown.iter().enumerate() {
-            let ly = input.y + 10 + i as i32 * line_h;
-            let lw = c.text(fonts, Style::BODY, x + 14, ly, t.text, l);
-            if active && i + 1 == shown.len() {
-                c.fill(Rect::new(x + 15 + lw, ly + 1, 2, 18), t.accent);
-            }
-        }
-        if self.prompt.is_empty() {
-            let hint = if self.playing { "Press Esc to type here" } else { "Ask, or type /help" };
-            c.text(fonts, Style::BODY, x + 20, input.y + 10, t.muted, hint);
-        }
-
-        let mut y = input.y - 12;
-        if let Some(n) = &self.notice {
-            for l in wrap(fonts, Style::CAPTION, n, w).iter().rev() {
-                y -= Style::CAPTION.line_height();
-                c.text(fonts, Style::CAPTION, x, y, t.warn, l);
-            }
-            y -= 12;
-        }
-
-        // Conversation, newest at the bottom.
-        c.clipped(Rect::new(0, BAR, SIDE - 1, y - BAR), |c| {
-            for item in state.chat.iter().rev() {
-                if y < BAR {
-                    break;
+    fn draw_touched(&self, c: &mut Canvas, t: &Theme) {
+        let light = self.touch.get().min(256) as u32;
+        let area = self.content.inset(-PAD).intersect(&Rect::new(0, TOP, c.size.w, c.size.h));
+        c.clipped(area, |c| {
+            for (i, r) in self.scene.cards().enumerate() {
+                if self.touched.contains(&i) {
+                    let r = Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.scroll.get(), ..r };
+                    c.around(r, 16, 0, t.lamp, light * 90 / 256);
+                    c.rounded(r, 16, see_through(t.lamp, 100 - light * 9 / 256));
+                    c.outline(r, 16, t.accent | (255 - (light * 255 / 256)) << 24);
                 }
-                let (name, color) = match item.from {
-                    Chat::User => ("You", t.accent),
-                    Chat::Agent => ("Agent", t.text),
-                    Chat::System => ("System", t.good),
-                    Chat::Error => ("Problem", t.bad),
-                };
-                for l in wrap(fonts, Style::BODY, &item.text, w).iter().rev() {
-                    y -= line_h;
-                    c.text(fonts, Style::BODY, x, y, t.text, l);
-                }
-                y -= Style::CAPTION.line_height() + 2;
-                c.text(fonts, Style { size: 13, ..Style::STRONG }, x, y, color, name);
-                y -= 16;
             }
         });
     }
+}
 
-    fn draw_tabs(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts, t: &Theme, main: Rect) {
-        let mut pages = vec![Page::Home, Page::Files, Page::Events];
-        if self.page == Page::Help {
-            pages.push(Page::Help);
-        }
-        if let Page::Show(_) = self.page {
-            pages.push(self.page.clone());
-        }
-        pages.extend(state.views.keys().map(|v| Page::View(v.clone())));
-        self.tabs.clear();
-        let mut x = main.x + PAD;
-        for p in pages {
-            let on = p == self.page;
-            let name: String = match &p {
-                Page::Home => "Home".into(),
-                Page::Files => "Files".into(),
-                Page::Events => "Events".into(),
-                Page::Help => "Help".into(),
-                Page::Show(v) | Page::View(v) => v.chars().take(24).collect(),
-            };
-            let style = if on { Style::STRONG } else { Style::BODY };
-            let w = fonts.width(style, &name);
-            if x + w > main.x + main.w - PAD {
-                break;
-            }
-            c.text(fonts, style, x, main.y + 14, if on { t.text } else { t.muted }, &name);
-            if on {
-                c.fill(Rect::new(x, main.y + TABS - 3, w, 2), t.accent);
-            }
-            self.tabs.push((Rect::new(x - 10, main.y, w + 20, TABS), p));
-            x += w + 28;
-        }
-        c.fill(Rect::new(main.x, main.y + TABS - 1, main.w, 1), t.border);
+/// One quiet line at the top: what the machine itself is doing.
+fn draw_status(state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+    let secs = now / 1000 % 86400;
+    let clock = format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60);
+    let w = fonts.width(Style::CAPTION, &clock);
+    c.text(fonts, Style::CAPTION, c.size.w - PAD - w, 14, t.text, &clock);
+    let mut x = PAD;
+    let mut item = |color: u32, text: &str| x += c.text(fonts, Style::CAPTION, x, 14, color, text) + 24;
+    match &state.network {
+        Some(_) => item(t.muted, "Online"),
+        None => item(t.warn, "No network"),
+    }
+    if !status.durable {
+        item(t.bad, "Nothing is being saved");
+    }
+    let held = |e: &&Effect| matches!(e.state, EffectState::Waiting { .. }) && e.kind.needs_network();
+    let held = state.effects.values().filter(held).count();
+    if held > 0 && state.network.is_none() {
+        item(t.warn, &format!("{held} waiting for the network"));
+    }
+    let unsure = state.effects.values().filter(|e| e.state == EffectState::Unknown).count();
+    if unsure > 0 {
+        item(t.warn, &format!("{unsure} to settle on Home"));
     }
 }
 
@@ -623,6 +685,8 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                 "Keys",
                 vec![Node::List {
                     items: vec![
+                        cmd("Super", "Talk to the agent. Press it again for the whole conversation"),
+                        cmd("The name of a screen", "Type it and press Enter to go there"),
                         cmd("F1 to F4", "Home, Files, Events, Help"),
                         cmd("Tab and Shift+Tab", "Move between controls. Esc returns to the prompt"),
                         cmd("Arrows, Page Up, Page Down", "Scroll"),

@@ -39,8 +39,8 @@ you, timers, apps, agents
 | `crates/log` | Append-only event log: checksums, two mirrors, snapshots, repair |
 | `crates/net` | From Ethernet to TCP, HTTP and HTTPS (encryption by rustls and RustCrypto) |
 | `crates/app` | Interpreter for apps, which are written in a subset of JavaScript |
-| `crates/ui` | Components, design tokens, layout, text and drawing |
-| `crates/shell` | The screen: turns input into commands and state into pixels |
+| `crates/ui` | Components, design tokens, layout, text, glass and drawing |
+| `crates/shell` | The screen: turns input into commands and state into pixels, with the agent on top |
 | `crates/sim` | Simulated disk, internet and model, and the tests that use them |
 | `xtask` | Builds, runs and tests the OS in QEMU |
 
