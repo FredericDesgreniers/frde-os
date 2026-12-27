@@ -3,7 +3,7 @@
 use fos_effects::Carrier;
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, net::*, Rng};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SERVICES: &str = "http://a.test";
 const WALL: u64 = 1_800_000_000_000;
@@ -82,8 +82,9 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
         let command = if rng.below(2) == 0 {
             Command::MessageSend { to: "amy".into(), body: body[..body.len().min(1000)].into() }
         } else {
-            let url = rng.pick(&["http://a.test/", "https://good.test/", "http://missing.test/"]).to_string();
-            Command::Web(Web { method: "POST".into(), url, body: body.clone(), ..Default::default() })
+            let url = *rng.pick(&["http://a.test/", "https://good.test/", "https://good.test/", "http://missing.test/"]);
+            let sign_in = (url == "https://good.test/" && rng.below(4) > 0).then(|| "google".to_string());
+            Command::Web(Web { method: "POST".into(), url: url.into(), body: body.clone(), sign_in, ..Default::default() })
         };
         assert!(matches!(rt.submit(WALL, Actor::User, command), Ok(Outcome::Done(_))), "seed {seed}");
     }
@@ -92,11 +93,15 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     let pulled = if rng.below(3) == 0 { 500 + rng.below(4000) } else { u64::MAX - 100 };
     let mut results = BTreeMap::new();
     let mut started = BTreeMap::new();
+    let mut signed = BTreeSet::new();
     for _ in 0..100_000 {
         let now = i.now();
         rt.network(WALL + now, i.net.address().map(|a| format!("{a:?}"))).unwrap();
         for s in rt.pump(WALL + now).unwrap() {
             let (EffectKind::Send { body, .. } | EffectKind::Web(Web { body, .. })) = &s.kind else { unreachable!() };
+            if matches!(&s.kind, EffectKind::Web(Web { sign_in: Some(_), .. })) {
+                signed.insert(s.id);
+            }
             let again = started.insert(s.id, body[..3].to_string());
             assert_eq!(again, None, "seed {seed}: effect {} started twice", s.id);
             c.start(&mut i.net, now, &s);
@@ -143,15 +148,22 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
         let unsure = rt.state().effects.get(&id).is_some_and(|e| e.state == EffectState::Unknown);
         assert_eq!(unsure, matches!(kind, "unknown" | "interrupted"), "seed {seed}: effect {id} is {kind}");
         *count.entry(kind).or_default() += 1;
+        // These take two requests, and what a failure means depends on which one it hit.
+        match results.get(&id).filter(|_| signed.contains(&id)) {
+            Some(EffectResult::Failed(why)) if why.contains("a.test") => *count.entry("not signed in").or_default() += 1,
+            Some(EffectResult::Unknown) => *count.entry("signed in, then unknown").or_default() += 1,
+            Some(EffectResult::Answer { .. }) => *count.entry("signed in, then good").or_default() += 1,
+            _ => {}
+        }
     }
 }
 fn runs(first: u64) {
-    let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let mut count = BTreeMap::new();
     (first..first + n).for_each(|seed| chaos(seed, &mut count));
     println!("{count:?}");
     // If any of these is missing, the run proved nothing about it.
-    for kind in ["good", "failed", "unknown", "interrupted", "power cuts"] {
+    for kind in ["good", "failed", "unknown", "interrupted", "power cuts", "not signed in", "signed in, then unknown", "signed in, then good"] {
         assert!(count.contains_key(kind), "no {kind}: {count:?}");
     }
 }
