@@ -69,7 +69,12 @@ const IDEAS = ["make a snake game", "plan my day", "show the top stories on Hack
 const LARGEST = [5120, 2880];
 
 const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
-let worker, canvas, crashes = [];
+let worker, canvas, crashes = [], here = false, isOff = false;
+
+// One machine, in every tab that is open. This is for the buttons above it and for the pages
+// themselves. What the machines say to each other goes between the workers.
+const NAME = crypto.randomUUID?.() ?? String(Math.random()), VERSION = "VERSION", LOADED = Date.now();
+const tabs = new BroadcastChannel("frde_os pages");
 
 const size = () => {
   // Whole pixels, because a picture that is stretched by part of one gets blurred.
@@ -84,12 +89,14 @@ const send = (event) => worker?.postMessage(event);
 function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
+  here = false;
   off.hidden = false;
   sign.textContent = why;
   on.hidden = !canStart;
 }
 
 async function start(after = "") {
+  isOff = false;
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
@@ -99,24 +106,35 @@ async function start(after = "") {
   const mine = worker;
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
-    if (data.ready !== undefined) {
+    if (data.shown !== undefined) {
       off.hidden = true;
-      $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
+      $("#boot").textContent = `${after}${data.here ? "Started" : "Joined your other tab"} in ${Math.max(1, Math.round(data.shown))} ms`;
+    } else if (data.here !== undefined) here = data.here;
+    else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
+    else if (data.trouble !== undefined) {
+      off.hidden = !data.trouble;
+      sign.textContent = data.trouble;
+      on.hidden = true;
+      if (data.trouble) tabs.postMessage({ version: VERSION });
     } else if (data.copied !== undefined) copied(data.copied);
-    else if (data.power === false) stop("The machine is off.", true);
+    else if (data.power === false) {
+      stop("The machine is off.", true);
+      isOff = true;
+    }
     else if (data.power) again("Restarting…");
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
   // It has things to do before the program is here.
-  worker.postMessage({ canvas: drawing }, [drawing]);
+  // A page that is loaded again goes on with the screen it had.
+  worker.postMessage({ canvas: drawing, name: NAME, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled;
   try {
     compiled = await code;
   } catch {
     return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
   }
-  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine } });
+  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden } });
 }
 
 function crashed() {
@@ -132,16 +150,25 @@ function again(why, after) {
   next = setTimeout(() => start(after), 700);
 }
 
-on.onclick = () => start();
+on.onclick = () => {
+  tabs.postMessage({ on: true });
+  start();
+};
 $("#plug").onclick = (e) => {
   e.currentTarget.blur();
+  tabs.postMessage({ plug: true });
   again("No power.", "Back after a power cut. ");
 };
 $("#over").onclick = async (e) => {
   e.currentTarget.blur();
   if (!confirm("Erase this machine and everything on it?")) return;
   clearTimeout(next);
+  tabs.postMessage({ erase: true });
   stop("Erasing…", false);
+  // Until this is done, no tab can start the machine. The lock is free once the others have stopped.
+  await (navigator.locks ? navigator.locks.request("frde_os", erase) : erase());
+};
+async function erase() {
   // The file is busy until the browser has cleaned up after the worker.
   for (let tries = 0; tries < 20; tries++) {
     try {
@@ -158,7 +185,21 @@ $("#over").onclick = async (e) => {
     }
   }
   crashes = [];
-  start();
+  tabs.postMessage({ on: true });
+  // After this, because the lock is still ours until we return.
+  setTimeout(start);
+}
+tabs.onmessage = ({ data }) => {
+  if (data.on && isOff) start();
+  else if (data.plug && here) again("No power.", "Back after a power cut. ");
+  else if (data.erase) {
+    clearTimeout(next);
+    stop("Another tab is erasing the machine…", true);
+    isOff = true;
+  } else if (data.version && data.version !== VERSION) {
+    // A tab with another version can't join us, so get the version that is online now. Not in circles, if that's still another.
+    setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+  }
 };
 $("#about").onclick = () => about.showModal();
 
@@ -285,6 +326,7 @@ screen.addEventListener("wheel", (e) => {
 new ResizeObserver(() => send({ size: size() })).observe(screen);
 // Safari keeps the page's height when the keyboard opens.
 visualViewport?.addEventListener("resize", () => document.body.style.setProperty("--height", `${visualViewport.height}px`));
+document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
 for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
 start();
 </script>

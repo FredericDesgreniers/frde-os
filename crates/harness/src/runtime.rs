@@ -4,7 +4,7 @@ use crate::{
     types::*,
 };
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     rc::Rc,
     string::{String, ToString},
@@ -57,8 +57,12 @@ pub struct Runtime<D> {
     budget: usize,
     /// Compiled apps, by name, with the code and start they are for.
     programs: BTreeMap<String, (String, u64, Rc<Program>)>,
-    /// The app on screen, and when it ticks next.
-    next_tick: Option<(String, u64, u64)>,
+    /// The apps on a screen, how often each ticks, and when it last did.
+    ticking: BTreeMap<String, (u64, u64)>,
+    /// The screen that what happens now came from.
+    screen: u64,
+    /// What happened since `news` was last called, if anyone follows.
+    news: Option<Vec<Event>>,
     /// Goes up when a tick may have changed the picture without changing anything kept.
     beat: u64,
     /// Inputs that apps took during this step, so that they can't go round in circles.
@@ -96,7 +100,7 @@ impl<D: BlockDevice> Runtime<D> {
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
         let budget = (opened_area_bytes(&opened.log) / 8).min(2 << 20);
         let skew = state.now.saturating_sub(now);
-        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), next_tick: None, beat: 0, runs: 0, urgent: false, since: 0 };
+        let mut rt = Runtime { log: opened.log, state, batch: Vec::new(), skew, now, budget, programs: BTreeMap::new(), ticking: BTreeMap::new(), screen: 0, news: None, beat: 0, runs: 0, urgent: false, since: 0 };
         rt.tick(now);
         rt.emit(&Actor::System, Body::Booted);
         match rt.commit() {
@@ -116,6 +120,15 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn beat(&self) -> u64 {
         self.beat
     }
+    /// From now on, keep every event for `news`. Someone who starts from the
+    /// state as it is now, and applies those, has the same state.
+    pub fn follow(&mut self) {
+        self.news.get_or_insert_default();
+    }
+    /// What happened since the last time. Only an app's own ticks may be in here before they are durable.
+    pub fn news(&mut self) -> Vec<Event> {
+        self.news.as_mut().map(core::mem::take).unwrap_or_default()
+    }
     pub fn log(&self) -> &Log<D> {
         &self.log
     }
@@ -131,17 +144,35 @@ impl<D: BlockDevice> Runtime<D> {
     fn tick(&mut self, now: u64) {
         self.now = (now + self.skew).max(self.state.now);
         self.runs = 0;
+        self.screen = 0;
     }
 
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
-        let ev = Event { at: self.now, by: by.clone(), body };
+        let ev = Event { at: self.now, by: by.clone(), screen: self.screen, body };
         self.state.apply(&ev);
         if self.batch.is_empty() {
             self.since = self.now;
         }
         self.urgent |= !matches!(ev.body, Body::AppRan { input: Input::Tick, .. });
+        if let Some(news) = &mut self.news {
+            news.push(ev.clone());
+        }
         self.batch.push(ev);
+    }
+
+    /// Record something that is about a certain screen, if one was named.
+    fn emit_on(&mut self, screen: Option<u64>, by: &Actor, body: Body) {
+        let from = self.screen;
+        self.screen = screen.unwrap_or(from);
+        self.emit(by, body);
+        self.screen = from;
+    }
+
+    /// Where an app that acts by itself does so: where it can be seen, if anywhere.
+    fn home_of(&self, name: &str) -> u64 {
+        let shows = self.state.screens.keys().find(|s| self.state.open_on(**s) == Some(name));
+        self.state.place(shows.copied().unwrap_or(self.state.last_screen))
     }
 
     /// Make this step's events durable, all or nothing.
@@ -172,17 +203,23 @@ impl<D: BlockDevice> Runtime<D> {
         self.log.compact(&snapshot).map_err(|_| Fatal::Disk)
     }
 
-    /// Run a command from the user, or from a view the user is looking at.
+    /// Run a command from the user, or from a view the user is looking at, on the machine's own screen.
     pub fn submit(&mut self, now: u64, actor: Actor, command: Command) -> Result<Outcome, Fatal> {
+        self.submit_on(0, now, actor, command)
+    }
+
+    pub fn submit_on(&mut self, screen: u64, now: u64, actor: Actor, command: Command) -> Result<Outcome, Fatal> {
         self.tick(now);
+        self.screen = self.state.place(screen);
         let out = self.run(&actor, command);
         self.commit()?;
         Ok(out)
     }
 
     /// Run a command that a view's author put on a button, which the person pressed. It is checked like any untrusted input.
-    pub fn submit_raw(&mut self, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
+    pub fn submit_raw(&mut self, screen: u64, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
         self.tick(now);
+        self.screen = self.state.place(screen);
         let actor = Actor::Press { view: view.into() };
         let out = self.run_raw(&actor, command);
         self.commit()?;
@@ -262,10 +299,8 @@ impl<D: BlockDevice> Runtime<D> {
         });
         match ran {
             Ok(did) => {
-                if let Some((n, every, _)) = &mut self.next_tick {
-                    if n == name {
-                        *every = did.every.unwrap_or(u64::MAX);
-                    }
+                if let Some((every, _)) = self.ticking.get_mut(name) {
+                    *every = did.every.unwrap_or(u64::MAX);
                 }
                 let changes = did.vars.as_ref().map(|new| fos_app::diff(&v.vars, new)).unwrap_or_default();
                 if input == Input::Tick && changes.is_empty() && did.commands.is_empty() {
@@ -325,7 +360,7 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(fos_app::diff(old, &new))
     }
 
-    /// Let apps hear what happened, and the one on screen tick.
+    /// Let apps hear what happened, and those on a screen tick.
     fn run_apps(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
@@ -339,24 +374,27 @@ impl<D: BlockDevice> Runtime<D> {
             for s in news {
                 // An earlier one may have stopped or deleted it.
                 if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && self.runs < MAX_RUNS {
+                    self.screen = self.home_of(&name);
                     self.drive(&Actor::View { name: name.clone() }, &name, Input::Event(s.event), Some(s.n));
                 }
             }
         }
 
-        let open = self.state.open_view.clone().filter(|n| self.state.views[n].is_app() && self.state.views[n].error.is_none());
-        let Some(name) = open else {
-            self.next_tick = None;
-            return;
-        };
-        if !matches!(&self.next_tick, Some((n, _, _)) if *n == name) {
-            let every = self.program(&name).ok().and_then(|p| p.every(&self.state.views[&name].vars, &Live(&self.state, self.now)));
-            self.next_tick = Some((name.clone(), every.unwrap_or(u64::MAX), self.now));
-        }
-        if let Some((_, every, last)) = &mut self.next_tick {
-            if self.now >= last.saturating_add(*every) {
+        let runs = |n: &String| self.state.views.get(n).is_some_and(|v| v.is_app() && v.error.is_none());
+        let open: BTreeSet<String> = self.state.screens.values().filter_map(|s| s.open.clone()).filter(runs).collect();
+        self.ticking.retain(|n, _| open.contains(n));
+        for name in open {
+            if !self.ticking.contains_key(&name) {
+                let every = self.program(&name).ok().and_then(|p| p.every(&self.state.views.get(&name)?.vars, &Live(&self.state, self.now)));
+                self.ticking.insert(name.clone(), (every.unwrap_or(u64::MAX), self.now));
+            }
+            let Some((every, last)) = self.ticking.get_mut(&name) else { continue };
+            // One that ticked just now may have stopped or deleted this one.
+            let runs = self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none());
+            if runs && self.now >= last.saturating_add(*every) {
                 // Don't try to catch up on ticks that were missed.
                 *last = self.now;
+                self.screen = self.home_of(&name);
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
             }
         }
@@ -423,8 +461,11 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
-            Command::ViewClose {} => Ok(()),
-            Command::ViewOpen { name } | Command::ViewDelete { name } | Command::ViewRead { name } => {
+            Command::ViewClose { screen: Some(n) } | Command::ViewOpen { screen: Some(n), .. } if !s.screens.contains_key(n) => {
+                Err(format!("there's no screen {n}"))
+            }
+            Command::ViewClose { .. } => Ok(()),
+            Command::ViewOpen { name, .. } | Command::ViewDelete { name } | Command::ViewRead { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
             Command::ThemeSet { name } => {
@@ -511,7 +552,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let shown = crate::apps::describe(&self.state, &name, self.now, usize::MAX);
                 return Outcome::Done(format!("{name} is:\n{shown}"));
             }
-            Command::ViewClose {} => self.emit(by, Body::ViewClosed),
+            Command::ViewClose { screen } => self.emit_on(screen, by, Body::ViewClosed),
             Command::AppKey { name, key } => return self.drive(by, &name, Input::Key(key), None),
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
             Command::AppSet { name, values } => match self.changes(&name, values) {
@@ -534,7 +575,7 @@ impl<D: BlockDevice> Runtime<D> {
                     Err(e) => return self.reject(by, &done, e),
                 }
             }
-            Command::ViewOpen { name } => self.emit(by, Body::ViewOpened { name }),
+            Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
@@ -617,6 +658,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn take_step(&mut self, turn: u64, reply: Result<crate::Reply, String>) {
         let by = Actor::Agent { turn };
         let mut done = false;
+        self.screen = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
@@ -658,6 +700,21 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(())
     }
 
+    /// Someone looks at the machine from this screen, or no longer does. False if there are too many.
+    pub fn screen(&mut self, now: u64, screen: u64, there: bool) -> Result<bool, Fatal> {
+        let screens = &self.state.screens;
+        if screens.contains_key(&screen) == there {
+            return Ok(true);
+        }
+        if there && screens.len() >= MAX_SCREENS {
+            return Ok(false);
+        }
+        self.tick(now);
+        self.emit_on(Some(screen), &Actor::System, if there { Body::ScreenOpened } else { Body::ScreenClosed });
+        self.commit()?;
+        Ok(true)
+    }
+
     /// Do whatever is due, and return the work the machine should now start.
     pub fn pump(&mut self, now: u64) -> Result<Vec<Start>, Fatal> {
         self.tick(now);
@@ -667,6 +724,7 @@ impl<D: BlockDevice> Runtime<D> {
             self.emit(&Actor::System, Body::TimerFired { id });
         }
         self.run_apps();
+        self.screen = 0;
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {

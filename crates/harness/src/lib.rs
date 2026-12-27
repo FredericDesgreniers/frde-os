@@ -31,6 +31,6 @@ mod types;
 
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
-pub use state::{Chat, ChatItem, Effect, EffectState, File, Live, Signal, State, Timer, Turn, View};
+pub use state::{Chat, ChatItem, Effect, EffectState, File, Live, Screen, Signal, State, Timer, Turn, View};
 pub use fos_app::{Input, Press};
 pub use types::*;

@@ -93,6 +93,9 @@ pub struct Turn {
     pub steps: u32,
     /// Outcomes since the model last answered.
     pub feedback: Vec<String>,
+    /// Where it was asked, so that the answer opens there.
+    #[serde(default)]
+    pub screen: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +164,14 @@ impl Act {
     }
 }
 
+/// One of the places where the machine is looked at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    pub open: Option<String>,
+    /// Event count when a view was last opened, so the screen notices a reopen.
+    pub opened_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -172,9 +183,12 @@ pub struct State {
     pub files: BTreeMap<String, File>,
     pub timers: BTreeMap<u64, Timer>,
     pub views: BTreeMap<String, View>,
-    pub open_view: Option<String>,
-    /// Event count when a view was last opened, so the screen notices a reopen.
-    pub opened_at: u64,
+    pub screens: BTreeMap<u64, Screen>,
+    /// Where the person last did something.
+    pub last_screen: u64,
+    /// Only in old snapshots: what the only screen showed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_view: Option<String>,
     pub theme: String,
     /// Our address, while there is a network.
     pub network: Option<String>,
@@ -209,8 +223,9 @@ impl Default for State {
             files: BTreeMap::new(),
             timers: BTreeMap::new(),
             views: BTreeMap::new(),
+            screens: BTreeMap::from([(0, Screen::default())]),
+            last_screen: 0,
             open_view: None,
-            opened_at: 0,
             theme: "dark".into(),
             network: None,
             turns: BTreeMap::new(),
@@ -238,6 +253,9 @@ impl State {
 
     /// Bring a snapshot from an older version up to date.
     pub(crate) fn modernize(&mut self) {
+        if let Some(name) = self.open_view.take() {
+            self.screens.insert(0, Screen { open: Some(name), opened_at: self.events });
+        }
         for v in self.views.values_mut().filter(|v| !v.data.is_null()) {
             v.vars = old_data(&core::mem::take(&mut v.data));
             v.measure();
@@ -246,6 +264,17 @@ impl State {
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first + i).collect();
         }
+    }
+
+    /// The view that is open on a screen.
+    pub fn open_on(&self, screen: u64) -> Option<&str> {
+        self.screens.get(&screen)?.open.as_deref()
+    }
+
+    /// This screen if it's still there, or else the one that the person used last.
+    pub fn place(&self, screen: u64) -> u64 {
+        let there = |s: &u64| self.screens.contains_key(s);
+        [screen, self.last_screen].into_iter().find(there).or(self.screens.keys().next().copied()).unwrap_or(0)
     }
 
     /// Summaries of what happened after event number `since`. Ticks in a row are one.
@@ -369,6 +398,9 @@ impl State {
         self.events += 1;
         self.note(ev);
         self.witness(ev);
+        if matches!(ev.by, Actor::User | Actor::Press { .. }) {
+            self.last_screen = ev.screen;
+        }
         let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
         match &ev.body {
             Body::Booted => {
@@ -378,7 +410,7 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new() };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen };
                 self.turns.insert(*id, turn);
                 self.say(Chat::User, prompt.clone());
             }
@@ -465,18 +497,22 @@ impl State {
                 }
             }
             Body::ViewOpened { name } => {
-                self.open_view = Some(name.clone());
-                self.opened_at = self.events;
+                self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
                 self.signal(json!({"type": "open", "name": name}));
             }
             Body::ViewClosed => {
-                self.open_view = None;
-                self.opened_at = self.events;
+                self.screens.insert(ev.screen, Screen { open: None, opened_at: self.events });
+            }
+            Body::ScreenOpened => {
+                self.screens.entry(ev.screen).or_default();
+            }
+            Body::ScreenClosed => {
+                self.screens.remove(&ev.screen);
             }
             Body::ViewDeleted { name } => {
                 self.views.remove(name);
-                if self.open_view.as_ref() == Some(name) {
-                    self.open_view = None;
+                for s in self.screens.values_mut().filter(|s| s.open.as_ref() == Some(name)) {
+                    s.open = None;
                 }
             }
             Body::ThemeChanged { name } => {
@@ -629,7 +665,8 @@ fn summary(ev: &Event) -> String {
         Actor::View { name } => format!("view:{name}"),
         Actor::System => "system".to_string(),
     };
-    format!("{by:<9} {}", describe(&ev.body))
+    let place = if ev.screen > 0 { format!(" on screen {}", ev.screen) } else { String::new() };
+    format!("{by:<9} {}{place}", describe(&ev.body))
 }
 
 /// What an effect is for.
@@ -663,6 +700,8 @@ fn describe(body: &Body) -> String {
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),
         Body::AppRestarted { name, .. } => format!("{name} started again"),
         Body::ViewClosed => "view closed".to_string(),
+        Body::ScreenOpened => "screen opened".to_string(),
+        Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
         Body::ThemeChanged { name } => format!("theme {name}"),

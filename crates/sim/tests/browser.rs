@@ -75,14 +75,14 @@ fn typing_a_request_opens_what_the_model_made() {
     }
     p.event(Event::Key("Enter".into()), b"").unwrap();
     p.run(20);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
     // It goes to the app now, and survives a restart.
     p.event(Event::Key(" ".into()), b"").unwrap();
     p.run(2);
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
     p.restart();
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn a_suggestion_is_like_typing_it() {
             p.event(Event::Ask("make a game".into()), b"").unwrap();
         }
         p.run(30);
-        assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+        assert_eq!(p.m().state().open_on(0), Some("Ring"));
         p.m().frame().0.to_vec()
     });
     assert!(typed == suggested);
@@ -229,7 +229,7 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert!(p.waiting.is_empty());
     p.event(Event::Online(true), b"").unwrap();
     p.run(20);
-    assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
 /// Whatever the page passes on, the machine goes on, and only answers to what it
@@ -321,7 +321,7 @@ fn chaos() {
             }
         }
         let s = p.m().state();
-        assert!(!asked || (s.open_view.as_deref() == Some("Today") && s.turns.is_empty()), "seed {seed}");
+        assert!(!asked || (s.open_on(0) == Some("Today") && s.turns.is_empty()), "seed {seed}");
     }
     assert!(cuts > 20, "only {cuts} power cuts");
 }

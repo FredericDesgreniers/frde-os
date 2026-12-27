@@ -13,3 +13,7 @@ Only GET works, and only with the services below, through these APIs. Headers of
 - GitHub. Public projects: https://api.github.com/repos/OWNER/NAME, https://api.github.com/search/repositories?q=WORDS&per_page=5. Only 60 requests an hour, so use few.
 
 Messages aren't delivered in this demo.
+
+# More than one screen
+
+The person can have this machine open in several tabs, and each shows its own view. When there is more than one, `screens` lists them. `open_view`, `open_app` and `open_view_tree` are about the one where they asked, and what you open or close is there too. For another one, add its number: {"do": "view.open", "name": "Today", "screen": 1}. The same works for `view.close`.

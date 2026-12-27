@@ -33,11 +33,13 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
     let ago = |at: u64| state.now.saturating_sub(at) / 1000;
-    let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
+    let here = state.place(turn.map_or(0, |t| t.screen));
+    let open_view = state.open_on(here);
+    let open = open_view.and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
-    let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
+    let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
     let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
-    json!({
+    let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
         "prompt": turn.map_or("", |t| &t.prompt),
@@ -52,7 +54,7 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "timers": state.timers.iter()
             .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
         "views": state.views.keys().collect::<Vec<_>>(),
-        "open_view": state.open_view,
+        "open_view": open_view,
         "open_app": app,
         "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
         "theme": state.theme,
@@ -61,7 +63,12 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
             .map(|(id, e)| json!({"id": id, "effect": e.kind})).collect::<Vec<_>>(),
         "now": state.now,
-    })
+    });
+    if state.screens.len() > 1 {
+        shown["screens"] = state.screens.iter()
+            .map(|(n, s)| json!({"screen": n, "open_view": s.open, "asked_here": *n == here})).collect();
+    }
+    shown
 }
 
 /// Parse a reply, tolerating a fenced code block or text around the JSON.

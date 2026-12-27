@@ -94,6 +94,8 @@ enum Page {
 }
 
 pub struct Shell {
+    /// Which of the machine's screens this is.
+    screen: u64,
     prompt: String,
     /// What is selected in the prompt.
     marked: Selection,
@@ -113,6 +115,8 @@ pub struct Shell {
     scroll: Ease,
     max_scroll: i32,
     seen_open: u64,
+    /// The opening that we said has ended. Elsewhere, it takes a while until the state shows that.
+    left: Option<u64>,
     notice: Option<String>,
     agent: Agent,
     /// How strongly the agent's light shines, up to 256.
@@ -142,9 +146,15 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// The machine's own screen.
     pub fn new(state: &State) -> Self {
-        let page = state.open_view.clone().map_or(Page::Home, Page::View);
+        Self::on(0, state)
+    }
+
+    pub fn on(screen: u64, state: &State) -> Self {
+        let page = state.open_on(screen).map_or(Page::Home, |v| Page::View(v.into()));
         Shell {
+            screen,
             prompt: String::new(),
             marked: Selection::default(),
             page: page.clone(),
@@ -157,7 +167,8 @@ impl Shell {
             caret_ms: 0,
             scroll: Ease::default(),
             max_scroll: 0,
-            seen_open: state.opened_at,
+            seen_open: opened_at(state, screen),
+            left: None,
             notice: None,
             agent: Agent::new(state),
             glow: Ease::default(),
@@ -182,6 +193,11 @@ impl Shell {
         self.notice = Some(text);
     }
 
+    /// Go on as this screen, on a machine that may not have heard what we last told it.
+    pub fn move_to(&mut self, screen: u64) {
+        (self.screen, self.left) = (screen, None);
+    }
+
     fn show(&mut self, page: Page) {
         if self.page != page {
             self.fields.clear();
@@ -194,10 +210,10 @@ impl Shell {
     /// Follow changes in state, such as an agent opening a view.
     fn sync(&mut self, state: &State) {
         self.agent.listen(state);
-        if state.opened_at != self.seen_open {
-            self.seen_open = state.opened_at;
-            match &state.open_view {
-                Some(v) => self.show(Page::View(v.clone())),
+        if opened_at(state, self.screen) != self.seen_open {
+            self.seen_open = opened_at(state, self.screen);
+            match state.open_on(self.screen) {
+                Some(v) => self.show(Page::View(v.into())),
                 None if matches!(self.page, Page::View(_)) => self.show(Page::Home),
                 None => {}
             }
@@ -229,7 +245,7 @@ impl Shell {
     fn go(&mut self, page: Page) -> Option<Intent> {
         self.agent.set_open(false);
         if let Page::View(name) = page {
-            return Some(Intent::User(Command::ViewOpen { name }));
+            return Some(Intent::User(Command::ViewOpen { name, screen: None }));
         }
         self.show(page);
         None
@@ -238,8 +254,12 @@ impl Shell {
     /// Tell the system when the view it thinks is open has left the screen.
     pub fn left(&mut self, state: &State) -> Option<Command> {
         self.sync(state);
-        let away = state.open_view.is_some() && !matches!(self.page, Page::View(_));
-        away.then_some(Command::ViewClose {})
+        let away = state.open_on(self.screen).is_some() && !matches!(self.page, Page::View(_));
+        if !away || self.left == Some(self.seen_open) {
+            return None;
+        }
+        self.left = Some(self.seen_open);
+        Some(Command::ViewClose { screen: None })
     }
 
     /// Give a key to the app, if it's for it.
@@ -411,7 +431,7 @@ impl Shell {
                 turn.map(|turn| Command::CancelTurn { turn })
             }
             "timer" => pair().and_then(|(s, label)| Some(Command::TimerSet { secs: s.parse().ok()?, label })),
-            "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into() }),
+            "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into(), screen: None }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
             "reboot" => Some(Command::Power { reboot: true }),
@@ -746,6 +766,10 @@ impl Shell {
             self.stale = self.stale.around(&self.around_content());
         }
     }
+}
+
+fn opened_at(state: &State, screen: u64) -> u64 {
+    state.screens.get(&screen).map_or(0, |s| s.opened_at)
 }
 
 /// Where the agent's light falls into the room while it works.

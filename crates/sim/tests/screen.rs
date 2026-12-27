@@ -106,7 +106,7 @@ fn random_input(seeds: std::ops::Range<u64>) {
             };
             match intent {
                 Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
-                Some(Intent::View { name, action }) => drop(rt.submit_raw(now, &name, &action).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
                 None => {}
             }
             for s in rt.pump(now).unwrap() {
@@ -195,13 +195,13 @@ fn a_turn_does_not_end_on_a_rejected_command() {
     };
     let first = start(&mut rt, 1000);
     rt.effect_done(1000, first.id, show(serde_json::json!({"type": "button", "label": "Example"}))).unwrap();
-    assert_eq!(rt.state().open_view, None);
+    assert_eq!(rt.state().open_on(0), None);
     let second = start(&mut rt, 1000);
     let results = second.request["results"].to_string();
     assert!(results.contains("view.save: rejected") && results.contains("action"), "{results}");
     let right = serde_json::json!({"type": "button", "label": "Example", "action": {"do": "view.close"}});
     rt.effect_done(1000, second.id, show(right)).unwrap();
-    assert_eq!(rt.state().open_view.as_deref(), Some("Design"));
+    assert_eq!(rt.state().open_on(0), Some("Design"));
     assert!(rt.state().turns.is_empty());
 }
 
@@ -484,7 +484,7 @@ impl Desk {
         let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()) };
         let done = rt.submit(1000, Actor::User, save).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
-        rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into() }).unwrap();
+        rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
         let shell = Shell::new(rt.state());
         let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts: Fonts::new() };
         d.pass(0);
@@ -513,7 +513,7 @@ impl Desk {
     fn carry_out(&mut self, intent: Option<Intent>) {
         match intent {
             Some(Intent::User(c)) => drop(self.rt.submit(self.now, Actor::User, c).unwrap()),
-            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(self.now, &name, &action).unwrap()),
+            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(0, self.now, &name, &action).unwrap()),
             None => {}
         }
     }
@@ -631,7 +631,7 @@ fn an_agent_drives_an_app() {
         {type: 'canvas', width: 90, height: 90, shapes: [], action: (x, y) => { shown = x + y }}] }";
     let mut d = Desk::new("List", code);
     d.key(Key::F(2));
-    assert_eq!(d.rt.state().open_view, None);
+    assert_eq!(d.rt.state().open_on(0), None);
     let turn = |d: &mut Desk, commands: serde_json::Value| -> serde_json::Value {
         if d.rt.state().turns.is_empty() {
             d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
@@ -700,7 +700,7 @@ fn the_agent_knows_what_was_done_by_hand() {
     }
     // A button on a fixed screen is the person's too, but not what the agent does.
     d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None }).unwrap();
-    d.rt.submit_raw(d.now, "Fixed", &serde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
+    d.rt.submit_raw(0, d.now, "Fixed", &serde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
     d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
     d.now += 7000;
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "what did I do?".into() }).unwrap();
@@ -777,7 +777,7 @@ fn the_agent_knows_what_a_press_led_to() {
     let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
     let first = |button: &str| Command::AppPress { name: "First".into(), press: serde_json::from_value(serde_json::json!({"button": button})).unwrap() };
     let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
-    for c in [save, write, Command::ViewOpen { name: "First".into() }, first("Go")] {
+    for c in [save, write, Command::ViewOpen { name: "First".into(), screen: None }, first("Go")] {
         assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
     }
     let went = d.rt.state().acts.back().unwrap().clone();
@@ -817,7 +817,7 @@ fn a_click_is_the_persons() {
     // Starting over says what was lost.
     let restart = serde_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
     d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: serde_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
-    d.rt.submit_raw(d.now, "Mail", &restart).unwrap();
+    d.rt.submit_raw(0, d.now, "Mail", &restart).unwrap();
     let last = d.rt.state().acts.back().unwrap();
     assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "{last:?}");
 
@@ -848,6 +848,46 @@ fn old_logs_still_open() {
     rt.submit(1000, Actor::User, key("Two")).unwrap();
     assert_eq!(rt.state().views["Walk"].vars["state"]["x"], 90);
     assert_eq!(rt.state().views["Two"].vars["state"]["x"], 19);
+}
+
+/// Also from when there was only one screen.
+#[test]
+fn an_old_snapshot_keeps_its_open_view() {
+    let mut state = serde_json::to_value(State::default()).unwrap();
+    state["views"] = serde_json::json!({"V": {"tree": {"type": "divider"}, "by": "user"}});
+    state["open_view"] = "V".into();
+    state["opened_at"] = 3.into();
+    state.as_object_mut().unwrap().retain(|k, _| k != "screens" && k != "last_screen");
+    let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    let rt = Runtime::open(log.into_device(), 1000).ok().unwrap().0;
+    assert_eq!(rt.state().open_on(0), Some("V"));
+    assert!(serde_json::to_value(rt.state()).unwrap().get("open_view").is_none());
+}
+
+/// Every app that someone can see ticks, once, however many screens show it.
+#[test]
+fn apps_tick_on_every_screen() {
+    let mut rt = runtime();
+    let app = "let n = 0; let every = 100; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    for name in ["a", "b", "c"] {
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(app.into()) }).unwrap();
+    }
+    for (screen, name) in [(0, "a"), (1, "b"), (2, "b")] {
+        assert!(rt.screen(1000, screen, true).unwrap());
+        rt.submit_on(screen, 1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
+    }
+    let ticks = |rt: &Runtime<SimDisk>| ["a", "b", "c"].map(|n| rt.state().views[n].vars["n"].as_u64().unwrap());
+    (0..=10).for_each(|i| drop(rt.pump(1000 + i * 100).unwrap()));
+    assert_eq!(ticks(&rt), [10, 10, 0]);
+    // An agent can open things on any screen that exists.
+    let open = |screen| Command::ViewOpen { name: "c".into(), screen: Some(screen) };
+    assert!(matches!(rt.submit(2000, Actor::User, open(9)).unwrap(), Outcome::Rejected(_)));
+    rt.submit(2000, Actor::User, open(1)).unwrap();
+    assert_eq!((rt.state().open_on(0), rt.state().open_on(1)), (Some("a"), Some("c")));
+    // What is asked on a screen that is gone comes to one that is there.
+    rt.screen(2000, 1, false).unwrap();
+    rt.submit_on(1, 2000, Actor::User, Command::ViewOpen { name: "b".into(), screen: None }).unwrap();
+    assert_eq!(rt.state().open_on(0), Some("b"));
 }
 
 /// Typing goes to a game while it's in use, and to the prompt otherwise.
@@ -957,10 +997,10 @@ fn the_pill_opens_and_leads_everywhere() {
     assert!(settle(&mut d) == open);
     let mut home = None;
     for y in (0..H).step_by(10) {
-        if home.is_none() && d.rt.state().open_view.is_some() {
+        if home.is_none() && d.rt.state().open_on(0).is_some() {
             d.shell.click(W / 2 - 280, y, d.rt.state());
             d.pass(0);
-            home = d.rt.state().open_view.is_none().then_some(y);
+            home = d.rt.state().open_on(0).is_none().then_some(y);
             if home.is_none() && settle(&mut d) != open {
                 d.shell.click(W / 2 + 193, H - 40, d.rt.state());
                 settle(&mut d);
@@ -971,7 +1011,7 @@ fn the_pill_opens_and_leads_everywhere() {
     // The name of a page is enough to get there, without a model.
     "walk".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
-    assert_eq!(d.rt.state().open_view.as_deref(), Some("Walk"));
+    assert_eq!(d.rt.state().open_on(0), Some("Walk"));
     assert!(d.rt.state().turns.is_empty());
 }
 
@@ -1139,7 +1179,7 @@ fn what_the_agent_changed_glows() {
     };
     let save = |tree: serde_json::Value| Command::ViewSave { name: "a".into(), tree: serde_json::from_value(tree).unwrap(), code: None };
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
-    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into() }).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false));
     rt.submit(1000, Actor::User, save(tree("3", "2"))).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false), "a person did that");

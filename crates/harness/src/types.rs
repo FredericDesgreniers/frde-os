@@ -9,6 +9,8 @@ pub const MAX_FILE: usize = 64 * 1024;
 pub const MAX_FILES: usize = 256;
 pub const MAX_VIEWS: usize = 32;
 pub const MAX_TIMERS: usize = 64;
+/// Places to look at the machine, such as tabs of a browser.
+pub const MAX_SCREENS: usize = 16;
 pub const MAX_EFFECTS: usize = 64;
 pub const MAX_PROMPT: usize = 8 * 1024;
 /// Model calls one prompt may make before the turn is stopped.
@@ -85,10 +87,18 @@ pub enum Command {
     #[serde(rename = "view.read")]
     ViewRead { name: String },
     #[serde(rename = "view.open")]
-    ViewOpen { name: String },
+    ViewOpen {
+        name: String,
+        /// Where. If not said, on the screen that this came from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<u64>,
+    },
     /// Go back to the system's own pages.
     #[serde(rename = "view.close")]
-    ViewClose {},
+    ViewClose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<u64>,
+    },
     #[serde(rename = "view.delete")]
     ViewDelete { name: String },
     /// Press a key in an app.
@@ -140,12 +150,12 @@ impl Command {
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
             ViewRead { name } => format!("Read the view {name}"),
-            ViewClose {} => "Go to the home screen".into(),
+            ViewClose { .. } => "Go to the home screen".into(),
             AppKey { name, key } => format!("{name}: {}", Input::Key(key.clone()).describe()),
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),
             AppSet { name, values } => format!("{name}: set {}", values.keys().cloned().collect::<Vec<_>>().join(", ")),
             AppRestart { name, .. } => format!("Start {name} again"),
-            ViewOpen { name } => format!("Open the view {name}"),
+            ViewOpen { name, .. } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
             ThemeSet { name } => format!("Use the {name} theme"),
             MessageSend { to, body } => format!("Send a message to {to}: {body}"),
@@ -210,6 +220,9 @@ pub struct Event {
     /// Milliseconds since 1970. Never goes backwards.
     pub at: u64,
     pub by: Actor,
+    /// The screen it came from, or that it's about. The machine's own is 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub screen: u64,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -263,6 +276,9 @@ pub enum Body {
     AppRestarted { name: String, vars: Value },
     ViewOpened { name: String },
     ViewClosed,
+    /// Someone looks at the machine from one more place, or no longer does.
+    ScreenOpened,
+    ScreenClosed,
     ViewDeleted { name: String },
     ThemeChanged { name: String },
     /// We got an address on the network, or lost it.

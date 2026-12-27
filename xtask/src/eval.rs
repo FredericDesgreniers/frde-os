@@ -310,7 +310,7 @@ struct Player<'a> {
 
 impl<'a> Player<'a> {
     fn new(a: &After<'a>) -> Option<Self> {
-        let view = a.state.views.get(a.state.open_view.as_ref()?).filter(|v| !v.code.is_empty())?;
+        let view = a.state.views.get(a.state.open_on(0)?).filter(|v| !v.code.is_empty())?;
         let world = Live(a.state, a.state.now);
         let (app, did) = fos_app::App::start(&view.code, &view.vars["state"], &world).ok()?;
         Some(Player { app, world, typed: String::new(), commands: did.commands, fine: true })
@@ -450,7 +450,7 @@ fn has(a: &After, path: &str, words: &[&str]) -> bool {
 /// Every component of the view on screen.
 fn shown<'a>(a: &After<'a>) -> Vec<&'a Node> {
     let mut out = vec![];
-    let mut left: Vec<&Node> = a.state.open_view.iter().filter_map(|v| Some(&a.state.views.get(v)?.tree)).collect();
+    let mut left: Vec<&Node> = a.state.open_on(0).iter().filter_map(|v| Some(&a.state.views.get(*v)?.tree)).collect();
     while let Some(n) = left.pop() {
         if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = n {
             left.extend(children);

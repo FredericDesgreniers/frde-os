@@ -1,4 +1,5 @@
-// The machine's hardware, in a worker: its disk, clock, screen and way out.
+// One tab's hardware, in a worker: its disk, clock, screen, way out and the other tabs.
+// Only one tab can have the disk. The machine runs there, and the others follow it.
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
 // A map of what was written comes before the disk itself, except in the old file.
@@ -6,17 +7,32 @@ const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
-let wasm, context, file, timer, image, stepped = 0;
+let wasm, context, file, timer, image, name, began, stepped = 0, shown = false;
+/** Whether this tab has the machine's lock, and what lets go of it or stops waiting for it. */
+let held = false, release = () => {}, quit = () => {};
+// Tabs with another version of this program may not understand each other, so those can't meet here.
+const others = new BroadcastChannel("frde_os VERSION");
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
 function off(what) {
   clearInterval(timer);
   timer = undefined;
-  file?.close();
-  file = undefined;
+  quit();
+  close();
   postMessage(what);
 }
+
+function close() {
+  file?.close();
+  file = undefined;
+}
+
+/**
+ * Holds one of the browser's locks while `f` runs. The browser takes it back when this tab is gone,
+ * whatever the reason. Without locks there is also no disk, so then every tab is on its own.
+ */
+const lock = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
 
 /** Runs `f`. A machine that stops badly starts again from its disk. */
 function run(f) {
@@ -66,9 +82,30 @@ const page = {
       image = new ImageData(new Uint8ClampedArray(pixels, at, w * h * 4), w, h);
     }
     context.putImageData(image, 0, 0, x, y, partW, partH);
+    if (!shown) postMessage({ shown: performance.now() - began, here: held });
+    shown = true;
   },
   copied: (at, n) => postMessage({ copied: text(at, n) }),
-  power: (reboot) => off({ power: reboot === 1 }),
+  power(reboot) {
+    others.postMessage({ power: reboot === 1 });
+    clearInterval(timer);
+    timer = undefined;
+    // The others have to hear it before the lock is free, or one of them goes on with the machine.
+    setTimeout(() => off({ power: reboot === 1 }), 300);
+  },
+  tell: (at, n) => others.postMessage({ note: text(at, n) }),
+  watch(at, n) {
+    const gone = text(at, n);
+    lock(`frde_os tab ${gone}`, {}, () => send({ gone }));
+  },
+  give(at, n) {
+    close();
+    others.postMessage({ yours: text(at, n) });
+    release();
+    wait(500);
+  },
+  screen: (screen) => postMessage({ screen }),
+  trouble: (at, n) => postMessage({ trouble: text(at, n) }),
 };
 
 function send(event, body = new Uint8Array()) {
@@ -123,30 +160,83 @@ async function disk() {
   }
 }
 
+/** Starts the machine here, from what `disk` found. */
+async function take(opening) {
+  const found = await opening;
+  file = found?.handle;
+  if (!timer) return close();
+  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0));
+  postMessage({ here: true });
+}
+
+/** Holds the machine's lock until `release`. */
+const hold = () => new Promise((done) => {
+  held = true;
+  release = () => {
+    held = false;
+    postMessage({ here: false });
+    done();
+  };
+});
+
+/** Waits for whoever has the machine to be gone. `later` lets another tab go first. */
+function wait(later = 0) {
+  quit();
+  const mine = new AbortController();
+  quit = () => mine.abort();
+  setTimeout(() => {
+    if (mine.signal.aborted) return;
+    lock("frde_os", { signal: mine.signal }, () => {
+      take(disk());
+      return hold();
+    }).catch(() => {}); // It was aborted.
+  }, later);
+}
+
+others.onmessage = ({ data }) => {
+  if (data.note) send("note", new TextEncoder().encode(data.note));
+  else if (data.yours && !held) wait(data.yours === name ? 0 : 500);
+  else if (data.power !== undefined) off({ power: data.power });
+};
+
 onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (!data.canvas) return send(data);
   context = data.canvas.getContext("2d", { alpha: false });
-  let found, size, online;
+  name = data.name;
+  // The machine hears from this lock when we are gone. An earlier worker of this page may still have it.
+  lock(`frde_os tab ${name}`, {}, () => new Promise(() => {}));
+  // Usually there is no other tab, and the disk opens while the program is still on its way.
+  let opening;
+  const first = new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
+    r(!!free);
+    if (!free) return;
+    opening = disk();
+    return hold();
+  }));
+  let size, online, seen;
   try {
-    // The disk opens while the program is still on its way.
-    const opening = disk(), { code, ...now } = await program;
-    ({ size, online } = now);
+    const { code, ...now } = await program;
+    ({ size, online, seen } = now);
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
-    found = await opening;
-    file = found?.handle;
+    // The first picture is of the machine, if it's here.
+    if (await first) await opening;
   } catch (e) {
     console.error(e);
     return off({ crashed: true });
   }
-  const from = performance.now();
+  began = performance.now();
   run(() => {
-    wasm.start(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0);
+    const me = new TextEncoder().encode(name);
+    bytes(wasm.inbox(me.length), me.length).set(me);
+    wasm.start(me.length, data.screen ?? -1);
     // A page that nobody sees gets no pictures, but its work goes on.
     timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
     send({ size });
     send({ online });
+    send({ seen });
+    if (held) take(opening);
+    else wait();
     pace();
-    postMessage({ ready: performance.now() - from });
   });
 };

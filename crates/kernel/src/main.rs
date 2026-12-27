@@ -177,7 +177,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),
-                Some(Intent::View { name, action }) => must(rt.submit_raw(now, &name, &action)),
+                Some(Intent::View { name, action }) => must(rt.submit_raw(0, now, &name, &action)),
                 None => continue,
             };
             if let Outcome::Rejected(why) = outcome {

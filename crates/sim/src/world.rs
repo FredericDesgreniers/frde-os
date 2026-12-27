@@ -86,7 +86,7 @@ impl World {
                         for (i, &at) in tried.iter().enumerate() {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
-                                s.apply(&Event { at, by: Actor::System, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, screen: 0, body: Body::Booted });
                             }
                         }
                         s
@@ -207,7 +207,7 @@ impl World {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
                 let command = match self.rng.below(6) {
-                    0 => Command::ViewOpen { name },
+                    0 => Command::ViewOpen { name, screen: None },
                     1 => Command::AppKey { name, key: "a".into() },
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
@@ -222,7 +222,7 @@ impl World {
             _ => {
                 let action = serde_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
                 let now = self.now;
-                let r = self.rt().submit_raw(now, "v", &action);
+                let r = self.rt().submit_raw(0, now, "v", &action);
                 self.settle(r);
             }
         }

@@ -1,0 +1,460 @@
+//! One machine in many tabs of a browser. The tabs share a disk that only one of
+//! them can have, hear each other's notes, and are closed at the worst moments.
+use fos_harness::{Command, State};
+use fos_log::Sparse;
+use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_web::{Event, Machine, Note, Tab, Wanted};
+use std::collections::{BTreeMap, VecDeque};
+
+const NOW: u64 = 1_800_000_000_000;
+type Disk = Sparse<SimDisk>;
+
+/// A browser with one place for the machine, like its locks and channels.
+struct Browser {
+    tabs: BTreeMap<String, (Tab<Disk>, VecDeque<String>)>,
+    /// Those that the machine wants to hear about.
+    watched: Vec<String>,
+    disk: Option<SimDisk>,
+    /// Who has the disk.
+    host: Option<String>,
+    up: u64,
+    new: bool,
+    trouble: BTreeMap<String, &'static str>,
+    moves: u32,
+    /// The model takes its time.
+    slow: bool,
+    late: Vec<(String, u64, String)>,
+}
+
+impl Browser {
+    fn new(seed: u64) -> Self {
+        Browser {
+            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true,
+            trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![],
+        }
+    }
+    fn open(&mut self, name: &str, screen: Option<u64>) {
+        let mut t = Tab::new(name.into(), screen);
+        // Drawing isn't what this is about, and a small screen is quick.
+        t.event(NOW, Event::Size(0, 0), b"").unwrap();
+        self.tabs.insert(name.into(), (t, VecDeque::new()));
+        self.host();
+    }
+    /// Give the disk to a tab, if nobody has it.
+    fn host(&mut self) {
+        let Some(name) = self.tabs.keys().next().cloned() else { return };
+        self.host_in(&name);
+    }
+    fn host_in(&mut self, name: &str) {
+        let Some(disk) = self.disk.take() else { return };
+        let disk = Sparse::open(disk, std::mem::take(&mut self.new)).ok().unwrap();
+        let now = NOW + self.up;
+        let m = Machine::open(disk, now, 1, true).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
+        self.tabs.get_mut(name).unwrap().0.take(now, m).unwrap();
+        (self.host, self.moves) = (Some(name.into()), self.moves + 1);
+        self.pass(name);
+    }
+    /// Close a tab. If it had the machine, that is a power cut.
+    fn close(&mut self, name: &str) {
+        let (mut tab, _) = self.tabs.remove(name).unwrap();
+        if self.host.as_deref() == Some(name) {
+            let mut disk = tab.give().unwrap().into_device();
+            disk.power_cycle();
+            (self.disk, self.host) = (Some(disk), None);
+            self.watched.clear();
+            self.host();
+        } else if self.watched.contains(&name.to_string()) {
+            self.watched.retain(|n| n != name);
+            let host = self.host.clone().unwrap();
+            self.event(&host, Event::Gone(name.into()));
+        }
+    }
+    /// Deliver what a tab said to all the others.
+    fn pass(&mut self, from: &str) {
+        let tab = &mut self.tabs.get_mut(from).unwrap().0;
+        let joined = tab.joined();
+        for note in tab.notes() {
+            let note = serde_json::to_string(&note).unwrap();
+            for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
+                inbox.push_back(note.clone());
+            }
+        }
+        for name in joined {
+            if self.tabs.contains_key(&name) {
+                self.watched.push(name);
+            } else {
+                // It was closed while what it said was on its way.
+                self.event(from, Event::Gone(name));
+            }
+        }
+    }
+    fn event(&mut self, name: &str, e: Event) {
+        self.tabs.get_mut(name).unwrap().0.event(NOW + self.up, e, b"").unwrap();
+        self.pass(name);
+    }
+    /// One tab hears what it was told.
+    fn hear(&mut self, name: &str) {
+        let now = NOW + self.up;
+        while let Some(note) = self.tabs.get_mut(name).unwrap().1.pop_front() {
+            self.tabs.get_mut(name).unwrap().0.event(now, Event::Note, note.as_bytes()).unwrap();
+            self.pass(name);
+        }
+    }
+    /// It hears that, and goes once around.
+    fn step(&mut self, name: &str) {
+        let now = NOW + self.up;
+        self.hear(name);
+        let out = self.tabs.get_mut(name).unwrap().0.step(now, self.up).unwrap();
+        self.pass(name);
+        match out.trouble {
+            Some(t) => drop(self.trouble.insert(name.into(), t)),
+            None => drop(self.trouble.remove(name)),
+        }
+        for (id, r) in out.requests {
+            let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            self.late.push((name.into(), id, reply));
+        }
+        if !self.slow {
+            for (name, id, reply) in std::mem::take(&mut self.late) {
+                // What was asked by a tab that is gone is answered to nobody.
+                let Some((tab, _)) = self.tabs.get_mut(&name) else { continue };
+                tab.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+                self.pass(&name);
+            }
+        }
+        if let Some(to) = out.give {
+            let disk = self.tabs.get_mut(name).unwrap().0.give().unwrap().into_device();
+            self.pass(name);
+            (self.disk, self.host) = (Some(disk), None);
+            self.watched.clear();
+            // When that one was just closed, another gets it.
+            if self.tabs.contains_key(&to) { self.host_in(&to) } else { self.host() }
+        }
+    }
+    fn run(&mut self, steps: u32) {
+        for _ in 0..steps {
+            self.up += 16;
+            for name in self.tabs.keys().cloned().collect::<Vec<_>>() {
+                self.step(&name);
+            }
+        }
+    }
+    fn state(&self, name: &str) -> &State {
+        self.tabs[name].0.state().unwrap()
+    }
+    fn shown(&self, name: &str) -> Option<&str> {
+        let (tab, _) = &self.tabs[name];
+        tab.state().unwrap().open_on(tab.screen().unwrap())
+    }
+    fn ask(&mut self, name: &str, text: &str) {
+        self.event(name, Event::Ask(text.into()));
+    }
+    fn agree(&mut self) {
+        // What was just said may still be on its way.
+        while self.tabs.values().any(|(_, inbox)| !inbox.is_empty()) {
+            for name in self.tabs.keys().cloned().collect::<Vec<_>>() {
+                self.hear(&name);
+            }
+        }
+        let host = self.state(self.host.as_ref().unwrap());
+        for name in self.tabs.keys() {
+            let [mine, theirs] = [self.state(name), host].map(|s| serde_json::to_value(s).unwrap());
+            for (k, v) in mine.as_object().unwrap() {
+                assert_eq!(*v, theirs[k], "{k} in {name}, with the machine in {:?}", self.host);
+            }
+        }
+    }
+}
+
+fn two() -> Browser {
+    let mut b = Browser::new(1);
+    b.open("a", None);
+    b.open("b", None);
+    b.run(5);
+    b
+}
+
+#[test]
+fn every_tab_shows_the_same_machine() {
+    let mut b = two();
+    b.ask("a", "/write one 1");
+    b.ask("b", "/write two 2");
+    b.run(3);
+    b.agree();
+    assert_eq!(b.state("b").files.len(), 2);
+    // One that comes later has everything too.
+    b.open("c", None);
+    b.run(3);
+    b.agree();
+    assert_eq!(b.state("c").files.len(), 2);
+}
+
+#[test]
+fn each_tab_has_its_own_screen() {
+    let mut b = two();
+    b.ask("a", "make a game");
+    b.run(20);
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), None));
+    // What you ask for opens where you asked.
+    b.ask("b", "plan my day");
+    b.run(20);
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Today")));
+    // Leaving a page in one leaves the other alone.
+    b.event("b", Event::Key("F2".into()));
+    b.run(5);
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), None));
+    b.agree();
+}
+
+/// Keys go to the app on that screen, and the answer comes back to both.
+#[test]
+fn an_app_works_in_a_tab_without_the_machine() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    b.event("b", Event::Key(" ".into()));
+    b.run(3);
+    assert_eq!(b.state("a").files["presses"].content.len(), 1);
+    b.agree();
+    // The model is told where it was asked, and about the other screen.
+    b.slow = true;
+    b.ask("b", "hello");
+    b.run(3);
+    let turn = *b.state("b").turns.keys().next().unwrap();
+    let shown = fos_harness::model_request(b.state("b"), turn);
+    assert_eq!(shown["open_view"], "Ring");
+    assert_eq!(shown["screens"][0]["asked_here"], false);
+    assert_eq!(shown["screens"][1]["asked_here"], true);
+}
+
+#[test]
+fn what_is_refused_is_said_where_it_was_asked() {
+    let mut b = two();
+    let before = b.state("a").chat.len();
+    b.ask("b", "/rm nothing");
+    b.run(3);
+    assert_eq!(b.state("b").chat.len(), before + 1);
+    b.agree();
+}
+
+/// The machine goes on in another tab when its own is closed, with what was half typed there.
+#[test]
+fn closing_the_tab_with_the_machine_moves_it() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    b.event("b", Event::Key("Escape".into()));
+    for c in "/write no".chars() {
+        b.event("b", Event::Key(c.into()));
+    }
+    b.close("a");
+    b.run(3);
+    assert_eq!((b.host.as_deref(), b.shown("b")), (Some("b"), Some("Ring")));
+    for c in "te x".chars() {
+        b.event("b", Event::Key(c.into()));
+    }
+    b.event("b", Event::Key("Enter".into()));
+    b.run(3);
+    assert_eq!(b.state("b").files["note"].content, "x");
+    // Nobody looks at the other screen any more.
+    assert_eq!(b.state("b").screens.len(), 2);
+    b.run(700);
+    assert_eq!(b.state("b").screens.len(), 1);
+}
+
+/// A tab that is loaded again shows what it did, and one that is closed takes its screen along.
+#[test]
+fn a_tab_that_is_loaded_again_has_its_screen() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    let screen = b.tabs["b"].0.screen();
+    b.close("b");
+    b.open("b2", screen);
+    b.run(5);
+    assert_eq!((b.tabs["b2"].0.screen(), b.shown("b2")), (screen, Some("Ring")));
+    // A copy of the tab wants the same screen, and gets another.
+    b.open("copy", screen);
+    b.run(5);
+    assert_ne!(b.tabs["copy"].0.screen(), screen);
+    b.close("b2");
+    b.run(700);
+    assert_eq!(b.state("a").screens.len(), 2);
+    b.agree();
+}
+
+/// Browsers slow down tabs that nobody sees, so the machine goes to one that is seen. Not while it's busy.
+#[test]
+fn the_machine_moves_to_where_you_look() {
+    let mut b = two();
+    b.slow = true;
+    b.ask("a", "plan my day");
+    b.run(3);
+    b.event("a", Event::Seen(false));
+    b.run(10);
+    assert_eq!(b.host.as_deref(), Some("a"));
+    b.slow = false;
+    b.run(20);
+    assert_eq!((b.host.as_deref(), b.shown("a")), (Some("b"), Some("Today")));
+    assert_eq!(b.state("b").chat.iter().filter(|c| c.text == "plan my day").count(), 1);
+    let moves = b.moves;
+    b.event("b", Event::Seen(false));
+    b.run(50);
+    assert_eq!(b.moves, moves, "nobody looks, so it stays");
+    b.event("a", Event::Seen(true));
+    b.run(10);
+    assert_eq!(b.host.as_deref(), Some("a"));
+    b.agree();
+}
+
+/// A tab says so when the machine doesn't answer, and does what it was told once it does.
+#[test]
+fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
+    let mut b = two();
+    for wait in [100, 200] {
+        b.ask("b", "/write late x");
+        for _ in 0..wait {
+            b.up += 16;
+            b.step("b");
+        }
+        assert_eq!(b.trouble.contains_key("b"), wait == 200);
+    }
+    b.run(3);
+    assert!(b.trouble.is_empty());
+    assert_eq!(b.state("b").files["late"].content, "x");
+}
+
+#[test]
+fn there_is_a_limit_to_tabs() {
+    let mut b = Browser::new(1);
+    for n in 0..20 {
+        b.open(&format!("{n:02}"), None);
+    }
+    b.run(300);
+    let (host, full) = (b.host.clone().unwrap(), b.trouble.len());
+    assert_eq!((b.state(&host).screens.len(), full), (16, 4));
+    // Closing some makes room.
+    for n in 1..5 {
+        b.close(&format!("{n:02}"));
+    }
+    b.run(1000);
+    assert!(b.trouble.is_empty());
+    b.agree();
+}
+
+/// Tabs come and go, also the one with the machine and also halfway through its
+/// work. Nothing that was confirmed is lost, nothing is done twice, and in the
+/// end everyone agrees.
+fn chaos(seeds: std::ops::Range<u64>) {
+    let (mut moves, mut lost) = (0, 0);
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut b = Browser::new(seed);
+        b.open("t0", None);
+        b.run(3);
+        let mut sure = Vec::new();
+        for n in 1..60 {
+            let names: Vec<String> = b.tabs.keys().cloned().collect();
+            let name = rng.pick(&names).clone();
+            match rng.below(8) {
+                0 | 1 if names.len() < 6 => b.open(&format!("t{n}"), (rng.below(2) == 0).then(|| rng.below(5))),
+                2 if names.len() > 1 => b.close(&name),
+                3 => b.event(&name, Event::Seen(rng.below(2) == 0)),
+                4 => {
+                    // Closed before the note is even delivered.
+                    b.ask(&name, &format!("/write maybe{n} x"));
+                    if names.len() > 1 {
+                        let host = b.host.clone().unwrap();
+                        b.close(&host);
+                        lost += 1;
+                    }
+                }
+                5 => b.ask(&name, "make a game"),
+                6 => b.event(&name, Event::Key(rng.pick(&["F1", "F2", " ", "Escape"]).to_string())),
+                _ => {
+                    b.run(3);
+                    if b.tabs[&name].0.state().is_some() {
+                        b.ask(&name, &format!("/timer 9999 sure{n}"));
+                        b.run(3);
+                        sure.push(format!("sure{n}"));
+                    }
+                }
+            }
+            b.slow = rng.below(3) == 0;
+            for _ in 0..rng.below(4) {
+                b.up += rng.below(100);
+                // They don't all get the same time.
+                for name in b.tabs.keys().cloned().collect::<Vec<_>>() {
+                    if rng.below(3) > 0 && b.tabs.contains_key(&name) {
+                        b.step(&name);
+                    }
+                }
+            }
+        }
+        b.slow = false;
+        b.run(150);
+        b.agree();
+        let s = b.state(b.host.as_ref().unwrap());
+        let mut labels: Vec<_> = s.timers.values().map(|t| t.label.clone()).collect();
+        (labels.sort(), sure.sort());
+        assert_eq!(labels, sure, "seed {seed}");
+        assert!(s.turns.is_empty(), "seed {seed}");
+        let mut screens: Vec<_> = b.tabs.values().map(|(t, _)| t.screen().unwrap()).collect();
+        (screens.sort(), screens.dedup());
+        assert_eq!(screens.len(), b.tabs.len(), "seed {seed}: two tabs share a screen");
+        moves += b.moves;
+    }
+    assert!(moves > 50 && lost > 10, "only {moves} moves and {lost} lost tabs");
+}
+#[test]
+fn chaos_a() {
+    chaos(0..10);
+}
+#[test]
+fn chaos_b() {
+    chaos(10..20);
+}
+#[test]
+fn chaos_c() {
+    chaos(20..30);
+}
+#[test]
+fn chaos_d() {
+    chaos(30..40);
+}
+
+/// Notes are checked like anything from outside: junk, notes out of order, and
+/// ones that only the machine may send change nothing here.
+#[test]
+fn a_hostile_tab_changes_nothing() {
+    let mut b = two();
+    b.ask("a", "/write one 1");
+    b.run(3);
+    let state = serde_json::to_string(b.state("a")).unwrap();
+    let before = b.state("a").clone();
+    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), beat: 0, durable: true };
+    let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
+    let bad = [
+        "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
+        serde_json::to_string(&fake).unwrap(),
+        serde_json::to_string(&stranger).unwrap(),
+        r#"{"events":{"after":0,"events":[],"beat":1}}"#.into(),
+        r#"{"seen":{"tab":"x","seen":true}}"#.into(),
+        r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
+        r#"{"do":{"tab":"b","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),
+    ];
+    for note in bad {
+        b.tabs.get_mut("a").unwrap().1.push_back(note);
+    }
+    b.run(5);
+    assert_eq!(b.state("a"), &before);
+    // A made-up screen number isn't kept.
+    let hello = serde_json::to_string(&Note::Hello { tab: "y".into(), screen: Some(u64::MAX), seen: false }).unwrap();
+    b.tabs.get_mut("a").unwrap().1.push_back(hello);
+    b.run(3);
+    assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
+    // One that missed something starts from the state again.
+    b.tabs.get_mut("b").unwrap().1.push_back(r#"{"events":{"after":3,"events":[],"beat":1}}"#.into());
+    b.run(3);
+    b.agree();
+}
