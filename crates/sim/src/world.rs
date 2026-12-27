@@ -113,6 +113,8 @@ pub struct World {
     secrets: Vec<String>,
     /// Files that the user wrote, and in which event.
     mine: BTreeMap<String, u64>,
+    /// Requests that brought something back themselves, maybe to what the user wrote.
+    went_back: BTreeSet<u64>,
     pub stats: Stats,
 }
 
@@ -160,6 +162,7 @@ impl World {
             hidden: vec![],
             secrets: vec![],
             mine: BTreeMap::new(),
+            went_back: BTreeSet::new(),
             stats: Stats::default(),
         };
         w.boot(disk, State::default());
@@ -439,7 +442,8 @@ impl World {
                 self.stats.undone += 1;
                 let now = self.acked.clone();
                 assert!(!turn.is_some_and(|t| now.undoable(t)), "seed {}: still offered", self.seed);
-                for (path, _) in self.mine.iter().filter(|(p, event)| s.files.get(*p).is_some_and(|f| f.event == **event)) {
+                let went_back = turn.is_some_and(|t| self.went_back.contains(&t));
+                for (path, _) in self.mine.iter().filter(|(p, event)| !went_back && s.files.get(*p).is_some_and(|f| f.event == **event)) {
                     let content = |s: &State| s.files.get(path).map(|f| f.content.clone());
                     assert_eq!(content(&s), content(&now), "seed {}: undo changed {path}, which the user wrote", self.seed);
                     self.stats.spared += 1;
@@ -531,6 +535,9 @@ impl World {
                 (EffectKind::Model { turn }, _) => {
                     let reply = model::chaotic(&mut self.rng, *turn);
                     erases = self.watch(&reply);
+                    if reply.contains("rewind") || reply.contains("undo") {
+                        self.went_back.insert(*turn);
+                    }
                     EffectResult::Ok(reply)
                 }
                 (EffectKind::Web(web), _) => {

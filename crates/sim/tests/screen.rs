@@ -1341,12 +1341,22 @@ fn undo_is_offered_when_it_works() {
     user(&mut rt, Command::Undo { turn: None });
     assert_eq!((&*rt.state().files["a"].content, &*rt.state().files["b"].content), ("before", "mine"));
 
-    // An undo by the agent is a change like any other.
+    // An undo by the agent is a change like any other, and what it undid is there again after it.
     let mut rt = ask(serde_json::json!([write("a")]), true);
     let last = more(&mut rt, serde_json::json!({"do": "undo", "turn": 1}));
     assert!(!rt.state().undoable(1) && rt.state().undoable(last));
     user(&mut rt, Command::Undo { turn: None });
     assert_eq!(&*rt.state().files["a"].content, "a");
+    assert!(rt.state().undoable(1) && !rt.state().undone(1) && rt.state().undone(last));
+    user(&mut rt, Command::Undo { turn: None });
+    assert_eq!(&*rt.state().files["a"].content, "before");
+
+    // A file that is erased for good doesn't come back, not even empty.
+    let mut rt = ask(serde_json::json!([{"do": "file.delete", "path": "a"}]), true);
+    assert!(rt.state().undoable(1));
+    let last = more(&mut rt, write("a"));
+    user(&mut rt, Command::FileErase { path: "a".into() });
+    assert!(!rt.state().undoable(1) && !rt.state().undoable(last));
 
     // What a person does in an app is theirs, but what the app does by itself isn't.
     let code = "let state = {n: 0, items: []}; let every = 100; function tick() { state.n++ }
@@ -1394,6 +1404,60 @@ fn undo_is_offered_when_it_works() {
     assert!(rt.state().turns.is_empty() && rt.state().undoable(1) && undo(&mut rt));
     assert_eq!(&*rt.state().files["a"].content, "before");
     assert!(names(&rt) == ["a"] && !rt.state().undoable(1));
+}
+
+/// Requests change the same things over and over, and undo each other. Undoing
+/// one after the other always ends at the start.
+#[test]
+fn undoing_everything_ends_at_the_start() {
+    let (mut all, mut nested) = (0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let mut rt = runtime();
+        let user = |rt: &mut Runtime<SimDisk>, c| matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_));
+        let code = "let state = {n: 0}; function view() { return [{type: 'text', text: String(state.n)}] }";
+        let app = |n: u64| serde_json::json!({"do": "view.save", "name": "app", "code": format!("{code} // {n}")});
+        if rng.below(2) == 0 {
+            user(&mut rt, Command::FileWrite { path: "a".into(), content: "mine".into() });
+            user(&mut rt, serde_json::from_value(app(0)).unwrap());
+        }
+        let look = |s: &State| -> Vec<(String, String)> {
+            let views = s.views.iter().map(|(n, v)| (n.clone(), format!("{}{}", v.code, v.vars)));
+            s.files.iter().map(|(p, f)| (p.clone(), f.content.to_string())).chain(views).collect()
+        };
+        let start_of = look(rt.state());
+        for _ in 0..1 + rng.below(6) {
+            let mut commands = vec![];
+            for _ in 0..1 + rng.below(4) {
+                let path = *rng.pick(&["a", "b"]);
+                commands.push(match rng.below(7) {
+                    0..=2 => serde_json::json!({"do": "file.write", "path": path, "content": rng.below(3).to_string()}),
+                    3 => serde_json::json!({"do": "file.delete", "path": path}),
+                    4 => app(rng.below(3)),
+                    5 => serde_json::json!({"do": "app.set", "name": "app", "values": {"state.n": rng.below(3)}}),
+                    _ => serde_json::json!({"do": "undo"}),
+                });
+            }
+            nested += commands.iter().any(|c| c["do"] == "undo") as u32;
+            rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+            let s = start(&mut rt, 2000);
+            rt.effect_done(2000, s.id, EffectResult::Ok(serde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+            // If something didn't work, it gets to see that.
+            if !rt.state().turns.is_empty() {
+                let s = start(&mut rt, 2000);
+                rt.effect_done(2000, s.id, EffectResult::Ok(serde_json::json!({"done": true}).to_string())).unwrap();
+            }
+        }
+        let mut times = 0;
+        while rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)) {
+            assert!(user(&mut rt, Command::Undo { turn: None }), "seed {seed}");
+            times += 1;
+            assert!(times < 100, "seed {seed}: it never ends");
+        }
+        all += times;
+        assert_eq!(look(rt.state()), start_of, "seed {seed}");
+    }
+    assert!(all > 400 && nested > 100, "{all} {nested}");
 }
 
 /// Bringing files back counts as storage too.
@@ -1685,7 +1749,7 @@ fn a_request_is_undone_with_a_press() {
     turn(&mut d, serde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
     assert!(glows(&d.draw()));
     let did = d.rt.state().finished.back().unwrap().did.clone();
-    assert_eq!((did.what, did.changed.len(), did.undone), (vec!["changed Count".to_string(), "wrote a".into()], 2, false));
+    assert_eq!((did.what, did.changed.len()), (vec!["changed Count".to_string(), "wrote a".into()], 2));
 
     // Undo is beside what it said. Find it like someone would, by pressing there.
     while d.shell.glide(100) {}
@@ -1698,7 +1762,8 @@ fn a_request_is_undone_with_a_press() {
     d.carry_out(Some(Intent::User(undo.clone())));
     assert!(d.rt.state().files.is_empty());
     assert_eq!(d.data("Count")["n"], 1);
-    assert!(d.rt.state().finished.back().unwrap().did.undone);
+    let first = d.rt.state().finished.back().unwrap().turn;
+    assert!(d.rt.state().undone(first) && !d.rt.state().undoable(first));
 
     // It can't be undone twice, so it isn't offered in the conversation either.
     let offered = |d: &mut Desk| {

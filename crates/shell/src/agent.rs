@@ -95,6 +95,7 @@ struct Changes {
     did: Did,
     /// The request, if it can be undone.
     undo: Option<u64>,
+    undone: bool,
     lines: Vec<String>,
     w: i32,
 }
@@ -445,9 +446,10 @@ impl Agent {
             items.push((item, turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty())));
         }
         items.reverse();
+        let undone = |item: &ChatItem| item.turn.is_some_and(|t| state.undone(t));
         let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
-            let old = o.did.as_ref();
-            o.item == **item && old.map(|d| &d.did) == *did && old.and_then(|d| d.undo) == did.and_then(|_| undoable(state, item))
+            let old = o.did.as_ref().map(|d| (&d.did, d.undo, d.undone));
+            o.item == **item && old == did.map(|d| (d, undoable(state, item), undone(item)))
         };
         if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
@@ -456,7 +458,7 @@ impl Agent {
         let tell = |(item, did): &(&ChatItem, Option<&Did>)| {
             let lines = wrap(fonts, body, &item.text, if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
-            let did = did.map(|d| changes(d, undoable(state, item), w, fonts));
+            let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
             Told { item: (*item).clone(), lines, w: widest, did }
         };
         // While an answer is coming, only its last lines are new.
@@ -623,18 +625,18 @@ fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
 }
 
 /// What a request changed, as a sentence in lines, with space for the button.
-fn changes(did: &Did, undo: Option<u64>, w: i32, fonts: &mut Fonts) -> Changes {
+fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts) -> Changes {
     let mut words = did.what.join(", ");
     if let Some(first) = words.get(..1).map(str::to_ascii_uppercase) {
         words.replace_range(..1, &first);
     }
-    if did.undone {
+    if undone {
         words.insert_str(0, "Undone: ");
     }
     let w = w - undo_width(fonts) - 28;
     let lines = wrap(fonts, Style::CAPTION, &words, w);
     let w = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
-    Changes { did: did.clone(), undo, lines, w }
+    Changes { did: did.clone(), undo, undone, lines, w }
 }
 
 /// A pill that made room for a game has no round button.

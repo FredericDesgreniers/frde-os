@@ -21,14 +21,15 @@ const ACT_SIZE: usize = 600;
 /// Keys this soon after each other are one act.
 const TYPING_MS: u64 = 60_000;
 const DID_KEPT: usize = 20;
-/// Files and views of one request that can be brought back.
+/// Files and views that can be brought back, of one request and of all that are over.
 const UNDO_KEPT: usize = 500;
+const UNDO_KEPT_OVER: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     pub content: Rc<str>,
     pub changed: u64,
-    /// The event that last changed it.
+    /// The event that made it what it is. When it's brought back, that is an old one.
     #[serde(default)]
     pub event: u64,
 }
@@ -64,7 +65,7 @@ pub struct View {
     /// The event in which an agent last changed it, or 0.
     #[serde(default)]
     pub touched: u64,
-    /// The event in which anyone last changed it, other than the app by itself.
+    /// As for a file. What an app does by itself doesn't count.
     #[serde(default)]
     pub event: u64,
     /// When it last ticked.
@@ -128,12 +129,10 @@ pub struct Turn {
 pub struct Did {
     /// For people to read.
     pub what: Vec<String>,
-    /// The files and views, until they are brought back.
     pub changed: Vec<Changed>,
     /// There were too many to know them all.
     #[serde(default)]
     pub more: bool,
-    pub undone: bool,
 }
 
 /// A file or a view that a turn changed.
@@ -141,11 +140,16 @@ pub struct Did {
 pub struct Changed {
     pub name: String,
     pub view: bool,
-    /// It was still as someone else left it after this event. 0 if there was none.
+    /// The last moment when it was as the turn found it, and the event that had made
+    /// it so, or `None` if it didn't exist.
     pub before: u64,
-    /// The turn's last change to it, or `None` if it deleted it. If that isn't the
-    /// last one of all any more, someone else has changed it since.
+    pub was: Option<u64>,
+    /// The event that made it what the turn left, or `None` if it's gone. Whatever
+    /// has another one by now was changed by someone else, or brought back.
     pub event: Option<u64>,
+    /// A person has undone it.
+    #[serde(default)]
+    pub over: bool,
 }
 
 /// A turn that is over, and the events in which it happened. What it asked for
@@ -551,6 +555,13 @@ impl State {
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();
                     }
+                    let mut kept = 0;
+                    for f in self.finished.iter_mut().rev() {
+                        kept += f.did.changed.len();
+                        if kept > UNDO_KEPT_OVER {
+                            f.did.changed.clear();
+                        }
+                    }
                 }
                 self.effects.retain(|_, e| e.kind != EffectKind::Model { turn: *turn });
                 if let Some(e) = error {
@@ -617,10 +628,9 @@ impl State {
             }
             Body::AppRan { name, input, changes, heard, gave, .. } => {
                 let events = self.events;
-                // What came of a press is as much from a person as the press.
-                let itself = matches!(ev.by, Actor::View { .. } | Actor::System) && ev.cause.is_none();
+                let used = !matches!(ev.by, Actor::View { .. } | Actor::System) && !matches!(input, Input::Tick | Input::Event(_));
                 self.change_view(name, |v| {
-                    if !itself && *input != Input::Tick && !changes.is_empty() {
+                    if used {
                         v.event = events;
                     }
                     if *input == Input::Tick {
@@ -709,15 +719,23 @@ impl State {
                 }
             }
             Body::EffectFinished { id, result } => self.finish(*id, result),
-            Body::Rewound { time, what, turn, .. } => {
-                if let Some(did) = turn.and_then(|t| self.did_mut(t)) {
-                    (did.changed, did.undone) = (Vec::new(), true);
+            Body::Rewound { time, what, back, turn, .. } => {
+                // An agent's undo is a request too, and undoing that would bring this one
+                // back. After a person's, it's over, or undo would go back and forth.
+                if let Some(did) = turn.filter(|_| !matches!(ev.by, Actor::Agent { .. })).and_then(|t| self.did_mut(t)) {
+                    did.changed.iter_mut().for_each(|c| c.over = true);
+                }
+                for Back { name, view, event } in back {
+                    self.bring_back(&ev.by, *view, name, *event);
                 }
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
+                // There will be nothing to bring back.
+                let over = self.finished.iter_mut().map(|f| &mut f.did);
+                over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
                 for text in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
                     forget(text, path);
                 }
@@ -768,7 +786,6 @@ impl State {
         let changed = self.changes(turn, body);
         let Some(did) = self.did_mut(turn) else { return };
         if let Some(new) = changed {
-            did.undone = false;
             match did.changed.iter().position(|c| (c.view, &c.name) == (new.view, &new.name)) {
                 Some(i) => did.changed[i] = new,
                 None if did.changed.len() < UNDO_KEPT => did.changed.push(new),
@@ -788,38 +805,46 @@ impl State {
             Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => (false, path, now),
             Body::FileDeleted { path } => (false, path, None),
             Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } => (true, name, now),
-            Body::AppRan { name, changes, .. } if !changes.is_empty() => (true, name, now),
+            Body::AppRan { name, .. } => (true, name, now),
             Body::ViewDeleted { name } => (true, name, None),
             _ => return None,
         };
         let known = self.did(turn)?.changed.iter().find(|c| (c.view, &c.name) == (view, name));
         let used = matches!(body, Body::AppRan { .. } | Body::AppRestarted { .. });
-        let start = self.turn_start(turn)?;
-        let before = match (known, self.changed_in(view, name)) {
-            (Some(c), at) if c.event == at => c.before,
+        let at = self.changed_in(view, name);
+        let (before, was) = match known {
+            Some(c) if c.event == at && !c.over => (c.before, c.was),
             // To use an app isn't to change it, unless it also did that.
             _ if used => return None,
-            (_, None) => 0,
-            // Many share the moment before the turn, so that is quicker to look up.
-            (_, Some(at)) if at < start => start - 1,
-            _ => self.events - 1,
+            _ => (self.events - 1, at),
         };
-        Some(Changed { name: name.clone(), view, before, event })
+        Some(Changed { name: name.clone(), view, before, was, event, over: false })
     }
 
-    /// The event that last changed a file or view, if there is one.
-    fn changed_in(&self, view: bool, name: &str) -> Option<u64> {
+    /// This is what it was after an old event again, so it also belongs to whoever made it so.
+    fn bring_back(&mut self, by: &Actor, view: bool, name: &str, event: u64) {
+        let now = self.changed_in(view, name);
+        if view {
+            self.change_view(name, |v| v.event = event);
+        } else if let Some(f) = self.files.get_mut(name) {
+            f.event = event;
+        }
+        // Whoever brought it back can be undone too.
+        let did = if let Actor::Agent { turn } = by { self.did_mut(*turn) } else { None };
+        let its = did.and_then(|d| d.changed.iter_mut().find(|c| (c.view, c.name.as_str(), c.event) == (view, name, now)));
+        if let Some(c) = its {
+            c.event = Some(event);
+        }
+    }
+
+    /// The event that made a file or view what it is, if there is one.
+    pub(crate) fn changed_in(&self, view: bool, name: &str) -> Option<u64> {
         if view { self.views.get(name).map(|v| v.event) } else { self.files.get(name).map(|f| f.event) }
     }
 
-    fn turn_start(&self, turn: u64) -> Option<u64> {
-        let over = || self.finished.iter().rev().find(|f| f.turn == turn).map(|f| f.first);
-        self.turns.get(&turn).map(|t| t.first).or_else(over).filter(|first| *first > 0)
-    }
-
-    /// Whether nobody else has changed this since, so that it can be undone.
+    /// Whether this is still as the request left it, so that it can be undone.
     pub fn as_left(&self, c: &Changed) -> bool {
-        self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
+        !c.over && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
     }
 
     /// What a request has changed, also while it's still being worked on.
@@ -831,6 +856,12 @@ impl State {
     fn did_mut(&mut self, turn: u64) -> Option<&mut Did> {
         let over = self.finished.iter_mut().rev().find(|f| f.turn == turn).map(|f| &mut f.did);
         self.turns.get_mut(&turn).map(|t| &mut t.did).or(over)
+    }
+
+    /// Whether all that this request changed is again as it was before.
+    pub fn undone(&self, turn: u64) -> bool {
+        let as_before = |c: &Changed| c.was != c.event && self.changed_in(c.view, &c.name) == c.was;
+        self.did(turn).is_some_and(|d| !d.changed.is_empty() && !d.more && d.changed.iter().all(as_before))
     }
 
     /// Whether there is something to undo in what this request changed.

@@ -270,7 +270,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<Vec<String>, String> {
+    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -281,6 +281,8 @@ impl<D: BlockDevice> Runtime<D> {
         if self.state.stored_bytes() - size(&self.state) + size(then) > self.budget {
             return Err("storage is too full for that".into());
         }
+        let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
+        let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
         for path in &files {
             match then.files.get(path) {
                 Some(f) => self.write_file(by, path.clone(), &f.content),
@@ -296,7 +298,7 @@ impl<D: BlockDevice> Runtime<D> {
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
             }
         }
-        Ok(files.into_iter().chain(views).collect())
+        Ok((files.into_iter().chain(views).collect(), back))
     }
 
     /// Bring something back as it was. The past itself stays as it is.
@@ -310,10 +312,10 @@ impl<D: BlockDevice> Runtime<D> {
         if let Some(path) = file.as_ref().filter(|p| self.state.erasing.contains_key(*p)) {
             return Err(format!("{path} is being erased for good"));
         }
-        let changed = if one {
+        let (changed, back) = if one {
             self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
         } else {
-            let changed = self.restore(by, &then, None, None)?;
+            let restored = self.restore(by, &then, None, None)?;
             if self.state.theme != then.theme {
                 self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
             }
@@ -330,10 +332,10 @@ impl<D: BlockDevice> Runtime<D> {
             if self.state.open_view != then.open_view {
                 self.emit(by, then.open_view.clone().map_or(Body::ViewClosed, |name| Body::ViewOpened { name }));
             }
-            changed
+            restored
         };
         let what = file.or(view);
-        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone(), turn: None });
+        self.emit(by, Body::Rewound { to: then.events, time: then.now, what: what.clone(), back, turn: None });
         Ok(format!("{} is as it was at {when}. Changed: {changed:?}", what.as_deref().unwrap_or("Everything")))
     }
 
@@ -355,21 +357,25 @@ impl<D: BlockDevice> Runtime<D> {
 
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
-        let moments: BTreeSet<u64> = its.iter().map(|c| c.before).collect();
+        for c in &its {
+            if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
+        }
+        let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
         for at in moments {
-            let old = if at == 0 { State::default() } else { self.past(Moment::Event(at)).ok_or_else(gone)? };
-            for Changed { name, .. } in its.iter().filter(|c| c.before == at && !c.view) {
-                then.files.remove(name);
-                then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
-            }
-            for Changed { name, .. } in its.iter().filter(|c| c.before == at && c.view) {
-                then.views.remove(name);
-                then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
+            let old = self.past(Moment::Event(at)).ok_or_else(gone)?;
+            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+                if *view {
+                    then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
+                } else {
+                    then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
+                }
             }
         }
         self.restore(by, &then, None, None)?;
+        // Also what the request wrote just as it was already.
+        let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
         let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
-        self.emit(by, Body::Rewound { to: first - 1, time, what: Some(clip(&names(&its))), turn: Some(turn) });
+        self.emit(by, Body::Rewound { to: first - 1, time, what: Some(clip(&names(&its))), back, turn: Some(turn) });
         let mut done = format!("Undid request {turn}. As before: {}.", clip(&names(&its)));
         if !newer.is_empty() {
             done += &format!(" Left alone, because it changed since: {}.", clip(&names(&newer)));
