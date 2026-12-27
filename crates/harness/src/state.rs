@@ -1,4 +1,4 @@
-use crate::types::*;
+use crate::{tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -261,6 +261,8 @@ pub struct State {
     /// Event count when a view was last opened, so the screen notices a reopen.
     pub opened_at: u64,
     pub theme: String,
+    /// While someone new is shown around: what comes next.
+    pub tour: Option<Tour>,
     /// Our address, while there is a network.
     pub network: Option<String>,
     pub turns: BTreeMap<u64, Turn>,
@@ -306,6 +308,7 @@ impl Default for State {
             open_view: None,
             opened_at: 0,
             theme: "dark".into(),
+            tour: None,
             network: None,
             turns: BTreeMap::new(),
             effects: BTreeMap::new(),
@@ -458,7 +461,7 @@ impl State {
         };
         let what = match &ev.body {
             // The chat has these.
-            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } => return,
+            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } | Body::Tour { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
                 let typed = matches!((input, &ev.by), (Input::Key(_), Actor::User));
                 self.typing = typed.then(|| name.clone());
@@ -538,6 +541,7 @@ impl State {
         if let Actor::Agent { turn } = ev.by {
             self.remember(turn, &ev.body);
         }
+        self.tour = self.tour.map(|t| t.after(ev));
         let mut used = |id: u64| self.next_id = self.next_id.max(id + 1);
         match &ev.body {
             Body::Booted => {
@@ -690,6 +694,12 @@ impl State {
                 self.theme = name.clone();
                 self.signal(json!({"type": "theme", "name": name}));
             }
+            Body::Tour { on } => {
+                let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
+                if !on && before == Some(Tour::Look) {
+                    self.say(Chat::Agent, crate::tour::goodbye());
+                }
+            }
             Body::NetworkChanged { address } => {
                 self.network = address.clone();
                 self.signal(json!({"type": "network", "online": address.is_some()}));
@@ -811,12 +821,9 @@ impl State {
             _ => return None,
         };
         let known = self.did(turn)?.changed.iter().find(|c| (c.view, &c.name) == (view, name));
-        let used = matches!(body, Body::AppRan { .. } | Body::AppRestarted { .. });
         let at = self.changed_in(view, name);
         let (before, was) = match known {
             Some(c) if c.event == at && !c.over => (c.before, c.was),
-            // To use an app isn't to change it, unless it also did that.
-            _ if used => return None,
             _ => (self.events - 1, at),
         };
         Some(Changed { name: name.clone(), view, before, was, event, over: false })
@@ -1051,6 +1058,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ViewClosed => "view closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::Tour { on: true } => "the tour started".to_string(),
+        Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),

@@ -125,7 +125,11 @@ impl<D: BlockDevice> Runtime<D> {
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
+        let new = rt.state.events == 0;
         rt.emit(&Actor::System, Body::Booted);
+        if new {
+            rt.emit(&Actor::System, Body::Tour { on: true });
+        }
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
@@ -760,7 +764,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
-            Command::ViewClose {} => Ok(()),
+            Command::ViewClose {} | Command::Tour { .. } => Ok(()),
             Command::ViewOpen { name } | Command::ViewDelete { name } | Command::ViewRead { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
@@ -908,6 +912,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewOpen { name } => self.emit(by, Body::ViewOpened { name }),
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
+            Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),

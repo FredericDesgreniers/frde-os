@@ -35,6 +35,7 @@ mod model;
 mod past;
 mod runtime;
 mod state;
+mod tour;
 mod types;
 
 pub use convert::convert;
@@ -45,4 +46,5 @@ pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Did, Effect, EffectState, File, Finished, Live, Signal, State, Timer, Turn, View, FILES_LISTED};
 pub use fos_app::{Input, Press};
+pub use tour::Tour;
 pub use types::*;

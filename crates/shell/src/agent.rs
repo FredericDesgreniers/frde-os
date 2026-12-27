@@ -44,6 +44,10 @@ pub struct Agent {
     orbit: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
+    /// What the bubble shows, or last showed while it fades.
+    words: Words,
+    /// What can be pressed in the bubble.
+    offers: Vec<(Rect, Offer)>,
     /// Each line of the prompt on screen: its y, the places where the caret can
     /// go with their x, and which part of the prompt it is.
     lines: Vec<Line>,
@@ -77,9 +81,54 @@ struct Glass {
 struct Bubble {
     at: Rect,
     visible: u32,
-    color: u32,
-    words: Vec<String>,
+    words: Words,
+    offers: Vec<(Rect, Offer)>,
     undo: Option<Rect>,
+}
+
+/// What it said, and below that what the tour says.
+#[derive(Clone, Default, PartialEq)]
+struct Words {
+    said: Vec<String>,
+    color: u32,
+    /// The request that it was said in, if that can be undone.
+    undo: Option<u64>,
+    hint: Vec<String>,
+}
+
+impl Words {
+    fn height(&self) -> i32 {
+        let gap = if self.said.is_empty() || self.hint.is_empty() { 0 } else { 10 };
+        (self.said.len() + self.hint.len()) as i32 * Style::BODY.line_height() + gap
+    }
+}
+
+/// Something to press in the bubble.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Offer {
+    /// Put this in the prompt.
+    Try(String),
+    EndTour,
+    /// Of a demo: go on to the tour, open an address, and read more.
+    Start,
+    Link(&'static str, &'static str),
+    About,
+}
+
+impl Offer {
+    fn label(&self) -> &str {
+        match self {
+            Offer::Try(text) => text,
+            Offer::EndTour => "Skip the tour",
+            Offer::Start => "Start",
+            Offer::Link(label, _) => label,
+            Offer::About => "About this demo",
+        }
+    }
+    /// The one that leads on stands out.
+    fn stands_out(&self) -> bool {
+        matches!(self, Offer::Try(_) | Offer::Start)
+    }
 }
 
 struct Told {
@@ -127,6 +176,7 @@ pub enum Touch {
     Page(Page),
     /// Undo what this request changed.
     Undo(u64),
+    Offer(Offer),
 }
 
 /// What the pill shows.
@@ -139,6 +189,8 @@ pub struct Talk<'a> {
     pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
+    /// What the tour says, and what can be pressed below that.
+    pub hint: Option<(String, Vec<Offer>)>,
 }
 
 impl Agent {
@@ -159,6 +211,8 @@ impl Agent {
             working: false,
             orbit: Ease::default(),
             playing_ms: 0,
+            words: Words::default(),
+            offers: Vec::new(),
             lines: Vec::new(),
             undo: Vec::new(),
             panel: Rect::default(),
@@ -188,15 +242,17 @@ impl Agent {
         self.said_ms = 0;
     }
 
+    /// The person went on, so only a problem still has to be read.
+    pub fn read(&mut self) {
+        if self.said_ms != u64::MAX {
+            self.said_ms = 0;
+        }
+    }
+
     /// What it's saying now, if it hasn't finished.
     pub fn hear(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
-            let new = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
-            let old = core::mem::replace(&mut self.saying, new);
-            if self.said_ms == 0 {
-                // If it broke off, this is what fades out, and not what was said before.
-                self.said = old.or(self.said.take());
-            }
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
         }
     }
 
@@ -245,6 +301,11 @@ impl Agent {
                 return Touch::Page(page.clone());
             }
         }
+        if self.bubble.target() > 0 {
+            if let Some((_, offer)) = self.offers.iter().find(|(r, _)| r.contains(x, y)) {
+                return Touch::Offer(offer.clone());
+            }
+        }
         if self.bubble.target() > 0 && self.bubble_at.contains(x, y) {
             return Touch::Switch;
         }
@@ -273,7 +334,9 @@ impl Agent {
 
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
-        let small = talk.playing && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
+        // The hint, unless there is something more important to say.
+        let hint = talk.hint.as_ref().filter(|_| !self.open && state.turns.is_empty() && talk.notice.is_none());
+        let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
         let mut lines = breaks(fonts, body, talk.prompt, w - 2 * PILL - 4);
@@ -315,34 +378,55 @@ impl Agent {
         self.lines = lines.into_iter().enumerate().map(line).collect();
 
         // What it said, just above the pill.
-        let mut words = Vec::new();
-        let mut color = t.text;
-        let mut turn = None;
-        if let Some(n) = talk.notice {
-            words = wrap(fonts, body, n, 480.min(full.w - 72));
-            color = t.warn;
-        } else if let Some(item) = self.saying.as_ref().or(self.said.as_ref()) {
-            words = wrap(fonts, body, &item.text, 480.min(full.w - 72));
-            color = if item.from == Chat::Error { t.bad } else { t.text };
-            turn = undoable(state, item);
-        }
-        if words.len() > 5 {
-            words.truncate(5);
-            words[4].push('…');
-        }
-        let shown = !self.open && (talk.notice.is_some() || self.said_ms > 0 || self.saying.is_some());
+        let most = 480.min(full.w - 72);
+        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0));
+        let (text, color) = match (talk.notice, said) {
+            (Some(n), _) => (Some(n), t.warn),
+            (_, Some(item)) => (Some(item.text.as_str()), if item.from == Chat::Error { t.bad } else { t.text }),
+            _ => (None, t.text),
+        };
+        let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
+        let shown = !self.open && (text.is_some() || hint.is_some());
         self.bubble.aim(if shown { 256 } else { 0 });
-        // Undo sits beside the words.
+        // While it fades, it keeps what it had.
+        if shown {
+            let mut said = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most));
+            if said.len() > 5 {
+                said.truncate(5);
+                said[4].push('…');
+            }
+            self.words = Words { said, color, undo: turn, hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
+            self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
+        }
+        let words = self.words.clone();
+        // Side by side, or below each other where that doesn't fit.
+        let (mut wide, mut x, mut y) = (0, 0, words.height() + if words.hint.is_empty() { 0 } else { 10 });
+        for (r, offer) in &mut self.offers {
+            let w = (fonts.width(body, offer.label()) + 26).min(most);
+            if x > 0 && x + w > most {
+                (x, y) = (0, y + CHIP + 6);
+            }
+            *r = Rect::new(x, y, w, CHIP);
+            x += w + 6;
+            wide = wide.max(x - 6);
+        }
+        let mut widest = |lines: &[String]| lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
+        let (said_w, hint_w) = (widest(&words.said), widest(&words.hint));
+        // Undo sits beside what was said.
         let undo_w = undo_width(fonts);
-        let bubble_w = words.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0) + 36 + turn.map_or(0, |_| undo_w + 6);
-        let bubble_h = words.len() as i32 * body.line_height() + 20;
+        let bubble_w = (said_w + words.undo.map_or(0, |_| undo_w + 6)).max(hint_w).max(wide) + 36;
+        let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, full.h - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
         let visible = self.bubble.get() as u32;
+        for (r, _) in &mut self.offers {
+            (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
+        }
         let b = self.bubble_at;
-        let button = turn.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + (b.h - UNDO_H) / 2, undo_w, UNDO_H));
-        self.undo = button.zip(turn).filter(|_| shown).into_iter().collect();
-        let bubble = (visible > 0 && !words.is_empty()).then_some(Bubble { at: b, visible, color, words, undo: button });
+        let said_h = words.said.len() as i32 * body.line_height();
+        let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
+        self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
+        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, full.h - BOTTOM - foot - chat_h - head);
@@ -591,6 +675,7 @@ impl Agent {
                 Page::Files => "Files".into(),
                 Page::History => "History".into(),
                 Page::Help => "Help".into(),
+                Page::About => "About this demo".into(),
                 Page::Show(v) | Page::View(v) => v.chars().take(24).collect(),
             };
             let cw = fonts.width(Style::STRONG, &name) + 26;
@@ -658,8 +743,26 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let area = reach(b.at).intersect(&c.size);
     let before = if b.visible < 256 { c.read(area) } else { Vec::new() };
     c.glass(b.at, 20, t);
-    for (i, l) in b.words.iter().enumerate() {
-        c.text(fonts, Style::BODY, b.at.x + 18, b.at.y + 10 + i as i32 * Style::BODY.line_height(), b.color, l);
+    let line_h = Style::BODY.line_height();
+    let Words { said, color, hint, .. } = &b.words;
+    for (i, l) in said.iter().enumerate() {
+        c.text(fonts, Style::BODY, b.at.x + 18, b.at.y + 10 + i as i32 * line_h, *color, l);
+    }
+    let below = b.at.y + 10 + b.words.height() - hint.len() as i32 * line_h;
+    for (i, l) in hint.iter().enumerate() {
+        c.text(fonts, Style::BODY, b.at.x + 18, below + i as i32 * line_h, t.text, l);
+    }
+    for (r, offer) in &b.offers {
+        let ask = offer.stands_out();
+        if ask {
+            c.panel(*r, CHIP / 2, t.edge, t.control);
+        }
+        // On its own, what isn't in a shape lines up with the words.
+        let x = if ask || r.x > b.at.x + 18 { r.x + 13 } else { r.x };
+        c.text(fonts, Style::BODY, x, r.y + 4, if ask { t.text } else { t.muted }, offer.label());
+        if matches!(offer, Offer::Link(..)) {
+            c.fill(Rect::new(x, r.y + 24, fonts.width(Style::BODY, offer.label()), 1), t.muted);
+        }
     }
     if let Some(r) = b.undo {
         draw_undo(r, c, fonts, t);

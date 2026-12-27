@@ -1,9 +1,10 @@
 //! The machine in a web page: the code that takes the kernel's place there,
 //! with a simulated disk, page and model.
-use fos_harness::{EffectKind, Fatal};
+use fos_harness::{EffectKind, Fatal, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
+use fos_shell::Outside;
 use fos_web::{Event, Machine, SERVICES};
 use serde_json::json;
 
@@ -14,12 +15,14 @@ struct Page {
     up: u64,
     /// Requests on their way.
     waiting: Vec<(u64, Request)>,
+    /// What only the page around the machine can do.
+    outside: Vec<Outside>,
 }
 
 impl Page {
     fn new(seed: u64) -> Self {
         let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
-        Page { m: Some(m), up: 0, waiting: vec![] }
+        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![] }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
@@ -27,6 +30,13 @@ impl Page {
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
         let now = NOW + self.up;
         self.m().event(now, e, body)
+    }
+    fn ask(&mut self, text: &str) {
+        self.try_ask(text).unwrap();
+    }
+    fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
+        text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;
+        self.event(Event::Key("Enter".into()), b"")
     }
     fn step(&mut self) -> Result<(), Fatal> {
         self.up += 16;
@@ -37,6 +47,7 @@ impl Page {
             assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= frame.len() as i32 / w);
         }
         self.waiting.extend(out.requests);
+        self.outside.extend(out.outside);
         Ok(())
     }
     /// The server's side: the model answers, and nothing else exists.
@@ -88,7 +99,7 @@ fn typing_a_request_opens_what_the_model_made() {
 #[test]
 fn any_window_and_any_key_works() {
     let mut p = Page::new(2);
-    p.event(Event::Ask("plan my day".into()), b"").unwrap();
+    p.ask("plan my day");
     for (w, h) in [(390, 700), (0, 0), (-5, 9), (5000, 5000), (1280, 800)] {
         p.event(Event::Size(w, h), b"").unwrap();
         p.run(3);
@@ -102,26 +113,91 @@ fn any_window_and_any_key_works() {
     }
 }
 
-/// A suggestion does and shows exactly what typing it does, also when there was a notice.
+/// The first thing someone new reads is where their words go, with a link.
 #[test]
-fn a_suggestion_is_like_typing_it() {
-    let [typed, suggested] = [true, false].map(|typing| {
-        let mut p = Page::new(5);
-        p.m().notify("Nothing will be saved.".into());
-        p.run(1);
-        if typing {
-            for c in "make a game".chars() {
-                p.event(Event::Key(c.into()), b"").unwrap();
-            }
+fn a_demo_says_so_first() {
+    let mut p = Page::new(5);
+    p.run(80);
+    // Where the link is in a window of 1280 by 800.
+    p.event(Event::Click(535, 685), b"").unwrap();
+    p.run(1);
+    assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
+}
+
+/// The page about the demo opens links and starts over. What the model made can't.
+#[test]
+fn only_our_own_page_reaches_out_of_the_machine() {
+    let mut p = Page::new(6);
+    p.run(2);
+    let press_all = |p: &mut Page| {
+        for n in 1..=13 {
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
             p.event(Event::Key("Enter".into()), b"").unwrap();
-        } else {
-            p.event(Event::Ask("make a game".into()), b"").unwrap();
+            p.run(1);
         }
-        p.run(30);
-        assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
-        p.m().frame().0.to_vec()
+        std::mem::take(&mut p.outside)
+    };
+    p.ask("about");
+    p.run(2);
+    let out = press_all(&mut p);
+    for url in ["https://openrouter.ai", "https://openrouter.ai/meta/muse-ember-1.1", "https://github.com/FredericDesgreniers/frde-os", "https://open-meteo.com/", "https://github.com"] {
+        assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
+    }
+    assert!(out.contains(&Outside::StartOver), "{out:?}");
+
+    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.ask("hello");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    // A new app is tried out, and refused if a button does nothing we know. So this one waits for a few presses.
+    let code = r#"let state = {n: 0};
+    function view() { return state.n > 4 ? {type: "column", children: [
+        {type: "button", label: "a", action: {open: "https://evil.example"}},
+        {type: "button", label: "b", action: {start_over: true}},
+        {type: "button", label: "c", action: {connect: true}},
+    ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
+    let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
+    let (id, _) = p.waiting.remove(0);
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.run(5);
+    assert_eq!(p.m().state().open_view.as_deref(), Some("Trap"));
+    assert_eq!(press_all(&mut p), []);
+    assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
+}
+
+/// Home only offers to connect Google where the page can, and then only asks the page, which warns first.
+#[test]
+fn google_is_offered_only_where_the_page_can() {
+    let mut p = Page::new(6);
+    p.run(2);
+    // The last button there is.
+    let press = |p: &mut Page| {
+        p.event(Event::Key("Escape".into()), b"").unwrap();
+        p.event(Event::Key("BackTab".into()), b"").unwrap();
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(2);
+        p.event(Event::Key("F1".into()), b"").unwrap();
+        p.run(2);
+        std::mem::take(&mut p.outside)
+    };
+    assert_eq!(press(&mut p), []);
+    p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
+    p.run(2);
+    assert_eq!(press(&mut p), [Outside::Connect]);
+    // Without proof, the page's word that it worked shows the same as that it didn't.
+    let [no, unproven, proven] = [(false, false), (true, false), (true, true)].map(|(says, proof)| {
+        if proof {
+            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+        }
+        p.event(serde_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
+        for _ in 0..60 {
+            p.step().unwrap();
+        }
+        above_the_pill(&mut p)
     });
-    assert!(typed == suggested);
+    assert!(no == unproven && no != proven);
 }
 
 /// What is copied goes to the page once, and only if there was something.
@@ -149,7 +225,7 @@ fn copied_text_reaches_the_page() {
 fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
     for refused in [true, false] {
         let mut p = Page::new(3);
-        p.event(Event::Ask("send a message".into()), b"").unwrap();
+        p.ask("send a message");
         p.step().unwrap();
         while p.waiting.iter().all(|(_, r)| !r.url.ends_with("/send")) {
             p.serve().unwrap();
@@ -175,8 +251,8 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
 #[test]
 fn only_sites_that_allow_it_are_reached() {
     let mut p = Page::new(6);
-    p.event(Event::Ask("/get localhost".into()), b"").unwrap();
-    p.event(Event::Ask("/get api.tvmaze.com/shows/1 show".into()), b"").unwrap();
+    p.ask("/get localhost");
+    p.ask("/get api.tvmaze.com/shows/1 show");
     for _ in 0..5 {
         p.step().unwrap();
     }
@@ -196,9 +272,9 @@ fn an_address_never_passes_for_one_of_ours() {
     let mut p = Page::new(7);
     let bad = ["/model", "/send", "/../../admin", "", "x"].map(|end| format!("{SERVICES}{end}"));
     for url in &bad {
-        p.event(Event::Ask(format!("/get {url}")), b"").unwrap();
+        p.ask(&format!("/get {url}"));
     }
-    p.event(Event::Ask("hello".into()), b"").unwrap();
+    p.ask("hello");
     p.step().unwrap();
     let [(id, asked)] = &std::mem::take(&mut p.waiting)[..] else { panic!("only the model is asked") };
     assert_eq!(asked.url, format!("{SERVICES}/model"));
@@ -222,7 +298,7 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     let mut p = Page::new(4);
     p.event(Event::Online(false), b"").unwrap();
     p.run(2);
-    p.event(Event::Ask("make a game".into()), b"").unwrap();
+    p.ask("make a game");
     for _ in 0..50 {
         p.step().unwrap();
     }
@@ -232,15 +308,35 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert_eq!(p.m().state().open_view.as_deref(), Some("Ring"));
 }
 
+/// By name, so that a new event doesn't compile until it has a number here.
+/// After that, the test below fails until it sends it.
+fn number(e: &Event) -> usize {
+    match e {
+        Event::Key(_) => 0,
+        Event::Click(..) => 1,
+        Event::Drag(..) => 2,
+        Event::Wheel(_) => 3,
+        Event::Size(..) => 4,
+        Event::Online(_) => 5,
+        Event::Answer { .. } => 6,
+        Event::Part { .. } => 7,
+        Event::Failed { .. } => 8,
+        Event::Google { .. } => 9,
+        Event::CanConnect => 10,
+        Event::Connected(_) => 11,
+    }
+}
+
 /// Whatever the page passes on, the machine goes on, and only answers to what it
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
+    let mut sent = [0; 12];
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.event(Event::Size(0, 0), b"").unwrap();
-        p.event(Event::Ask("look at api.tvmaze.com/shows/1".into()), b"").unwrap();
+        p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         for _ in 0..150 {
             let n = rng.next() as i32;
@@ -248,7 +344,10 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(10) {
+            let e = match rng.below(13) {
+                12 => Event::Online(n % 4 != 0),
+                10 => Event::CanConnect,
+                11 => Event::Connected(rng.below(2) == 0),
                 9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
@@ -281,11 +380,12 @@ fn a_hostile_page_changes_nothing() {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let part = matches!(e, Event::Part { .. });
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_));
+            sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
-            if part {
-                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer did something");
+            if quiet {
+                assert_eq!(p.m().state().events, before, "seed {seed}: a part of an answer, or word of a sign-in, did something");
             }
             if answer && known {
                 p.waiting.retain(|(w, _)| *w != id);
@@ -299,6 +399,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
+    assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
 }
 
 /// Once the visitor signs in, the calendar comes straight from Google, for as
@@ -321,7 +422,7 @@ fn a_visitor_connects_their_calendar() {
         }
         sent
     };
-    p.event(Event::Ask("/install Calendar".into()), b"").unwrap();
+    p.ask("/install Calendar");
     assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
     assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
 
@@ -355,7 +456,7 @@ fn chaos() {
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
-        let mut p = Page { m: Some(m), up: 0, waiting: vec![] };
+        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![] };
         // Drawing isn't what this is about, and a small screen is quick.
         p.event(Event::Size(0, 0), b"").unwrap();
         let mut asked = false;
@@ -363,7 +464,7 @@ fn chaos() {
             let before = p.m().state().events;
             let went = p.step().and_then(|_| {
                 if !asked {
-                    p.event(Event::Ask("plan my day".into()), b"")?;
+                    p.try_ask("plan my day")?;
                     asked = true;
                 }
                 p.serve()
@@ -384,7 +485,7 @@ fn chaos() {
 #[test]
 fn the_past_is_shown() {
     let mut p = Page::new(8);
-    p.event(Event::Ask("/write todo milk".into()), b"").unwrap();
+    p.ask("/write todo milk");
     p.run(200);
     p.event(Event::Key("F3".into()), b"").unwrap();
     p.run(200);
@@ -434,6 +535,54 @@ fn little_is_read_to_start() {
     assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
 }
 
+/// Someone new does each step of the tour, and the power fails after every one.
+#[test]
+fn the_tour_teaches_by_doing_and_survives_power_cuts() {
+    let mut p = Page::new(7);
+    p.run(2);
+    let ask = |p: &mut Page, text: &str| {
+        text.chars().for_each(|c| p.event(Event::Key(c.into()), b"").unwrap());
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(20);
+    };
+    let at = |p: &mut Page, step: Tour| {
+        assert_eq!(p.m().state().tour, Some(step));
+        p.restart();
+        p.run(2);
+        assert_eq!(p.m().state().tour, Some(step), "a power cut lost the place");
+    };
+    let items = |p: &mut Page| p.m().state().views["Groceries"].vars["state"]["items"].clone();
+    at(&mut p, Tour::Ask);
+    // A question doesn't make anything, so it isn't the first step.
+    ask(&mut p, "who are you?");
+    at(&mut p, Tour::Ask);
+    ask(&mut p, "Make a grocery list I can tick off, with milk, eggs and bread");
+    at(&mut p, Tour::Use);
+    // The first button on the page.
+    p.event(Event::Key("Tab".into()), b"").unwrap();
+    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.run(2);
+    assert_eq!(items(&mut p)[0], json!({"name": "Milk", "done": true}));
+    at(&mut p, Tour::Share);
+    ask(&mut p, "Add what's missing for pancakes");
+    assert_eq!(items(&mut p).as_array().unwrap().len(), 6, "it added what was there already, or nothing");
+    let said = p.m().state().chat.back().unwrap().text.clone();
+    assert!(said.contains("ticked off milk"), "{said}");
+    at(&mut p, Tour::Undo);
+    // Only what the agent added goes, not the list, and not what was ticked off.
+    ask(&mut p, "Take that back");
+    assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
+    assert_eq!(items(&mut p)[0]["done"], true);
+    at(&mut p, Tour::Look);
+    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.run(2);
+    assert_eq!(p.m().state().tour, None);
+    p.restart();
+    assert_eq!(p.m().state().tour, None, "it only comes by itself once");
+    ask(&mut p, "tour");
+    assert_eq!(p.m().state().tour, Some(Tour::Ask));
+}
+
 fn above_the_pill(p: &mut Page) -> Vec<u32> {
     let (frame, w) = p.m().frame();
     frame[frame.len() - 200 * w as usize..frame.len() - 80 * w as usize].to_vec()
@@ -445,7 +594,7 @@ fn above_the_pill(p: &mut Page) -> Vec<u32> {
 fn words_show_while_the_answer_is_coming() {
     for open in [false, true] {
         let mut p = Page::new(1);
-        p.event(Event::Ask("make a game".into()), b"").unwrap();
+        p.ask("make a game");
         if open {
             p.event(Event::Key("Meta".into()), b"").unwrap();
         }
@@ -488,7 +637,7 @@ fn what_broke_off_fades_as_it_was() {
     let mut pages = ["one thing", "other"].map(|before| {
         let mut p = Page::new(1);
         for (n, ask) in ["first", "second"].into_iter().enumerate() {
-            p.event(Event::Ask(ask.into()), b"").unwrap();
+            p.ask(ask);
             // Long enough for what was said to go away.
             for _ in 0..600 {
                 p.step().unwrap();

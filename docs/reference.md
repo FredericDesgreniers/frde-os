@@ -13,6 +13,11 @@ instead (`--web` always does this). Anyone who has the whole address can use the
 machine, and the connection is plain HTTP, so keep it to networks you trust.
 `--name=x` runs a second, separate machine with its own disk.
 
+`--port=n` is for a machine that is always on. Its address stays the same, and only
+this computer can open it. Let something else pass it on to your own devices, such as
+`tailscale serve --bg --http=<n> http://127.0.0.1:<n>`. The secret last part of the
+address is in `run/<name>/viewer-key`: remove that file to get another one.
+
 Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
 and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
@@ -61,7 +66,12 @@ publishes `main`, and needs the right to push to the website.
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
   `random_input` compares it with drawing everything.
-- "Pull the plug" ends the worker, whatever it's doing. What was written but not
+- frde_os has the whole window. What belongs to the demo is said inside it, in
+  `shell/src/demo.rs`: someone new first reads which model gets their words, and that
+  they go through OpenRouter. The page "About this demo" has the rest, the credits and
+  "Start over". Only that page and the first message can open links. `page/model.json` names the
+  model, and `./os site` stops if the website asks another one.
+- Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - The website passes the model's answer on as it comes, and the pill shows what it
   says before the rest is there. That is only on the screen: the log gets an
@@ -72,10 +82,10 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
-  for, and the page credits them. The page asks no other site, though
+  for, and "About this demo" credits them. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
-- At `/os#google` there's a button that connects your own Google Calendar and Gmail,
+- At `/os#google`, Home has a button that connects your own Google Calendar and Gmail,
   only to read. The browser asks Google itself, and keeps the proof in memory: it's gone
   after an hour or when the page closes, and the website never gets it. What the agent
   looks up does go to the model, through the website. Google must know the website: make
@@ -166,9 +176,13 @@ The page fills the screen, and the agent is a layer on top of it.
 - Below each request is what it changed. Undo, there or beside what the agent
   just said, brings its files and views back, except what someone else has changed
   since, and an app that someone used since. If nothing is left of it, it isn't
-  offered. If more arrives later, such as a file, that can be undone too. What the
-  agent did by using an app stays.
+  offered. If more arrives later, such as a file, that can be undone too.
   Timers and sent messages stay.
+- A new machine shows its person around: a line above the pill says what to try
+  next, and goes on once that has happened, in whatever way (`harness/src/tour.rs`). Ask for
+  something, use it by hand, let the agent go on from there, take that back, and open the
+  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- What Home and the tour suggest goes to the prompt first, and Enter sends it.
 - During a game the pill shrinks to its f. Esc or Super brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
