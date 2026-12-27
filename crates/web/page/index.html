@@ -16,7 +16,7 @@
   button { font: inherit; color: inherit; background: #1a1c21; border: 1px solid #2c3037; border-radius: 6px; padding: 5px 10px; min-height: 32px; white-space: nowrap; cursor: pointer; }
   button:hover { background: #25282f; }
   :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
-  #screen { position: relative; flex: 1; min-height: 0; background: #000; touch-action: none; }
+  #screen { position: relative; flex: 1; min-height: 0; background: #000; touch-action: none; user-select: none; }
   canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; }
   #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
   #off[hidden] { display: none; }
@@ -109,7 +109,8 @@ async function start(after = "") {
     if (data.ready !== undefined) {
       off.hidden = true;
       $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
-    } else if (data.used) credit(data.used);
+    } else if (data.copied !== undefined) copied(data.copied);
+    else if (data.used) credit(data.used);
     else if (data.power === false) stop("The machine is off.", true);
     else if (data.power) again("Restarting…");
     else if (data.crashed) crashed();
@@ -193,10 +194,50 @@ for (const idea of IDEAS) {
 
 // Keys.
 const NAMED = /^(Enter|Backspace|Escape|Arrow(Up|Down|Left|Right)|Page(Up|Down)|F[1-4])$/;
+const MAC = /Mac|iP/.test(navigator.platform);
+const DOES = { a: "All", c: "Copy", x: "Cut" };
+const SIDES = { ArrowLeft: "Left", ArrowRight: "Right", Backspace: "Left", Delete: "Right", Home: "Start", End: "End" };
+
+/** What a key does to the text, with the keys that this kind of computer uses for that. */
+function edit(e) {
+  const main = MAC ? e.metaKey : e.ctrlKey, word = MAC ? e.altKey : e.ctrlKey;
+  if ((MAC ? e.ctrlKey : e.metaKey || e.altKey) || (main && MAC && e.altKey)) return;
+  if (main && !e.shiftKey && Object.hasOwn(DOES, e.key.toLowerCase())) {
+    // Text of the page itself, such as in the footer, is the browser's to copy.
+    return e.key.toLowerCase() === "c" && String(getSelection()) ? undefined : DOES[e.key.toLowerCase()];
+  }
+  let to = SIDES[e.key];
+  if (!to) return;
+  const erase = e.key === "Backspace" || e.key === "Delete";
+  // Games know these by their own names.
+  if (!main && !word && (e.key === "Backspace" || (e.key.startsWith("Arrow") && !e.shiftKey))) return;
+  if (MAC && main) to = { Left: "Start", Right: "End" }[to] ?? to;
+  else if (word && (to === "Left" || to === "Right")) to = `Word${to}`;
+  return (erase ? "Erase" : e.shiftKey ? "Select" : "Move") + to;
+}
+
+// A browser only lets us write to the clipboard right after the key, so promise it the text that the machine will send.
+let copied = () => {};
+function copy() {
+  const text = new Promise((done, fail) => {
+    copied = (text) => done(new Blob([text], { type: "text/plain" }));
+    setTimeout(() => fail(new Error("nothing was selected")), 1000);
+  });
+  text.catch(() => {});
+  navigator.clipboard?.write([new ClipboardItem({ "text/plain": text })]).catch(() => {});
+}
+
 let alone = false; // Super counts only when nothing was pressed with it.
 addEventListener("keydown", (e) => {
   alone = e.key === "Meta";
-  if (about.open || e.ctrlKey || e.metaKey || e.isComposing || e.target.closest("button, a")) return;
+  if (about.open || e.isComposing || e.target.closest("button, a")) return;
+  const does = edit(e);
+  if (does) {
+    if (does === "Copy" || does === "Cut") copy();
+    send({ key: does });
+    return e.preventDefault();
+  }
+  if (e.ctrlKey || e.metaKey) return;
   if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
@@ -222,18 +263,25 @@ typed.addEventListener("compositionend", () => {
   typed.value = " ";
 });
 
-// Pointer. The browser's own pointer is the pointer, so only clicks count.
+addEventListener("blur", () => alone = false);
+
+// Pointer. The browser's own pointer is the pointer, so only clicks and drags count.
 const place = (e) => {
   const r = canvas.getBoundingClientRect(), [w, h] = size();
   return [Math.round((e.clientX - r.left) * w / r.width), Math.round((e.clientY - r.top) * h / r.height)];
 };
 let touch;
 screen.addEventListener("pointerdown", (e) => {
+  alone = false;
   if (!off.hidden) return;
   if (e.pointerType === "touch") touch = { y: e.clientY, moved: false };
-  else if (e.button === 0) send({ click: place(e) });
+  else if (e.button === 0) {
+    screen.setPointerCapture(e.pointerId);
+    send({ click: place(e) });
+  }
 });
 screen.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "touch" && e.buttons & 1 && screen.hasPointerCapture(e.pointerId)) send({ drag: place(e) });
   if (e.pointerType !== "touch" || !touch) return;
   const d = Math.round(touch.y - e.clientY);
   if (!touch.moved && Math.abs(d) < 8) return;

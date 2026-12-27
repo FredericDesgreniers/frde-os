@@ -122,6 +122,26 @@ fn a_suggestion_is_like_typing_it() {
     assert!(typed == suggested);
 }
 
+/// What is copied goes to the page once, and only if there was something.
+#[test]
+fn copied_text_reaches_the_page() {
+    let mut p = Page::new(6);
+    for (keys, expected) in [
+        (&["Copy"][..], None),
+        (&["h", "i", " ", "y", "o", "u", "Copy"], None),
+        (&["SelectWordLeft", "Copy"], Some("you")),
+        (&["EraseLeft", "All", "Cut"], Some("hi ")),
+        (&["All", "Copy", "EraseNowhere", "Move"], None),
+    ] {
+        for k in keys {
+            p.event(Event::Key((*k).into()), b"").unwrap();
+        }
+        let up = p.up;
+        assert_eq!(p.m().step(NOW + up, up).unwrap().copied.as_deref(), expected, "{keys:?}");
+        assert_eq!(p.m().step(NOW + up, up).unwrap().copied, None);
+    }
+}
+
 /// What the page knows about a request decides whether it is ever repeated.
 #[test]
 fn a_lost_message_is_uncertain_and_a_refused_one_failed() {

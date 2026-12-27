@@ -306,12 +306,13 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(400));
-    // The pointer starts in the middle of the screen. The pill is below it.
-    m.move_mouse(0, 350);
+    // The pointer starts in the middle of the screen. The pill is below it,
+    // and the button at its end opens the conversation.
+    m.move_mouse(193, 350);
     m.click();
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-conversation");
-    m.move_mouse(-270, -174);
+    m.move_mouse(-463, -174);
     m.click();
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-mouse");

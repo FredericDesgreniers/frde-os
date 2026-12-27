@@ -11,7 +11,7 @@ use fos_effects::{Carrier, Wire};
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Failure, Request, Response, MAX_BODY};
-use fos_shell::{Intent, Key, Moved, Shell, Status};
+use fos_shell::{Edit, Intent, Key, Moved, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -27,9 +27,11 @@ const HEIGHTS: (i32, i32) = (320, 2880);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
-    /// As in a browser's `KeyboardEvent.key`.
+    /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
     Key(String),
     Click(i32, i32),
+    /// The pointer moved with its button down.
+    Drag(i32, i32),
     /// Pixels, downwards.
     Wheel(i32),
     /// One of the requests that the page suggests.
@@ -61,8 +63,30 @@ fn key(name: &str) -> Option<Key> {
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
         "Meta" => Key::Agent,
-        _ => Key::F(name.strip_prefix('F')?.parse().ok()?),
+        "All" => Key::Edit(Edit::All),
+        "Copy" => Key::Edit(Edit::Copy),
+        "Cut" => Key::Edit(Edit::Cut),
+        _ => return edit(name).or_else(|| Some(Key::F(name.strip_prefix('F')?.parse().ok()?))),
     })
+}
+
+fn edit(name: &str) -> Option<Key> {
+    let ways = ["Move", "Select", "Erase"];
+    let (way, to) = ways.iter().find_map(|w| Some((*w, name.strip_prefix(w)?)))?;
+    let to = match to {
+        "Left" => To::Left,
+        "Right" => To::Right,
+        "WordLeft" => To::WordLeft,
+        "WordRight" => To::WordRight,
+        "Start" => To::Start,
+        "End" => To::End,
+        _ => return None,
+    };
+    Some(Key::Edit(match way {
+        "Move" => Edit::Move(to),
+        "Select" => Edit::Select(to),
+        _ => Edit::Erase(to),
+    }))
 }
 
 /// Requests that the page carries out.
@@ -93,6 +117,8 @@ pub struct Step {
     pub requests: Vec<(u64, Request)>,
     /// The part of the picture that changed.
     pub drawn: Option<Rect>,
+    /// Text for the browser's clipboard.
+    pub copied: Option<String>,
     /// Turn off, or on again.
     pub power: Option<bool>,
 }
@@ -159,6 +185,10 @@ impl<D: BlockDevice> Machine<D> {
         let intent = match event {
             Event::Key(name) => key(&name).and_then(|k| self.shell.key(k, self.rt.state())),
             Event::Click(x, y) => self.shell.click(x, y, self.rt.state()),
+            Event::Drag(x, y) => {
+                self.shell.drag(x, y);
+                None
+            }
             Event::Wheel(d) => {
                 self.shell.wheel(d);
                 None
@@ -202,7 +232,7 @@ impl<D: BlockDevice> Machine<D> {
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step::default();
+        let mut out = Step { copied: self.shell.take_copied(), ..Step::default() };
         if let Some(c) = self.shell.left(self.rt.state()) {
             self.rt.submit(now, Actor::User, c)?;
         }

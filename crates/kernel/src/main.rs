@@ -155,13 +155,17 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
 
         while let Some(i) = input.next() {
             // The pointer is a layer of its own, so moving it changes nothing else.
-            dirty |= !matches!(i, Input::Move { .. });
+            dirty |= !matches!(i, Input::Move { held: false, .. });
             let intent = match i {
                 Input::Key(k) => shell.key(k, rt.state()),
-                Input::Move { dx, dy } => {
+                Input::Move { dx, dy, held } => {
                     let (w, h) = boot.screen.map_or((1, 1), |s| (s.width, s.height));
                     let (x, y) = mouse.unwrap_or((w / 2, h / 2));
-                    mouse = Some(((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1)));
+                    let (x, y) = ((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1));
+                    mouse = Some((x, y));
+                    if held {
+                        shell.drag(x, y);
+                    }
                     None
                 }
                 Input::Wheel(notches) => {

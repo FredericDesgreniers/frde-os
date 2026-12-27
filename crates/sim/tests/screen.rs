@@ -29,7 +29,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             continue;
         }
         let area = Rect { w: *rng.pick(&[1, 60, 333, 900]), ..area };
-        let focus = Some(rng.below(4) as usize);
+        let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
         for h in &scene.hits {
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
@@ -88,13 +88,18 @@ fn random_input(seeds: std::ops::Range<u64>) {
             if let Some(c) = shell.left(rt.state()) {
                 rt.submit(now, Actor::User, c).unwrap();
             }
+            if rng.below(3) == 0 {
+                shell.drag(rng.below(W as u64) as i32, rng.below(H as u64) as i32);
+            }
             let intent = if rng.below(3) == 0 {
                 shell.click(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rt.state())
             } else {
                 let key = *rng.pick(&[
                     Key::Char('/'), Key::Char('é'), Key::Char(' '), Key::Enter, Key::Backspace, Key::Tab, Key::Tab,
                     Key::BackTab, Key::Esc, Key::Up, Key::Down, Key::PageDown, Key::F(1), Key::F(2), Key::F(3),
-                    Key::F(4), Key::Left, Key::Right, Key::Agent,
+                    Key::F(4), Key::Left, Key::Right, Key::Agent, Key::Edit(Edit::All), Key::Edit(Edit::Cut),
+                    Key::Edit(Edit::Copy), Key::Edit(Edit::Paste), Key::Edit(Edit::Select(To::WordLeft)),
+                    Key::Edit(Edit::Select(To::Right)), Key::Edit(Edit::Erase(To::WordRight)), Key::Edit(Edit::Move(To::Start)),
                 ]);
                 shell.key(key, rt.state())
             };
@@ -621,8 +626,11 @@ fn the_pill_opens_and_leads_everywhere() {
     let click = d.shell.click(300, 200, d.rt.state());
     assert_eq!(click, None);
     settle(&mut d);
-    // A click on the pill opens it again, and its first button is Home.
+    // A click on the pill is only for typing. The button at its end opens it
+    // again, and its first button is Home.
     assert_eq!(d.shell.click(W / 2, H - 40, d.rt.state()), None);
+    assert!(settle(&mut d) != open);
+    assert_eq!(d.shell.click(W / 2 + 193, H - 40, d.rt.state()), None);
     assert!(settle(&mut d) == open);
     let mut home = None;
     for y in (0..H).step_by(10) {
@@ -631,7 +639,7 @@ fn the_pill_opens_and_leads_everywhere() {
             d.pass(0);
             home = d.rt.state().open_view.is_none().then_some(y);
             if home.is_none() && settle(&mut d) != open {
-                d.shell.click(W / 2, H - 40, d.rt.state());
+                d.shell.click(W / 2 + 193, H - 40, d.rt.state());
                 settle(&mut d);
             }
         }
@@ -642,6 +650,124 @@ fn the_pill_opens_and_leads_everywhere() {
     d.key(Key::Enter);
     assert_eq!(d.rt.state().open_view.as_deref(), Some("Walk"));
     assert!(d.rt.state().turns.is_empty());
+}
+
+/// Asking for something shows the screen again, and asking for nothing doesn't.
+#[test]
+fn asking_closes_the_conversation() {
+    let mut d = Desk::new("Walk", WALKER);
+    let look = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) != Moved::Nothing {}
+        d.draw()
+    };
+    d.key(Key::Esc);
+    let closed = look(&mut d);
+    d.key(Key::Agent);
+    let open = look(&mut d);
+    d.key(Key::Enter);
+    assert!(look(&mut d) == open && open != closed);
+    "/theme dark".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    assert!(look(&mut d) == closed);
+}
+
+/// The prompt and an app's input behave like text anywhere else.
+#[test]
+fn typing_is_like_anywhere_else() {
+    let mut d = Desk::new("Walk", WALKER);
+    let word = |d: &mut Desk, s: &str| s.chars().for_each(|c| d.key(Key::Char(c)));
+    let edit = |d: &mut Desk, all: &[Edit]| all.iter().for_each(|e| d.key(Key::Edit(*e)));
+    // What pressing Enter sends, from the prompt.
+    let asked = |d: &mut Desk| match d.shell.key(Key::Enter, d.rt.state()) {
+        Some(Intent::User(Command::Prompt { text })) => text,
+        other => panic!("{other:?}"),
+    };
+    d.key(Key::Esc);
+
+    word(&mut d, "buy some lémons");
+    edit(&mut d, &[Edit::Erase(To::WordLeft)]);
+    word(&mut d, "milk");
+    edit(&mut d, &[Edit::Move(To::Start), Edit::Erase(To::WordRight)]);
+    word(&mut d, "drink");
+    assert_eq!(asked(&mut d), "drink some milk");
+
+    // The arrows are for the text now, and not for the app.
+    word(&mut d, "né");
+    (0..3).for_each(|_| d.key(Key::Left));
+    word(&mut d, "o");
+    d.key(Key::Right);
+    d.key(Key::Right);
+    d.key(Key::Backspace);
+    assert_eq!(d.data("Walk")["x"], 0);
+    assert_eq!(asked(&mut d), "on");
+
+    // Typing replaces what is selected, and an arrow goes to its edge.
+    word(&mut d, "one two");
+    edit(&mut d, &[Edit::Select(To::WordLeft), Edit::Cut, Edit::Move(To::Start), Edit::Paste, Edit::Paste]);
+    edit(&mut d, &[Edit::Select(To::Left)]);
+    d.key(Key::Left);
+    word(&mut d, "-");
+    assert_eq!(asked(&mut d), "twotw-oone");
+    word(&mut d, "gone");
+    edit(&mut d, &[Edit::All, Edit::Copy]);
+    word(&mut d, "x");
+    edit(&mut d, &[Edit::Paste]);
+    assert_eq!(asked(&mut d), "xgone");
+    word(&mut d, "gone");
+    edit(&mut d, &[Edit::Select(To::Start), Edit::Erase(To::Left)]);
+    assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None);
+
+    // With the mouse: a click places the caret, a drag selects, and two clicks take a word.
+    let left = W / 2 - 220 + 52;
+    word(&mut d, "abc def");
+    d.draw();
+    d.shell.click(left - 9, H - 47, d.rt.state());
+    word(&mut d, "1");
+    d.draw();
+    d.shell.click(W / 2 + 100, H - 47, d.rt.state());
+    d.shell.drag(-50, H - 47);
+    d.shell.drag(left, 0);
+    word(&mut d, "2");
+    assert_eq!(asked(&mut d), "2");
+    word(&mut d, "abc def");
+    d.draw();
+    for wait in [0, 5000, 100] {
+        d.shell.glide(wait);
+        d.shell.click(left + 5, H - 47, d.rt.state());
+        d.shell.drag(left + 6, H - 47);
+    }
+    word(&mut d, "x");
+    assert_eq!(asked(&mut d), "x def");
+
+    // The same in an input of the app. Tab selects what is in it.
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Tab);
+    word(&mut d, "hello you");
+    d.draw();
+    edit(&mut d, &[Edit::Erase(To::WordLeft)]);
+    word(&mut d, "me");
+    d.draw();
+    d.key(Key::BackTab);
+    d.key(Key::Tab);
+    edit(&mut d, &[Edit::Copy]);
+    word(&mut d, "oh, ");
+    edit(&mut d, &[Edit::Paste]);
+    d.draw();
+    d.key(Key::Tab);
+    let sent = d.shell.key(Key::Enter, d.rt.state());
+    let Some(Intent::View { action, .. }) = sent else { panic!("{sent:?}") };
+    assert_eq!(action["body"], "oh, hello me");
+
+    // However long it is, the caret can be seen and everything keeps to its limit.
+    d.key(Key::Esc);
+    "wide words ".repeat(400).chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
+    let end = d.draw();
+    edit(&mut d, &[Edit::Move(To::Start)]);
+    assert!(d.draw() != end);
+    d.key(Key::Char('!'));
+    assert!(asked(&mut d).len() <= 2000);
 }
 
 /// A small game sits in the middle, and a wide one still fits.

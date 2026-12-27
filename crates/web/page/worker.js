@@ -54,6 +54,7 @@ const page = {
     }
     context.putImageData(image, 0, 0, x, y, partW, partH);
   },
+  copied: (at, n) => postMessage({ copied: text(at, n) }),
   power: (reboot) => off({ power: reboot === 1 }),
 };
 

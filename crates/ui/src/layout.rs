@@ -3,8 +3,10 @@ use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
+use core::ops::Range;
 use serde_json::Value;
 
 pub const GAP: i32 = 12;
@@ -44,7 +46,9 @@ pub enum Op {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    Input { name: String },
+    /// `value` is the text in it, and `stops` the places on screen where the
+    /// caret can go: how many bytes come before each, and its x in `rect`.
+    Input { name: String, value: String, stops: Vec<(usize, i32)> },
     Button { action: Value },
     /// `scale` is how many canvas pixels there are to a number of screen pixels.
     Canvas { action: Value, scale: (i32, i32) },
@@ -123,33 +127,85 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
     }
 }
 
+/// What is selected in a text, in bytes. Without a selection both are the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Where selecting began.
+    pub anchor: usize,
+    pub caret: usize,
+}
+
+impl Selection {
+    pub const ALL: Selection = Selection { anchor: 0, caret: usize::MAX };
+
+    /// Only a caret.
+    pub fn at(place: usize) -> Selection {
+        Selection { anchor: place, caret: place }
+    }
+
+    /// The same, but certainly between characters of this text.
+    pub fn within(self, text: &str) -> Selection {
+        Selection { anchor: text.floor_char_boundary(self.anchor), caret: text.floor_char_boundary(self.caret) }
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+}
+
+/// The places where a caret can go in this part of a text: how many bytes of
+/// the text come before each, and its x.
+pub fn stops(fonts: &mut Fonts, style: Style, text: &str, part: Range<usize>) -> Vec<(usize, i32)> {
+    let (mut at, mut pen) = (part.start, 0);
+    let mut stops = vec![(at, 0)];
+    for c in text[part].chars() {
+        at += c.len_utf8();
+        pen += fonts.advance(style, c);
+        stops.push((at, (pen + 63) >> 6));
+    }
+    stops
+}
+
+/// From where to where `marked` reaches over a line with these stops, if it does.
+pub fn span(stops: &[(usize, i32)], marked: Range<usize>) -> Option<(i32, i32)> {
+    let mut inside = stops.iter().filter(|(at, _)| marked.start <= *at && *at <= marked.end).map(|(_, x)| *x);
+    let from = inside.next()?;
+    inside.next_back().map(|to| (from, to))
+}
+
 /// Break text into lines no wider than `width`, splitting words only when they don't fit.
 pub fn wrap(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<String> {
+    breaks(fonts, style, text, width).into_iter().map(|r| text[r].trim_end().to_string()).collect()
+}
+
+/// Where each line of `wrap` is in the text, with the spaces at its end.
+pub fn breaks(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Range<usize>> {
     let limit = width.max(1) << 6;
     let mut lines = Vec::new();
+    let (mut start, mut at) = (0, 0);
     for para in text.split('\n') {
-        let mut line = String::new();
         let mut used = 0;
         for word in para.split_inclusive(' ') {
             let trimmed: i32 = word.trim_end().chars().map(|c| fonts.advance(style, c)).sum();
             if used > 0 && used + trimmed > limit {
-                lines.push(core::mem::take(&mut line));
+                lines.push(start..at);
+                start = at;
                 used = 0;
             }
             for c in word.chars() {
                 let a = fonts.advance(style, c);
                 if used > 0 && used + a > limit && c != ' ' {
-                    lines.push(core::mem::take(&mut line));
+                    lines.push(start..at);
+                    start = at;
                     used = 0;
                 }
-                line.push(c);
+                at += c.len_utf8();
                 used += a;
             }
         }
-        lines.push(line);
-    }
-    for l in &mut lines {
-        l.truncate(l.trim_end().len());
+        lines.push(start..at);
+        at += 1;
+        start = at;
     }
     lines
 }
@@ -182,11 +238,12 @@ struct Ctx<'a> {
     theme: &'a Theme,
     data: &'a dyn Data,
     fields: &'a BTreeMap<String, String>,
-    focus: Option<usize>,
+    focus: Option<(usize, Selection)>,
     scene: Scene,
 }
 
-/// Lay a view out at the given width. `focus` is an index into [`Scene::hits`].
+/// Lay a view out at the given width. `focus` is an index into [`Scene::hits`],
+/// and what is selected if that is an input.
 pub fn layout(
     node: &Node,
     width: i32,
@@ -194,7 +251,7 @@ pub fn layout(
     theme: &Theme,
     data: &dyn Data,
     fields: &BTreeMap<String, String>,
-    focus: Option<usize>,
+    focus: Option<(usize, Selection)>,
 ) -> Scene {
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default() };
     let h = cx.node(node, 0, 0, width.max(1));
@@ -311,7 +368,7 @@ impl Ctx<'_> {
     }
 
     fn hit(&mut self, rect: Rect, target: Target) -> bool {
-        let focused = self.focus == Some(self.scene.hits.len());
+        let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
         self.scene.hits.push(Hit { rect, target });
         focused
     }
@@ -431,26 +488,35 @@ impl Ctx<'_> {
                     h += self.para(x, y, w, Style::CAPTION, t.muted, label) + 4;
                 }
                 let rect = Rect::new(x, y + h, w, CONTROL);
-                let focused = self.hit(rect, Target::Input { name: name.clone() });
+                let typed = self.fields.get(name).unwrap_or(value).clone();
+                let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.within(&typed));
+                let room = w - 24;
+                // If it's too long, show its end, unless the caret is before that.
+                let mut stops = stops(self.fonts, Style::BODY, &typed, 0..typed.len());
+                let all = stops.last().map_or(0, |s| s.1);
+                let first = stops.iter().position(|(at, x)| all - x <= room || marked.is_some_and(|m| m.caret == *at));
+                stops.drain(..first.unwrap_or(0));
+                let left = stops[0].1;
+                stops.retain(|(_, x)| x - left <= room.max(0));
+                stops.iter_mut().for_each(|(_, x)| *x += 12 - left);
+                let shown = stops[0].0..stops[stops.len() - 1].0;
+                let shown = typed[shown].to_string();
+                let focused = self.hit(rect, Target::Input { name: name.clone(), value: typed.clone(), stops: stops.clone() });
                 let border = if focused { t.accent } else { t.muted };
                 self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
-                let typed = self.fields.get(name).unwrap_or(value).clone();
-                let room = w - 24;
                 let ty = y + h + 8;
                 if typed.is_empty() && !focused {
                     let hint = self.fitted(placeholder, Style::BODY, room);
                     self.line(x + 12, ty, Style::BODY, t.muted, &hint);
                 } else {
-                    // Keep the end visible while typing.
-                    let mut shown = typed.as_str();
-                    while !shown.is_empty() && self.fonts.width(Style::BODY, shown) > room {
-                        let mut chars = shown.chars();
-                        chars.next();
-                        shown = chars.as_str();
+                    if let Some((from, to)) = marked.and_then(|m| span(&stops, m.range())) {
+                        let rect = Rect::new(x + from, ty, to - from, Style::BODY.line_height());
+                        self.scene.ops.push(Op::Fill { rect, color: t.marked() });
                     }
-                    let tw = self.line(x + 12, ty, Style::BODY, t.text, shown);
-                    if focused {
-                        let rect = Rect::new(x + 13 + tw, ty + 1, 2, 18);
+                    self.line(x + 12, ty, Style::BODY, t.text, &shown);
+                    let caret = marked.and_then(|m| stops.iter().find(|(at, _)| *at == m.caret));
+                    if let Some((_, at)) = caret {
+                        let rect = Rect::new(x + 1 + at, ty + 1, 2, 18);
                         self.scene.ops.push(Op::Fill { rect, color: t.accent });
                     }
                 }

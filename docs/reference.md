@@ -88,8 +88,14 @@ The page fills the screen, and the agent is a layer on top of it.
 - You talk to it in the pill at the bottom. Its ring turns amber and the room
   lights up while it works. What it says shows above the pill for a moment, and
   problems stay until you press Esc.
-- Click the pill, or press Super, and it grows into the whole conversation, with
-  every screen at its top. Super again, Esc or a click beside it closes it.
+- Click the pill to type in it. The button at its end, a click on what it just said,
+  or Super opens the whole conversation, with every screen at its top. The button,
+  Super, Esc or a click beside it closes it, and so does asking for something.
+- The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
+  word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
+  select, double-click for a word. There is no undo. In a web page on a Mac, the keys
+  are the Mac's, such as Cmd+Delete. On our own kernel, what you copy stays in the machine.
+- An app that uses keys has the arrows, until you type something in the prompt.
 - Type the name of a screen to go there, without asking the model.
 - Cards that an agent changed glow for a moment. That comes from who saved the
   view in the log. In an app, only new code counts, not a changed variable.

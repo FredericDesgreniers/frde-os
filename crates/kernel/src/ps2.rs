@@ -1,6 +1,6 @@
 //! PS/2 keyboard and mouse. US layout.
 use crate::cpu::{inb, outb, quiet, Racy};
-use fos_shell::Key;
+use fos_shell::{Edit, Key, To};
 
 const RING: usize = 1024;
 /// Raw bytes from the controller; the flag marks mouse bytes.
@@ -30,7 +30,8 @@ pub fn on_interrupt() {
 
 pub enum Input {
     Key(Key),
-    Move { dx: i32, dy: i32 },
+    /// `held` is whether the button is down.
+    Move { dx: i32, dy: i32, held: bool },
     Click,
     /// Notches, downwards.
     Wheel(i32),
@@ -150,7 +151,25 @@ impl Decoder {
         }
         let dx = x as i32 - ((flags as i32) << 4 & 0x100);
         let dy = y as i32 - ((flags as i32) << 3 & 0x100);
-        Some(Input::Move { dx, dy: -dy })
+        Some(Input::Move { dx, dy: -dy, held: down })
+    }
+
+    /// Left, Right, Home and End, with what is held down beside them.
+    fn travel(&self, code: u8) -> Key {
+        let to = match (code, self.ctrl) {
+            (0x4b, false) => To::Left,
+            (0x4b, true) => To::WordLeft,
+            (0x4d, false) => To::Right,
+            (0x4d, true) => To::WordRight,
+            (0x47, _) => To::Start,
+            _ => To::End,
+        };
+        match to {
+            _ if self.shift => Key::Edit(Edit::Select(to)),
+            To::Left => Key::Left,
+            To::Right => Key::Right,
+            _ => Key::Edit(Edit::Move(to)),
+        }
     }
 
     fn keyboard(&mut self, b: u8) -> Option<Key> {
@@ -173,8 +192,8 @@ impl Decoder {
             return Some(match code {
                 0x48 => Key::Up,
                 0x50 => Key::Down,
-                0x4b => Key::Left,
-                0x4d => Key::Right,
+                0x4b | 0x4d | 0x47 | 0x4f => self.travel(code),
+                0x53 => Key::Edit(Edit::Erase(if self.ctrl { To::WordRight } else { To::Right })),
                 0x49 => Key::PageUp,
                 0x51 => Key::PageDown,
                 0x1c => Key::Enter,
@@ -185,11 +204,16 @@ impl Decoder {
         }
         Some(match code {
             0x01 => Key::Esc,
+            0x0e if self.ctrl => Key::Edit(Edit::Erase(To::WordLeft)),
             0x0e => Key::Backspace,
             0x0f if self.shift => Key::BackTab,
             0x0f => Key::Tab,
             0x1c => Key::Enter,
             0x3b..=0x44 => Key::F(code - 0x3a),
+            0x1e if self.ctrl => Key::Edit(Edit::All),
+            0x2e if self.ctrl => Key::Edit(Edit::Copy),
+            0x2d if self.ctrl => Key::Edit(Edit::Cut),
+            0x2f if self.ctrl => Key::Edit(Edit::Paste),
             _ if self.ctrl => return None,
             _ => {
                 let plain = *PLAIN.get(code as usize)?;

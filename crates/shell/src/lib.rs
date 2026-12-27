@@ -15,6 +15,7 @@ extern crate alloc;
 mod agent;
 mod apps;
 mod ease;
+mod edit;
 
 use alloc::{
     collections::BTreeMap,
@@ -23,11 +24,12 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use agent::{Agent, Talk, Touch, FOOT};
+use agent::{nearest, Agent, Talk, Touch, FOOT};
 use apps::Shown;
 use ease::Ease;
+pub use edit::{Edit, To};
 use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, State, Web};
-use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Node, Rect, Scene, Style, Target, Theme, Tone};
+use fos_ui::{fill_action, layout, wallpaper, Blur, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
 use serde_json::{json, Value};
 
 /// Height of the status line.
@@ -40,7 +42,8 @@ const GLIDE_MS: i64 = 45;
 const TOUCH_MS: i64 = 500;
 /// How the room lights up while the agent works.
 const GLOW_MS: i64 = 220;
-const MAX_FIELD: usize = 2000;
+/// Two clicks within this time select a word.
+const DOUBLE_MS: u64 = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -57,6 +60,8 @@ pub enum Key {
     PageUp,
     PageDown,
     F(u8),
+    /// For the text that is being typed.
+    Edit(Edit),
     /// The key that always reaches the agent.
     Agent,
 }
@@ -96,10 +101,19 @@ enum Page {
 
 pub struct Shell {
     prompt: String,
+    /// What is selected in the prompt.
+    marked: Selection,
     page: Page,
     /// Index into the page's hits. `None` means the prompt has focus.
     focus: Option<usize>,
     fields: BTreeMap<String, String>,
+    /// What is selected in the input that has the focus.
+    field_marked: Selection,
+    /// The last text copied or cut.
+    clip: Option<String>,
+    /// Where in a text the last click was, and how long ago.
+    clicked: Option<(Option<usize>, usize)>,
+    clicked_ms: u64,
     scroll: Ease,
     max_scroll: i32,
     seen_open: u64,
@@ -131,9 +145,14 @@ impl Shell {
         let page = state.open_view.clone().map_or(Page::Home, Page::View);
         Shell {
             prompt: String::new(),
+            marked: Selection::default(),
             page: page.clone(),
             focus: None,
             fields: BTreeMap::new(),
+            field_marked: Selection::default(),
+            clip: None,
+            clicked: None,
+            clicked_ms: 0,
             scroll: Ease::default(),
             max_scroll: 0,
             seen_open: state.opened_at,
@@ -220,13 +239,15 @@ impl Shell {
 
     /// Give a key to the app, if it's for it.
     fn play(&mut self, key: Key) -> Option<Intent> {
-        let app = self.app.as_ref().filter(|a| a.wants_keys() && self.focus.is_none() && !self.agent.is_open())?;
+        // Once you're typing to the agent, the arrows are for that.
+        let free = self.focus.is_none() && !self.agent.is_open() && (self.playing || self.prompt.is_empty());
+        let app = self.app.as_ref().filter(|a| a.wants_keys() && free)?;
         let mut letter = [0; 4];
         let key = match key {
             Key::Up => "ArrowUp",
             Key::Down => "ArrowDown",
-            Key::Left => "ArrowLeft",
-            Key::Right => "ArrowRight",
+            Key::Left | Key::Edit(Edit::Select(To::Left)) => "ArrowLeft",
+            Key::Right | Key::Edit(Edit::Select(To::Right)) => "ArrowRight",
             Key::Char(c) if self.playing => c.encode_utf8(&mut letter),
             Key::Enter if self.playing => "Enter",
             Key::Backspace if self.playing => "Backspace",
@@ -262,6 +283,8 @@ impl Shell {
                     (Some(i), true) => (i + 1 < n).then_some(i + 1),
                     (Some(i), false) => i.checked_sub(1),
                 };
+                // Typing replaces what was in it.
+                self.field_marked = Selection::ALL;
                 self.reveal_focus();
             }
             Key::Up => self.scroll_by(-60),
@@ -272,25 +295,34 @@ impl Shell {
             Key::F(2) => return self.go(Page::Files),
             Key::F(3) => return self.go(Page::Events),
             Key::F(4) => return self.go(Page::Help),
-            Key::F(_) | Key::Left | Key::Right => {}
-            Key::Char(c) => self.edit(|s| {
-                if s.len() < MAX_FIELD {
-                    s.push(c)
-                }
-            }),
-            Key::Backspace => self.edit(|s| {
-                s.pop();
-            }),
+            Key::F(_) => {}
+            Key::Left => self.edit(Edit::Move(To::Left)),
+            Key::Right => self.edit(Edit::Move(To::Right)),
+            Key::Char(c) => self.edit(Edit::Insert(c)),
+            Key::Backspace => self.edit(Edit::Erase(To::Left)),
+            Key::Edit(edit) => self.edit(edit),
             Key::Enter => return self.enter(state),
         }
         None
     }
 
-    fn edit(&mut self, f: impl FnOnce(&mut String)) {
-        let Some(i) = self.focus else { return f(&mut self.prompt) };
-        if let Some(Target::Input { name }) = self.scene.hits.get(i).map(|h| &h.target) {
-            f(self.fields.entry(name.clone()).or_default());
+    fn edit(&mut self, edit: Edit) {
+        let Some(i) = self.focus else {
+            return edit::apply(edit, &mut self.prompt, &mut self.marked, &mut self.clip);
+        };
+        if let Some(Target::Input { name, value, .. }) = self.scene.hits.get(i).map(|h| &h.target) {
+            let old = self.fields.get(name).unwrap_or(value);
+            let mut text = old.clone();
+            edit::apply(edit, &mut text, &mut self.field_marked, &mut self.clip);
+            if text != *old {
+                self.fields.insert(name.clone(), text);
+            }
         }
+    }
+
+    /// The text that was copied or cut since the last time, for a clipboard outside.
+    pub fn take_copied(&mut self) -> Option<String> {
+        self.clip.take()
     }
 
     fn enter(&mut self, state: &State) -> Option<Intent> {
@@ -308,6 +340,10 @@ impl Shell {
         self.notice = None;
         self.agent.hush();
         self.agent.scroll.aim(0);
+        if !text.trim().is_empty() {
+            // What comes of it shows on the screen.
+            self.agent.set_open(false);
+        }
         self.typed(text.trim(), state)
     }
 
@@ -417,16 +453,20 @@ impl Shell {
 
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
+        let before = self.clicked.take();
         match self.agent.click(x, y) {
             Touch::Page(page) => return self.go(page),
-            Touch::Pill => {
-                let open = self.agent.is_open();
-                // While a game has the keys, the first click only takes them back.
-                if !open && !self.playing || open && self.agent.on_button(x, y) {
-                    self.agent.set_open(!open);
-                }
+            touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
+                match touch {
+                    Touch::Prompt => {
+                        self.point(x, y);
+                        self.double(before);
+                    }
+                    Touch::Switch => self.agent.set_open(!self.agent.is_open()),
+                    _ => {}
+                }
                 return None;
             }
             Touch::Elsewhere if self.agent.is_open() => {
@@ -443,15 +483,62 @@ impl Shell {
                 return None;
             };
             let r = self.scene.hits[i].rect;
-            return self.press(i, Some((px - r.x, py - r.y)));
+            let intent = self.press(i, Some((px - r.x, py - r.y)));
+            if matches!(self.scene.hits[i].target, Target::Input { .. }) {
+                self.point(x, y);
+                self.double(before);
+            }
+            return intent;
         }
         self.focus = None;
         self.playing = false;
         None
     }
 
+    /// The pointer moved with its button down. If that began in a text, select up to here.
+    pub fn drag(&mut self, x: i32, y: i32) {
+        if self.clicked.is_some() {
+            let caret = self.place(x, y);
+            self.marked_mut().caret = caret;
+        }
+    }
+
+    /// Put the caret where the pointer is.
+    fn point(&mut self, x: i32, y: i32) {
+        let place = self.place(x, y);
+        *self.marked_mut() = Selection::at(place);
+        self.clicked = Some((self.focus, place));
+    }
+
+    /// Select a word if the click before this one was in the same place.
+    fn double(&mut self, before: Option<(Option<usize>, usize)>) {
+        let since = core::mem::take(&mut self.clicked_ms);
+        let Some((focus, place)) = self.clicked.filter(|_| since < DOUBLE_MS && before == self.clicked) else { return };
+        let text = match focus.and_then(|i| self.scene.hits.get(i)).map(|h| &h.target) {
+            Some(Target::Input { value, .. }) => value,
+            _ => &self.prompt,
+        };
+        *self.marked_mut() = edit::word_at(text, place);
+        // A hand that shakes a little shouldn't lose the word again.
+        self.clicked = None;
+    }
+
+    fn marked_mut(&mut self) -> &mut Selection {
+        if self.focus.is_some() { &mut self.field_marked } else { &mut self.marked }
+    }
+
+    /// The place nearest to the pointer, in the text that has the focus.
+    fn place(&self, x: i32, y: i32) -> usize {
+        let Some(i) = self.focus else { return self.agent.place(x, y) };
+        match self.scene.hits.get(i) {
+            Some(Hit { rect, target: Target::Input { stops, .. } }) => nearest(stops, x - self.content.x - rect.x),
+            _ => 0,
+        }
+    }
+
     /// Let `ms` milliseconds pass for everything that moves.
     pub fn glide(&mut self, ms: u64) -> Moved {
+        self.clicked_ms = self.clicked_ms.saturating_add(ms);
         let agent = self.agent.step(ms, self.playing);
         let page = self.scroll.step(ms, GLIDE_MS) | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS);
         match (page, agent) {
@@ -512,6 +599,7 @@ impl Shell {
         let t = Theme::named(&state.theme);
         let talk = Talk {
             prompt: &self.prompt,
+            marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.focus.is_none() && !self.playing,
             playing: self.playing,
@@ -541,7 +629,7 @@ impl Shell {
         let old = core::mem::replace(&mut self.tree, tree);
         let w = (full.w - 2 * PAD).min(WIDEST).min(self.tree.snug().unwrap_or(WIDEST));
         self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
-        self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus);
+        self.scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
         self.max_scroll = (self.scene.height + FOOT - self.content.h).max(0);
@@ -687,7 +775,9 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                         cmd("The name of a screen", "Type it and press Enter to go there"),
                         cmd("F1 to F4", "Home, Files, Events, Help"),
                         cmd("Tab and Shift+Tab", "Move between controls. Esc returns to the prompt"),
-                        cmd("Arrows, Page Up, Page Down", "Scroll"),
+                        cmd("Up, Down, Page Up, Page Down", "Scroll"),
+                        cmd("Left, Right, Home, End", "Move in what you type. With Shift they select, and with Ctrl they go by word"),
+                        cmd("Ctrl+A, C, X and V", "Select all, copy, cut and paste"),
                     ],
                 }],
             ));

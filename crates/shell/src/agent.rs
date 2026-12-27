@@ -2,8 +2,9 @@
 //! said, and the conversation that the pill grows into. Only this is glass.
 use crate::{ease::Ease, Page};
 use alloc::{string::String, vec::Vec};
+use core::ops::Range;
 use fos_harness::{Chat, ChatItem, State};
-use fos_ui::{see_through, wrap, Blur, Canvas, Fonts, Rect, Style, Theme, REACH};
+use fos_ui::{breaks, see_through, span, stops, wrap, Blur, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
 const PILL_W: i32 = 440;
@@ -38,6 +39,9 @@ pub struct Agent {
     /// Since when keys have gone to a game.
     playing_ms: u64,
     chips: Vec<(Rect, Page)>,
+    /// Each line of the prompt on screen: its y, the places where the caret can
+    /// go with their x, and which part of the prompt it is.
+    lines: Vec<Line>,
     panel: Rect,
     bubble_at: Rect,
     /// What this layer covered when it was last drawn.
@@ -46,16 +50,28 @@ pub struct Agent {
     pub far: Option<Blur>,
 }
 
+struct Line {
+    y: i32,
+    stops: Vec<(usize, i32)>,
+    part: Range<usize>,
+}
+
 /// What a click on this layer means.
 pub enum Touch {
     Elsewhere,
-    Pill,
+    /// The text of the pill.
+    Prompt,
+    /// What opens the conversation, and closes it again.
+    Switch,
+    /// The conversation itself.
+    Talk,
     Page(Page),
 }
 
 /// What the pill shows.
 pub struct Talk<'a> {
     pub prompt: &'a str,
+    pub marked: Selection,
     pub notice: Option<&'a str>,
     pub active: bool,
     pub playing: bool,
@@ -79,6 +95,7 @@ impl Agent {
             working: false,
             playing_ms: 0,
             chips: Vec::new(),
+            lines: Vec::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
             covered: Rect::default(),
@@ -152,14 +169,22 @@ impl Agent {
                 return Touch::Page(page.clone());
             }
         }
-        let bubble = self.bubble.target() > 0 && self.bubble_at.contains(x, y);
-        if bubble || self.panel.contains(x, y) { Touch::Pill } else { Touch::Elsewhere }
+        if self.bubble.target() > 0 && self.bubble_at.contains(x, y) {
+            return Touch::Switch;
+        }
+        let p = self.panel;
+        match () {
+            _ if !p.contains(x, y) => Touch::Elsewhere,
+            _ if has_button(p) && x >= p.x + p.w - PILL && y >= p.y + p.h - PILL => Touch::Switch,
+            _ if self.lines.first().is_none_or(|l| y >= l.y - PILL / 2) => Touch::Prompt,
+            _ => Touch::Talk,
+        }
     }
 
-    /// Whether the pill's round button is here.
-    pub fn on_button(&self, x: i32, y: i32) -> bool {
-        let p = self.panel;
-        x >= p.x + p.w - PILL && y >= p.y + p.h - PILL
+    /// The place in the prompt that is nearest to this one on screen.
+    pub fn place(&self, x: i32, y: i32) -> usize {
+        let line = self.lines.iter().rev().find(|l| y >= l.y).or(self.lines.first());
+        line.map_or(usize::MAX, |l| nearest(&l.stops, x))
     }
 
     /// Put `page` back wherever this layer was, and draw it again. Returns what
@@ -174,13 +199,11 @@ impl Agent {
         let small = talk.playing && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
-        let mut lines = wrap(fonts, body, talk.prompt, w - 2 * PILL - 4);
-        // `wrap` trims trailing spaces, but the caret should still follow them.
-        let spaces = talk.prompt.len() - talk.prompt.trim_end_matches(' ').len();
-        if let Some(l) = lines.last_mut() {
-            l.extend(core::iter::repeat_n(' ', spaces.min(20)));
-        }
-        let lines = &lines[lines.len().saturating_sub(6)..];
+        let mut lines = breaks(fonts, body, talk.prompt, w - 2 * PILL - 4);
+        // Show the last lines, unless the caret is before those.
+        let caret = lines.iter().rposition(|l| l.start <= talk.marked.caret).unwrap_or(0);
+        lines.drain(..caret.min(lines.len().saturating_sub(6)));
+        lines.truncate(6);
         let foot = PILL + (lines.len() as i32 - 1) * body.line_height();
         let talking = self.opened.get() > 0 || self.open;
         let chips = if talking { self.chips_for(state, talk.page, open_w - 32, fonts) } else { Vec::new() };
@@ -199,6 +222,16 @@ impl Agent {
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
         let panel = Rect::new((full.w - self.w.get()) / 2, full.h - BOTTOM - self.h.get(), self.w.get(), self.h.get());
+
+        let line = |(i, part): (usize, Range<usize>)| {
+            let mut stops = stops(fonts, body, talk.prompt, part.clone());
+            // Spaces at the end of a line can go on past its edge.
+            let edge = w - 2 * PILL;
+            stops.iter_mut().for_each(|(_, x)| *x = panel.x + PILL - 2 + (*x).min(edge));
+            let y = panel.y + panel.h - foot + (PILL - body.line_height()) / 2 + i as i32 * body.line_height();
+            Line { y, stops, part }
+        };
+        self.lines = lines.into_iter().enumerate().map(line).collect();
 
         // What it said, just above the pill.
         let mut words = Vec::new();
@@ -255,7 +288,7 @@ impl Agent {
                     });
                 });
             }
-            self.draw_foot(panel, foot, lines, talk, waiting, c, fonts, t);
+            self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
         });
         self.panel = panel;
         touched
@@ -304,16 +337,17 @@ impl Agent {
 
     /// The ring, what's being typed, and the button.
     #[allow(clippy::too_many_arguments)]
-    fn draw_foot(&self, p: Rect, foot: i32, lines: &[String], talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+    fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
         c.ring(p.x + PILL / 2, middle, if self.working { t.accent } else { t.text }, self.angle);
         let body = Style::BODY;
-        let line_h = body.line_height();
-        let (x, y) = (p.x + PILL - 2, top + (PILL - line_h) / 2);
+        let (x, y) = (p.x + PILL - 2, top + (PILL - body.line_height()) / 2);
         c.clipped(Rect::new(p.x, top, (p.w - PILL).max(0), foot), |c| {
-            let mut caret = x;
-            for (i, l) in lines.iter().enumerate() {
-                caret = x + c.text(fonts, body, x, y + i as i32 * line_h, t.text, l);
+            for l in &self.lines {
+                if let Some((from, to)) = span(&l.stops, talk.marked.range()).filter(|_| talk.active) {
+                    c.fill(Rect::new(from, l.y, to - from, body.line_height()), t.marked());
+                }
+                c.text(fonts, body, x, l.y, t.text, &talk.prompt[l.part.clone()]);
             }
             if talk.prompt.is_empty() {
                 let hint = match () {
@@ -324,11 +358,13 @@ impl Agent {
                 };
                 c.text(fonts, body, x + if talk.active { 5 } else { 0 }, y, t.muted, hint);
             }
-            if talk.active {
-                c.fill(Rect::new(caret + 1, y + (lines.len() as i32 - 1) * line_h + 1, 2, 18), t.text);
+            // Where a line wraps, the caret goes to the start of the next.
+            let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
+            if let Some((y, x)) = caret.filter(|_| talk.active) {
+                c.fill(Rect::new(x + 1, y + 1, 2, 18), t.text);
             }
         });
-        if p.w > PILL * 3 {
+        if has_button(p) {
             let (x, y) = (p.x + p.w - PILL / 2, middle);
             c.rounded(Rect::new(x - 17, y - 17, 34, 34), 17, t.control);
             let tip = if self.open { 3 } else { -3 };
@@ -366,6 +402,16 @@ impl Agent {
         }
         chips
     }
+}
+
+/// A pill that made room for a game has no round button.
+fn has_button(p: Rect) -> bool {
+    p.w > PILL * 3
+}
+
+/// The place whose x is nearest to this one.
+pub fn nearest(stops: &[(usize, i32)], x: i32) -> usize {
+    stops.iter().min_by_key(|(_, at)| (at - x).abs()).map_or(0, |(place, _)| *place)
 }
 
 /// The conversation, from its end at `y` upwards. Without a canvas it only
