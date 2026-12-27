@@ -84,11 +84,13 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
         false => json!({"path": p, "bytes": f.content.len()}),
     };
     let ago = |at: u64| state.now.saturating_sub(at) / 1000;
-    let open = state.open_view.as_ref().and_then(|v| state.views.get(v));
+    let here = state.place(turn.map_or(0, |t| t.screen));
+    let open_view = state.open_on(here);
+    let open = open_view.and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
-    let app = state.open_view.as_ref().filter(|_| open.is_some_and(|v| v.is_app()));
+    let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
     let app = app.map(|name| crate::apps::describe(state, name, &crate::Live(state, state.now), MAX_TREE));
-    json!({
+    let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
         "prompt": turn.map_or("", |t| &t.prompt),
@@ -108,17 +110,22 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
         "actions": crate::apps::actions(state),
         "can_install": library.iter().filter(|a| !state.views.contains_key(a.name))
             .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
-        "open_view": state.open_view,
+        "open_view": open_view,
         "open_app": app,
         "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
         "theme": state.theme,
-        "tour": state.tour.map(|t| t.says(state, state.open_view.as_deref()).0),
+        "tour": state.tour.map(|t| t.says(state, open_view).0),
         "online": state.network.is_some(),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
             .map(|(id, e)| json!({"id": id, "effect": e.kind})).collect::<Vec<_>>(),
         "now": state.now,
-    })
+    });
+    if state.screens.len() > 1 {
+        shown["screens"] = state.screens.iter()
+            .map(|(n, s)| json!({"screen": n, "open_view": s.open, "asked_here": *n == here})).collect();
+    }
+    shown
 }
 
 /// Parse a reply, tolerating a fenced code block or text around the JSON.

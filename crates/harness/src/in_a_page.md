@@ -14,3 +14,7 @@ Only GET works, and only with the services below, through these APIs. Headers of
 - The visitor's own Google Calendar and Gmail, but only after they connect it. Install the Calendar or Mail app as usual. If it says that nobody signed in, tell them what it says to do.
 
 Messages aren't delivered in this demo.
+
+# More than one screen
+
+The person can have this machine open in several tabs, and each shows its own view. When there is more than one, `screens` lists them. `open_view`, `open_app` and `open_view_tree` are about the one where they asked, and what you open or close is there too. For another one, add its number: {"do": "view.open", "name": "Today", "screen": 1}. The same works for `view.close`.

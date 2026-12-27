@@ -341,7 +341,7 @@ fn worst_calls() {
     let given = ["", "v", "'a', v", "...l", "50000, v, v"];
     let ops = [
         "v + v", "`${v}${v}`", "`${l}`", "v === v", "v < v", "v == l", "[...l, ...l]", "({...v})", "o[v] = 1", "delete o[v]",
-        "delete v.zz", "v.zz", "v[v]", "v in o", "+v", "v * v", "typeof v", "v.length", "({[v]: v})", "for (const x of v) break",
+        "delete v.zz", "v.zz", "v[v]", "v in o", "+v", "v * v", "v - v - v - v - v - v - v - v - v - v", "typeof v", "v.length", "({[v]: v})", "for (const x of v) break",
         "for (const x in v) break", "const {a, ...r} = v", "const {[v]: a, ...r} = o", "const [a, ...r] = v", "throw v", "v.a = 1", "v[5] = 1",
     ];
     let one = |make: &str| {
@@ -368,6 +368,17 @@ fn worst_calls() {
         ops.iter().for_each(|op| worst(op));
     };
     std::thread::scope(|s| make.iter().for_each(|make| drop(s.spawn(move || one(make)))));
+}
+
+/// Reading one takes about as long as other steps do, but there can be two in each.
+#[test]
+fn long_numbers_are_paid_for() {
+    let steps = |make: &str| {
+        let host = Files(vec![], Default::default());
+        assert_eq!(fos_app::script(&format!("const n = {make}; for (let i = 0; i < 1000; i++) n - n"), &host).error, None);
+        host.1.get()
+    };
+    assert!(steps("'0.' + '0'.repeat(300) + '1234567890'.repeat(9)") > steps("'0.5'") + 2 * 1000 * 40);
 }
 
 /// Every kind of code, very long, and run again and again. Lists in code can only
@@ -994,6 +1005,9 @@ fn scripts_are_held_in() {
     assert!(ran.commands.is_empty() && ran.printed == "here\n" && ran.error.unwrap().contains("nope isn't defined"));
     assert!(run("while (true) print('x'.repeat(1000))").printed.len() < 70 << 10);
     assert!(run("while (true) {}").error.unwrap().contains("took too long"));
+    // The largest file fits in a command, and something that takes many times more room doesn't.
+    assert_eq!(run("os({do: 'file.write', path: 'a', content: 'x'.repeat(256 * 1024)})").error, None);
+    assert!(run("os({do: 'file.list', l: Array(20000).fill({a: 0})})").error.unwrap().contains("too large"));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
     assert!(run("let s = 'x'; while (true) s += s").error.is_some());
 }

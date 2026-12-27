@@ -257,8 +257,9 @@ impl<'h> Machine<'h> {
     }
 
     pub fn throw<T>(&mut self, why: &str) -> Res<T> {
-        // It may have a long name in it.
+        // It may have a long name in it, and finding the words takes a while.
         self.charge(why.len())?;
+        self.work(10)?;
         let message = Value::Str(why.into());
         let e = self.alloc(Cell::Object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), message)]))?;
         Err(Error::Thrown(Value::Object(e), self.line))

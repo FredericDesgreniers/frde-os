@@ -67,7 +67,7 @@ fn an_old_disk_becomes_a_new_one() {
     let mut state = State::default();
     let event = |n: u64| {
         let body = Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") };
-        Event { at: 1000 * n, by: Actor::User, cause: None, body }
+        Event { at: 1000 * n, by: Actor::User, cause: None, screen: 0, body }
     };
     (1..=50).for_each(|n| state.apply(&event(n)));
     let snapshot = serde_json::to_vec(&state).unwrap();

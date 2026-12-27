@@ -53,7 +53,7 @@ and the website keeps the version before. `./os publish` tries again. It only
 publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
-  for the page. A second tab can't have it too, so that one runs from memory.
+  for the page. Only one tab can have it, so the machine runs in that one.
   In front of it is a map of which parts were ever written (`log/src/sparse.rs`), because
   the log looks at its whole disk to start, and each read is slow in a browser.
   A disk from before the map is a file with another name.
@@ -62,6 +62,23 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- Other tabs show the same machine (`tabs.rs`). They start from its state, apply the
+  events that follow, and draw that themselves. What you do there goes to the machine as
+  a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
+  what you ask for opens where you asked. Files, chats, timers and apps are shared, so the same
+  app in two tabs is one app.
+- When the tab with the machine is closed, the browser gives the disk to another one. To
+  the machine that is a power cut: a model call is made again, and an interrupted
+  message is left to you. What was half typed in the other tabs stays. The machine also moves by itself, when it isn't
+  busy, from a tab that nobody sees to one that you see, because browsers slow down
+  or stop hidden tabs. If one was stopped before it could move, the others say so.
+- A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
+  shows what it did. There can be 16 at once.
+- The past is only on the disk, so a tab asks the machine for what its History page shows.
+  Two apps that tick at the same time take more room in old history than one after
+  the other, because only ticks in a row become one event there.
+- Tabs with different versions of the page can't share a machine, so the older one loads itself again.
+- All of this is within one browser. Other devices have a machine of their own.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
@@ -86,9 +103,9 @@ publishes `main`, and needs the right to push to the website.
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - At `/os#google`, Home has a button that connects your own Google Calendar and Gmail,
-  only to read. The browser asks Google itself, and keeps the proof in memory: it's gone
-  after an hour or when the page closes, and the website never gets it. What the agent
-  looks up does go to the model, through the website. Google must know the website: make
+  only to read. The browser asks Google itself, and keeps the proof in the memory of the
+  open tabs: it's gone after an hour or when the last one closes, and the website never
+  gets it. What the agent looks up does go to the model, through the website. Google must know the website: make
   a client of the type "Web application" with the redirect address
   `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
 - A phone shows its keyboard when you tap a text: the prompt, an input in an app, or a
@@ -96,7 +113,7 @@ publishes `main`, and needs the right to push to the website.
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
   Enter puts it away, and so does a tap anywhere else, such as on the button that sends.
 - The page and `worker.js` have no automatic test. The rest is tested in
-  `crates/web` and `crates/sim/tests/browser.rs`.
+  `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
 
 ## Test it
 
@@ -254,8 +271,8 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
   and the machine keeps running.
-- Only the app on screen ticks, unless its `every` is a minute or more: then it
-  always does. All of them hear `event(e)`, open or not.
+- Only apps on a screen tick, unless their `every` is a minute or more: those
+  always do. All of them hear `event(e)`, open or not.
 - By itself, an app may give 30 commands at once, and one more every 5 seconds.
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.

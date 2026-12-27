@@ -315,6 +315,22 @@ fn an_agent_makes_its_own_tools() {
     assert!(seen[1].contains("rejected") && seen[2].contains("only: ask, double"), "{seen:?}");
 }
 
+/// What an app opens once its answer is there opens on the screen where the agent was asked.
+#[test]
+fn an_answer_opens_where_it_was_asked() {
+    let (mut rt, mut now) = (runtime(), NOW);
+    let code = "function event(e) { if (e.type === 'web') os({do: 'view.open', name: 'W'}) }
+const actions = {ask: {about: 'ask', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}};";
+    user(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
+    assert!(rt.screen(now, 1, true).unwrap());
+    rt.submit_on(1, now, Actor::User, serde_json::from_value(json!({"do": "prompt", "text": "go"})).unwrap()).unwrap();
+    // Meanwhile the person does something on the other one.
+    user(&mut rt, now, json!({"do": "theme.set", "name": "light"}));
+    let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "W", "action": "ask"})]], seen: vec![] };
+    live(&mut rt, &mut now, 200, &mut agent, &mut |_| EffectResult::Answer { status: 200, body: "fine".into(), truncated: false });
+    assert_eq!((rt.state().open_on(0), rt.state().open_on(1)), (None, Some("W")));
+}
+
 /// A stopped turn doesn't come back, and what an app does by itself is limited.
 #[test]
 fn stopping_and_limits() {

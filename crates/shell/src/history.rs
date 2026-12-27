@@ -38,6 +38,8 @@ pub struct History {
 
 struct Then {
     state: State,
+    /// The view that was open.
+    view: Option<String>,
     /// The screen as it was, with nothing to press.
     screen: Option<Node>,
 }
@@ -52,26 +54,38 @@ impl History {
         self.past.as_ref().map(|p| &p.state)
     }
 
-    /// Get what was asked for. True if the page has changed.
-    pub fn recall(&mut self, all: &mut dyn Past) -> bool {
-        let Some(look) = self.want.take() else { return false };
-        self.oldest = all.oldest().map_or(0, |(n, _)| n);
+    /// Get what was asked for, as seen on a screen. True if the page has changed.
+    pub fn recall(&mut self, all: &mut dyn Past, on: u64) -> bool {
+        let Some(look) = self.want.clone() else { return false };
+        let oldest = all.oldest().map_or(0, |(n, _)| n);
         let here = self.state().map_or(all.present().events, |s| s.events);
         let when = match look {
             Look::Now => {
-                (self.past, self.found) = (None, None);
-                return true;
+                if !all.waiting() {
+                    (self.want, self.oldest, self.past, self.found) = (None, oldest, None, None);
+                }
+                return self.want.is_none();
             }
             Look::Find(text) => {
-                self.found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
-                return true;
+                let found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
+                if !all.waiting() {
+                    (self.want, self.oldest, self.found) = (None, oldest, found);
+                }
+                return self.want.is_none();
             }
             Look::At(when) => Some(when),
             Look::Later => all.after(here).map(Moment::Event),
             Look::Earlier => all.before(here).map(Moment::Event),
         };
         let state = when.and_then(|w| all.past(w)).filter(|s| s.events < all.present().events);
-        self.past = state.map(|state| Then { screen: screen(&state), state });
+        if all.waiting() {
+            return false;
+        }
+        (self.want, self.oldest) = (None, oldest);
+        self.past = state.map(|state| {
+            let view = state.open_on(state.place(on)).map(String::from);
+            Then { screen: view.as_ref().and_then(|v| screen(&state, v)), view, state }
+        });
         true
     }
 
@@ -86,7 +100,7 @@ impl History {
                 ("line", Some((x, _))) => {
                     let width = action["width"].as_i64().unwrap_or(1).max(1);
                     let part = (x as i64).clamp(0, width) as u64;
-                    Look::At(Moment::Event(self.oldest + (now - self.oldest.min(now)) * part / width as u64))
+                    Look::At(Moment::Event(self.oldest.saturating_add(now.saturating_sub(self.oldest).saturating_mul(part) / width as u64)))
                 }
                 _ => Look::Now,
             },
@@ -106,7 +120,7 @@ impl History {
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
-        let x = ((shown.events.saturating_sub(self.oldest)) * (width as u64 - 12) / whole) as i32 + 6;
+        let x = (shown.events.saturating_sub(self.oldest).saturating_mul(width as u64 - 12) / whole) as i32 + 6;
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 3, w, 6]), color: color.into(), radius: 3, ..Default::default() };
         let knob = Shape { circle: Some([x, BAR / 2, 8]), color: "accent".into(), ..Default::default() };
         children.push(Node::Canvas {
@@ -146,7 +160,7 @@ impl History {
         let event = then.events;
         let mut out = vec![];
         let mut back = vec![];
-        if let (Some(name), Some(p)) = (&then.open_view, &self.past) {
+        if let Some((p, name)) = self.past.as_ref().and_then(|p| Some((p, p.view.as_ref()?))) {
             out.extend(p.screen.clone().map(|s| card(&format!("{name}, as it was"), vec![s])));
             back.push(button(format!("Bring {name} back like this"), json!({"do": "rewind", "event": event, "view": name})));
         }
@@ -166,8 +180,8 @@ impl History {
 }
 
 /// The view that was open, drawn from the state then.
-fn screen(s: &State) -> Option<Node> {
-    let v = s.views.get(s.open_view.as_ref()?)?;
+fn screen(s: &State, view: &str) -> Option<Node> {
+    let v = s.views.get(view)?;
     let live = Live(s, s.now);
     let mut tree = if v.is_app() {
         let why = |e: String| text(e, Tone::Bad);

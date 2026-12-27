@@ -367,7 +367,7 @@ fn no_step_takes_forever() {
     let more = [
         ("many objects", vec![chain("{do: 'app.set', name: 'Slow', values: {'state.n': Array(n).fill(l)}}"); 32]),
         ("objects that nobody asked for", vec![chain("{do: 'file.list', l: Array(n).fill(l)}"); 32]),
-        ("small objects", vec![json!({"do": "run", "code": format!("const j = JSON.parse(read('small')); os({{do: 'app.run', name: 'Slow', action: 'x', with: j}})")}); 32]),
+        ("small objects", vec![json!({"do": "run", "code": "const j = JSON.parse(read('small')); os({do: 'app.run', name: 'Slow', action: 'x', with: j})"}); 32]),
         ("code in texts", vec![script("{do: 'app.try', file: 'nested.js'}"); 32]),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
