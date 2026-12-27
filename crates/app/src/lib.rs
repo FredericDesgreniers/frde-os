@@ -15,7 +15,7 @@
 //! app's state is a reduction of its inputs. Whoever calls it keeps both.
 //!
 //! Owns: the language, its limits, and what one run of an app changes.
-//! Never: keeps variables between runs, or carries out the commands an app gives.
+//! Never: keeps the system's copy of an app's variables, or carries out its commands. `App` keeps them only to try one out.
 //! Instead: both go in `harness`; components go in `ui`.
 #![no_std]
 #![forbid(unsafe_code)]

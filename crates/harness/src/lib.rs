@@ -15,8 +15,8 @@
 //! Apps are reductions too. Each input an app takes, from anyone, is an event
 //! that holds what it changed. Nothing of an app lives anywhere else.
 //!
-//! Owns: commands, events, state, effects, agent turns, and what is retried.
-//! Never: talks to a device or the network, draws, or changes state except by applying an event.
+//! Owns: commands, events, state, effects, agent turns, what the model is shown, and what is retried.
+//! Never: talks to a device or the network, draws, or changes state except by applying an event or reading an older snapshot.
 //! Instead: requests go in `effects`, pixels in `ui` and `shell`, the disk format in `log`.
 #![no_std]
 #![forbid(unsafe_code)]

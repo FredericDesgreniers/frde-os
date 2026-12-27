@@ -34,7 +34,7 @@ fn main() {
         }
         Some("check") => check::run(),
         Some("review") => land::review(),
-        Some("land") => land::land(has("--layers-approved")),
+        Some("land") => land::land(has("--owner-said-yes")),
         Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),

@@ -33,19 +33,32 @@ fn changed(dir: &Path) -> Res<Vec<String>> {
     Ok(git(dir, &["diff", "--name-only", "--no-renames", "main...HEAD"])?.lines().map(String::from).collect())
 }
 
-/// Where the review of this change goes. The name comes from the change alone,
-/// so it stays the same when main moves on, and any edit needs a new review.
+/// Where the review of this change goes. The name comes from the exact change,
+/// so any edit needs a new review, but not when main changes other files.
 fn review_file(dir: &Path) -> Res<PathBuf> {
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
-    let hash = format!("git diff-tree -p --binary --full-index {base} HEAD | git patch-id --verbatim");
+    if git(dir, &["diff", "--name-only", &base, "HEAD"])?.is_empty() {
+        return Err("There is nothing here that main doesn't have.".into());
+    }
+    let hash = format!("git diff-tree -p --binary --full-index {base} HEAD | git hash-object --stdin");
     let out = Command::new("sh").current_dir(dir).args(["-c", &hash]).output().map_err(|e| e.to_string())?;
-    let out = String::from_utf8_lossy(&out.stdout);
-    let id = out.split(' ').next().filter(|id| !id.is_empty()).ok_or("There is nothing here that main doesn't have.")?;
-    Ok(dir.join("run/review").join(format!("{id}.md")))
+    let id = String::from_utf8_lossy(&out.stdout);
+    Ok(dir.join("run/review").join(format!("{}.md", id.trim())))
+}
+
+/// What in this change only the owner may decide: who uses what, what a layer
+/// is for, and how that is enforced.
+fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
+    const RULES: &[&str] = &["layers.toml", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/review.md"];
+    let mut out: Vec<String> = changed(dir)?.into_iter().filter(|f| RULES.contains(&f.as_str())).collect();
+    let diff = git(dir, &["diff", "-U0", "main...HEAD", "--", "*.rs"])?;
+    let contract = |l: &&str| ["Owns:", "Never:", "Instead:"].iter().any(|p| l.get(1..).is_some_and(|l| l.starts_with(&format!("//! {p}"))));
+    out.extend(diff.lines().filter(contract).map(String::from));
+    Ok(out)
 }
 
 /// Bring the branch up to date, and return the commit to check.
-fn prepare(dir: &Path, layers_approved: bool) -> Res<String> {
+fn prepare(dir: &Path, owner_said_yes: bool) -> Res<String> {
     head(dir)?;
     git(dir, &["merge", "--no-edit", "main"]).map_err(|e| format!("Merge main and solve the conflicts first.\n{e}"))?;
     let file = review_file(dir)?;
@@ -54,8 +67,10 @@ fn prepare(dir: &Path, layers_approved: bool) -> Res<String> {
     if review.lines().next().map(str::trim) != Some("PASS") {
         return Err(format!("The review found problems ({}):\n\n{review}", file.display()));
     }
-    if !layers_approved && changed(dir)?.iter().any(|f| f == "layers.toml") {
-        return Err("This changes layers.toml. Show the owner that change, and after a yes add --layers-approved.".into());
+    let decisions = for_the_owner(dir)?;
+    if !owner_said_yes && !decisions.is_empty() {
+        let what = decisions.join("\n");
+        return Err(format!("This changes the architecture or how it's enforced:\n\n{what}\n\nShow the owner, and after a yes add --owner-said-yes."));
     }
     head(dir)
 }
@@ -104,9 +119,16 @@ pub fn review() {
     }
 }
 
-pub fn land(layers_approved: bool) {
+pub fn land(owner_said_yes: bool) {
     let dir = root();
-    let commit = or_stop(prepare(&dir, layers_approved));
+    let before = or_stop(head(&dir));
+    let commit = or_stop(prepare(&dir, owner_said_yes));
+    if commit != before {
+        // Main may have brought new checks, and this program still has the old ones.
+        println!("merged main, starting again with its checks");
+        let again = Command::new(dir.join("os")).args(std::env::args().skip(1)).status().expect("run ./os");
+        exit(again.code().unwrap_or(1));
+    }
     check::run();
     e2e::run(&[]);
     or_stop(advance(&dir, &commit));
@@ -155,6 +177,11 @@ fn only_reviewed_and_current_work_lands() {
     // Any edit needs a new review, even one that only changes spaces or bytes.
     commit("b", " 1");
     refused(prepare(&dir, false), "Nobody has reviewed");
+    let twice = "one\ntwo\nthree\n".repeat(3);
+    commit("b", &twice.replacen("two", "two\nmore", 1));
+    pass();
+    commit("b", &twice.replacen("three\none\ntwo", "three\none\ntwo\nmore", 1));
+    refused(prepare(&dir, false), "Nobody has reviewed");
     commit("b", "\0\x01");
     pass();
     commit("b", "\0\x02");
@@ -174,6 +201,10 @@ fn only_reviewed_and_current_work_lands() {
     assert_eq!(g(&["rev-parse", "main"]), checked);
 
     // The owner decides about the layers. Main moves its own folder along.
+    commit("c.rs", "//! Never: anything\n");
+    pass();
+    refused(prepare(&dir, false), "+//! Never: anything");
+    commit("c.rs", "");
     commit("layers.toml", "");
     pass();
     refused(prepare(&dir, false), "owner");

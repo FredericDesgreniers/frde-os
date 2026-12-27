@@ -45,7 +45,11 @@ pub fn crates() -> Vec<Crate> {
     let out = cargo().args(["metadata", "--no-deps", "--format-version=1"]).output().expect("run cargo");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let all: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let local = |path: &Value| path.as_str().unwrap().strip_prefix(root().to_str().unwrap()).unwrap()[1..].to_string();
+    read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
+}
+
+fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
+    let local = |path: &Value| path.as_str().unwrap().strip_prefix(root).unwrap()[1..].to_string();
     let list = |v: &Value| v.as_array().unwrap().clone();
     list(&all["packages"])
         .iter()
@@ -58,13 +62,23 @@ pub fn crates() -> Vec<Crate> {
                     uses.extend(list(&d["features"]).iter().map(|f| format!("{name}/{}", f.as_str().unwrap())));
                 }
             }
+            // A feature can also be turned on from a list of features, or by default.
+            for (feature, on) in p["features"].as_object().unwrap() {
+                for f in list(on).iter().map(|f| f.as_str().unwrap()) {
+                    if feature == "default" {
+                        uses.insert(format!("{}/{f}", p["name"].as_str().unwrap()));
+                    } else if f.contains('/') {
+                        uses.insert(f.replace('?', ""));
+                    }
+                }
+            }
             let main = |t: &&Value| ["lib", "bin"].iter().any(|k| t["kind"][0] == *k);
             let file = local(&list(&p["targets"]).iter().find(main).expect("a library or a program")["src_path"]);
             Crate {
                 name: p["name"].as_str().unwrap().into(),
                 folder: local(&p["manifest_path"]).replace("Cargo.toml", ""),
                 uses,
-                text: fs::read_to_string(root().join(&file)).unwrap(),
+                text: text(&file),
                 file,
             }
         })
@@ -91,8 +105,9 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
         };
         for used in c.uses.difference(&layer.uses) {
             out.push(format!(
-                "{name} uses {used}, which layers.toml doesn't allow. The code probably belongs in another layer:\n{contract}\n\
-                 If it really belongs here, ask the owner to allow it."
+                "{name} uses {used}, which layers.toml doesn't allow. The code probably belongs in another layer:\n{}\n\
+                 If it really belongs here, ask the owner to allow it.",
+                contract.find("Owns:").map_or("", |at| &contract[at..])
             ));
         }
         for unused in layer.uses.difference(&c.uses) {
@@ -128,7 +143,7 @@ pub fn run() {
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--workspace", "--exclude", "fos-kernel", "--all-targets"];
     let kernel = ["clippy", "--quiet", "-p", "fos-kernel", "--target", TARGET];
-    let steps = [("clippy", [&clippy[..], &strict].concat()), ("clippy, kernel", [&kernel[..], &strict].concat()), ("tests", vec!["test", "--quiet"])];
+    let steps = [("clippy", [&clippy[..], &strict].concat()), ("clippy, kernel", [&kernel[..], &strict].concat()), ("tests", vec!["test", "--quiet", "--workspace", "--exclude", "fos-kernel"])];
     let ok = thread::scope(|s| {
         let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
         running.map(|r| r.join().unwrap())
@@ -157,6 +172,24 @@ mod tests {
     fn the_layers_are_in_order() {
         let wrong = problems(&layers(), &crates());
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    /// However a feature is turned on, it shows.
+    #[test]
+    fn features_are_found() {
+        let uses = |dependency: Value, features: Value| {
+            let target = serde_json::json!({"kind": ["lib"], "src_path": "/r/a/lib.rs"});
+            let p = serde_json::json!({"name": "a", "manifest_path": "/r/a/Cargo.toml", "targets": [target],
+                "dependencies": [dependency], "features": features});
+            let all = read(&serde_json::json!({"packages": [p]}), "/r", |_| String::new());
+            all[0].uses.iter().cloned().collect::<Vec<_>>().join(" ")
+        };
+        let b = |features: Value| serde_json::json!({"name": "b", "path": "/r/b", "features": features});
+        let none = serde_json::json!([]);
+        assert_eq!(uses(b(none.clone()), serde_json::json!({"x": []})), "b");
+        assert_eq!(uses(b(serde_json::json!(["x"])), serde_json::json!({})), "b b/x");
+        assert_eq!(uses(b(none.clone()), serde_json::json!({"y": ["b?/x"]})), "b b/x");
+        assert_eq!(uses(b(none), serde_json::json!({"default": ["y"], "y": []})), "a/y b");
     }
 
     #[test]

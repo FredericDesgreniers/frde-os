@@ -1,7 +1,8 @@
 # Working on frde_os
 
 An operating system in Rust with an agent harness at its core. Read `README.md`
-first: it has the layers, the commands and the rules that the tests enforce.
+first for the principles and layers, then `docs/reference.md` for the commands,
+the limits and the rules that the tests enforce.
 
 ## Decisions that stand
 
@@ -19,7 +20,8 @@ first: it has the layers, the commands and the rules that the tests enforce.
 - The top of each `lib.rs` or `main.rs` says what the layer owns, what it never
   does, and where that goes instead. Read it before you add something there.
 - `layers.toml` says who may use what. Changing it, or making a contract weaker,
-  is the owner's decision: ask first.
+  is the owner's decision: ask first. So is changing the checks or the review
+  themselves. After a yes, land with `./os land --owner-said-yes`.
 - Put a rule where it's strongest: a type that makes the mistake impossible, then
   `./os check`, then a test, and a review only for what needs judgement. When a
   review finds the same kind of problem twice, move it up.
@@ -63,4 +65,5 @@ first: it has the layers, the commands and the rules that the tests enforce.
 - The simplest thing that works. Little code, few dependencies, no unused options.
 - Comments say why, in plain words. Text on the screen is for people, not developers.
 - `log`, `harness`, `net`, `effects`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.
-- Update `README.md` when behaviour or limits change.
+- Update `docs/reference.md` when behaviour or limits change, and `README.md` when
+  the principles or layers do. Keep the README short.

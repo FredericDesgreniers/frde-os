@@ -1,0 +1,135 @@
+# frde_os reference
+
+The details behind the [README](../README.md).
+
+## Try it
+
+```sh
+./os run            # boot in a QEMU window (--fresh erases the virtual disk)
+```
+
+Without a display, as over SSH, it prints an address to open in your browser
+instead (`--web` always does this). Anyone who has the whole address can use the
+machine, and the connection is plain HTTP, so keep it to networks you trust.
+`--name=x` runs a second, separate machine with its own disk.
+
+Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
+and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
+on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
+hard it thinks. The key stays on the host, which prints the cost of every call.
+Prompts, chat and the start of each file go to OpenRouter.
+
+Without a key, or with `--model=simulated`, a free script answers instead. It knows
+`plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
+`write a note`, `delete a file` and `make a game`. The network is real: `/get news.ycombinator.com` downloads a
+page. `/help` lists the commands that work without a model. Stop it at any
+moment and run it again: everything that was saved is still there.
+
+Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, and Rust through `rustup`.
+
+## Test it
+
+```sh
+./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
+./os e2e                   # real boots in QEMU, with typed input and pulled plugs
+./os eval [model...]       # score real models on 36 everyday requests, three times each (--detail shows failures)
+CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
+CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
+```
+
+A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
+world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
+
+## Layers
+
+`layers.toml` says which layer may use what, and the top of each `lib.rs` or
+`main.rs` says what the layer owns. `./os check` enforces the first. For the
+second, `./os review` prints a brief for an agent that didn't write the change.
+
+`./os land` merges `main` into the branch, asks for a review that passed, runs
+`./os check` and `./os e2e`, and then moves `main`. Any edit needs a new review,
+and so does a change on `main` to the same files. Two things are taken on trust:
+that someone else wrote the review, and that `--owner-said-yes` is true. It is
+needed to change `layers.toml`, a contract, or the checks themselves. Nothing
+stops anyone from moving `main` with plain git.
+
+## Network stack
+
+It is ours except for encryption, which comes from rustls and RustCrypto. The
+simulator tests it against a different TCP (smoltcp) and a different TLS
+implementation (ring).
+
+## What an agent can do
+
+Everything, without asking: files, timers, views, messages, web requests with
+any method, prompting itself, and restarting. Every event records who caused it.
+`Runtime::run` in `crates/harness` is the one place every command passes, so
+that is where a later layer could judge them.
+
+## Apps
+
+A view is either a fixed tree of components or code that returns one. The code
+is a subset of JavaScript, run by our own interpreter:
+
+```js
+let state = {count: 0};                  // also survives new versions of the code
+let every = 1000;                        // milliseconds between ticks
+function tick() { state.count++ }
+function key(k) { if (k === " ") state.count = 0 }
+function event(e) { if (e.type === "timer") os({do: "theme.set", name: "light"}) }
+function view() {
+  return [
+    {type: "text", text: `${state.count} seconds`},
+    {type: "button", label: "Reset", action: () => { state.count = 0 }}
+  ];
+}
+```
+
+An app is a reduction of the log and holds nothing itself. For each key, press,
+tick or system event, the harness loads the app's variables, runs the code once,
+and writes one event with the input and what it changed. Commands the app gives
+are in the same batch, so a power cut leaves all of it or nothing. The screen
+runs `view()`, which can't change anything.
+
+Because of that an agent can read every variable of every app (`view.read`), use
+it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
+
+- `os(command)` does anything an agent can do, including asking the agent.
+  `read(path)` and `files()` read files. A `canvas` component draws shapes and
+  takes clicks.
+- New code is tried on a copy first. If it fails, the agent gets the error and
+  the line, and the old version stays.
+- Each call has a limit on steps and memory, so a stuck app shows an error
+  and the machine keeps running.
+- Only the app on screen ticks. All of them hear `event(e)`, open or not.
+- Ticks are written together every quarter of a second, so a power cut can take
+  back that much of an app's own motion. What you or an agent do is written at once.
+- What's typed into a field becomes an event when a button is pressed, not letter by letter.
+- An app's variables hold at most 128 KiB together. Functions made while it runs
+  can't be kept, and are refused with an explanation.
+- Classes, regular expressions and `async` are missing.
+  `crates/harness/src/instructions.md` describes the rest.
+
+## Rules the tests enforce
+
+- An event reported as saved is never lost, whenever the power fails.
+- An app, the commands it gave and what it was given always agree, whenever the power fails.
+- Damage to one mirror is repaired. Damage to both is refused, never hidden,
+  except when it hits only the very last batch: that looks like a torn write.
+- Messages and web requests that change something are never repeated by
+  themselves. If one is interrupted, the user or an agent decides.
+- Work that needs the network waits for it, also across restarts.
+- Downloads arrive exact or not at all, however bad the connection.
+- A site with an expired, mismatched or untrusted certificate is never sent anything.
+- Any component tree from a model is either rejected or drawn inside its area.
+
+## Not there yet
+
+- **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
+  PC needs NVMe, USB and its own network card driver.
+- **Network limits.** IPv4 only, and only outgoing connections. Files hold at
+  most 64 KiB, so longer pages are cut off.
+- **Isolation.** Everything runs in one address space on one core. There are no
+  separate processes. Apps are held in by their interpreter, and don't tick in
+  the background.
+- **Full history.** Compaction keeps the state and drops old events.
