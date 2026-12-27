@@ -561,7 +561,26 @@ fn the_page_knows_where_texts_are() {
     tap(&mut p, both[0]);
     assert_eq!(typed(&mut p, "hi").as_deref(), Some("hi"));
 
+    // With more lines, there is also room above the round button.
+    p.event(Event::Key("Cut".into()), b"").unwrap();
+    let long = "many words ".repeat(12);
+    assert_eq!(typed(&mut p, &long).as_deref(), Some(&*long));
+    let more = texts(&mut p).unwrap();
+    assert_eq!(more.len(), 3);
+    for part in &more[..2] {
+        tap(&mut p, both[1]);
+        tap(&mut p, *part);
+        assert_eq!(typed(&mut p, "x").unwrap().len(), long.len() + 1);
+        p.event(Event::Key("Cut".into()), b"").unwrap();
+        typed(&mut p, &long);
+        texts(&mut p);
+    }
+
     // An open conversation is in front of the page.
+    p.event(Event::Key("Cut".into()), b"").unwrap();
+    texts(&mut p);
     p.event(Event::Key("Meta".into()), b"").unwrap();
-    assert_eq!(texts(&mut p).unwrap().len(), 1);
+    let input = both[1];
+    let open = texts(&mut p).unwrap();
+    assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
 }

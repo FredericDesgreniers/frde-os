@@ -622,12 +622,13 @@ impl Shell {
     /// and the inputs of the page. A phone shows its keyboard for these. What
     /// the agent just said can be in front of an input for a moment.
     pub fn texts(&self) -> Vec<Rect> {
-        let mut texts = Vec::from([self.agent.prompt_at()]);
+        let mut texts = Vec::from(self.agent.prompt_at());
         if !self.agent.is_open() {
             let seen = Rect { h: self.agent.top() - self.content.y, ..self.content };
             let inputs = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Input { .. }));
-            texts.extend(inputs.map(|h| self.on_screen(h.rect).intersect(&seen)).filter(|r| !r.is_empty()));
+            texts.extend(inputs.map(|h| self.on_screen(h.rect).intersect(&seen)));
         }
+        texts.retain(|r| !r.is_empty());
         texts
     }
 

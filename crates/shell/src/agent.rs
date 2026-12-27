@@ -237,10 +237,12 @@ impl Agent {
     }
 
     /// Where a click is for the prompt, as it was last drawn.
-    pub fn prompt_at(&self) -> Rect {
+    /// The second part is above the round button, next to the upper lines.
+    pub fn prompt_at(&self) -> [Rect; 2] {
         let p = self.panel;
         let top = self.lines.first().map_or(p.y, |l| p.y.max(l.y - PILL / 2));
-        Rect { y: top, w: if has_button(p) { p.w - PILL } else { p.w }, h: p.y + p.h - top, ..p }
+        let (h, side) = (p.y + p.h - top, if has_button(p) { PILL } else { 0 });
+        [Rect::new(p.x, top, p.w - side, h), Rect::new(p.x + p.w - side, top, side, h - PILL)]
     }
 
     /// How far down the page can be clicked, before this layer is in front.
