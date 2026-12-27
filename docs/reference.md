@@ -94,6 +94,7 @@ publishes `main`, and needs the right to push to the website.
 - A phone shows its keyboard when you tap a text: the prompt, an input in an app, or a
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
+  A tap anywhere else, such as on the button that sends, puts it away.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web` and `crates/sim/tests/browser.rs`.
 
@@ -111,6 +112,19 @@ CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the sam
 A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
 world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
+`./os check` runs a test program only if it isn't, byte for byte, the one that
+passed last time in this checkout. Seeds are fixed, so the same program does the
+same. Always run are tests that encrypt, since their keys are new every time, the
+tests of a crate that uses files, the clock, the network or other programs, and
+everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
+that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel and the same
+`./os`, except `internet`. A failure makes it run again until it passes. To repeat a case, name it. To repeat everything,
+delete `target/passed` and `target/rules/passed`.
+
+Only one checkout at a time runs tests, one runs e2e and one lands. The others
+wait, and say so. What `check` builds and runs goes behind everything else on the
+computer, except for the tests of the rules, which have a time limit.
+
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.rs` or
@@ -123,7 +137,7 @@ and so does a change on `main` to the same files. Three things are taken on trus
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+`passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 

@@ -69,6 +69,9 @@ the limits and the rules that the tests enforce.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If
   landing says that the website stayed behind, solve it and run `./os publish`.
+- `check` and `e2e` skip what already passed exactly as it is now, so running them
+  again is cheap. For one test, use `cargo test --test screen undo`. With `-p` or
+  `--release`, cargo builds everything another time.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

@@ -1,5 +1,6 @@
 [alias]
-xtask = "run --quiet --release -p xtask --"
+# As the tests are built, so that what they share is built once.
+xtask = "run --quiet --profile test -p xtask --"
 
 # Which extensions the kernel offers. `./os run --edition=<file>` names another list.
 [env]
@@ -9,6 +10,9 @@ FRDE_OS_EDITION = { value = "extensions/computer.rs", relative = true }
 # `./os e2e` looks for them in the result, because a name that changed is ignored.
 [target.x86_64-unknown-uefi]
 rustflags = [
+    # The same source gives the same file, so `./os e2e` can tell what it has seen.
+    "-Clink-arg=/Brepro",
+    "-Clink-arg=/DEBUG:NONE",
     "--cfg=aes_backend=\"soft\"",
     "--cfg=polyval_backend=\"soft\"",
     "--cfg=poly1305_backend=\"soft\"",
