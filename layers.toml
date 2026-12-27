@@ -15,7 +15,10 @@
 [fos-log]
 pure = true
 uses = ["miniz_oxide"]
-attacks = ["crates/sim/tests/log_chaos.rs fuzz_open_garbage"]
+attacks = [
+    "crates/sim/tests/history.rs a_damaged_old_disk_is_never_trusted",
+    "crates/sim/tests/log_chaos.rs fuzz_open_garbage",
+]
 
 [fos-net]
 pure = true

@@ -21,6 +21,8 @@ extern "C" {
     fn request(json: *const u8, len: usize);
     /// Show part of the picture: its pixels, size, and the part.
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
+    /// Text for the clipboard.
+    fn copied(text: *const u8, len: usize);
     fn power(reboot: i32);
 }
 
@@ -115,7 +117,10 @@ extern "C" fn start(now: f64, salt: u32, bytes: f64) {
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
-                notice = "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.";
+                notice = match e {
+                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                };
             }
         }
     }
@@ -149,6 +154,10 @@ extern "C" fn step(now: f64, up: f64) {
         let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
+    }
+    if let Some(text) = out.copied {
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { copied(text.as_ptr(), text.len()) }
     }
     if let Some(r) = out.drawn {
         MACHINE.with_borrow(|m| {

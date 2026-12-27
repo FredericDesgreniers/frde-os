@@ -89,7 +89,7 @@ const send = event => { if (socket.readyState === 1) socket.send(JSON.stringify(
 // that any keyboard works here.
 const plain = { " ": "spc", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", "\\": "backslash", ";": "semicolon", "'": "apostrophe", "`": "grave_accent", ",": "comma", ".": "dot", "/": "slash" };
 const shifted = { "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus", "+": "equal", "{": "bracket_left", "}": "bracket_right", "|": "backslash", ":": "semicolon", '"': "apostrophe", "~": "grave_accent", "<": "comma", ">": "dot", "?": "slash" };
-const named = { Enter: "ret", Backspace: "backspace", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pgup", PageDown: "pgdn", F1: "f1", F2: "f2", F3: "f3", F4: "f4" };
+const named = { Enter: "ret", Backspace: "backspace", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pgup", PageDown: "pgdn", Home: "home", End: "end", Delete: "delete", F1: "f1", F2: "f2", F3: "f3", F4: "f4" };
 function type(c) {
   if (/^[a-z0-9]$/.test(c)) send({ keys: [c] });
   else if (/^[A-Z]$/.test(c)) send({ keys: ["shift", c.toLowerCase()] });
@@ -97,9 +97,13 @@ function type(c) {
   else if (shifted[c]) send({ keys: ["shift", shifted[c]] });
 }
 addEventListener("keydown", e => {
+  if (e.ctrlKey && /^([acx]|Arrow(Left|Right)|Backspace|Delete)$/.test(e.key)) {
+    send({ keys: ["ctrl", ...(e.shiftKey ? ["shift"] : []), named[e.key] ?? e.key] });
+    return e.preventDefault();
+  }
   if (e.ctrlKey || e.metaKey) return;
   if (e.key === "Tab") send({ keys: e.shiftKey ? ["shift", "tab"] : ["tab"] });
-  else if (named[e.key]) send({ keys: [named[e.key]] });
+  else if (named[e.key]) send({ keys: e.shiftKey ? ["shift", named[e.key]] : [named[e.key]] });
   else if (e.key.length === 1) type(e.key);
   else return;
   e.preventDefault();

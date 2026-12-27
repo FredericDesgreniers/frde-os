@@ -123,6 +123,26 @@ fn a_suggestion_is_like_typing_it() {
     assert!(typed == suggested);
 }
 
+/// What is copied goes to the page once, and only if there was something.
+#[test]
+fn copied_text_reaches_the_page() {
+    let mut p = Page::new(6);
+    for (keys, expected) in [
+        (&["Copy"][..], None),
+        (&["h", "i", " ", "y", "o", "u", "Copy"], None),
+        (&["SelectWordLeft", "Copy"], Some("you")),
+        (&["EraseLeft", "All", "Cut"], Some("hi ")),
+        (&["All", "Copy", "EraseNowhere", "Move"], None),
+    ] {
+        for k in keys {
+            p.event(Event::Key((*k).into()), b"").unwrap();
+        }
+        let up = p.up;
+        assert_eq!(p.m().step(NOW + up, up).unwrap().copied.as_deref(), expected, "{keys:?}");
+        assert_eq!(p.m().step(NOW + up, up).unwrap().copied, None);
+    }
+}
+
 /// What the page knows about a request decides whether it is ever repeated.
 #[test]
 fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
@@ -164,7 +184,7 @@ fn only_sites_that_allow_it_are_reached() {
     let id = p.waiting.pop().unwrap().0;
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"Under the Dome").unwrap();
     p.run(3);
-    assert_eq!(p.m().state().files["show"].content.to_string(), "Under the Dome");
+    assert_eq!(p.m().state().files["show"].content.as_ref(), "Under the Dome");
     let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
     assert!(chat.contains("only uses services that allow it"), "{chat}");
 }
@@ -226,11 +246,26 @@ fn a_hostile_page_changes_nothing() {
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
-            let e = match rng.below(7) {
-                6 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
+            let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
+            let e = match rng.below(10) {
+                9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => Event::Wheel(n),
                 2 => Event::Size(n % 500, n % 400),
+                4 => Event::Click(any(&mut rng), any(&mut rng)),
+                5 => {
+                    // A drag only counts after a click in a text, such as the prompt.
+                    let (picture, w) = p.m().frame();
+                    let (w, h) = (w, picture.len() as i32 / w);
+                    p.event(Event::Key("é".into()), b"").unwrap();
+                    p.event(Event::Click(w / 2, h - 47), b"").unwrap();
+                    Event::Drag(any(&mut rng), any(&mut rng))
+                }
+                6 => {
+                    let way = *rng.pick(&["Move", "Select", "Erase", "All", "Copy", "Cut", ""]);
+                    let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
+                    Event::Key(format!("{way}{to}"))
+                }
                 3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
@@ -331,4 +366,19 @@ fn chaos() {
         assert!(!asked || (s.open_view.as_deref() == Some("Today") && s.turns.is_empty()), "seed {seed}");
     }
     assert!(cuts > 20, "only {cuts} power cuts");
+}
+
+/// The History page shows the past here too.
+#[test]
+fn the_past_is_shown() {
+    let mut p = Page::new(8);
+    p.event(Event::Ask("/write todo milk".into()), b"").unwrap();
+    p.run(200);
+    p.event(Event::Key("F3".into()), b"").unwrap();
+    p.run(200);
+    let now = p.m().frame().0.to_vec();
+    p.event(Event::Key("ArrowLeft".into()), b"").unwrap();
+    p.run(200);
+    let then = p.m().frame().0.to_vec();
+    assert!(now.iter().zip(&then).filter(|(a, b)| a != b).count() > 1000, "it looks the same");
 }

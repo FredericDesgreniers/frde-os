@@ -8,9 +8,10 @@
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
 //!   cargo xtask check                        layers, clippy and simulated tests
 //!   cargo xtask review                       print what a reviewer needs for this branch
-//!   cargo xtask land                         check everything and move main to this branch
+//!   cargo xtask land                         check everything, move main to this branch, and publish it
+//!   cargo xtask publish                      put main on the website, if landing couldn't
 //!
-//! Owns: building, running and testing the system on a computer with Linux.
+//! Owns: building, running and testing the system on a computer with Linux, and putting it on the website.
 //! Never: holds behaviour of the system itself.
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
 //! Distrusts: whoever connects to the viewer.
@@ -42,7 +43,8 @@ fn main() {
             run(name, model, has("--fresh"), has("--web"), has("--headless"))
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
-        Some("site") if args.len() == 2 => site::build(args[1].as_ref()),
+        Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
+        Some("publish") => land::or_stop(site::publish()),
         Some("check") => check::run(),
         Some("review") => land::review(),
         Some("land") => land::land(has("--owner-said-yes")),
@@ -50,7 +52,7 @@ fn main() {
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | connect google [file] | e2e [name...] | eval [model...] | build | site <folder> | check | review | land");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--web | --headless] | connect google [file] | e2e [name...] | eval [model...] | build | site <folder> | check | review | land | publish");
             std::process::exit(2);
         }
     }

@@ -24,6 +24,8 @@ pub struct Stats {
     pub fetched: u64,
     pub outages: u64,
     pub compactions: u64,
+    /// How often a batch didn't fit while the other area still had to go to history.
+    pub squeezed: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
     /// How often an app heard an answer from the web.
@@ -34,17 +36,21 @@ pub struct Stats {
     pub erased: u64,
     /// How often text was added at the start of a file that was erased later.
     pub fronted: u64,
+    /// How often an agent erased one.
+    pub regretted: u64,
+    /// How often it wrote it in the same batch, and that didn't fit in the live area.
+    pub spilled: u64,
     /// How often an agent wrote such a file.
     pub confided: u64,
     /// How often an agent read something that was erased later.
     pub quoted: u64,
     /// How often one tried to while it was being erased.
     pub peeked: u64,
-    /// Which commands were given, by anyone.
+    /// Which commands agents gave. They can do all that a user can, so they must try it.
     pub commands: BTreeSet<usize>,
 }
 
-/// How many commands there are.
+/// How many commands there are. Raise it with every number that you add below.
 pub const COMMANDS: usize = 30;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
@@ -120,6 +126,16 @@ fn print(s: &State) -> String {
     let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
     lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
     serde_json::to_string(&s).expect("a state is JSON")
+}
+
+/// Whether only ticks happened after event `shown`, up to the moment that this
+/// state is from. Those may be joined. If anything else did, history has lost it.
+pub fn only_ticks_since(shown: u64, state: &str) -> bool {
+    let s: serde_json::Value = serde_json::from_str(state).expect("a state");
+    let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
+    // Ticks in a row have the number of the first.
+    let ticks = s["ticked"].as_u64().expect("a number") > 0;
+    shown + ticks as u64 >= last
 }
 
 impl World {
@@ -218,11 +234,16 @@ impl World {
     /// What we can still see of the past is what happened then.
     fn look_back(&mut self, times: u64) {
         let seen = std::mem::take(&mut self.seen);
+        // A disk that can't be read right now shows less, so look without that.
+        let disk = self.rt().device();
+        let faults = (disk.io_error_permille, disk.crash_in.take());
+        disk.io_error_permille = 0;
         let numbers: Vec<u64> = seen.keys().copied().collect();
         for _ in 0..times {
             let n = *self.rng.pick(&numbers);
             let Some(past) = self.rt().past(Moment::Event(n)) else { continue };
             assert!(past.events <= n, "seed {}: asked for event {n}, got {}", self.seed, past.events);
+            assert!(only_ticks_since(past.events, &seen[&n]), "seed {}: asked for event {n}, got {}, and something happened in between", self.seed, past.events);
             if let Some(was) = seen.get(&past.events) {
                 let is = print(&past);
                 let at = is.bytes().zip(was.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(100);
@@ -231,6 +252,8 @@ impl World {
                 self.stats.looks_back += 1;
             }
         }
+        let disk = self.rt().device();
+        (disk.io_error_permille, disk.crash_in) = faults;
         self.seen = seen;
     }
 
@@ -266,7 +289,6 @@ impl World {
 
     fn submit(&mut self, c: Command) -> Option<Outcome> {
         let now = self.now;
-        self.stats.commands.insert(number(&c));
         let r = self.rt().submit(now, Actor::User, c);
         self.settle(r)
     }
@@ -330,6 +352,10 @@ impl World {
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
                         assert!(was.views.iter().map(|(n, v)| (n, &v.vars)).eq(is.views.iter().map(|(n, v)| (n, &v.vars))), "seed {}: apps", self.seed);
+                        let now = is.now; // the clock outside can jump back, but time inside doesn't
+                        let timers = was.timers.iter().filter(|(_, t)| t.due > now).map(|(id, t)| (id, t.due));
+                        let set: Vec<_> = is.timers.iter().map(|(id, t)| (id, t.due)).collect();
+                        assert!(timers.eq(set), "seed {}: timers", self.seed);
                         assert!((&was.theme, &was.open_view) == (&is.theme, &is.open_view), "seed {}: screen", self.seed);
                     }
                 }
@@ -397,8 +423,10 @@ impl World {
         }
     }
 
-    /// Note which commands an agent is about to give.
-    fn watch(&mut self, reply: &str) {
+    /// Note which commands an agent is about to give. The result is the files that
+    /// it will erase, if the reply counts, with the words that are in them by then.
+    fn watch(&mut self, reply: &str) -> BTreeMap<String, Vec<String>> {
+        let mut erases = BTreeMap::new();
         let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
         for c in reply["commands"].as_array().into_iter().flatten() {
             let Ok(c) = serde_json::from_value::<Command>(c.clone()) else { continue };
@@ -412,9 +440,14 @@ impl World {
                     self.stats.confided += 1;
                 }
                 Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
+                Command::FileErase { path } if !state.erasing.contains_key(path) && !erases.contains_key(path) => {
+                    let words = self.hidden.iter().filter(|(p, _)| p == path).map(|(_, word)| word.clone()).collect();
+                    erases.insert(path.clone(), words);
+                }
                 _ => {}
             }
         }
+        erases
     }
 
     /// Start new work, and finish whatever is due, not always successfully.
@@ -446,6 +479,7 @@ impl World {
             }
             let w = self.work.remove(i);
             let failure = if self.faults { self.rng.below(10) } else { 9 };
+            let (mut erases, known) = (BTreeMap::new(), self.hidden.len());
             let result = match (&w.start.kind, failure) {
                 (_, 0) => EffectResult::Failed("offline".into()),
                 (k, 1) if !k.repeatable() => {
@@ -457,7 +491,7 @@ impl World {
                 (_, 2) => continue, // the answer never arrives
                 (EffectKind::Model { turn }, _) => {
                     let reply = model::chaotic(&mut self.rng, *turn);
-                    self.watch(&reply);
+                    erases = self.watch(&reply);
                     EffectResult::Ok(reply)
                 }
                 (EffectKind::Web(web), _) => {
@@ -474,12 +508,32 @@ impl World {
                     EffectResult::Ok("sent".into())
                 }
             };
+            // Now and then the user pastes so much first that the reply may not fit.
+            let flood = !erases.is_empty() && self.rng.below(2) == 0;
+            while flood && self.rt().log().used_percent() < 90 {
+                let content = self.rng.next().to_string().repeat(180);
+                if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {
+                    return;
+                }
+            }
+            let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
             self.stats.told += self.rt().state().listener(w.start.id).is_some() as u64;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {
                     return;
+                }
+            }
+            let new: Vec<String> = self.hidden[known..].iter().map(|(_, word)| word.clone()).collect();
+            let spilled = self.rt().log().generation() > gen;
+            self.stats.squeezed += (spilled && unmoved) as u64;
+            for (path, words) in erases {
+                if self.rt().state().erasing.contains_key(&path) {
+                    self.stats.regretted += 1;
+                    self.stats.spilled += (spilled && words.iter().any(|w| new.contains(w))) as u64;
+                    self.hidden.retain(|(_, word)| !words.contains(word));
+                    self.secrets.extend(words);
                 }
             }
         }

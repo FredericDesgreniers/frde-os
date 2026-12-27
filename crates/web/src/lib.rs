@@ -13,13 +13,12 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Intent, Key, Moved, Shell, Status};
+use fos_shell::{Edit, Intent, Key, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 use sites::Fetches;
 
 pub use sites::SERVICES;
-const FRAME_MS: u64 = 16;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
@@ -28,9 +27,11 @@ const HEIGHTS: (i32, i32) = (320, 2880);
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
-    /// As in a browser's `KeyboardEvent.key`.
+    /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
     Key(String),
     Click(i32, i32),
+    /// The pointer moved with its button down.
+    Drag(i32, i32),
     /// Pixels, downwards.
     Wheel(i32),
     /// One of the requests that the page suggests.
@@ -64,8 +65,30 @@ fn key(name: &str) -> Option<Key> {
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
         "Meta" => Key::Agent,
-        _ => Key::F(name.strip_prefix('F')?.parse().ok()?),
+        "All" => Key::Edit(Edit::All),
+        "Copy" => Key::Edit(Edit::Copy),
+        "Cut" => Key::Edit(Edit::Cut),
+        _ => return edit(name).or_else(|| Some(Key::F(name.strip_prefix('F')?.parse().ok()?))),
     })
+}
+
+fn edit(name: &str) -> Option<Key> {
+    let ways = ["Move", "Select", "Erase"];
+    let (way, to) = ways.iter().find_map(|w| Some((*w, name.strip_prefix(w)?)))?;
+    let to = match to {
+        "Left" => To::Left,
+        "Right" => To::Right,
+        "WordLeft" => To::WordLeft,
+        "WordRight" => To::WordRight,
+        "Start" => To::Start,
+        "End" => To::End,
+        _ => return None,
+    };
+    Some(Key::Edit(match way {
+        "Move" => Edit::Move(to),
+        "Select" => Edit::Select(to),
+        _ => Edit::Erase(to),
+    }))
 }
 
 /// What the page has to do after a step.
@@ -74,6 +97,8 @@ pub struct Step {
     pub requests: Vec<(u64, Request)>,
     /// The part of the picture that changed.
     pub drawn: Option<Rect>,
+    /// Text for the browser's clipboard.
+    pub copied: Option<String>,
     /// Turn off, or on again.
     pub power: Option<bool>,
 }
@@ -137,9 +162,19 @@ impl<D: BlockDevice> Machine<D> {
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
         self.dirty = true;
+        let (w, h) = self.size;
+        let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         let intent = match event {
             Event::Key(name) => key(&name).and_then(|k| self.shell.key(k, self.rt.state())),
-            Event::Click(x, y) => self.shell.click(x, y, self.rt.state()),
+            Event::Click(x, y) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.click(x, y, self.rt.state())
+            }
+            Event::Drag(x, y) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.drag(x, y);
+                None
+            }
             Event::Wheel(d) => {
                 self.shell.wheel(d);
                 None
@@ -179,7 +214,7 @@ impl<D: BlockDevice> Machine<D> {
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step::default();
+        let mut out = Step { copied: self.shell.take_copied(), ..Step::default() };
         if let Some(c) = self.shell.left(self.rt.state()) {
             self.rt.submit(now, Actor::User, c)?;
         }
@@ -199,23 +234,24 @@ impl<D: BlockDevice> Machine<D> {
         out.requests = self.fetches.due(up);
 
         let seen = (self.rt.state().events, self.rt.beat());
-        self.dirty |= seen != self.seen;
+        self.dirty |= self.shell.recall(&mut self.rt) || seen != self.seen;
         self.seen = seen;
-        let mut moved = Moved::Nothing;
-        if up >= self.glided + FRAME_MS {
-            moved = self.shell.glide(up - self.glided);
-            self.glided = up;
-        }
+        // The page calls this once for every picture that the display shows.
+        let moved = self.shell.glide(up.saturating_sub(self.glided));
+        self.glided = up;
         let (w, h) = self.size;
         self.frame.resize((w * h) as usize, 0);
         let mut canvas = Canvas::new(&mut self.frame, w, h, w as usize);
-        if self.dirty || moved == Moved::Everything || now / 1000 != self.drawn_second {
-            self.shell.draw(self.rt.state(), now, Status { durable: self.durable }, &mut canvas, &mut self.fonts);
-            out.drawn = Some(canvas.size);
+        let state = self.rt.state();
+        let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
-        } else if moved == Moved::Agent {
-            out.drawn = Some(self.shell.draw_agent(self.rt.state(), &mut canvas, &mut self.fonts).intersect(&Rect::new(0, 0, w, h)));
-        }
+            self.shell.draw(state, now, Status { durable: self.durable }, &mut canvas, &mut self.fonts)
+        } else if moved {
+            self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
+        } else {
+            Rect::default()
+        };
+        out.drawn = (!drawn.is_empty()).then_some(drawn);
         Ok(out)
     }
 }
