@@ -273,6 +273,8 @@ fn scrolling_glides_to_its_place() {
     "/show long".chars().for_each(|c| drop(shell.key(Key::Char(c), rt.state())));
     shell.key(Key::Enter, rt.state());
     let mut picture = |shell: &mut Shell| {
+        // Whenever this is, the caret is in sight.
+        shell.key(Key::Edit(Edit::Move(To::End)), rt.state());
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
         px.clone()
     };
@@ -335,6 +337,103 @@ fn little_is_drawn_again() {
     d.key(Key::Agent);
     let r = settle(&mut d);
     assert!(r.w <= 640 && r.h <= 54 && r.y > H - 80, "{r:?}");
+}
+
+/// The agent's mark is a dot while it rests, and grows into a ring while it works.
+#[test]
+fn the_dot_opens_into_a_ring() {
+    let mut d = Desk::new("Walk", WALKER);
+    d.key(Key::Esc);
+    d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    // The middle of the mark, and how far out it differs from the glass around it.
+    let look = |d: &mut Desk| {
+        let px = d.draw();
+        let (x, y) = (W / 2 - 220 + 27, H - 20 - 27);
+        let at = |dx: i32| px[(y * W + x + dx) as usize];
+        let apart = |a: u32, b: u32| (0..3).map(|i| (a >> (8 * i) & 0xff).abs_diff(b >> (8 * i) & 0xff)).max().unwrap();
+        let size = (0..14).rev().find(|dx| apart(at(*dx), at(16)).max(apart(at(-dx), at(-16))) > 24);
+        (at(0), size.unwrap_or(0))
+    };
+    let settle = |d: &mut Desk| (0..100).for_each(|_| _ = d.shell.glide(20));
+    look(&mut d);
+    settle(&mut d);
+    let (middle, dot) = look(&mut d);
+    assert_eq!(middle, Theme::DARK.text);
+    assert!((3..6).contains(&dot), "{dot}");
+
+    "hello".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    let follow = |d: &mut Desk| {
+        look(d);
+        (0..60).map(|_| (d.shell.glide(16), look(d).1).1).collect::<Vec<_>>()
+    };
+    let grows = follow(&mut d);
+    assert!(grows.is_sorted() && grows[0] < 7 && grows[59] >= 8, "{grows:?}");
+    assert!(grows.iter().any(|s| (6..8).contains(s)), "it jumped: {grows:?}");
+    d.rt.submit(d.now, Actor::User, Command::CancelTurn { turn: *d.rt.state().turns.keys().next().unwrap() }).unwrap();
+    let shrinks = follow(&mut d);
+    assert!(shrinks.iter().rev().is_sorted() && shrinks[59] == dot, "{shrinks:?}");
+    assert!(shrinks.iter().any(|s| (6..8).contains(s)), "it jumped: {shrinks:?}");
+}
+
+/// The caret blinks where typing goes, stays in sight while you type, and
+/// costs only a little drawing.
+#[test]
+fn the_caret_blinks() {
+    let mut d = Desk::new("Walk", WALKER);
+    // Ten seconds pass: what was drawn each time that anything moved, and how that looks.
+    let watch = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {
+            d.draw();
+        }
+        d.key(Key::Edit(Edit::Move(To::End)));
+        let shown = d.draw();
+        let mut seen = Vec::new();
+        for _ in 0..1000 {
+            if d.shell.glide(10) {
+                let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+                let r = d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
+                seen.push((r, d.px == shown));
+            }
+        }
+        (shown, seen)
+    };
+    let in_turns = |seen: &[(fos_ui::Rect, bool)]| seen.len() == 18 && seen.iter().enumerate().all(|(i, s)| s.1 == (i % 2 == 1));
+
+    // The prompt, with and without text in it.
+    d.key(Key::Esc);
+    for _ in 0..2 {
+        let (_, seen) = watch(&mut d);
+        assert!(in_turns(&seen), "{seen:?}");
+        d.key(Key::Char('a'));
+    }
+    // Typing brings it back at once, and keeps it there.
+    let (shown, _) = watch(&mut d);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    d.shell.glide(600);
+    assert!(d.draw() != shown);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(d.draw() == shown);
+    for _ in 0..10 {
+        d.shell.glide(300);
+        d.key(Key::Edit(Edit::Move(To::End)));
+        assert!(d.draw() == shown);
+    }
+
+    // An input on the page. Before it in the order is the picture, which has no caret.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
+    d.key(Key::Tab);
+    d.key(Key::Char('b'));
+    let (_, seen) = watch(&mut d);
+    assert!(in_turns(&seen), "{seen:?}");
+    // The pill is always drawn, so it's part of what changed.
+    let far = |r: &fos_ui::Rect| r.w > 640;
+    assert!(!seen.iter().any(|(r, _)| far(r)), "{seen:?}");
+    // While keys go to the game, there's nothing to blink.
+    d.key(Key::Tab);
+    assert!(watch(&mut d).1.is_empty());
 }
 
 /// The model is told about every command and component there is, and every
@@ -883,6 +982,8 @@ fn asking_closes_the_conversation() {
     let look = |d: &mut Desk| {
         d.draw();
         while d.shell.glide(100) {}
+        // Whenever this is, the caret is in sight.
+        d.key(Key::Edit(Edit::Move(To::End)));
         d.draw()
     };
     d.key(Key::Esc);

@@ -18,6 +18,8 @@ const PACE: i64 = 70;
 const FADE: i64 = 110;
 /// How long the hint stays before the pill makes room for a game.
 const HINT_MS: u64 = 3000;
+/// How the dot opens into a ring, and closes again.
+const ORBIT_MS: i64 = 130;
 /// The ring's light goes round once in this time.
 const TURN_MS: u64 = 1600;
 
@@ -36,6 +38,8 @@ pub struct Agent {
     seen: Option<ChatItem>,
     angle: i32,
     working: bool,
+    /// How far the dot has opened into a ring, up to 256.
+    orbit: Ease,
     /// Since when keys have gone to a game.
     playing_ms: u64,
     /// Each line of the prompt on screen: its y, the places where the caret can
@@ -113,6 +117,8 @@ pub struct Talk<'a> {
     pub marked: Selection,
     pub notice: Option<&'a str>,
     pub active: bool,
+    /// Whether the blinking caret is there right now.
+    pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
 }
@@ -132,6 +138,7 @@ impl Agent {
             // Lit from the top left, like everything else.
             angle: 0xa000,
             working: false,
+            orbit: Ease::default(),
             playing_ms: 0,
             lines: Vec::new(),
             panel: Rect::default(),
@@ -181,7 +188,9 @@ impl Agent {
     pub fn step(&mut self, ms: u64, playing: bool) -> bool {
         let mut moved = self.w.step(ms, PACE / 3) | self.h.step(ms, PACE) | self.scroll.step(ms, crate::GLIDE_MS);
         moved |= self.bubble.step(ms, FADE) | self.opened.step(ms, PACE);
-        if self.working {
+        moved |= self.orbit.step(ms, ORBIT_MS);
+        // The light keeps going round until the ring has closed.
+        if self.working || self.orbit.get() > 0 {
             self.angle = (self.angle + (ms * 65536 / TURN_MS) as i32) & 0xffff;
             moved = true;
         }
@@ -224,6 +233,7 @@ impl Agent {
         let full = c.size;
         let waiting = !state.turns.is_empty() && state.network.is_none();
         self.working = !state.turns.is_empty() && !waiting;
+        self.orbit.aim(if self.working { 256 } else { 0 });
 
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
@@ -441,11 +451,12 @@ impl Agent {
         end - y
     }
 
-    /// The ring, what's being typed, and the button.
+    /// The dot or ring, what's being typed, and the button.
     #[allow(clippy::too_many_arguments)]
     fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
-        c.ring(p.x + PILL / 2, middle, if self.working { t.accent } else { t.text }, self.angle);
+        let open = self.orbit.get();
+        c.mark((p.x + PILL / 2, middle), self.angle, open, t);
         let body = Style::BODY;
         let (x, y) = (p.x + PILL - 2, top + (PILL - body.line_height()) / 2);
         c.clipped(Rect::new(p.x, top, (p.w - PILL).max(0), foot), |c| {
@@ -466,7 +477,7 @@ impl Agent {
             }
             // Where a line wraps, the caret goes to the start of the next.
             let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
-            if let Some((y, x)) = caret.filter(|_| talk.active) {
+            if let Some((y, x)) = caret.filter(|_| talk.active && talk.caret) {
                 c.fill(Rect::new(x + 1, y + 1, 2, 18), t.text);
             }
         });
