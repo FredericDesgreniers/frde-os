@@ -470,7 +470,7 @@ fn mouse_presses_a_button(m: &mut Machine) {
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
-    m.move_mouse(-226, -204);
+    m.move_mouse(-226, -422);
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");
@@ -558,7 +558,7 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.expect("trying again");
     let open = m.expect("OPEN events=");
     // The failed flush was for the boot record, which had in fact reached the
-    // disk. The retry must keep it: a boot, the file, and two more boots, plus
+    // disk. The retry must keep it: a boot, the tour, the file, and two more boots, plus
     // the network coming up if there was time for it.
-    assert!(open.contains("boots=3") && ["events=4 ", "events=5 "].iter().any(|e| open.contains(e)), "{open}");
+    assert!(open.contains("boots=3") && ["events=5 ", "events=6 "].iter().any(|e| open.contains(e)), "{open}");
 }
