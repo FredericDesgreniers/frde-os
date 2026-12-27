@@ -25,6 +25,8 @@
   #credits { display: flex; flex-wrap: wrap; gap: 2px 12px; }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
+  #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
+  button:disabled { opacity: 0.5; cursor: default; }
   h2 { margin: 0 0 8px; font-size: 18px; color: #f1f2f4; }
   a { color: #8ab4ff; }
   @media (max-width: 760px) {
@@ -40,6 +42,7 @@
 <header>
   <h1>frde_os</h1>
   <div id="ideas" role="group" aria-label="Things to ask"></div>
+  <button id="google" hidden title="Let this machine read your calendar and mail for an hour">Connect Google</button>
   <button id="plug" title="Stop the machine dead, whatever it's doing, and start it again">Pull the plug</button>
   <button id="over" title="Erase this machine's disk">Start over</button>
   <button id="about">About</button>
@@ -53,7 +56,17 @@
   <span id="credits">CREDITS</span>
   <span id="boot" role="status"></span>
 </footer>
-<dialog>
+<dialog id="warning" aria-labelledby="careful">
+  <h2 id="careful">Before you connect Google</h2>
+  <p>This is an experimental OS, only connect if you're okay with the data on this account being potentially leaked. Using an account dedicated to this operating system is encouraged.</p>
+  <form method="dialog">
+    <p><label for="agreed">Type "I understand" to go on.</label></p>
+    <p><input id="agreed" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></p>
+    <button id="connect" value="connect" disabled>Continue to Google</button>
+    <button value="" formnovalidate>Cancel</button>
+  </form>
+</dialog>
+<dialog id="story">
   <h2>An operating system built around an agent</h2>
   <p>Ask for something, and it answers with a screen or a small app that runs on this machine. Everything that happens goes through one durable log. Pull the plug while it's busy, and it continues where it was.</p>
   <p>frde_os normally boots on its own kernel. Here a web page takes the kernel's place, and the rest is the same code, compiled to WebAssembly. Its disk is a file in your browser, and stays on this device.</p>
@@ -63,13 +76,16 @@
 </dialog>
 <script type="module">
 const $ = (q) => document.querySelector(q);
-const screen = $("#screen"), off = $("#off"), typed = $("#typed"), about = $("dialog");
+const screen = $("#screen"), off = $("#off"), typed = $("#typed"), about = $("#story"), warning = $("#warning"), agreed = $("#agreed");
+// What is typed then isn't for the machine.
+const talking = () => about.open || warning.open;
 const [sign, on] = off.children;
 const IDEAS = ["make a snake game", "plan my day", "show the top stories on Hacker News", "make a tic-tac-toe game", "make a pomodoro timer"];
 const LARGEST = [5120, 2880];
 
 const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
 let worker, canvas, crashes = [];
+let asked, google; // The question that Google's window is about, and what it answered.
 
 const size = () => {
   // Whole pixels, because a picture that is stretched by part of one gets blurred.
@@ -109,6 +125,7 @@ async function start(after = "") {
     if (worker !== mine) return;
     if (data.ready !== undefined) {
       off.hidden = true;
+      if (google) send({ google: { token: google.token, seconds: Math.floor((google.until - Date.now()) / 1000) } });
       $("#boot").textContent = `${after}Started in ${Math.max(1, Math.round(data.ready))} ms`;
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.power === false) stop("The machine is off.", true);
@@ -166,7 +183,43 @@ $("#over").onclick = async (e) => {
     }
   }
   crashes = [];
+  google = asked = undefined;
   start();
+};
+// Google only lets the owner of this page sign in, so others don't see the button.
+const CLIENT = "GOOGLE_CLIENT";
+const SCOPES = ["calendar", "gmail"].map((s) => `https://www.googleapis.com/auth/${s}.readonly`);
+$("#google").hidden = !CLIENT || location.hash !== "#google";
+$("#google").onclick = (e) => {
+  e.currentTarget.blur();
+  agreed.value = "";
+  $("#connect").disabled = true;
+  warning.showModal();
+  agreed.focus();
+};
+const understood = () => agreed.value.trim().toLowerCase() === "i understand";
+agreed.oninput = () => $("#connect").disabled = !understood();
+// Google hears nothing before this.
+$("#warning form").onsubmit = (e) => {
+  if (e.submitter?.value !== "connect" || !understood()) return;
+  asked = crypto.randomUUID();
+  const question = new URLSearchParams({ client_id: CLIENT, redirect_uri: `${location.origin}/os/signed-in.html`, response_type: "token", scope: SCOPES.join(" "), state: asked });
+  open(`https://accounts.google.com/o/oauth2/v2/auth?${question}`, "_blank", "popup,width=500,height=700");
+};
+new BroadcastChannel("signed-in").onmessage = ({ data }) => {
+  const answer = new URLSearchParams(data);
+  if (!asked || answer.get("state") !== asked) return;
+  asked = undefined;
+  const allowed = answer.get("scope")?.split(" ") ?? [];
+  if (!SCOPES.every((s) => allowed.includes(s))) {
+    $("#boot").textContent = "Not connected. Google has to allow both calendar and mail.";
+    return;
+  }
+  // Kept only here, so it's gone when the page closes.
+  const seconds = Number(answer.get("expires_in"));
+  google = { token: answer.get("access_token"), until: Date.now() + seconds * 1000 };
+  send({ google: { token: google.token, seconds } });
+  $("#boot").textContent = "Connected to Google for an hour.";
 };
 $("#about").onclick = () => about.showModal();
 
@@ -218,7 +271,7 @@ function copy() {
 let alone = false; // Super counts only when nothing was pressed with it.
 addEventListener("keydown", (e) => {
   alone = e.key === "Meta";
-  if (about.open || e.isComposing || e.target.closest("button, a")) return;
+  if (talking() || e.isComposing || e.target.closest("button, a")) return;
   const does = edit(e);
   if (does) {
     if (does === "Copy" || does === "Cut") copy();
@@ -232,12 +285,12 @@ addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
-  if (e.key === "Meta" && alone && !about.open) send({ key: "Meta" });
+  if (e.key === "Meta" && alone && !talking()) send({ key: "Meta" });
 });
 const type = (text) => {
   for (const c of text.replace(/\s+/g, " ")) send({ key: c });
 };
-addEventListener("paste", (e) => type(e.clipboardData.getData("text")));
+addEventListener("paste", (e) => talking() || type(e.clipboardData.getData("text")));
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
 typed.value = " ";
 typed.addEventListener("input", (e) => {

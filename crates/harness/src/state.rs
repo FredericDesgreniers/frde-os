@@ -59,6 +59,9 @@ pub struct View {
     /// The event in which an agent last changed it, or 0.
     #[serde(default)]
     pub touched: u64,
+    /// When it last ticked.
+    #[serde(default)]
+    pub ticked: u64,
     /// Bytes it takes to keep.
     #[serde(default)]
     pub size: usize,
@@ -67,8 +70,11 @@ pub struct View {
     pub data: Value,
 }
 
+/// An app that ticks this slowly or slower also does so while it isn't on screen.
+pub const BACKGROUND_MS: u64 = 60_000;
+
 /// Commands an app may give by itself in a row, and how long it takes to regain one.
-pub const APP_ALLOWANCE: u64 = 10;
+pub const APP_ALLOWANCE: u64 = 30;
 pub const APP_REGAIN_MS: u64 = 5000;
 
 impl View {
@@ -104,6 +110,9 @@ pub struct Turn {
     pub first: u64,
     #[serde(default)]
     pub did: Did,
+    /// Requests that apps made for it.
+    #[serde(default)]
+    pub asked: u32,
 }
 
 /// What a turn changed, for people to read.
@@ -149,6 +158,9 @@ pub struct Effect {
     pub kind: EffectKind,
     pub state: EffectState,
     pub attempts: u32,
+    /// The turn that waits for it, though an app asked for it.
+    #[serde(default)]
+    pub turn: Option<u64>,
 }
 
 fn system() -> Actor {
@@ -507,7 +519,7 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), first, did: Did::default() };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), first, did: Did::default(), asked: 0 };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -567,6 +579,7 @@ impl State {
                     heard: self.events,
                     busy_until: 0,
                     touched: 0,
+                    ticked: ev.at,
                     size: 0,
                     data: Value::Null,
                 };
@@ -579,8 +592,11 @@ impl State {
                     v.measure();
                 });
             }
-            Body::AppRan { name, changes, heard, gave, .. } => {
+            Body::AppRan { name, input, changes, heard, gave, .. } => {
                 self.change_view(name, |v| {
+                    if *input == Input::Tick {
+                        v.ticked = ev.at;
+                    }
                     if !changes.is_empty() {
                         fos_app::apply(&mut v.vars, changes);
                         v.measure();
@@ -604,6 +620,7 @@ impl State {
                 let events = self.events;
                 self.change_view(name, |v| {
                     (v.vars, v.born, v.error, v.heard, v.busy_until) = (vars.clone(), ev.at, None, events, 0);
+                    v.ticked = ev.at;
                     v.measure();
                 });
             }
@@ -635,15 +652,18 @@ impl State {
                     self.say(Chat::Error, reason.clone());
                 }
             }
-            Body::EffectRequested { id, effect } => {
+            Body::EffectRequested { id, effect, turn } => {
                 used(*id);
+                if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
+                    t.asked += 1;
+                }
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps += 1;
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0 });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -819,6 +839,12 @@ impl State {
             }
         };
         let (by, kind) = (e.by.clone(), e.kind.clone());
+        // The app hears of it, and decides what is worth showing.
+        if *result != EffectResult::Unknown && self.listener(id).is_some() {
+            self.effects.remove(&id);
+            return;
+        }
+        let Some(e) = self.effects.get_mut(&id) else { return };
         let sending = matches!(kind, EffectKind::Send { .. });
         let (from, short, full) = match result {
             EffectResult::Unknown if e.state == EffectState::Unknown => return,
@@ -854,11 +880,22 @@ impl State {
         }
     }
 
+    /// The app that wants to hear how a request ended.
+    pub fn listener(&self, id: u64) -> Option<&str> {
+        let e = self.effects.get(&id)?;
+        match (&e.by, &e.kind) {
+            (Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. })) => {
+                self.views.get(name).filter(|v| v.is_app() && v.error.is_none()).map(|_| name.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a turn is still waiting for something it started.
     pub fn busy(&self, id: u64) -> bool {
         self.effects.values().any(|e| match &e.kind {
             EffectKind::Model { turn } => *turn == id,
-            _ => e.by == Actor::Agent { turn: id } && e.state != EffectState::Unknown,
+            _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
         })
     }
 }
@@ -918,7 +955,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
-        Body::EffectRequested { id, effect } => {
+        Body::EffectRequested { id, effect, .. } => {
             let kind = match effect {
                 EffectKind::Model { .. } => "model".to_string(),
                 EffectKind::Send { .. } => "send".to_string(),

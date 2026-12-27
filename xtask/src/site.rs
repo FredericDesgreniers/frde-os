@@ -35,13 +35,16 @@ pub fn build(site: &Path) -> Res<()> {
     // From the package `binaryen`.
     run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(root().join("target").join(TARGET).join("release/fos_web.wasm")))?;
 
+    // The public name of the website at Google. Without it, nobody can sign in there.
+    let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
     let page = |name: &str| fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
-    let files = ["index.html", "worker.js"].map(|name| (name, page(name)));
+    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
     // Browsers keep files for good, so every change needs new addresses.
     let mut hash = Sha1::new();
     hash.update(fs::read(&machine).unwrap());
     files.iter().for_each(|(_, text)| hash.update(text));
     hash.update(page("sites.json"));
+    hash.update(&google);
     let version: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
     // Many of them ask for a link to where their data is from.
     let sites: Vec<serde_json::Value> = serde_json::from_str(&page("sites.json")).unwrap();
@@ -51,7 +54,7 @@ pub fn build(site: &Path) -> Res<()> {
     };
     let credits = sites.iter().map(link).collect::<Vec<_>>().join(" ");
     for (name, text) in &files {
-        fs::write(public.join(name), text.replace("VERSION", &version).replace("CREDITS", &credits)).unwrap();
+        fs::write(public.join(name), text.replace("VERSION", &version).replace("CREDITS", &credits).replace("GOOGLE_CLIENT", google.trim())).unwrap();
     }
     // The server puts these in front of every question, where nobody can change them.
     fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();

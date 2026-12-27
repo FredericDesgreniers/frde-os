@@ -1,6 +1,7 @@
 //! A small internet on the other end of a bad cable. Its TCP comes from smoltcp
 //! and its TLS from ring and AWS-LC, so our stack is tested against other people's code.
 use crate::Rng;
+use serde_json::json;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
@@ -429,6 +430,9 @@ pub fn pattern(n: usize) -> String {
     (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
 }
 
+/// What proves who asks, for the one account there is.
+pub const TOKEN: &str = "ya29.Very-Secret";
+
 fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut BTreeMap<String, u32>, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
@@ -444,12 +448,22 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     };
     let number = |s: &str| path.strip_prefix(s).and_then(|n| n.parse::<usize>().ok());
     if head.contains("Host: evil.test\r\n") {
+        if path == "/sign-in" {
+            return Some(if rng.below(4) == 0 { evil(rng) } else { plain("200 OK", &evil_pass(rng)).into() });
+        }
         if method == "POST" {
             *posted.entry(String::from_utf8_lossy(body).into_owned()).or_default() += 1;
         }
         return Some(evil(rng));
     }
-    let r = if method == "POST" {
+    let r = if path.starts_with("/hang") {
+        return None;
+    } else if path == "/sign-in" {
+        // Our own service, which knows one account.
+        let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);
+        let known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
+        if known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
+    } else if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;
         plain("200 OK", "posted")
@@ -469,6 +483,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/away" {
         "HTTP/1.1 301 Moved\r\nLocation: http://second.test/headers\r\nContent-Length: 0\r\n\r\n".into()
+    } else if path == "/leak" {
+        format!("HTTP/1.1 301 Moved\r\nLocation: https://{TOKEN}/\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/headers" {
         plain("200 OK", head)
     } else if path == "/early" {
@@ -483,8 +499,6 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     } else if path == "/exchange" {
         let (tls, favourite) = tls?;
         plain("200 OK", &format!("{:?}, favourite {:?}", tls.negotiated_key_exchange_group()?.name(), favourite?))
-    } else if path == "/hang" {
-        return None;
     } else {
         plain("404 Not Found", "nothing here")
     };
@@ -523,6 +537,14 @@ fn evil(rng: &mut Rng) -> Vec<u8> {
         a[i] = rng.next() as u8;
     }
     a
+}
+
+/// Proof of who asks that tries to add to the request, or to go where it shouldn't.
+fn evil_pass(rng: &mut Rng) -> String {
+    let long = "a".repeat(50_000);
+    let token = *rng.pick(&[TOKEN, TOKEN, "a\r\nX: added", "a\r\n\r\nPOST / HTTP/1.1\r\n\r\n", "", "\u{0}", "é", &long]);
+    let sites = rng.pick(&[json!(["good.test"]), json!(["good.test"]), json!(["GOOD.test"]), json!([]), json!("good.test"), json!(null)]).clone();
+    json!({"token": token, "sites": sites}).to_string()
 }
 
 fn dhcp_answer(m: &[u8], secs: u32) -> Option<Vec<u8>> {

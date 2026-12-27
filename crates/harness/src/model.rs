@@ -61,6 +61,9 @@ pub fn model_request(state: &State, turn_id: u64) -> Value {
         "timers": state.timers.iter()
             .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
         "views": state.views.keys().collect::<Vec<_>>(),
+        "actions": crate::apps::actions(state),
+        "can_install": crate::library::LIBRARY.iter().filter(|a| !state.views.contains_key(a.name))
+            .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
         "open_view": state.open_view,
         "open_app": app,
         "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),

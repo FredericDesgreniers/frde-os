@@ -6,7 +6,7 @@ use serde_json::Value as Json;
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
-    "console", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "read", "structuredClone",
+    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "read", "structuredClone",
     "Array.from", "Array.isArray", "Array.of", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
@@ -20,6 +20,57 @@ pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
         None => group.is_empty() && *n == name,
         Some((g, rest)) => g == group && rest == name,
     })
+}
+
+fn unescape(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'%' => {
+                let mut digit = || (bytes.next()? as char).to_digit(16);
+                (digit()? * 16 + digit()?) as u8
+            }
+            b => b,
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Texts are UTF-8 here, so unlike in a browser, any text can be encoded.
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Also takes the letters that are used in web addresses, and an end that is missing.
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut n, mut bits) = (0u32, 0);
+    for b in s.trim_end_matches('=').bytes().filter(|b| !b.is_ascii_whitespace()) {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        n = n << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Year, month from 0, and day, from days since 1970.
@@ -239,6 +290,39 @@ impl Machine<'_> {
                 let mut out = String::new();
                 self.stringify(&arg(0), &mut out, indent, 0)?;
                 self.string(&out)?
+            }
+            "encodeURIComponent" => {
+                let s = self.text(&arg(0))?;
+                self.work(s.len())?;
+                let mut out = String::new();
+                for b in s.bytes() {
+                    match b {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => out.push(b as char),
+                        _ => out += &format!("%{b:02X}"),
+                    }
+                }
+                self.string(&out)?
+            }
+            "decodeURIComponent" => {
+                let s = self.text(&arg(0))?;
+                self.work(s.len())?;
+                match unescape(&s) {
+                    Some(s) => self.string(&s)?,
+                    None => return self.throw("that isn't encoded as it should be"),
+                }
+            }
+            "btoa" => {
+                let s = self.text(&arg(0))?;
+                self.work(s.len())?;
+                self.string(&base64(s.as_bytes()))?
+            }
+            "atob" => {
+                let s = self.text(&arg(0))?;
+                self.work(s.len())?;
+                match unbase64(&s) {
+                    Some(b) => self.string(&String::from_utf8_lossy(&b))?,
+                    None => return self.throw("that isn't base64"),
+                }
             }
             "console.log" | "console.warn" | "console.error" => Value::Undefined,
             _ => return self.throw(&format!("{name} isn't a function")),

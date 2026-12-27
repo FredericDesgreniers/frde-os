@@ -87,8 +87,10 @@ async function carry({ id, method, url, headers, body }) {
   // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
   const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
   try {
+    // Proof of who the visitor is goes to one site, and to no other that it leads to.
+    const redirect = headers.some(([name]) => name === "Authorization") ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, signal });
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
     const type = r.headers.get("content-type") ?? "";
     const parts = [], reader = r.body?.getReader();
     for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {

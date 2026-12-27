@@ -471,8 +471,11 @@ fn instructions_match_the_system() {
     let app = INSTRUCTIONS.split("```").nth(1).unwrap();
     fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
     let reference = include_str!("../../../docs/reference.md");
-    let app = reference.split("```js\n").nth(1).unwrap().split("```").next().unwrap();
-    fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
+    assert!(apps.len() > 1);
+    for app in apps {
+        fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    }
     // Serde lists every name it knows when it meets one it doesn't.
     let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
     let all = known(serde_json::from_value::<Command>(serde_json::json!({"do": "?"})).unwrap_err().to_string());
@@ -1076,7 +1079,9 @@ fn apps_that_break() {
     let mut d = Desk::new("Flood", flood);
     let before = d.rt.state().events;
     d.pass(20_000);
-    assert!(d.rt.state().events - before < 30, "{}", d.rt.state().events - before);
+    // Each command is two events. It may give 30 at once, which is what a first look at a mailbox takes.
+    assert!(d.rt.state().events - before < 75, "{}", d.rt.state().events - before);
+    assert!(d.rt.state().views["Flood"].error.as_ref().unwrap().contains("too many commands"));
 }
 
 /// The agent, or anyone, can change an app's data or code while it runs.
@@ -1308,8 +1313,8 @@ fn undo_is_offered_when_it_works() {
     assert!(!rt.state().undoable(1));
 
     // But when the agent did that itself, that can be undone.
-    let mut rt = ask(serde_json::json!([write("a"), {"do": "rewind", "event": 2}]), true);
-    assert!(names(&rt).is_empty() || &*rt.state().files["a"].content == "before", "{:?}", rt.state().files);
+    let rt = ask(serde_json::json!([write("a"), {"do": "rewind", "event": 1}]), true);
+    assert!(names(&rt).is_empty());
     assert!(rt.state().undoable(1), "{:?}", rt.state().did(1));
 
     // Someone wrote over all that the last request did, so undo is about the one before.
