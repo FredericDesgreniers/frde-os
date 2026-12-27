@@ -52,8 +52,7 @@ pub fn build(site: &Path) -> Res<()> {
         fs::write(public.join(name), text.replace("VERSION", &version).replace("CREDITS", &credits)).unwrap();
     }
     // The server puts these in front of every question, where nobody can change them.
-    fs::write(server.join("instructions.md"), fos_harness::INSTRUCTIONS).unwrap();
-    fs::write(server.join("sites.json"), page("sites.json")).unwrap();
+    fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();
     println!("built version {version} into {}", public.display());
     Ok(())
 }
