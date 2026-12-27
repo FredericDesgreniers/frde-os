@@ -1,10 +1,10 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, and which sites the page may reach.
-//! Never: decides what a command, an effect or its result means, or lays out the screen.
-//! Instead: rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money on the website's server.
-//! Distrusts: what the page passes on: names of keys, places, sizes, and answers from the internet.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, which sites the page may reach, which tab has the machine, and what the tabs tell each other.
+//! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
+//! Instead: what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money on the website's server.
+//! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod distant;
