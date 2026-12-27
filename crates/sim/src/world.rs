@@ -120,6 +120,9 @@ pub struct World {
     hidden: Vec<(String, String)>,
     /// The words of those that were.
     secrets: Vec<String>,
+    /// The power failed while history was being rewritten. Until that is done, one copy
+    /// of a record can be broken, and no disk survives that the other one rots as well.
+    torn: bool,
     /// Files that the user wrote, and in which event.
     mine: BTreeMap<String, u64>,
     /// Requests that brought something back themselves, maybe to what the user wrote.
@@ -138,7 +141,7 @@ fn print(s: &State) -> String {
     };
     s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
     // Neither may what an agent read in them.
-    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"");
+    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ") || l == "(erased)" || l == "-") && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"");
     for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| f.of.iter().any(|p| p.starts_with("secret") || p == ANY)) {
         (f.did, f.text) = (String::new(), String::new());
     }
@@ -176,6 +179,7 @@ impl World {
             seen: BTreeMap::new(),
             hidden: vec![],
             secrets: vec![],
+            torn: false,
             mine: BTreeMap::new(),
             went_back: BTreeSet::new(),
             stats: Stats::default(),
@@ -211,10 +215,10 @@ impl World {
                             if recorded >> i & 1 == 1 || i + 1 == tried.len() {
                                 let at = at.max(s.now);
                                 let new = s.events == 0;
-                                s.apply(&Event { at, by: Actor::System, cause: None, screen: 0, body: Body::Booted });
+                                s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Booted });
                                 // Never one without the other.
                                 if new {
-                                    s.apply(&Event { at, by: Actor::System, cause: None, screen: 0, body: Body::Tour { on: true } });
+                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Tour { on: true } });
                                 }
                             }
                         }
@@ -238,6 +242,7 @@ impl World {
     /// Pull the plug, whatever is going on.
     fn crash(&mut self) {
         self.stats.crashes += 1;
+        self.torn |= !self.acked.erasing.is_empty();
         // Messages already handed over may still go out after we die.
         for w in std::mem::take(&mut self.work) {
             if !w.start.kind.repeatable() && self.rng.below(2) == 0 {
@@ -630,7 +635,8 @@ impl World {
             if self.rng.below(50) == 0 {
                 self.look_back(3);
             }
-            if self.rng.below(60) == 0 {
+            self.torn &= !self.acked.erasing.is_empty();
+            if self.rng.below(60) == 0 && !self.torn {
                 // One mirror slowly rots.
                 let b = self.rng.below(blocks(self.seed) / 2);
                 self.rt().device().rot(b);

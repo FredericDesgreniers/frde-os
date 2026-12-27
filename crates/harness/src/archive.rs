@@ -419,7 +419,7 @@ impl Thin {
             _ => vec![],
         };
         let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave: 0, times: r.times };
-        let ev = Event { at: r.at, by: r.by, cause: None, screen: r.screen, body };
+        let ev = Event { at: r.at, by: r.by, cause: None, asker: None, screen: r.screen, body };
         self.pack.add(r.first, &ev, &to_json(&ev), None);
     }
 }

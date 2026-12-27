@@ -72,6 +72,8 @@ pub struct Runtime<D> {
     ticking: BTreeMap<String, u64>,
     /// The turn on whose behalf commands are running.
     asker: Option<u64>,
+    /// It's for someone else too, so that turn didn't do it.
+    shared: bool,
     /// The screen that what happens now came from.
     screen: u64,
     /// What happened since `news` was last called, if anyone follows.
@@ -148,7 +150,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), ticking: BTreeMap::new(), asker: None, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), ticking: BTreeMap::new(), asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -212,7 +214,8 @@ impl<D: BlockDevice> Runtime<D> {
     /// Record an event and fold it in. Nothing outside may see the result until `commit`.
     fn emit(&mut self, by: &Actor, body: Body) {
         let cause = self.cause.filter(|c| *c <= self.state.events);
-        let ev = Event { at: self.now, by: by.clone(), cause, screen: self.screen, body };
+        let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }) && !self.shared);
+        let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.screen, body };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
@@ -415,7 +418,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Bring back what a request changed, except what someone else has changed since.
     fn undo(&mut self, by: &Actor, turn: Option<u64>) -> Result<String, String> {
-        let me = if let Actor::Agent { turn } = by { *turn } else { 0 };
+        let me = if let Actor::Agent { turn } = by { *turn } else { self.asker.unwrap_or(0) };
         let s = &self.state;
         let over = s.finished.iter().map(|f| (f.turn, f.first));
         let mut turns: Vec<(u64, u64)> = over.chain(s.turns.iter().filter(|(id, _)| **id != me).map(|(id, t)| (*id, t.first))).collect();
@@ -426,9 +429,9 @@ impl<D: BlockDevice> Runtime<D> {
         let (turn, first) = turns.into_iter().rfind(|(id, _)| s.undoable(*id)).ok_or("there's nothing left to undo in what was asked for")?;
         let did = s.did(turn).cloned().unwrap_or_default();
         let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.as_left(c));
-        let gone = || format!("what was there before request {turn} isn't kept any more");
         let to = first.saturating_sub(1);
-        let time = self.past(Moment::Event(to)).ok_or_else(gone)?.now;
+        let asked = s.chat.iter().find(|c| c.turn == Some(turn)).map_or(s.now, |c| c.at);
+        let time = self.exactly(to).map_or(asked, |s| s.now);
 
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
@@ -436,15 +439,26 @@ impl<D: BlockDevice> Runtime<D> {
             if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
         }
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
+        let mut gone = Vec::new();
         for at in moments {
-            let old = self.exactly(at).ok_or_else(gone)?;
-            for Changed { name, view, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+            let old = self.exactly(at);
+            for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+                let Some(old) = &old else {
+                    gone.push(Back { name: name.clone(), view: *view, event: was.unwrap_or(0) });
+                    continue;
+                };
                 if *view {
                     then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
                 } else {
                     then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
                 }
             }
+        }
+        if !gone.is_empty() {
+            let names = gone.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+            self.emit(by, Body::UndoLost { turn, gone });
+            let rest = if self.state.undoable(turn) { ". The rest can still be undone" } else { "" };
+            return Err(format!("what was there before request {turn} isn't kept any more: {}{rest}", clip(&names)));
         }
         self.restore(by, &then, None, None)?;
         // Also what the request wrote just as it was already.
@@ -676,6 +690,19 @@ impl<D: BlockDevice> Runtime<D> {
         every
     }
 
+    /// Do something with the answer to a request. What an app makes of it is part of the turn
+    /// that asked for it, also when that is over.
+    fn answer<T>(&mut self, to: &Effect, what: impl FnOnce(&mut Self) -> T) -> T {
+        self.asker = to.asker.or(to.turn);
+        self.shared = match (to.asker, &to.by, &to.kind) {
+            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. })) => self.state.used_since(name, turn, to.cause),
+            (asker, ..) => asker.is_none(),
+        };
+        let out = what(self);
+        (self.asker, self.shared) = (None, false);
+        out
+    }
+
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
     fn tell(&mut self, name: &str, tag: &str, result: EffectResult, turn: Option<u64>) {
@@ -687,9 +714,8 @@ impl<D: BlockDevice> Runtime<D> {
             EffectResult::Failed(why) => event["error"] = why.into(),
             _ => event["error"] = "it was interrupted, and may or may not have gone through".into(),
         }
-        self.asker = turn.filter(|t| self.state.turns.contains_key(t));
         // What it opens now belongs where the agent was asked, or else where the app is.
-        let asked_on = self.asker.and_then(|t| self.state.turns.get(&t)).map(|t| self.state.place(t.screen));
+        let asked_on = turn.and_then(|t| self.state.turns.get(&t)).map(|t| self.state.place(t.screen));
         self.screen = asked_on.unwrap_or_else(|| self.home_of(name));
         let app = Actor::View { name: name.into() };
         self.quoted.take();
@@ -702,7 +728,7 @@ impl<D: BlockDevice> Runtime<D> {
             _ => None,
         };
         // Something the app did may have ended the turn.
-        if let (Some(turn), Some(text)) = (self.asker.take().filter(|t| self.state.turns.contains_key(t)), text) {
+        if let (Some(turn), Some(text)) = (turn.filter(|t| self.state.turns.contains_key(t)), text) {
             self.result(&app, turn, String::new(), text, before);
         }
     }
@@ -1165,7 +1191,11 @@ impl<D: BlockDevice> Runtime<D> {
                 let kind = EffectKind::Web(w.clone());
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
-                if w.tag.is_some() && w.repeatable() && self.state.effects.values().any(same) {
+                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.asker));
+                if let Some((id, asker)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
+                    if asker.is_some() && asker != self.asker.filter(|_| !self.shared) {
+                        self.emit(by, Body::EffectShared { id });
+                    }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
                 self.request(by, kind)
@@ -1177,7 +1207,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
-        let turn = self.asker.filter(|_| matches!(by, Actor::View { .. }));
+        // What an app asks for when the turn is over is its own.
+        let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && self.state.turns.contains_key(t));
         self.emit(by, Body::EffectRequested { id, effect, turn });
     }
 
@@ -1230,7 +1261,7 @@ impl<D: BlockDevice> Runtime<D> {
         let listener = self.state.listener(id).map(String::from);
         // It was told already.
         let known = effect.state == EffectState::Unknown && result == EffectResult::Unknown;
-        match (effect.kind, result) {
+        match (effect.kind.clone(), result) {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
                 self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(String::new()) });
@@ -1244,14 +1275,15 @@ impl<D: BlockDevice> Runtime<D> {
                 if let (Some(app), Some(tag)) = (&listener, &w.tag) {
                     // The answer lives on in what the app is given, so don't store it twice.
                     self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
-                    self.tell(app, tag, EffectResult::Answer { status, body, truncated }, effect.turn);
+                    let result = EffectResult::Answer { status, body, truncated };
+                    self.answer(&effect, |rt| rt.tell(app, tag, result, effect.turn));
                 } else if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
                     let result = match self.check(&write) {
                         Ok(()) => {
-                            self.perform(&effect.by, write);
+                            self.answer(&effect, |rt| rt.perform(&effect.by, write));
                             EffectResult::Ok(note)
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
@@ -1265,7 +1297,7 @@ impl<D: BlockDevice> Runtime<D> {
             (kind, result) => {
                 self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
                 if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
-                    self.tell(&app, &tag, result, effect.turn);
+                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, effect.turn));
                 }
             }
         }

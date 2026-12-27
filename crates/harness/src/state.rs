@@ -98,6 +98,11 @@ impl View {
     }
 }
 
+/// Tells variables apart without keeping them (FNV-1a).
+fn fingerprint(vars: &Value) -> u64 {
+    vars.to_string().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
 fn made_in(files: &BTreeMap<String, File>, views: &BTreeMap<String, Rc<View>>, view: bool, name: &str) -> Option<u64> {
     if view { views.get(name).map(|v| v.event) } else { files.get(name).map(|f| f.event) }
 }
@@ -200,6 +205,9 @@ pub struct Changed {
     /// It was undone.
     #[serde(default)]
     pub over: bool,
+    /// A fingerprint of the variables that the turn found, while it only used the app.
+    #[serde(default)]
+    pub vars: Option<u64>,
 }
 
 /// A turn that is over, and the events in which it happened. What it asked for
@@ -235,6 +243,9 @@ pub struct Effect {
     /// The turn that waits for it, though an app asked for it.
     #[serde(default)]
     pub turn: Option<u64>,
+    /// The turn that it's part of, also when that is over.
+    #[serde(default)]
+    pub asker: Option<u64>,
 }
 
 fn system() -> Actor {
@@ -615,7 +626,7 @@ impl State {
         self.events = self.events.saturating_add(ev.count());
         self.note(ev, first);
         self.witness(ev);
-        if let Actor::Agent { turn } = ev.by {
+        if let Some(turn) = ev.for_turn() {
             self.remember(turn, &ev.body);
         }
         if matches!(ev.by, Actor::User | Actor::Press { .. }) {
@@ -725,10 +736,14 @@ impl State {
             }
             Body::AppRan { name, input, changes, heard, gave, .. } => {
                 let events = self.events;
-                // Also when another app does it, because a person may have pressed something there.
-                // But an agent that only asks an app something leaves it as it was.
-                let asked = changes.is_empty() && matches!(ev.by, Actor::Agent { .. });
-                let used = !asked && !matches!(input, Input::Tick | Input::Event(_));
+                let used = match (ev.for_turn(), input) {
+                    // An agent that only asks an app something leaves it as it was.
+                    (Some(_), _) => !changes.is_empty(),
+                    (None, Input::Tick) => false,
+                    (None, Input::Event(_)) => heard.is_none() && !changes.is_empty() && self.asked_before(name, ev.cause),
+                    // Also when another app does it, because a person may have pressed something there.
+                    _ => true,
+                };
                 self.change_view(name, |v| {
                     if used {
                         v.event = events;
@@ -815,7 +830,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -831,11 +846,22 @@ impl State {
             Body::EffectFinished { id, result } => self.finish(*id, result),
             Body::Rewound { time, what, back, turn, .. } => {
                 for Back { name, view, event } in back {
-                    self.bring_back(&ev.by, *view, name, *event);
+                    self.bring_back(ev.for_turn(), *view, name, *event);
                 }
                 self.settle_undone(*turn);
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
+            }
+            Body::EffectShared { id } => {
+                if let Some(e) = self.effects.get_mut(id) {
+                    e.asker = None;
+                }
+            }
+            Body::UndoLost { turn, gone } => {
+                if let Some(d) = self.did_mut(*turn) {
+                    d.changed.retain(|c| !gone.iter().any(|g| (g.view, &g.name) == (c.view, &c.name)));
+                    d.more = true;
+                }
             }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
@@ -862,9 +888,43 @@ impl State {
                 }
             }
         }
-        if let (Actor::Agent { .. }, Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (&ev.by, &ev.body) {
+        if let (Some(turn), Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (ev.for_turn(), &ev.body) {
             let events = self.events;
-            self.change_view(name, |v| v.touched = events);
+            if self.turns.contains_key(&turn) {
+                self.change_view(name, |v| v.touched = events);
+            }
+            self.settle_app(turn, name);
+        }
+    }
+
+    /// Whether what an app now hears was asked for before a turn changed that app. Then it's
+    /// someone else's, and undoing the turn would lose it.
+    fn asked_before(&self, name: &str, cause: Option<u64>) -> bool {
+        let now = self.changed_in(true, name);
+        let all = self.finished.iter().map(|f| &f.did).chain(self.turns.values().map(|t| &t.did));
+        let mut its = all.flat_map(|d| &d.changed).filter(|c| c.view && c.name == name && c.event == now && c.event != c.was);
+        its.any(|c| cause.is_some_and(|n| n <= c.before))
+    }
+
+    /// Whether someone else has used an app since event `cause`, in which a turn asked it for
+    /// something. Taking back the answer alone could leave what they did waiting for it.
+    pub(crate) fn used_since(&self, name: &str, turn: u64, cause: u64) -> bool {
+        let now = self.changed_in(true, name);
+        let own = self.did(turn).and_then(|d| d.changed.iter().find(|c| c.view && c.name == name && c.event == now));
+        // Whoever had it before the turn changed it again counts too.
+        own.map_or(now, |c| c.was).is_some_and(|n| n > cause)
+    }
+
+    /// If all that a turn did in an app came to nothing, such as a sign that it's waiting
+    /// for an answer, it's again what it was, and there's nothing to undo.
+    fn settle_app(&mut self, turn: u64, name: &str) {
+        let Some((vars, now)) = self.views.get(name).map(|v| (fingerprint(&v.vars), v.event)) else { return };
+        let its = self.did_mut(turn).and_then(|d| d.changed.iter_mut().find(|c| c.view && c.name == name));
+        if let Some(c) = its.filter(|c| c.vars == Some(vars) && c.event == Some(now) && !c.over) {
+            c.event = c.was;
+            if let Some(event) = c.was {
+                self.change_view(name, |v| v.event = event);
+            }
         }
     }
 
@@ -917,15 +977,17 @@ impl State {
         };
         let known = self.did(turn)?.changed.iter().find(|c| (c.view, &c.name) == (view, name));
         let at = self.changed_in(view, name);
-        let (before, was) = match known {
-            Some(c) if c.event == at && !c.over => (c.before, c.was),
-            _ => (self.events.saturating_sub(1), at),
+        let (before, was, vars) = match known {
+            Some(c) if c.event == at && c.event != c.was && !c.over => (c.before, c.was, c.vars),
+            _ => (self.events.saturating_sub(1), at, self.views.get(name).filter(|_| view).map(|v| fingerprint(&v.vars))),
         };
-        Some(Changed { name: name.clone(), view, before, was, event, over: false })
+        // New code makes it something else, whatever its variables are.
+        let vars = vars.filter(|_| matches!(body, Body::AppRan { .. } | Body::AppChanged { .. }));
+        Some(Changed { name: name.clone(), view, before, was, event, over: false, vars })
     }
 
     /// This is what it was after an old event again, so it also belongs to whoever made it so.
-    fn bring_back(&mut self, by: &Actor, view: bool, name: &str, event: u64) {
+    fn bring_back(&mut self, by: Option<u64>, view: bool, name: &str, event: u64) {
         let now = self.changed_in(view, name);
         if view {
             self.change_view(name, |v| v.event = event);
@@ -933,7 +995,7 @@ impl State {
             f.event = event;
         }
         // Whoever brought it back can be undone too.
-        let did = if let Actor::Agent { turn } = by { self.did_mut(*turn) } else { None };
+        let did = by.and_then(|turn| self.did_mut(turn));
         let its = did.and_then(|d| d.changed.iter_mut().find(|c| (c.view, c.name.as_str(), c.event) == (view, name, now)));
         if let Some(c) = its {
             c.event = Some(event);
@@ -1193,6 +1255,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} finished: {r}")
         }
         Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
+        Body::EffectShared { id } => format!("effect {id} was asked for again"),
+        Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::Erased { path } => format!("erased {path} from history"),
         Body::EffectResolved { id, again } => {
@@ -1233,16 +1297,22 @@ impl Feedback {
 /// What is left of a result that quoted a file.
 const GONE: &str = "(this quoted a file that was erased)";
 
+/// Say that a text is gone, if it isn't known yet. It never gets longer: history is
+/// rewritten in place, and what doesn't fit there any more is lost with all around it.
+fn gone(text: &mut String) -> bool {
+    let all = [GONE, "(erased)", "-", ""];
+    let found = !all.contains(&&**text);
+    if found {
+        *text = all.into_iter().find(|g| g.len() <= text.len()).unwrap_or("").into();
+    }
+    found
+}
+
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
     // Old results don't say what they quote, and code may name a file that it never got to.
     if of.iter().any(|p| p == path || p == ANY) || names(did, path) {
-        let found = text != GONE;
-        *text = GONE.into();
         // That there was a command stays known, because the list of what happened says so.
-        if !did.is_empty() {
-            *did = GONE.into();
-        }
-        return found;
+        return gone(text) | gone(did);
     }
     forget(text, path)
 }
@@ -1263,9 +1333,9 @@ fn forget(text: &mut String, path: &str) -> bool {
     let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" at ") && l.ends_with(" contained:"));
     let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
     if read || found {
-        *text = format!("(this quoted {path}, which was erased)");
+        return gone(text);
     }
-    read || found
+    false
 }
 
 /// The start of a text, and a sign when there was more.
