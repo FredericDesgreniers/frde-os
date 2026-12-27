@@ -361,3 +361,26 @@ const actions = {go: {about: 'go', run() { ask() }}};";
     no(&mut rt, json!({"do": "web.request", "url": "http://a.test", "sign_in": "google"}), "https://");
     no(&mut rt, json!({"do": "web.request", "url": "https://a.test", "save": "a", "tag": "b"}), "not both");
 }
+
+/// A post that may have gone through is never repeated by itself. The app is
+/// told so once, and hears the answer if someone decides to send it again.
+#[test]
+fn an_interrupted_post() {
+    let (mut rt, now) = (runtime(), NOW);
+    let code = "let state = {heard: []}; function event(e) { if (e.type === 'web') state.heard.push(e.error || e.status) }
+const actions = {post: {about: 'post', run() { os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: 'x', tag: 'p'}) }}};";
+    user(&mut rt, now, json!({"do": "view.save", "name": "P", "code": code}));
+    user(&mut rt, now, json!({"do": "app.run", "name": "P", "action": "post"}));
+    let id = rt.pump(now).unwrap().remove(0).id;
+    for _ in 0..2 {
+        rt.effect_done(now, id, EffectResult::Unknown).unwrap();
+        assert_eq!(rt.pump(now).unwrap(), []);
+    }
+    let heard = |rt: &Runtime<SimDisk>| rt.state().views["P"].vars["state"]["heard"].clone();
+    assert_eq!(heard(&rt), json!(["it was interrupted, and may or may not have gone through"]));
+    user(&mut rt, now, json!({"do": "effect.resolve", "id": id, "again": true}));
+    assert_eq!(rt.pump(now).unwrap().remove(0).id, id);
+    rt.effect_done(now, id, EffectResult::Answer { status: 201, body: String::new(), truncated: false }).unwrap();
+    assert_eq!(heard(&rt)[1], 201);
+    assert!(rt.state().effects.is_empty());
+}
