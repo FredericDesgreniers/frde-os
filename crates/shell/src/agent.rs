@@ -102,6 +102,10 @@ pub enum Offer {
     /// Put this in the prompt.
     Try(String),
     EndTour,
+    /// Of a demo: go on to the tour, open an address, and read more.
+    Start,
+    Link(&'static str, &'static str),
+    About,
 }
 
 impl Offer {
@@ -109,7 +113,14 @@ impl Offer {
         match self {
             Offer::Try(text) => text,
             Offer::EndTour => "Skip the tour",
+            Offer::Start => "Start",
+            Offer::Link(label, _) => label,
+            Offer::About => "About this demo",
         }
+    }
+    /// The one that leads on stands out.
+    fn stands_out(&self) -> bool {
+        matches!(self, Offer::Try(_) | Offer::Start)
     }
 }
 
@@ -158,8 +169,8 @@ pub struct Talk<'a> {
     pub caret: bool,
     pub playing: bool,
     pub page: &'a Page,
-    /// What the tour says, and what it suggests to ask.
-    pub hint: Option<(&'a str, Option<&'a str>)>,
+    /// What the tour says, and what can be pressed below that.
+    pub hint: Option<(String, Vec<Offer>)>,
 }
 
 impl Agent {
@@ -291,7 +302,7 @@ impl Agent {
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
         // The hint, unless there is something more important to say.
-        let hint = talk.hint.filter(|_| !self.open && state.turns.is_empty() && talk.notice.is_none());
+        let hint = talk.hint.as_ref().filter(|_| !self.open && state.turns.is_empty() && talk.notice.is_none());
         let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
@@ -351,9 +362,7 @@ impl Agent {
                 said[4].push('…');
             }
             self.words = Words { said, color, hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
-            self.offers.clear();
-            let tries = hint.and_then(|(_, ask)| ask).map(|ask| Offer::Try(ask.into()));
-            self.offers.extend(tries.into_iter().chain(hint.map(|_| Offer::EndTour)).map(|o| (Rect::default(), o)));
+            self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
         }
         let words = self.words.clone();
         // Side by side, or below each other where that doesn't fit.
@@ -581,6 +590,7 @@ impl Agent {
                 Page::Files => "Files".into(),
                 Page::History => "History".into(),
                 Page::Help => "Help".into(),
+                Page::About => "About this demo".into(),
                 Page::Show(v) | Page::View(v) => v.chars().take(24).collect(),
             };
             let cw = fonts.width(Style::STRONG, &name) + 26;
@@ -626,13 +636,16 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         c.text(fonts, Style::BODY, b.at.x + 18, below + i as i32 * line_h, t.text, l);
     }
     for (r, offer) in &b.offers {
-        let ask = matches!(offer, Offer::Try(_));
+        let ask = offer.stands_out();
         if ask {
             c.panel(*r, CHIP / 2, t.edge, t.control);
         }
         // On its own, what isn't in a shape lines up with the words.
         let x = if ask || r.x > b.at.x + 18 { r.x + 13 } else { r.x };
         c.text(fonts, Style::BODY, x, r.y + 4, if ask { t.text } else { t.muted }, offer.label());
+        if matches!(offer, Offer::Link(..)) {
+            c.fill(Rect::new(x, r.y + 24, fonts.width(Style::BODY, offer.label()), 1), t.muted);
+        }
     }
     if b.visible < 256 {
         let after = c.read(area);

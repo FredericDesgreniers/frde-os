@@ -16,6 +16,10 @@ const MOST_WAITING: usize = 40;
 #[derive(Deserialize)]
 struct Site {
     name: String,
+    link: String,
+    /// What it wants to read next to that link.
+    #[serde(default)]
+    credit: Option<String>,
     /// What its addresses start with.
     starts: Vec<String>,
     /// Milliseconds between the starts of two requests.
@@ -25,6 +29,15 @@ struct Site {
     /// The header in which it wants to know who we are.
     #[serde(default)]
     says: Option<String>,
+}
+
+fn sites() -> Vec<Site> {
+    serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
+}
+
+/// Many of them ask for a link to where their data is from: a text and an address.
+pub fn credits() -> Vec<(String, String)> {
+    sites().into_iter().map(|s| (s.credit.unwrap_or(s.name), s.link)).collect()
 }
 
 /// The site of an address and the address in full, if it's on the list.
@@ -63,7 +76,7 @@ pub struct Fetches {
 
 impl Default for Fetches {
     fn default() -> Self {
-        let sites: Vec<Site> = serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites");
+        let sites = sites();
         let lines = sites.iter().map(|_| Default::default()).collect();
         Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], now: 0 }
     }

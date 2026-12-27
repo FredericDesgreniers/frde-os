@@ -68,6 +68,8 @@ const page = {
     context.putImageData(image, 0, 0, x, y, partW, partH);
   },
   copied: (at, n) => postMessage({ copied: text(at, n) }),
+  open: (at, n) => postMessage({ open: text(at, n) }),
+  start_over: () => postMessage({ startOver: true }),
   power: (reboot) => off({ power: reboot === 1 }),
 };
 
@@ -139,7 +141,6 @@ onmessage = async ({ data }) => {
     console.error(e);
     return off({ crashed: true });
   }
-  const from = performance.now();
   run(() => {
     wasm.start(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0);
     // A page that nobody sees gets no pictures, but its work goes on.
@@ -147,6 +148,6 @@ onmessage = async ({ data }) => {
     send({ size });
     send({ online });
     pace();
-    postMessage({ ready: performance.now() - from });
+    postMessage({ ready: true });
   });
 };

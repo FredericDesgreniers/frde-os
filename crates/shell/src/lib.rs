@@ -15,6 +15,7 @@ extern crate alloc;
 
 mod agent;
 mod apps;
+mod demo;
 mod ease;
 mod edit;
 mod history;
@@ -28,6 +29,7 @@ use alloc::{
 };
 use agent::{nearest, Agent, Offer, Talk, Touch, FOOT};
 use apps::Shown;
+pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{Actor, Command, Effect, EffectKind, EffectState, Live, Past, State, Tour, Web, When, FILES_LISTED};
@@ -90,6 +92,8 @@ enum Page {
     Files,
     History,
     Help,
+    /// About the demo that this machine is.
+    About,
     /// One file's contents.
     Show(String),
     View(String),
@@ -142,6 +146,10 @@ pub struct Shell {
     /// Typing goes to the app instead of the prompt.
     playing: bool,
     history: History,
+    demo: Option<Demo>,
+    /// Whether someone new has seen that it's a demo.
+    welcomed: bool,
+    outside: Option<Outside>,
 }
 
 impl Shell {
@@ -179,7 +187,20 @@ impl Shell {
             playing: false,
             history: History::default(),
             tree: Node::Divider,
+            demo: None,
+            welcomed: true,
+            outside: None,
         }
+    }
+
+    /// This machine is a demo, and says so.
+    pub fn demo(self, demo: Demo) -> Self {
+        Shell { demo: Some(demo), welcomed: false, ..self }
+    }
+
+    /// What was asked of the web page around this since the last time.
+    pub fn take_outside(&mut self) -> Option<Outside> {
+        self.outside.take()
     }
 
     pub fn notify(&mut self, text: String) {
@@ -211,6 +232,7 @@ impl Shell {
         if self.page != page {
             self.fields.clear();
         }
+        self.welcomed |= page == Page::About;
         self.page = page;
         self.focus = None;
         self.scroll = Ease::default();
@@ -382,7 +404,7 @@ impl Shell {
     }
 
     /// As if the user had typed this and pressed Enter. What they were typing stays.
-    pub fn say(&mut self, text: &str, state: &State) -> Option<Intent> {
+    fn say(&mut self, text: &str, state: &State) -> Option<Intent> {
         self.notice = None;
         self.caret_ms = 0;
         self.agent.hush();
@@ -402,6 +424,7 @@ impl Shell {
             "files" => Some(Page::Files),
             "history" | "events" => Some(Page::History),
             "help" => Some(Page::Help),
+            "about" if self.demo.is_some() => Some(Page::About),
             _ => None,
         })
     }
@@ -410,6 +433,7 @@ impl Shell {
     fn suggest(&mut self, text: &str) {
         self.agent.set_open(false);
         self.agent.hush();
+        self.welcomed = true;
         self.prompt = text.into();
         self.marked = Selection::at(text.len());
         (self.focus, self.playing, self.notice, self.caret_ms) = (None, false, None, 0);
@@ -448,6 +472,7 @@ impl Shell {
                 return self.go(page);
             }
             "tour" => return self.tour(),
+            "about" if self.demo.is_some() => return self.go(Page::About),
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),
@@ -532,6 +557,15 @@ impl Shell {
                     self.suggest(&text);
                     return None;
                 }
+                match self.scene_page {
+                    Page::Home if action["about"] == true => return self.go(Page::About),
+                    Page::About if action["home"] == true => return self.go(Page::Home),
+                    Page::About => {
+                        self.outside = Outside::from(action);
+                        return None;
+                    }
+                    _ => {}
+                }
                 let action = fill_action(action, &self.fields);
                 self.fields.clear();
                 match &self.scene_page {
@@ -553,6 +587,15 @@ impl Shell {
                 return None;
             }
             Touch::Offer(Offer::EndTour) => return Some(Intent::User(Command::Tour { on: false })),
+            Touch::Offer(Offer::Start) => {
+                self.welcomed = true;
+                return self.go(Page::Home);
+            }
+            Touch::Offer(Offer::Link(_, url)) => {
+                self.outside = Some(Outside::Open(url.into()));
+                return None;
+            }
+            Touch::Offer(Offer::About) => return self.go(Page::About),
             touch @ (Touch::Prompt | Touch::Switch | Touch::Talk) => {
                 self.focus = None;
                 self.playing = false;
@@ -725,13 +768,7 @@ impl Shell {
         drawn.resize(self.wall.2.len(), 0);
         Canvas::new(&mut drawn, c.size.w, c.size.h, c.size.w as usize).clipped(stale, |c| self.paint(stale, c, fonts, &t));
         self.drawn = drawn;
-        let hint = state.tour.map(|t| match self.prompt.is_empty() {
-            true => t.says(state, match &self.page {
-                Page::View(name) => Some(name),
-                _ => None,
-            }),
-            false => ("Press Enter to ask me this, or change it first.", None),
-        });
+        let hint = state.tour.and_then(|t| self.hint(t, state));
         let talk = Talk {
             hint,
             prompt: &self.prompt,
@@ -743,6 +780,25 @@ impl Shell {
             page: &self.page,
         };
         self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t)
+    }
+
+    /// What to say to someone who is being shown around, and what they can press.
+    fn hint(&self, tour: Tour, state: &State) -> Option<(String, Vec<Offer>)> {
+        let open = match &self.page {
+            // It's there to be read.
+            Page::About => return None,
+            Page::View(name) => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(demo) = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed) {
+            return Some((demo.hello(), Demo::offers()));
+        }
+        let (words, ask) = match self.prompt.is_empty() {
+            true => tour.says(state, open),
+            false => ("Press Enter to ask me this, or change it first.", None),
+        };
+        let tries = ask.map(|ask| Offer::Try(ask.into()));
+        Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))
     }
 
     /// The content, and the light around its cards.
@@ -767,7 +823,7 @@ impl Shell {
                 _ => Node::Column { children: Vec::new() },
             },
             Page::History => self.history.page(state, widest),
-            page => built_in_page(page, state),
+            page => built_in_page(page, state, self.demo.as_ref()),
         };
         // The past shows its own files and timers.
         let live = match self.history.state().filter(|_| self.page == Page::History) {
@@ -911,9 +967,10 @@ const IDEAS: [(&str, &str, &str); 3] = [
 ];
 
 /// Our own pages use the same components as generated ones.
-fn built_in_page(page: &Page, s: &State) -> Node {
+fn built_in_page(page: &Page, s: &State, demo: Option<&Demo>) -> Node {
     let mut children = Vec::new();
     match page {
+        Page::About => children.extend(demo.into_iter().flat_map(Demo::page)),
         Page::Files => {
             children.push(Node::Heading { text: "Files".into() });
             if s.files.len() > FILES_LISTED {
@@ -1027,6 +1084,7 @@ fn built_in_page(page: &Page, s: &State) -> Node {
                     ],
                 });
             }
+            children.extend(demo.map(Demo::card));
         }
     }
     Node::Column { children }

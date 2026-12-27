@@ -13,7 +13,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Intent, Key, Shell, Status, To};
+use fos_shell::{Demo, Edit, Intent, Key, Outside, Shell, Status, To};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 use sites::Fetches;
@@ -34,8 +34,6 @@ pub enum Event {
     Drag(i32, i32),
     /// Pixels, downwards.
     Wheel(i32),
-    /// One of the requests that the page suggests.
-    Ask(String),
     Size(i32, i32),
     Online(bool),
     /// The answer to a request. Its body comes separately.
@@ -89,6 +87,14 @@ fn edit(name: &str) -> Option<Key> {
     }))
 }
 
+/// The model that the website's server asks.
+#[derive(Deserialize)]
+struct Model {
+    name: String,
+    maker: String,
+    id: String,
+}
+
 /// What the page has to do after a step.
 #[derive(Default)]
 pub struct Step {
@@ -97,6 +103,8 @@ pub struct Step {
     pub drawn: Option<Rect>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
+    /// What only the page can do for someone who asks for it.
+    pub outside: Option<Outside>,
     /// Turn off, or on again.
     pub power: Option<bool>,
 }
@@ -133,7 +141,8 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
-        let shell = Shell::new(rt.state());
+        let Model { name, maker, id } = serde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
+        let shell = Shell::new(rt.state()).demo(Demo { model: name, maker, id, credits: sites::credits() });
         Ok(Machine {
             rt, shell, fonts: Fonts::new(), carrier: Carrier::new(SERVICES), fetches: Fetches::default(), online: true, durable,
             size: (1280, 800), frame: Vec::new(), dirty: true, seen: (0, 0), glided: 0, drawn_second: 0,
@@ -175,7 +184,6 @@ impl<D: BlockDevice> Machine<D> {
                 self.shell.wheel(d);
                 None
             }
-            Event::Ask(text) => self.shell.say(&text, self.rt.state()),
             Event::Size(w, h) => {
                 self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1));
                 None
@@ -206,7 +214,7 @@ impl<D: BlockDevice> Machine<D> {
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
-        let mut out = Step { copied: self.shell.take_copied(), ..Step::default() };
+        let mut out = Step { copied: self.shell.take_copied(), outside: self.shell.take_outside(), ..Step::default() };
         if let Some(c) = self.shell.left(self.rt.state()) {
             self.rt.submit(now, Actor::User, c)?;
         }

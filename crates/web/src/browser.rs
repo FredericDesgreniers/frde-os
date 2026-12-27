@@ -5,6 +5,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 use crate::{Event, Machine};
 use fos_harness::Fatal;
+use fos_shell::Outside;
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use std::cell::RefCell;
 
@@ -23,6 +24,10 @@ extern "C" {
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
     /// Text for the clipboard.
     fn copied(text: *const u8, len: usize);
+    /// Open an address in a new tab.
+    fn open(url: *const u8, len: usize);
+    /// Erase the disk, if the person is sure.
+    fn start_over();
     fn power(reboot: i32);
 }
 
@@ -148,8 +153,8 @@ extern "C" fn start(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
                 notice = match e {
-                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
-                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. \"Start over\" makes a new one.",
+                    Fatal::Open(OpenError::Old) => "Your disk is from an older version, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
+                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                 };
             }
         }
@@ -188,6 +193,13 @@ extern "C" fn step(now: f64, up: f64) {
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { copied(text.as_ptr(), text.len()) }
+    }
+    match out.outside {
+        // SAFETY: JavaScript only reads the text during the call.
+        Some(Outside::Open(url)) => unsafe { open(url.as_ptr(), url.len()) },
+        // SAFETY: it takes nothing.
+        Some(Outside::StartOver) => unsafe { start_over() },
+        None => {}
     }
     if let Some(r) = out.drawn {
         MACHINE.with_borrow(|m| {
