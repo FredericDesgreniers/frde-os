@@ -46,6 +46,8 @@ pub fn run(only: &[String]) {
     fs::create_dir_all(efi.parent().unwrap()).unwrap();
     fs::copy(vm::build(None), &efi).unwrap();
     no_vector_registers(&efi);
+    // First, because a case can fail for someone else while we wait.
+    let _turn = turn("e2e");
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::at(vm::root().join("target/passed"));
     let hash = hash(&[&efi, "/proc/self/exe".as_ref()]);
@@ -57,7 +59,6 @@ pub fn run(only: &[String]) {
     if only.is_empty() && cases.len() < CASES.len() {
         println!("{} cases passed before with this same system. To repeat one, name it.", CASES.len() - cases.len());
     }
-    let _turn = (!cases.is_empty()).then(|| turn("e2e"));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed = std::sync::Mutex::new(vec![]);
     thread::scope(|s| {

@@ -9,11 +9,17 @@ use std::{
 
 /// The exact content of these files, as one name.
 pub fn hash(files: &[&Path]) -> String {
+    hash_with(files, "")
+}
+
+/// The same, with something that isn't in a file.
+pub fn hash_with(files: &[&Path], text: &str) -> String {
     let mut all = Sha1::new();
     for f in files {
         // Each by itself first, so that nothing can move from one to the next.
         all.update(Sha1::digest(fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))));
     }
+    all.update(text);
     all.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -80,6 +86,7 @@ mod tests {
         for other in [of("12", "4"), of("1", "23"), of("3", "12"), of("", "")] {
             assert!(!passed.has("t", &other));
         }
+        assert_ne!(hash_with(&[&a], "x"), hash_with(&[&a], "y"));
         passed.remove("t");
         passed.remove("u");
         assert!(!passed.has("t", &first), "it failed later");
