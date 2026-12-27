@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File},
     path::Path,
     process::Command,
     thread,
@@ -186,41 +186,35 @@ pub fn usual() -> bool {
 }
 
 /// Run the test programs that haven't passed exactly as they are now, and those
-/// that can end differently.
-fn test(programs: &[Program]) -> bool {
-    let passed = Passed::at(root().join("target/passed"));
-    let left: Vec<_> = programs
-        .iter()
-        .filter_map(|p| {
-            let name = p.file.replace('/', "-");
-            let hash = (usual() && repeats(&p.file)).then(|| hash(&[p.path.as_ref()]));
-            let known = hash.as_ref().is_some_and(|h| passed.has(&name, h));
-            (!known).then_some((p, name, hash))
-        })
-        .collect();
-    let mut ok = true;
-    if !left.is_empty() {
-        let _turn = turn("tests");
-        for (p, name, before) in &left {
-            // Also when someone stops us, an earlier pass says nothing any more.
-            passed.remove(name);
-            let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
-            if !out.status.success() {
-                ok = false;
-                println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            } else if let Some(before) = before {
-                // Someone can build another one while we wait or run, and then it's not known which one passed.
-                if hash(&[p.path.as_ref()]) == *before {
-                    passed.add(name, before);
-                } else {
-                    ok = false;
-                    println!("FAILED {}: it was built again during the checks. Try again.", p.file);
-                }
-            }
+/// that can end differently. `turn` waits until we may use the whole computer.
+fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<File>) -> bool {
+    let built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
+    // Only then look at what passed, because it can fail for someone else while we wait.
+    let _turn = turn();
+    let (mut ok, mut ran) = (true, 0);
+    for (p, before) in built {
+        let name = p.file.replace('/', "-");
+        let remember = usual() && repeats(&p.file);
+        if remember && passed.has(&name, &before) {
+            continue;
+        }
+        ran += 1;
+        // Also when someone stops us, an earlier pass says nothing any more.
+        passed.remove(&name);
+        let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
+        if !out.status.success() {
+            ok = false;
+            println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
+        } else if hash(&[p.path.as_ref()]) != before {
+            // Someone built another one while we waited or ran, so it's not known which one passed.
+            ok = false;
+            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+        } else if remember {
+            passed.add(&name, &before);
         }
     }
     if ok {
-        println!("ok     tests ({} programs ran, {} are the same as when they passed)", left.len(), programs.len() - left.len());
+        println!("ok     tests ({ran} programs ran, {} are the same as when they passed)", programs.len() - ran);
     }
     ok
 }
@@ -309,7 +303,7 @@ pub fn run() {
         let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
         let programs = programs();
         let tests = match &programs {
-            Ok(all) => test(all),
+            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests"))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -385,6 +379,46 @@ mod tests {
         for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("extensions", true), ("browser", false), ("net", false), ("effects", false)] {
             assert_eq!(repeats(&format!("crates/sim/tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
         }
+    }
+
+    /// While we wait for our turn, others can change what we were about to rely on.
+    #[test]
+    fn nothing_passes_that_did_not_run() {
+        let dir = std::env::temp_dir().join(format!("fos-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, ran) = (dir.join("program"), dir.join("ran"));
+        // Another process writes it, because a file that we have open can't be started.
+        let build = |end: &str| {
+            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+            assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
+        };
+        let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
+        // One that is remembered, and one that never is.
+        for file in ["crates/sim/tests/history.rs", "crates/sim/tests/net.rs"] {
+            let passed = Passed::at(dir.join("passed"));
+            let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+            let look = |meanwhile: &dyn Fn()| {
+                let before = runs();
+                let ok = test(&all, &passed, &|| {
+                    meanwhile();
+                    None
+                });
+                (ok, runs() - before)
+            };
+            let remembered = usual() && repeats(file);
+            build("exit 0");
+            assert_eq!(look(&|| {}), (true, 1));
+            assert_eq!(look(&|| {}), (true, !remembered as usize));
+            // It fails for someone else.
+            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"))), (true, 1));
+            // A fix comes while the broken one waits, and is taken back.
+            build("exit 1");
+            assert_eq!(look(&|| build("exit 0")), (false, 1), "{file}");
+            build("exit 1");
+            assert_eq!(look(&|| {}), (false, 1), "{file}");
+            assert_eq!(look(&|| {}), (false, 1), "{file}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
