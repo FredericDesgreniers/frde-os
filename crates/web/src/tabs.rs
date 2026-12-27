@@ -22,7 +22,7 @@ const STUCK_MS: u64 = 3000;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Note {
-    /// The machine is here now, so ask to join. For one tab, or for all.
+    /// The machine is somewhere else than before, so ask to join. For one tab, or for all.
     Here { tab: Option<String> },
     /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
     Hello { tab: String, screen: Option<u64>, seen: bool },
@@ -197,6 +197,8 @@ pub struct Tab<D> {
     /// Whether anyone can see it.
     seen: bool,
     online: bool,
+    /// Proof of who the visitor is, and until when. The machine may come here, so every tab keeps it, and never says it.
+    google: Option<(String, u64)>,
     up: u64,
     role: Role<D>,
     out: Vec<Note>,
@@ -205,7 +207,7 @@ pub struct Tab<D> {
 impl<D: BlockDevice> Tab<D> {
     /// A tab with a name that no other has, which had this screen before.
     pub fn new(name: String, screen: Option<u64>) -> Self {
-        Tab { name, seen: true, online: true, up: 0, role: Role::Follower(Box::new(Follower::new(screen))), out: vec![] }
+        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen))), out: vec![] }
     }
 
     /// The machine, if it's in this tab.
@@ -250,6 +252,9 @@ impl<D: BlockDevice> Tab<D> {
         }
         // This tab's clock goes on, and what lasts a while starts from it.
         (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
+        if let Some((token, until)) = &self.google {
+            m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
+        }
         for wanted in std::mem::take(&mut f.queue) {
             m.want(now, wanted)?;
         }
@@ -266,6 +271,8 @@ impl<D: BlockDevice> Tab<D> {
                 let Role::Follower(f) = &mut self.role else { return None };
                 (f.screen, f.state, f.durable) = (Some(m.screen), Some(m.state().clone()), m.durable);
                 self.out.extend(m.out);
+                // What the others want from now on has to wait for the next machine.
+                self.out.push(Note::Here { tab: None });
                 f.surface = m.surface;
                 f.beat = m.rt.beat();
                 Some(m.rt.into_device())
@@ -278,9 +285,10 @@ impl<D: BlockDevice> Tab<D> {
     }
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
-        match event {
-            Event::Seen(seen) => self.seen = seen,
-            Event::Online(on) => self.online = on,
+        match &event {
+            Event::Seen(seen) => self.seen = *seen,
+            Event::Online(on) => self.online = *on,
+            Event::Google { token, seconds } => self.google = Some((token.clone(), self.up.saturating_add(seconds.saturating_mul(1000)))),
             _ => {}
         }
         let f = match &mut self.role {
@@ -294,14 +302,12 @@ impl<D: BlockDevice> Tab<D> {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }
-            // Only the machine signs in, and nobody else has to know.
-            Event::Google { .. } => {}
-            // Before the first state there is nothing to do anything with.
+            // Before the first state there is nothing to do anything with, but one can already ask.
             event => {
                 let nothing = State::default();
                 if let Event::Size(..) = event {
                     f.surface.input(event, &nothing);
-                } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
+                } else if let Some(intent) = f.state.as_ref().or(matches!(event, Event::Ask(_)).then_some(&nothing)).and_then(|s| f.surface.input(event, s)) {
                     f.want(intent.into(), &self.name, &mut self.out);
                 }
             }

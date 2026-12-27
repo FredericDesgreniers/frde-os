@@ -1222,6 +1222,30 @@ fn going_back_in_time() {
     assert!(last.text.starts_with("Everything is back as it was on"), "{last:?}");
 }
 
+/// Going back brings back what every screen showed, and leaves alone those that weren't there yet.
+#[test]
+fn going_back_is_for_every_screen() {
+    let mut rt = runtime();
+    let open = |rt: &mut Runtime<SimDisk>, screen: u64, name: &str| {
+        assert!(rt.screen(1000, screen, true).unwrap());
+        rt.submit_on(screen, 1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
+    };
+    for name in ["a", "b", "c"] {
+        let code = Some("function view() { return {type: 'text', text: 'x'} }".into());
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code }).unwrap();
+    }
+    open(&mut rt, 0, "a");
+    open(&mut rt, 1, "b");
+    let event = Some(rt.state().events);
+    for screen in 0..3 {
+        open(&mut rt, screen, "c");
+    }
+    let point = When { event, ..Default::default() };
+    let done = rt.submit_on(0, 2000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+    assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    assert_eq!([0, 1, 2].map(|s| rt.state().open_on(s)), [Some("a"), Some("b"), Some("c")]);
+}
+
 /// An agent finds what was deleted and brings it back, and its work can be undone.
 #[test]
 fn an_agent_looks_back() {

@@ -205,7 +205,8 @@ function wait(later = 0) {
 
 others.onmessage = ({ data }) => {
   if (data.note) send("note", new TextEncoder().encode(data.note));
-  else if (data.yours && !held) wait(data.yours === name ? 0 : 500);
+  // One that is still starting looks for the machine when it's done.
+  else if (data.yours && timer && !held) wait(data.yours === name ? 0 : 500);
   else if (data.power !== undefined) off({ power: data.power });
 };
 
@@ -245,6 +246,7 @@ onmessage = async ({ data }) => {
     send({ size });
     send({ online });
     send({ seen });
+    postMessage({ ready: true });
     if (held) take(opening);
     else wait();
     pace();

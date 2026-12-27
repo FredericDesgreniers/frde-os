@@ -8,6 +8,7 @@ use fos_web::{Event, Machine, Note, Tab, Wanted};
 use std::collections::{BTreeMap, VecDeque};
 
 const NOW: u64 = 1_800_000_000_000;
+const TOKEN: &str = "ya29.very-secret";
 type Disk = Sparse<SimDisk>;
 
 /// A browser with one place for the machine, like its locks and channels.
@@ -78,7 +79,7 @@ impl Browser {
         let joined = tab.joined();
         for note in tab.notes() {
             let note = serde_json::to_string(&note).unwrap();
-            assert!(!note.contains("very-secret"), "a sign-in went to other tabs");
+            assert!(!note.contains(TOKEN), "a sign-in went to other tabs");
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
             }
@@ -144,6 +145,10 @@ impl Browser {
             }
         }
     }
+    /// How many requests went out with the sign-in since the last time.
+    fn signed(&mut self) -> usize {
+        std::mem::take(&mut self.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
+    }
     fn state(&self, name: &str) -> &State {
         self.tabs[name].0.state().unwrap()
     }
@@ -169,6 +174,10 @@ impl Browser {
             }
         }
     }
+}
+
+fn google() -> Event {
+    Event::Google { token: TOKEN.into(), seconds: 3600 }
 }
 
 fn two() -> Browser {
@@ -363,6 +372,77 @@ fn every_tab_can_look_back() {
     b.agree();
 }
 
+/// A search from there finds the same as one in the tab with the disk.
+#[test]
+fn every_tab_can_search_the_past() {
+    let mut b = two();
+    b.ask("a", "/write plan first");
+    b.run(3);
+    let picture = |b: &Browser, tab: &str| b.tabs[tab].0.frame().0.to_vec();
+    // To the field for searching, and then to its button.
+    let keys = ["Tab", "Tab", "Tab", "w", "r", "o", "t", "e", "Tab", "Enter"];
+    for tab in ["a", "b"] {
+        b.ask(tab, "history");
+    }
+    b.run(100);
+    let mut before = vec![];
+    for key in keys {
+        before = picture(&b, "a");
+        for tab in ["a", "b"] {
+            b.event(tab, Event::Key(key.into()));
+        }
+        b.run(100);
+    }
+    assert!(picture(&b, "a") != before, "the search showed nothing");
+    assert!(picture(&b, "b") == picture(&b, "a"));
+}
+
+/// Leaving a view is said once, however long the machine takes to hear it.
+#[test]
+fn a_view_is_left_once() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    assert_eq!(b.shown("b"), Some("Ring"));
+    b.event("b", Event::Key("F2".into()));
+    for _ in 0..5 {
+        b.up += 16;
+        b.step("b");
+    }
+    let said = b.tabs["a"].1.iter().filter(|n| n.contains("view.close")).count();
+    assert_eq!((said, b.shown("b")), (1, Some("Ring")));
+    b.run(3);
+    assert_eq!(b.shown("b"), None);
+    // And again the next time.
+    b.ask("b", "/open Ring");
+    b.run(3);
+    b.event("b", Event::Key("F2".into()));
+    b.run(3);
+    assert_eq!(b.shown("b"), None);
+}
+
+/// What someone asks while there is no machine to hear it is done once there is.
+#[test]
+fn nothing_asked_between_machines_is_lost() {
+    // Before the first answer.
+    let mut b = two();
+    b.open("c", None);
+    b.ask("c", "/write early x");
+    b.run(3);
+    assert!(b.state("a").files.contains_key("early"));
+    // The machine has left one tab, and isn't in another yet.
+    let disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
+    b.pass("a");
+    (b.disk, b.host) = (Some(disk), None);
+    b.watched.clear();
+    b.hear("c");
+    b.ask("c", "/write between x");
+    b.host_in("b");
+    b.run(100);
+    assert!(b.state("b").files.contains_key("between"));
+    b.agree();
+}
+
 /// What the agent says shows in every tab while its answer is still coming.
 #[test]
 fn every_tab_hears_the_agent_speak() {
@@ -434,13 +514,17 @@ fn chaos(seeds: std::ops::Range<u64>) {
         let mut rng = Rng::new(seed);
         let mut b = Browser::new(seed);
         b.open("t0", None);
+        b.event("t0", google());
         b.run(3);
         let mut sure = Vec::new();
         for n in 1..60 {
             let names: Vec<String> = b.tabs.keys().cloned().collect();
             let name = rng.pick(&names).clone();
             match rng.below(8) {
-                0 | 1 if names.len() < 6 => b.open(&format!("t{n}"), (rng.below(2) == 0).then(|| rng.below(5))),
+                0 | 1 if names.len() < 6 => {
+                    b.open(&format!("t{n}"), (rng.below(2) == 0).then(|| rng.below(5)));
+                    b.event(&format!("t{n}"), google());
+                }
                 2 if names.len() > 1 => b.close(&name),
                 3 => b.event(&name, Event::Seen(rng.below(2) == 0)),
                 4 => {
@@ -488,6 +572,12 @@ fn chaos(seeds: std::ops::Range<u64>) {
         screens.dedup();
         assert_eq!(screens.len(), b.tabs.len(), "seed {seed}: two tabs share a screen");
         moves += b.moves;
+        // Wherever it ended up, it's still signed in.
+        b.signed();
+        let host = b.host.clone().unwrap();
+        b.ask(&host, "/install Calendar");
+        b.run(3);
+        assert!(b.signed() > 0, "seed {seed}: the sign-in got lost");
     }
     assert!(moves > 50 && lost > 10, "only {moves} moves and {lost} lost tabs");
 }
@@ -508,12 +598,10 @@ fn chaos_d() {
     chaos(30..40);
 }
 
-/// Every page has the sign-in and hands it to its own tab, and only the machine
-/// uses it. It goes along to no other tab, and lasts as long after a move.
+/// Every page hands the sign-in to its own tab, and only the machine uses it. It
+/// is in no note to another tab, and lasts as long after a move.
 #[test]
 fn a_sign_in_goes_where_the_machine_goes() {
-    const TOKEN: &str = "ya29.very-secret";
-    let google = || Event::Google { token: TOKEN.into(), seconds: 3600 };
     let mut b = two();
     // A tab that was open for hours, because its clock doesn't start again.
     b.up += 20_000_000;
@@ -524,17 +612,23 @@ fn a_sign_in_goes_where_the_machine_goes() {
     b.ask("b", "/install Calendar");
     b.run(3);
     b.agree();
-    let signed = |b: &mut Browser| std::mem::take(&mut b.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count();
-    assert!(signed(&mut b) > 0);
+    assert!(b.signed() > 0);
+    // It moves while an app asks, and goes on right away.
+    b.slow = true;
+    b.ask("b", "/install Mail");
+    b.run(3);
+    assert!(b.signed() > 0);
     b.close("a");
     assert_eq!(b.host.as_deref(), Some("b"));
-    // The page hears that the machine is here now, before it has gone around once.
-    b.event("b", google());
-    // The app looks again every 10 minutes.
-    b.up += 600_000;
     b.run(5);
-    assert!(signed(&mut b) > 0, "it wasn't signed in after the move");
+    assert!(b.signed() > 0, "it wasn't signed in after the move");
     assert!(!serde_json::to_string(b.state("b")).unwrap().contains(TOKEN));
+    // The hour goes on too.
+    b.slow = false;
+    b.up += 3_600_000;
+    b.ask("b", "/install Calendar");
+    b.run(5);
+    assert_eq!(b.signed(), 0);
 }
 
 /// Notes are checked like anything from outside: junk, notes out of order, and

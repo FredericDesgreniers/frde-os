@@ -130,12 +130,12 @@ async function start(after = "") {
   const mine = worker;
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
-    if (data.shown !== undefined) {
+    if (data.ready) signIn();
+    else if (data.shown !== undefined) {
       off.hidden = true;
       $("#boot").textContent = `${after}${data.here ? "Started" : "Joined your other tab"} in ${Math.max(1, Math.round(data.shown))} ms`;
     } else if (data.here !== undefined) {
       here = data.here;
-      signIn();
     }
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
     else if (data.trouble !== undefined) {
@@ -220,7 +220,7 @@ async function erase() {
 // The machine needs this wherever it runs, and it may move to any tab. So all of them keep it, only in memory.
 function signIn() {
   const seconds = google ? Math.floor((google.until - Date.now()) / 1000) : 0;
-  if (here && seconds > 0) send({ google: { token: google.token, seconds } });
+  if (seconds > 0) send({ google: { token: google.token, seconds } });
 }
 tabs.onmessage = ({ data }) => {
   if (data.on && isOff) start();
