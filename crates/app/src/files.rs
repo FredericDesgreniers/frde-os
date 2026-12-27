@@ -1,7 +1,7 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
 use crate::{parse::{parse, Names}, run::Host, MAX_CODE};
-use alloc::{collections::BTreeMap, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 
 /// Comes before each file in the whole, so that errors can say where they are.
 const MARK: &str = "//# file ";
@@ -15,18 +15,18 @@ pub const PARSING: u64 = 4;
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
-        return again(code);
+        return again(code, host);
     }
-    host.spent(PARSING * code.len() as u64);
     let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), out: String::new() };
     b.add(path, code)?;
     if b.done.len() < 2 {
         return Ok(code.into());
     }
     let mut names = Names::default();
+    host.spent(PARSING * b.out.len() as u64);
     let whole = parse(&b.out, &mut names);
     // Each file was fine by itself, so only this can go wrong between them.
-    if whole.is_err() || names.declares.len() != b.done.values().map(Vec::len).sum::<usize>() {
+    if whole.is_err() || names.declares.len() != b.done.values().map(|(count, _)| count).sum::<usize>() {
         return Err("a /* comment is missing its */ in one of the files".into());
     }
     Ok(b.out)
@@ -34,12 +34,16 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
 
 /// All that such code imports is in it already, and what else it needs can't be
 /// added: a file's name there no longer says where it is.
-fn again(code: &str) -> Result<String, String> {
-    let stem = |p: &str| p.rsplit('/').next().unwrap_or("").trim_end_matches(".js").to_string();
+fn again(code: &str, host: &dyn Host) -> Result<String, String> {
+    fn stem(path: &str) -> &str {
+        path.rsplit('/').next().unwrap_or("").trim_end_matches(".js")
+    }
+    host.spent(PARSING * code.len() as u64);
     let marks = marks(code);
+    let there: BTreeSet<&str> = marks.iter().map(|(_, file)| stem(file)).collect();
     let mut names = Names::default();
     parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
-    match names.imports.iter().find(|i| !marks.iter().any(|(_, f)| stem(f) == stem(&i.from))) {
+    match names.imports.iter().find(|i| !there.contains(stem(&i.from))) {
         Some(i) => Err(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line))),
         None => Ok(code.into()),
     }
@@ -47,8 +51,8 @@ fn again(code: &str) -> Result<String, String> {
 
 struct Bundle<'a> {
     host: &'a dyn Host,
-    /// What each file declares at its top level, and whether it exports it.
-    done: BTreeMap<String, Vec<(Rc<str>, bool)>>,
+    /// How many names each file declares at its top level, and which it exports.
+    done: BTreeMap<String, (usize, BTreeSet<Rc<str>>)>,
     /// Which file has a name. They share one top level, so there can be only one.
     taken: BTreeMap<Rc<str>, String>,
     out: String,
@@ -62,6 +66,7 @@ impl Bundle<'_> {
         let loose = path.is_empty() || path.ends_with('/');
         let called = if loose { "the code" } else { path };
         let mut names = Names::default();
+        self.host.spent(PARSING * code.len() as u64);
         parse(code, &mut names).map_err(|(line, why)| match loose {
             true => format!("line {line}: {why}"),
             false => format!("{path} line {line}: {why}"),
@@ -72,16 +77,16 @@ impl Bundle<'_> {
             }
         }
         // Known before its imports are read, so files may import each other.
-        self.done.insert(path.into(), names.declares);
+        let exports = names.declares.iter().filter(|(_, exported)| *exported).map(|(name, _)| name.clone()).collect();
+        self.done.insert(path.into(), (names.declares.len(), exports));
         for i in &names.imports {
             let place = format!("{called} line {}", i.line);
             let (from, code) = self.find(path, &i.from).map_err(|why| format!("{place}: {why}"))?;
-            if !self.done.contains_key(&from) {
-                self.host.spent(PARSING * code.len() as u64);
+            if let Some(code) = code {
                 self.add(&from, &code)?;
             }
             for name in &i.names {
-                if !self.done[&from].iter().any(|(n, exported)| n == name && *exported) {
+                if !self.done[&from].1.contains(name) {
                     return Err(format!("{place}: {from} doesn't export {name}"));
                 }
             }
@@ -93,7 +98,8 @@ impl Bundle<'_> {
         Ok(())
     }
 
-    fn find(&self, importer: &str, from: &str) -> Result<(String, String), String> {
+    /// The file that an import means, with its code if it isn't in the whole yet.
+    fn find(&self, importer: &str, from: &str) -> Result<(String, Option<String>), String> {
         let mut at: Vec<&str> = vec![];
         if from.starts_with('.') {
             at = importer.split('/').collect();
@@ -107,7 +113,16 @@ impl Bundle<'_> {
             }
         }
         let path = at.join("/");
-        let there = [path.clone(), format!("{path}.js")].into_iter().find_map(|p| self.host.read(&p).map(|code| (p, code)));
+        if path.is_empty() {
+            return Err("say which file to import".into());
+        }
+        let there = [path.clone(), format!("{path}.js")].into_iter().find_map(|p| {
+            if self.done.contains_key(&p) {
+                return Some((p, None));
+            }
+            let code = self.host.read(&p)?;
+            Some((p, Some(code)))
+        });
         there.ok_or_else(|| format!("there's no file {path}"))
     }
 }

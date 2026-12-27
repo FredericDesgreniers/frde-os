@@ -244,6 +244,10 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "view.save", "name": "S", "code": "const s = 1; function view() { return [{type: 'button', label: read('diary') || '', action: () => os({do: 'file.delete', path: read('diary')})}] }"},
          {"do": "view.read", "name": "S"}, {"do": "app.press", "name": "S", "button": "nope"}, {"do": "app.press", "name": "S", "n": 0}],
         [{"do": "view.save", "name": "T", "code": "let state = {n: 0}; function view() { if (state.n) throw read('diary'); return ['x'] }"}, {"do": "app.set", "name": "T", "values": {"state.n": 1}}],
+        // The agent says it in its own words, in something that isn't right.
+        [{"do": "file.read", "path": "diary"}, {"do": "file.edit", "path": "diary", "old": "dear xyzzy"}, {"do": "file.edit", "path": "diary", "old": 1, "xyzzy": 2}],
+        // Code that failed was kept in a file, and that's the one to erase.
+        [{"do": "view.save", "name": "Hi", "code": "throw 'xyzzy'"}],
     ]);
     // A file may also look as if it was erased already.
     let diaries = ["dear xyzzy\nmore", "(this quoted a file that was erased)\ndear xyzzy"];
@@ -253,7 +257,7 @@ fn erasing_a_file_takes_every_quote_along() {
         if !way.to_string().contains("file.erase") {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
         }
-        d.step(json!([{"do": "file.erase", "path": "code"}]));
+        d.step(json!([{"do": "file.erase", "path": "code"}, {"do": "file.erase", "path": "apps/Hi.js"}]));
         assert!(!d.call.request.to_string().contains("xyzzy"), "{way}");
         let left = serde_json::to_string(d.rt.state()).unwrap();
         assert!(!left.contains("xyzzy"), "{way}: {left}");

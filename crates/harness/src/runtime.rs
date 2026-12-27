@@ -497,6 +497,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let path = if self.state.files.contains_key(&path) { format!("apps/{name} (draft).js") } else { path };
                 let draft = Command::FileWrite { path: path.clone(), content };
                 if self.check(&draft).is_ok() {
+                    self.named.insert(path.clone());
                     self.perform(actor, draft);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
@@ -569,10 +570,11 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Refuse something. Whoever asked hears why. The log does too, but nobody can
-    /// erase that, so it only gets words that can't be from a file.
+    /// erase that, so it only gets words that can't be from a file. An agent has
+    /// seen files, so any words of it may be. Its result has all of this anyway.
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
-        let quotes = !self.quoted.borrow().is_empty();
-        let command = if quotes { "something it made from a file".into() } else { clip(what) };
+        let quotes = matches!(actor, Actor::Agent { .. }) || !self.quoted.borrow().is_empty();
+        let command = if quotes { "a command".into() } else { clip(what) };
         let known = if quotes && !LIMITS.contains(&&*reason) { "that couldn't be done".into() } else { reason.clone() };
         self.emit(actor, Body::CommandRejected { command: Value::String(command), reason: known });
         Outcome::Rejected(reason)

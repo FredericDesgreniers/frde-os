@@ -175,6 +175,27 @@ fn nothing_runs_away() {
         fails(&format!("out = {}{{}}{}", "{a: ".repeat(3000), "}".repeat(3000)), "nested too deeply");
         fails(&format!("out = {}1{}", "`${".repeat(2000), "}`".repeat(2000)), "nested too deeply");
         fails(&"{".repeat(9000), "nested too deeply");
+        // Files that make putting them together slow. Even without optimization it's
+        // less than a second, unless something looks at everything for everything.
+        let quick = |code: &str, files: Vec<(&str, &str)>| {
+            let start = std::time::Instant::now();
+            let host = self::files(files);
+            let made = fos_app::bundle("m.js", code, &host);
+            assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+            // Whoever gave it is charged for it.
+            assert!(host.1.get() >= code.len() as u64);
+            made
+        };
+        let marks = format!("{}//# file b\n{}", "//# file a\n".repeat(10_000), "import'b'\n".repeat(14_000));
+        assert!(quick(&marks, vec![]).is_ok());
+        let exports: String = (0..4000).map(|n| format!("export const a{n} = 1\n")).collect();
+        let names = format!("import {{{}}} from 'l'", "a3999,".repeat(20_000));
+        assert!(quick(&names, vec![("l.js", &exports)]).is_ok());
+        let large = format!("export const a = 1 //{}", "x".repeat(200_000));
+        assert!(quick(&"import 'l'\n".repeat(5000), vec![("l.js", &large)]).is_ok());
+        let chain: Vec<(String, String)> = (0..200).map(|n| (format!("f{n}"), format!("import 'f{}'", n + 1))).collect();
+        let chain = chain.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        assert!(quick("import 'f0'", chain).unwrap_err().contains("at most 64 files"));
     };
     std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
 }
@@ -354,10 +375,36 @@ fn fuzz() {
         }
     }
     assert!(ran > 1500, "only {ran} programs ran");
+
+    // The same for code in files, which import each other and pretend to be put together.
+    let lines = ["import {a} from './b.js'", "import {b, a} from \"../c\"", "import './b'", "import 'c'", "import ''", "import {", "/*", "`", "//# file b.js", "//# file ", "export const a = 1", "export function b() { return a }", "export let {a, c: [b]} = {a: 1, c: [2]}", "let a = 2", "let d", "", "", "print(a, b)", "é", "\r"];
+    let (mut made, mut refused) = (0, 0);
+    for _ in 0..40_000 {
+        let mut file = || (0..next(6)).map(|_| lines[next(lines.len())].to_string() + "\n").collect::<String>();
+        let (main, b, c, d) = (file(), file(), file(), file());
+        let host = files(vec![("b.js", &b), ("c.js", &c), ("d/b.js", &d)]);
+        for path in ["", "x/", "x/m.js", "b.js"] {
+            match fos_app::bundle(path, &main, &host) {
+                Ok(whole) => {
+                    made += (whole != main) as u32;
+                    // Putting it together again changes nothing.
+                    if whole != main {
+                        assert_eq!(fos_app::bundle(path, &whole, &host).as_ref(), Ok(&whole), "{main}");
+                    }
+                    let _ = fos_app::script(&whole, &host);
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(made > 1000 && refused > 1000, "{made} were put together, {refused} refused");
 }
 
-struct Files(&'static [(&'static str, &'static str)]);
-impl Host for Files {
+struct Files<'a>(Vec<(&'a str, &'a str)>, std::cell::Cell<u64>);
+fn files<'a>(files: Vec<(&'a str, &'a str)>) -> Files<'a> {
+    Files(files, Default::default())
+}
+impl Host for Files<'_> {
     fn now(&self) -> u64 {
         1_798_365_600_000
     }
@@ -367,11 +414,14 @@ impl Host for Files {
     fn files(&self) -> Vec<String> {
         self.0.iter().map(|(p, _)| p.to_string()).collect()
     }
+    fn spent(&self, steps: u64) {
+        self.1.set(self.1.get() + steps);
+    }
 }
 
 #[test]
 fn code_in_several_files() {
-    let ok = Files(&[
+    let ok = files(vec![
         ("apps/a/size.js", "export const W = 3, H = 4;\nconst hidden = 1;"),
         ("apps/a/lib/area.js", "import {W, H} from '../size.js'\n\nexport function area() { return W * H }\nexport function boom() { return nothing }"),
     ]);
@@ -383,7 +433,7 @@ fn code_in_several_files() {
     let whole = fos_app::bundle("apps/a/main.js", &format!("{main}\nboom()"), &ok).unwrap();
     assert_eq!(fos_app::script(&whole, &ok).error.unwrap(), "apps/a/lib/area.js line 4: nothing isn't defined");
     // What was put together once stays as it is.
-    assert_eq!(fos_app::bundle("", &whole, &Files(&[])).unwrap(), whole);
+    assert_eq!(fos_app::bundle("", &whole, &files(vec![])).unwrap(), whole);
     // Alone it isn't touched at all.
     assert_eq!(fos_app::bundle("x.js", "print(1)", &ok).unwrap(), "print(1)");
 
@@ -391,17 +441,17 @@ fn code_in_several_files() {
         let e = fos_app::bundle("m.js", main, &files).unwrap_err();
         assert!(e.contains(with), "{e}");
     };
-    wrong("import {hidden} from './s.js'", Files(&[("s.js", "const hidden = 1")]), "m.js line 1: s.js doesn't export hidden");
-    wrong("\nimport './no.js'", Files(&[]), "m.js line 2: there's no file no.js");
-    wrong("import '../../x.js'", Files(&[("x.js", "")]), "above the top");
-    wrong("import './s.js'; let a = 1", Files(&[("s.js", "let a = 2")]), "a is declared in both");
-    wrong("import './s.js'", Files(&[("s.js", "\n\n(")]), "s.js line 3");
-    wrong("import './s.js'; let b", Files(&[("s.js", "let a /* oops")]), "missing its */");
-    wrong("import x from './s.js'", Files(&[("s.js", "")]), "write imports as");
-    wrong("export default 1", Files(&[]), "only `export function`");
-    wrong("import {q} from './s.js'; let p", Files(&[("s.js", "export const {p, r: [q]} = {}")]), "p is declared in both");
+    wrong("import {hidden} from './s.js'", files(vec![("s.js", "const hidden = 1")]), "m.js line 1: s.js doesn't export hidden");
+    wrong("\nimport './no.js'", files(vec![]), "m.js line 2: there's no file no.js");
+    wrong("import '../../x.js'", files(vec![("x.js", "")]), "above the top");
+    wrong("import './s.js'; let a = 1", files(vec![("s.js", "let a = 2")]), "a is declared in both");
+    wrong("import './s.js'", files(vec![("s.js", "\n\n(")]), "s.js line 3");
+    wrong("import './s.js'; let b", files(vec![("s.js", "let a /* oops")]), "missing its */");
+    wrong("import x from './s.js'", files(vec![("s.js", "")]), "write imports as");
+    wrong("export default 1", files(vec![]), "only `export function`");
+    wrong("import {q} from './s.js'; let p", files(vec![("s.js", "export const {p, r: [q]} = {}")]), "p is declared in both");
     // They may import each other.
-    let round = Files(&[("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
+    let round = files(vec![("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
     let whole = fos_app::bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();
     assert_eq!(fos_app::script(&whole, &round).printed, "1\n");
 }

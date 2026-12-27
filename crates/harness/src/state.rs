@@ -832,6 +832,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
             let names = of.iter().take(3).map(|p| if p == ANY { "many files" } else { p }).collect::<Vec<_>>().join(", ");
             format!("result: about {names}{}", if of.len() > 3 { " and more" } else { "" })
         }
+        // An agent gives commands in its own words, and it has seen files.
+        Body::TurnFeedback { did, .. } if !did.is_empty() => "result of a command".to_string(),
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
         Body::TurnPlanned { text, .. } => format!("plan: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
@@ -923,27 +925,26 @@ impl Feedback {
 const GONE: &str = "(this quoted a file that was erased)";
 
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
-    if of.iter().any(|p| p == path || p == ANY) {
-        let found = text != GONE || !did.is_empty();
-        did.clear();
+    // Old results don't say what they quote, and code may name a file that it never got to.
+    if of.iter().any(|p| p == path || p == ANY) || names(did, path) {
+        let found = text != GONE;
         *text = GONE.into();
+        // That there was a command stays known, because the list of what happened says so.
+        if !did.is_empty() {
+            *did = GONE.into();
+        }
         return found;
     }
-    // Old results don't say what they quote, and code may name a file that it never got to.
-    forget_command(did, path) | forget(text, path)
+    forget(text, path)
 }
 
-/// Take a command out that names a file, since what it wrote may be in it.
-fn forget_command(did: &mut String, path: &str) -> bool {
+/// Whether a command names a file, since what it wrote may be in it.
+fn names(did: &str, path: &str) -> bool {
     // Inside JSON, and inside code inside JSON.
     let name = Value::from(path).to_string();
     let name = &name[1..name.len() - 1];
     let quote = |c: Option<char>| c.is_some_and(|c| "\"'`\\".contains(c));
-    let named = did.match_indices(name).any(|(at, _)| quote(did[..at].chars().next_back()) && quote(did[at + name.len()..].chars().next()));
-    if named {
-        *did = format!("(this was about {path}, which was erased)");
-    }
-    named
+    did.match_indices(name).any(|(at, _)| quote(did[..at].chars().next_back()) && quote(did[at + name.len()..].chars().next()))
 }
 
 /// Take what a file held out of the result of a command that quoted it, which
