@@ -297,14 +297,21 @@ fn a_map_never_hides_what_was_saved() {
             if rng.below(2) == 0 {
                 // The power goes while it finds its map, or writes.
                 inner.crash_in = Some(rng.below(4));
-                let mut d = Sparse::open(inner, false).ok().unwrap();
-                let at = rng.below(blocks);
-                if d.write(at, &vec![99; BLOCK]).and_then(|()| d.flush()).is_ok() {
-                    may[at as usize] = vec![99];
-                } else {
-                    may[at as usize].push(99);
-                }
-                inner = d.into_device();
+                inner = match Sparse::open(inner, false) {
+                    Ok(mut d) => {
+                        let at = rng.below(blocks);
+                        if d.write(at, &[99; BLOCK]).and_then(|()| d.flush()).is_ok() {
+                            may[at as usize] = vec![99];
+                        } else {
+                            may[at as usize].push(99);
+                        }
+                        d.into_device()
+                    }
+                    Err((e, d)) => {
+                        assert_eq!(e, OpenError::Io);
+                        d
+                    }
+                };
             }
             inner.crash_in = None;
             inner.power_cycle();
@@ -316,7 +323,16 @@ fn a_map_never_hides_what_was_saved() {
                 }
                 rotten += 1;
             }
-            disk = Sparse::open(inner, false).ok().unwrap();
+            // A page tries again too.
+            disk = loop {
+                match Sparse::open(inner, false) {
+                    Ok(d) => break d,
+                    Err((e, d)) => {
+                        assert_eq!(e, OpenError::Io);
+                        inner = d;
+                    }
+                }
+            };
             let mut b = vec![0; blocks as usize * BLOCK];
             while disk.read(0, &mut b).is_err() {}
             for (i, b) in b.chunks(BLOCK).enumerate() {
