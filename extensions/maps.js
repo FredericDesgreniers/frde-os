@@ -53,16 +53,23 @@ function go(id) {
   const {ends: [a, b], by} = jobs[id];
   if (!a || !b) return;
   // All of a long one is too much to read, and nobody would see the difference.
-  const near = Math.abs(a.at[0] - b.at[0]) + Math.abs(a.at[1] - b.at[1]) < 0.4;
+  const near = !jobs[id].long && Math.abs(a.at[0] - b.at[0]) + Math.abs(a.at[1] - b.at[1]) < 0.4;
   get(`${OSRM}routed-${by}/route/v1/driving/${a.at[1]},${a.at[0]};${b.at[1]},${b.at[0]}?overview=${near ? "full" : "simplified"}&geometries=geojson`, `route ${id}`);
 }
 
+// A service can say anything, and what isn't a place would spoil the whole page.
+function spot(c) {
+  const [lon, lat] = Array.isArray(c) ? c : [];
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [Number(lat), Number(lon)] : null;
+}
 function place(f) {
-  const p = f.properties, [lon, lat] = f.geometry.coordinates;
+  const at = spot(f && f.geometry && f.geometry.coordinates), p = {};
+  if (!at) return null;
+  for (const k of ["name", "street", "housenumber", "city", "county", "state", "country", "type"]) p[k] = String((f.properties && f.properties[k]) || "").slice(0, 200);
   const street = [p.street, p.housenumber].filter(Boolean).join(" ");
   const name = p.name || street || p.city || p.country || "A place";
   const detail = [street, p.city || p.county, p.state, p.country].filter((w, i, all) => w && w !== name && all.indexOf(w) === i).join(", ");
-  return {name, detail, at: [lat, lon], zoom: ZOOMS[p.type] || 15};
+  return {name, detail, at, zoom: ZOOMS[p.type] || 15};
 }
 
 function event(e) {
@@ -70,16 +77,23 @@ function event(e) {
   if (e.type !== "web") return;
   const [what, id, n] = e.tag.split(" "), job = jobs[id];
   if (!job) return;
+  // Every corner of a winding way can be more than comes through.
+  if (what === "route" && e.truncated && !job.long) {
+    job.long = true;
+    return go(id);
+  }
   let data = null;
   try { data = JSON.parse(e.body) } catch (_) {}
   if (e.status === 0) return fail(id, e.error || "There is no answer.");
   // A way that doesn't exist also comes with an error, and with words about it.
   if (what === "route" && data && (data.code === "NoRoute" || data.code === "NoSegment")) return fail(id, `There is no way to go there: ${WAYS[job.by].toLowerCase()}.`);
-  if (e.status !== 200 || !data) return fail(id, `The map service answered with error ${e.status}.`);
+  if (e.status !== 200) return fail(id, `The map service answered with error ${e.status}.`);
+  if (!data) return fail(id, "The map service gave an answer that I can't read.");
   if (what === "route") {
     const r = (data.routes || [])[0];
     if (!r) return fail(id, "There is no way to go there.");
-    const path = r.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+    const all = r.geometry && r.geometry.coordinates, path = (Array.isArray(all) ? all : []).map(spot).filter(Boolean);
+    if (path.length < 2 || !Number.isFinite(r.distance) || !Number.isFinite(r.duration)) return fail(id, "The map service gave an answer that I can't read.");
     delete jobs[id];
     state.route = {from: job.ends[0], to: job.ends[1], by: job.by, metres: Math.round(r.distance), minutes: Math.round(r.duration / 60), path};
     [state.places, state.chosen] = [[], null];
@@ -87,7 +101,7 @@ function event(e) {
     const step = Math.ceil(path.length / 60);
     return {from: job.ends[0], to: job.ends[1], by: job.by, km: Math.round(r.distance / 100) / 10, minutes: state.route.minutes, path: path.filter((_, i) => i % step === 0 || i === path.length - 1)};
   }
-  const places = (data.features || []).map(place);
+  const places = (Array.isArray(data.features) ? data.features : []).map(place).filter(Boolean);
   if (what === "end") {
     if (places.length === 0) return fail(id, `I can't find ${n === "0" ? state.from : state.to}.`);
     job.ends[Number(n)] = places[0];

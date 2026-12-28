@@ -532,4 +532,25 @@ fn maps_find_places_and_the_way() {
         assert!(!rt.state().views["Maps"].vars["state"]["error"].as_str().unwrap().is_empty());
         screen(&rt, "Maps", now);
     }
+    // Of what a service says about places, only those are left that are some.
+    let at = |c: Value| json!({"properties": {"name": {"a": 1}, "city": 7, "type": []}, "geometry": {"coordinates": c}});
+    for features in [json!([null, 1, {}, {"geometry": 1}, at(json!([2, 91])), at(json!(["x", 1])), at(json!({})), at(json!([2.5, 48.5]))]), json!({"a": 1}), json!(null)] {
+        let some = features.is_array();
+        user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Find", "form": {"words": "museum"}}));
+        live(&mut rt, &mut now, 100, &mut nobody(), &mut |_: &Web| EffectResult::Answer { status: 200, body: json!({"features": features}).to_string(), truncated: false });
+        assert_eq!(rt.state().views["Maps"].vars["state"]["places"].as_array().unwrap().len(), some as usize);
+        order(&screen(&rt, "Maps", now), &["\"type\":\"map\"", "Directions"]);
+    }
+    // Every corner of a long way doesn't come through, so then it asks for less.
+    let mut asked = vec![];
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Cycle", "form": {"from": "48.8584, 2.2945", "to": "48.8606, 2.3376"}}));
+    live(&mut rt, &mut now, 100, &mut nobody(), &mut |w: &Web| {
+        asked.push(w.url.clone());
+        match w.url.contains("overview=full") {
+            true => EffectResult::Answer { status: 200, body: "{\"code\": \"Ok\", \"rou".into(), truncated: true },
+            false => EffectResult::Answer { status: 200, body: json!({"routes": [{"distance": 3962.7, "duration": 1214.5, "geometry": {"coordinates": [[2.2945, 48.8584], [2.3376, 48.8606]]}}]}).to_string(), truncated: false },
+        }
+    });
+    assert!(asked.len() == 2 && asked[1].contains("overview=simplified"), "{asked:?}");
+    order(&screen(&rt, "Maps", now), &["20 min, 4.0 km: cycle"]);
 }

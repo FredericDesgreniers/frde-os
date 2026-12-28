@@ -15,6 +15,8 @@ use serde_json::Value;
 pub const MAX_MARKERS: usize = 300;
 /// How high one is that doesn't say so.
 pub(crate) const HEIGHT: i32 = 360;
+/// The largest that one gets, also if there is more room.
+const LARGEST: i32 = 4000;
 /// How close a map is that only says where, and the closest that it goes by itself to show everything.
 const CLOSE: f64 = 13.0;
 const CLOSEST: f64 = 15.0;
@@ -186,6 +188,7 @@ impl Map {
 
 impl Ctx<'_> {
     pub(crate) fn map(&mut self, m: &Map, r: Rect) {
+        let r = Rect { w: r.w.min(LARGEST), h: r.h.min(LARGEST), ..r };
         let moved = self.data.map(m).unwrap_or_else(|| Moved { spot: m.home(r.w, r.h), still: true });
         let view = View::new(moved.spot, r.w, r.h);
         let t = *self.theme;

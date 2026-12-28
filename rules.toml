@@ -624,6 +624,13 @@ without = "if self.work == 0 && false {"
 test = "crates/ui/src/lib.rs ink::tests::it_only_does_so_much"
 
 [[rule]]
+rule = "What is kept of a map is never larger than the screen, however large a view makes it"
+file = "crates/ui/src/maps.rs"
+code = "let size = long.min(room);"
+without = "let size = long;"
+test = "crates/ui/src/lib.rs maps::tests::a_picture_is_never_larger_than_the_screen"
+
+[[rule]]
 rule = "Long values in a tile of a map aren't read, because everything in it can share them"
 file = "crates/map/src/tile.rs"
 code = "v.len() <= LONGEST_VALUE"

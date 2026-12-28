@@ -1,5 +1,6 @@
 //! Drawing maps. The ground of each is kept as a picture: while someone pulls it
-//! along, only the strip that comes into sight is drawn. Names go on top of what is put
+//! along, only the strip that comes into sight is drawn, and no more is kept of it than
+//! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
 use crate::{canvas::Canvas, draw::turn, ink::Ink, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
@@ -9,7 +10,7 @@ use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 const SPRITES: usize = 700;
 /// No map needs more names, and no more are looked at to find them.
 const NAMES: usize = 160;
-const TRIED: usize = 1500;
+const TRIED: usize = 3000;
 /// Between two names.
 const APART: i32 = 5;
 
@@ -81,20 +82,24 @@ impl Maps {
 
     fn ground(&mut self, name: &str, view: &View, still: bool, c: &mut Canvas, r: Rect, look: &MapLook) {
         let scale = c.scale();
-        if self.sheets.len() > 4 && !self.sheets.contains_key(name) {
-            self.sheets.clear();
+        let at = r.times(scale);
+        let screen = c.size.times(scale);
+        let part = in_sight(at, screen);
+        // Maps that aren't in sight together take turns.
+        let kept: usize = self.sheets.iter().filter(|(n, _)| *n != name).map(|(_, s)| s.px.len()).sum();
+        if kept + (part.w * part.h) as usize > 2 * (screen.w * screen.h) as usize || self.sheets.len() > 4 {
+            self.sheets.retain(|n, _| n == name);
         }
         let sheet = self.sheets.entry(name.into()).or_default();
-        let old = sheet.world > 0.0 && (sheet.w, sheet.h) == (view.w * scale, view.h * scale) && sheet.land == look.land;
+        let old = sheet.world > 0.0 && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
         // While it gets closer, the old picture grows with it. A sharp one follows.
         if !still && old {
             sheet.grown(view, c, r, look);
             return;
         }
-        sheet.follow(view, scale, &mut self.atlas, look);
-        let at = r.times(scale);
-        for y in 0..sheet.h.min(at.h) {
-            c.copy(at.x, at.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
+        sheet.follow(view, part, scale, &mut self.atlas, look);
+        for y in 0..sheet.h {
+            c.copy(at.x + part.x, at.y + part.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
         }
     }
 
@@ -143,11 +148,11 @@ impl Maps {
             for l in &tile.labels {
                 let Some((first, style, color)) = shown(l.mark, l.rank, zoom) else { continue };
                 let at = place(l.at.map(|v| v as f64));
-                if on(at) && fonts.can_write(style.font, &l.name) {
+                if on(at) {
                     let at = (at.0 as i32, at.1 as i32);
                     let dot = matches!(l.mark, Mark::City | Mark::Town) && zoom < 9.0 || matches!(l.mark, Mark::Place | Mark::Peak);
                     let below = if dot { style.line_height() / 2 + 3 } else { 0 };
-                    wanted.push(((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot }));
+                    wanted.push(((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX }));
                 }
             }
             for s in tile.streets.iter().filter(|s| zoom >= named_from(s.kind)) {
@@ -160,9 +165,6 @@ impl Maps {
                 }
                 let size = if s.kind >= Way::Secondary { 13 } else { 11 };
                 let style = Style { font: Font::Regular, size, even: false };
-                if !fonts.can_write(style.font, &s.name) || fonts.width(style, &s.name) as f64 > long {
-                    continue;
-                }
                 // A long one says its name again and again, always at the same places.
                 let times = (long / 420.0) as i32 / 2;
                 let slant = fos_map::slant(dx, dy) / 3 * 3;
@@ -171,7 +173,7 @@ impl Maps {
                     let at = (from.0 + dx * part, from.1 + dy * part);
                     if on(at) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.push(((40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8), Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false }));
+                        wanted.push(((40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8), Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32 }));
                     }
                 }
             }
@@ -179,7 +181,11 @@ impl Maps {
         wanted.sort_by_key(|w| w.0);
         let mut out: Vec<(Rect, Name)> = vec![];
         for (_, n) in wanted.into_iter().take(TRIED) {
+            // A tile can have thousands of names, so only those that come this far are measured.
             let (w, h) = (fonts.width(n.style, &n.text), n.style.line_height() - 3);
+            if w > n.room || !fonts.can_write(n.style.font, &n.text) {
+                continue;
+            }
             let (sin, cos) = turn(n.slant);
             let around = |a: i32, b: i32| ((a as i64 * cos.abs() + b as i64 * sin.abs()) / 4096) as i32;
             let (w, h) = (around(w, h), around(h, w));
@@ -250,6 +256,8 @@ struct Name {
     at: (i32, i32),
     slant: i32,
     dot: bool,
+    /// How long it can be.
+    room: i32,
 }
 
 /// A name as it's drawn, and what is around it, so that it can be read on anything.
@@ -313,6 +321,17 @@ fn turned(px: &[u32], w: i32, h: i32, slant: i32) -> (i32, i32, Vec<u8>) {
     (nw, nh, out)
 }
 
+/// The part of a map to keep a picture of, in its own pixels: all of it, or as much as the screen
+/// has room for around what is in sight. Its size stays the same while the page scrolls.
+fn in_sight(map: Rect, screen: Rect) -> Rect {
+    let part = |from: i32, long: i32, room: i32| {
+        let size = long.min(room);
+        ((-from).clamp(0, long - size), size)
+    };
+    let ((x, w), (y, h)) = (part(map.x, map.w, screen.w), part(map.y, map.h, screen.h));
+    Rect::new(x, y, w, h)
+}
+
 /// The picture of a map's ground.
 #[derive(Default)]
 struct Sheet {
@@ -333,11 +352,12 @@ struct Sheet {
 
 impl Sheet {
     /// Show this now, with as little work as possible.
-    fn follow(&mut self, view: &View, scale: i32, atlas: &mut Atlas, look: &MapLook) {
+    fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook) {
         let world = view.world() * scale as f64;
-        let (w, h) = (view.w * scale, view.h * scale);
+        let (w, h) = (part.w, part.h);
         // Down to a whole pixel, so that what is there can stay.
-        let at = ((view.x * world) as i64 - w as i64 / 2, (view.y * world) as i64 - h as i64 / 2);
+        let corner = |middle: f64, long: i32, from: i32| (middle * world) as i64 - (long * scale) as i64 / 2 + from as i64;
+        let at = (corner(view.x, view.w, part.x), corner(view.y, view.h, part.y));
         let from: Vec<_> = view.tiles().into_iter().map(|t| (t, atlas.source(t.0))).collect();
         let all = Rect::new(0, 0, w, h);
         let mut stale = vec![];
@@ -391,17 +411,10 @@ impl Sheet {
     fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook) {
         let n = 1i64 << depth;
         let side = self.world / n as f64;
-        let first = |v: i64| (v as f64 / side) as i64 - 1;
-        for y in first(self.at.1 + r.y as i64).. {
-            let row = self.tile_at(0, y, side);
-            if row.y >= r.y + r.h {
-                break;
-            }
-            for x in first(self.at.0 + r.x as i64).. {
+        let all = |from: i64, long: i32| (from as f64 / side) as i64 - 1..=((from + long as i64) as f64 / side) as i64 + 1;
+        for y in all(self.at.1 + r.y as i64, r.h) {
+            for x in all(self.at.0 + r.x as i64, r.w) {
                 let whole = self.tile_at(x, y, side);
-                if whole.x >= r.x + r.w {
-                    break;
-                }
                 let area = whole.intersect(&r);
                 if area.is_empty() {
                     continue;
@@ -611,5 +624,58 @@ pub(crate) fn draw_names(c: &mut Canvas, fonts: &mut Fonts, r: Rect, name: &str,
     if let Some(mut m) = fonts.maps.take_if(|_| c.shows(&r)) {
         m.names(name, view, fonts, c, r, &look(light));
         fonts.maps = Some(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Rect = Rect::new(0, 0, 300, 200);
+
+    fn drawn(fonts: &mut Fonts, r: Rect, view: &View) -> Vec<u32> {
+        let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+        draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), fonts, r, "map", view, true, false);
+        px
+    }
+
+    /// A view can make its map as large as it likes. What is kept has the size of the screen, and
+    /// looks the same as if it was all there.
+    #[test]
+    fn a_picture_is_never_larger_than_the_screen() {
+        let mut fonts = Fonts::new();
+        let spot = Spot { lat: 54.0, lon: 8.0, zoom: 6.0 };
+        for (w, h) in [(280, 150_000), (150_000, 100), (4000, 4000), (280, 500)] {
+            let view = View::new(spot, w, h);
+            fonts.maps().show(view);
+            for part in [0, 1, 30, 31, 50, 99, 100] {
+                // From its start to its end.
+                let r = Rect::new(-(w - SCREEN.w).max(0) / 100 * part, -(h - SCREEN.h).max(0) / 100 * part, w, h);
+                let scrolled = drawn(&mut fonts, r, &view);
+                let sheet = &fonts.maps().sheets["map"];
+                assert!(sheet.px.len() <= (SCREEN.w * SCREEN.h) as usize, "{} pixels", sheet.px.len());
+                fonts.maps().sheets.clear();
+                assert!(drawn(&mut fonts, r, &view) == scrolled, "{w} by {h} at {r:?}");
+            }
+        }
+        // The place in the middle is there, wherever the picture begins.
+        let small = drawn(&mut fonts, SCREEN, &View::new(spot, 300, 200));
+        let large = drawn(&mut fonts, Rect::new(-1850, -1900, 4000, 4000), &View::new(spot, 4000, 4000));
+        assert!(small == large && small.iter().any(|p| *p != small[0]));
+    }
+
+    /// Many large maps on one page take no more than two screens together.
+    #[test]
+    fn pictures_of_many_maps_are_not_all_kept() {
+        let mut fonts = Fonts::new();
+        fonts.maps();
+        let view = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 2.0 }, 300, 4000);
+        for name in ["a", "b", "c", "d"] {
+            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+            draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, Rect::new(0, 0, 300, 4000), name, &view, true, false);
+            assert!(px.iter().all(|p| *p != 0));
+            let kept: usize = fonts.maps().sheets.values().map(|s| s.px.len()).sum();
+            assert!(kept <= 2 * px.len());
+        }
     }
 }

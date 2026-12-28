@@ -240,7 +240,7 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
 }
 
 /// Writes a secret and erases it in the same breath, after so much else that
-/// it may not all fit in the log.
+/// it may not all fit in the log. With less than ten large files it always does.
 fn regret(rng: &mut Rng) -> String {
     let path = secret(rng);
     let mut commands: Vec<Value> = (0..10 + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();

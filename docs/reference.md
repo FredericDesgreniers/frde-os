@@ -336,7 +336,8 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
   8 million steps for each 512 pixels, about ten times what the densest city takes.
 - Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
 - Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
-- A map has at most 300 markers, and a view 4 maps.
+- A map has at most 300 markers, and a view 4 maps. It's at most 4000 units wide and high, and of its picture only as
+  much is kept as fits on the screen, for all maps together at most twice that.
 - `assets/map/world.pbf` is the map that is built in. It's made from
   [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
   the sea, the borders, and the names of countries and large cities.

@@ -4172,6 +4172,26 @@ fn hostile_tiles(seeds: std::ops::Range<u64>) {
 #[test] fn hostile_tiles_a() { hostile_tiles(0..250) }
 #[test] fn hostile_tiles_b() { hostile_tiles(250..500) }
 
+/// A map can fill the height of something very high. Drawing it still ends, wherever one scrolls to.
+#[test]
+fn a_map_as_high_as_a_tower() {
+    let tower = vec![serde_json::json!({"type": "box", "height": 4000}); 40];
+    let node: Node = serde_json::from_value(serde_json::json!({"type": "box", "flow": "row", "children": [
+        {"type": "map", "height": "fill", "center": [48, 8], "zoom": 6}, {"type": "box", "width": 40, "children": tower}]})).unwrap();
+    node.validate(&mut |_| Ok(())).unwrap();
+    let (mut fonts, state) = (Fonts::new(), State::default());
+    let scene = layout(&node, 600, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+    let map = scene.hits.iter().find(|h| matches!(h.target, Target::Map { .. })).unwrap().rect;
+    assert!((1000..=4000).contains(&map.h), "{map:?}");
+    for scale in [1, 2] {
+        let mut px = vec![0u32; 600 * 400 * scale * scale];
+        for scroll in [0, 200, 1900, 3700, 150_000] {
+            let mut c = Canvas::sharp(&mut px, 600, 400, 600 * scale, scale as i32);
+            scene.draw(&mut c, &mut fonts, Rect::new(0, 0, 600, 400), scroll);
+        }
+    }
+}
+
 const ATLAS: &str = "
 let state = {}; let center = [48.86, 2.35], zoom = 5;
 function event(e) { if (e.type === 'map') state.heard = e }
