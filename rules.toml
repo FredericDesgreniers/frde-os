@@ -628,6 +628,13 @@ code = "AROUND_FILE + name + content"
 without = "name + content"
 test = "crates/sim/tests/extensions.rs many_tiny_things_fit_in_a_snapshot"
 
+[[rule]]
+rule = "What is kept counts as it's written, where some characters take six bytes"
+file = "crates/harness/src/state.rs"
+code = "0..32 => 6"
+without = "0..32 => 1"
+test = "crates/sim/tests/extensions.rs whatever_is_accepted_can_be_saved"
+
 # What an agent sees
 
 [[rule]]
@@ -647,8 +654,8 @@ test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
 [[rule]]
 rule = "Only what nobody asked to keep makes way for something else"
 file = "crates/harness/src/state.rs"
-code = "self.files.iter().filter(|(_, f)| f.fetched)"
-without = "self.files.iter().filter(|_| true)"
+code = "matches!(f, File { fetched: true, .. })"
+without = "true"
 test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
 
 [[rule]]

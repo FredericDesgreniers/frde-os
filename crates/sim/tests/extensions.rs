@@ -662,7 +662,7 @@ fn nothing_grows_past_the_storage() {
     for more in [
         write("small", 2000),
         json!({"do": "file.edit", "path": "small", "old": "one", "new": long}),
-        json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": long}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": long.repeat(4)}),
         json!({"do": "app.set", "name": "A", "values": {"a": long}}),
         json!({"do": "view.save", "name": "B", "code": format!("// {long}")}),
         // Its code is short, and what it starts with is not.
@@ -672,8 +672,8 @@ fn nothing_grows_past_the_storage() {
     ] {
         assert!(full(user(&mut rt, NOW, more.clone())), "{}", more.to_string().chars().take(80).collect::<String>());
     }
-    // What is on its way counts, until it has gone.
-    let post = json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": "y".repeat(600)});
+    // What is on its way counts, until it has gone, apart from what is always possible.
+    let post = json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": "y".repeat(4700)});
     assert!(matches!(user(&mut rt, NOW, post.clone()), Outcome::Done(_)));
     assert!(full(user(&mut rt, NOW, post)));
     answer(&mut rt, NOW, String::new());
@@ -693,6 +693,52 @@ fn nothing_grows_past_the_storage() {
     assert!(full(out));
     let rt = Runtime::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
     assert_eq!(room(&rt), 0);
+}
+
+/// However greedy someone is, all that was accepted fits in a snapshot, or nothing could be saved after it.
+#[test]
+fn whatever_is_accepted_can_be_saved() {
+    let zeros = |n: usize| "\u{1}".repeat(n);
+    let app = "const many = n => String.fromCharCode(1).repeat(n); let kept = '';
+const actions = {
+  code: {about: 'c', run() { os({do: 'view.save', name: 'x', code: '//' + many(1900000)}) }},
+  keep: {about: 'k', run() { kept += many(100000) }},
+  fail: {about: 'f', run() { throw new Error(many(3000000)) }},
+  post: {about: 'p', run() { os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: many(300000)}) }},
+};";
+    let run = |action: &str| json!({"do": "app.run", "name": "Greedy", "action": action});
+    let headers: serde_json::Map<String, Value> = (0..50).map(|n| (format!("x-{n}"), "\"".repeat(7000).into())).collect();
+    let mut rt = big();
+    let area = fos_log::Log::open(big().into_device()).ok().unwrap().log.capacity_bytes() as usize;
+    for (n, greedy) in [
+        run("code"), run("keep"), run("fail"), run("post"),
+        json!({"do": "view.save", "name": "#", "code": format!("//{}", zeros(100_000))}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "headers": headers}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/#", "body": zeros(50_000)}),
+        json!({"do": "message.send", "to": "sam", "body": "\n".repeat(8000) + "."}),
+        json!({"do": "file.erase", "path": format!("#{}", "\"".repeat(100))}),
+        json!({"do": "file.write", "path": "#", "content": "\n".repeat(200_000)}),
+    ].into_iter().enumerate() {
+        user(&mut rt, NOW, json!({"do": "view.save", "name": "Greedy", "code": app}));
+        let times = if n == 8 { 20_000 } else { 100 };
+        for i in 0..times {
+            let one = greedy.to_string().replace('#', &format!("n{i}"));
+            user(&mut rt, NOW, serde_json::from_str(&one).unwrap());
+        }
+        let size = serde_json::to_vec(rt.state()).unwrap().len();
+        assert!(size < area * 3 / 4, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
+        // On to the next with what it left, and with all of it again after a power cut.
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        if n % 3 == 2 {
+            rt = big();
+        }
+    }
+    // Who has too much can always make it less.
+    let mut rt = big();
+    user(&mut rt, NOW, json!({"do": "file.write", "path": "a", "content": "x".repeat(1_000_000)}));
+    assert!(matches!(user(&mut rt, NOW, json!({"do": "file.edit", "path": "a", "old": "x".repeat(1_000_000), "new": "y"})), Outcome::Done(_)));
 }
 
 /// Very many tiny things are too much at some point too, and before that all of them are saved.

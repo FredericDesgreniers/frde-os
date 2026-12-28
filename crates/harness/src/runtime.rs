@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, date, file_size, filed, part, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
+    state::{clip, cut, date, file_size, filed, part, request_size, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT},
     types::*,
 };
 use alloc::{
@@ -589,7 +589,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
         let command = Value::String(clip(what));
-        self.emit(actor, Body::CommandRejected { command, reason: reason.clone() });
+        self.emit(actor, Body::CommandRejected { command, reason: cut(&reason, ERROR_KEPT) });
         Outcome::Rejected(reason)
     }
 
@@ -707,7 +707,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.len(), fos_app::size(n))).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(v.size);
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -740,6 +740,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error)) => {
+                let error = cut(&error, ERROR_KEPT);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: error.clone() });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }
@@ -870,7 +871,8 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::FileErase { path } => {
                 check_name(path)?;
-                need(!s.erasing.contains_key(path), "that is being erased already")
+                need(!s.erasing.contains_key(path), "that is being erased already")?;
+                self.room(s.kept_file(path), s.erase_size())
             }
             Command::HistoryRead { file, view, .. } | Command::Rewind { file, view, .. } => {
                 need(file.is_none() || view.is_none(), "give a file or a view, not both")
@@ -888,7 +890,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let tree = match (tree, code) {
                     (Some(tree), None) => tree,
                     (None, Some(code)) => {
-                        self.room(old, view_size(code.len(), 0))?;
+                        self.room(old, view_size(code, 0))?;
                         let command = |c: &Value| parse_command(c).map(|_| ());
                         return fos_app::try_out(code, &Value::Null, &Live(s, self.now), &command)
                             .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"));
@@ -896,7 +898,7 @@ impl<D: BlockDevice> Runtime<D> {
                     _ => return Err("a view needs either a tree or code".into()),
                 };
                 let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
-                self.room(old, view_size(0, size))?;
+                self.room(old, view_size("", size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -945,8 +947,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(w.headers.len() <= 50, "too many headers")?;
                 need(w.headers.iter().all(|(n, v)| token(n) && v.len() <= 8000 && !v.chars().any(char::is_control)), "those headers can't be sent")?;
                 // What is on its way is kept too, until it's gone.
-                let sending: usize = s.effects.values().map(|e| if let EffectKind::Web(w) = &e.kind { w.body.len() } else { 0 }).sum();
-                self.room(0, sending + w.body.len())?;
+                self.room(0, request_size(&EffectKind::Web(w.clone())))?;
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
@@ -971,7 +972,8 @@ impl<D: BlockDevice> Runtime<D> {
     /// All that grows asks this, because what doesn't fit in a snapshot can't be saved.
     fn room(&self, was: usize, size: usize) -> Result<(), String> {
         let fits = (self.state.kept_bytes() - was).saturating_add(size) <= self.budget;
-        if fits { Ok(()) } else { Err("storage is full".into()) }
+        // Less than before is always fine, or nobody could make room by shortening something.
+        if fits || size <= was { Ok(()) } else { Err("storage is full".into()) }
     }
 
     /// What an app answered, for a turn to read. A long answer goes to a file, so that it can read on.
@@ -1061,7 +1063,7 @@ impl<D: BlockDevice> Runtime<D> {
                 match begun {
                     Ok((vars, did)) => {
                         let was = self.state.views.get(&name).map_or(0, |v| v.size);
-                        if let Err(why) = self.room(was, view_size(code.len(), fos_app::size(&vars))) {
+                        if let Err(why) = self.room(was, view_size(&code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         let tree = fos_ui::Node::Column { children: Vec::new() };
@@ -1099,7 +1101,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = Live(&self.state, self.now);
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(v.size, view_size(v.code.len(), fos_app::size(&vars))) {
+                        if let Err(why) = self.room(v.size, view_size(&v.code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });

@@ -96,22 +96,40 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { serde_json::to_vec(&self.tree).map_or(0, |t| t.len()) };
-        self.size = view_size(self.code.len(), shown + fos_app::size(&self.vars));
+        self.size = view_size(&self.code, shown + fos_app::size(&self.vars));
     }
 }
+
+// All that is kept goes into every snapshot, and a snapshot has to fit in a part of the disk.
+// So whatever can grow is counted here as it's written there. The rest has a limit of its own.
 
 /// What a snapshot holds around each file and each view, and the longest name of a view.
 /// Without it, very many tiny ones would seem to take almost nothing.
 const AROUND_FILE: usize = 128;
 const AROUND_VIEW: usize = 640;
+/// The same for a file that is being erased, with its name.
+const ERASING: usize = 160;
+/// This much of each request and this many files to erase are always possible, also when storage is full.
+const SMALL_REQUEST: usize = 4096;
+const FEW_TO_ERASE: usize = 100;
+/// How much of what went wrong is kept.
+pub(crate) const ERROR_KEPT: usize = 1000;
 
 /// Bytes it takes to keep a file with a name and a content of so many bytes.
 pub(crate) fn file_size(name: usize, content: usize) -> usize {
     AROUND_FILE + name + content
 }
 /// The same for a view, with so much code and so much of anything else.
-pub(crate) fn view_size(code: usize, data: usize) -> usize {
-    AROUND_VIEW + code + data
+pub(crate) fn view_size(code: &str, data: usize) -> usize {
+    AROUND_VIEW + written(code) + data
+}
+/// The same for something that is on its way, as far as it's more than a small request.
+pub(crate) fn request_size(kind: &EffectKind) -> usize {
+    serde_json::to_vec(kind).map_or(0, |v| v.len()).saturating_sub(SMALL_REQUEST)
+}
+/// Bytes of a text as it's written down, where some characters take six.
+fn written(text: &str) -> usize {
+    text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, 0..32 => 6, _ => 1 }).sum()
 }
 
 /// Tells variables apart without keeping them (FNV-1a).
@@ -225,6 +243,9 @@ pub struct Effect {
     /// The turn that it's part of, also when that is over.
     #[serde(default)]
     pub asker: Option<u64>,
+    /// Bytes it takes to keep.
+    #[serde(skip)]
+    pub(crate) size: usize,
 }
 
 fn system() -> Actor {
@@ -387,14 +408,20 @@ impl State {
         self.next_id
     }
 
-    /// Bytes of user data held, for enforcing the storage budget.
+    /// Bytes of all that can grow, for enforcing the storage budget.
     pub fn stored_bytes(&self) -> usize {
-        self.bytes
+        let moving: usize = self.effects.values().map(|e| e.size).sum();
+        self.bytes + moving + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+    }
+
+    /// What one more file to erase adds to that.
+    pub(crate) fn erase_size(&self) -> usize {
+        if self.erasing.len() < FEW_TO_ERASE { 0 } else { ERASING }
     }
 
     /// Those that can't make way for something else.
     pub(crate) fn kept_bytes(&self) -> usize {
-        self.bytes - self.fetched_bytes
+        self.stored_bytes() - self.fetched_bytes
     }
 
     /// Bytes of a file that can't make way for something else.
@@ -404,7 +431,7 @@ impl State {
 
     /// Long answers from the web that nobody asked to keep.
     pub(crate) fn fetched(&self) -> impl Iterator<Item = (&String, &File)> {
-        self.files.iter().filter(|(_, f)| f.fetched)
+        self.files.iter().filter(|(_, f)| matches!(f, File { fetched: true, .. }))
     }
 
     fn set_file(&mut self, path: &str, file: Option<File>) {
@@ -450,6 +477,7 @@ impl State {
             }
             v.measure();
         }
+        self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind));
         let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len());
         self.fetched_bytes = self.fetched().map(size).sum();
         self.bytes = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
@@ -621,8 +649,10 @@ impl State {
         self.say_in(None, from, text)
     }
 
-    fn say_in(&mut self, turn: Option<u64>, from: Chat, text: String) {
+    fn say_in(&mut self, turn: Option<u64>, from: Chat, mut text: String) {
         if from == Chat::Error {
+            // An app or a site can say anything here.
+            text = cut(&text, ERROR_KEPT);
             self.signal(json!({"type": "failed", "text": text}));
         }
         self.chat.push_back(ChatItem { at: self.now, from, text, turn });
@@ -775,7 +805,7 @@ impl State {
                 });
             }
             Body::AppFailed { name, error, .. } => {
-                self.change_view(name, |v| v.error = Some(error.clone()));
+                self.change_view(name, |v| v.error = Some(cut(error, ERROR_KEPT)));
             }
             Body::AppRestarted { name, vars } => {
                 let events = self.events;
@@ -836,7 +866,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, size: request_size(effect) });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -1063,10 +1093,11 @@ impl State {
         const GONE: &str = " (The rest made way for later results. Ask again if you need it.)";
         if let Some(t) = self.turns.get_mut(&turn) {
             // Never leave anything out in silence. A bit more than a part of a file, because of what is said about it.
-            if let Some((at, _)) = text.char_indices().nth(MOST_SHOWN + 1000) {
+            let most = text.char_indices().nth(MOST_SHOWN + 1000).map_or(text.len(), |(at, _)| at).min(MAX_FEEDBACK);
+            if text.len() > most {
                 let all = text.chars().count();
-                text.truncate(at);
-                text += &format!("\n(This is only the start: {} of {all} characters.)", MOST_SHOWN + 1000);
+                text.truncate(text.floor_char_boundary(most));
+                text += &format!("\n(This is only the start: {} of {all} characters.)", text.chars().count());
             }
             t.feedback.push(text);
             let mut size: usize = t.feedback.iter().map(String::len).sum();
