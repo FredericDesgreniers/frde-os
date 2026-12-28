@@ -1238,6 +1238,33 @@ mod tests {
         }
     }
 
+    /// How much a page can show counts all text together, and says what to do.
+    #[test]
+    fn a_page_has_room_for_so_much_text() {
+        let page = |more: usize| json!({"type": "column", "children": [{"type": "text", "text": "a".repeat(crate::MAX_TEXT / 2)}, {"type": "text", "text": "b".repeat(crate::MAX_TEXT / 2 + more)}]});
+        node(page(0));
+        assert!(wrong(page(1)).contains("512 KB of text at once: show a part"));
+    }
+
+    /// A small view can't make the page larger than the memory by showing the same again and again.
+    #[test]
+    fn live_data_shares_the_room_of_a_page() {
+        struct Large;
+        impl Data for Large {
+            fn files(&self) -> Vec<FileRow> { (0..200).map(|n| FileRow { path: format!("file {n}"), bytes: n }).collect() }
+            fn timers(&self) -> Vec<TimerRow> { (0..64).map(|id| TimerRow { id, label: "tea".into(), secs_left: 9 }).collect() }
+            fn file(&self, _: &str) -> Option<String> { Some("word ".repeat(crate::MAX_TEXT / 20)) }
+        }
+        for (what, times) in [(json!({"type": "file", "path": "a"}), 5), (json!({"type": "files"}), 13), (json!({"type": "timers"}), 41)] {
+            let v = json!({"type": "column", "children": vec![what; 5000]});
+            let s = layout(&node(v), 700, &mut Fonts::new(), &Theme::DARK, &Large, &BTreeMap::new(), None);
+            let said = texts(&s);
+            let left_out = said.iter().filter(|t| t.starts_with("There's too much on this page")).count();
+            assert_eq!(left_out, 5000 - times);
+            assert!(said.iter().map(String::len).sum::<usize>() < 2 * crate::MAX_TEXT);
+        }
+    }
+
     /// One box around everything says how wide the page is.
     #[test]
     fn a_page_is_as_wide_as_its_box() {

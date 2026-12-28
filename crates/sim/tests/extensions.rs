@@ -523,6 +523,15 @@ fn a_long_answer_is_kept_whole() {
     };
     let told = next(&mut rt, ask.clone());
     let path = rt.state().files.keys().next().unwrap().clone();
+    // A page shows what a page can hold, and says how much more there is.
+    let mut shown = |many: usize| {
+        user(&mut rt, NOW, json!({"do": "file.write", "path": "long", "content": "é".repeat(many)}));
+        fos_ui::Data::file(&Live(rt.state(), NOW), "long").unwrap()
+    };
+    assert!(shown(256 << 10) == "é".repeat(256 << 10));
+    let shown = shown(300 << 10);
+    assert!(shown.starts_with(&"é".repeat(256 << 10)) && shown.ends_with("…\n\nThis is only the start: 512 KB of 600 KB."));
+    user(&mut rt, NOW, json!({"do": "file.delete", "path": "long"}));
     assert!(path.starts_with("web/wiki.test ") && *rt.state().files[&path].content == *body);
     assert!(told.contains(&format!("in {path}, which starts with:\né0\n")) && told.contains("from 32768") && told.len() < 50_000, "{told}");
     assert!(!rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)), "reading isn't something to undo");
@@ -631,6 +640,9 @@ fn nothing_grows_past_the_storage() {
     let room = |rt: &Runtime<SimDisk>| budget - rt.state().stored_bytes();
     let app = "let a = 'small'; const actions = {grow: {about: 'g', run() { a = 'x'.repeat(50000) }}};";
     assert!(matches!(user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": app})), Outcome::Done(_)));
+    let starts_large = "let a = 'x'.repeat(5000); function view() { return [] }";
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "C", "code": starts_large}));
+    user(&mut rt, NOW, json!({"do": "app.set", "name": "C", "values": {"a": ""}}));
     user(&mut rt, NOW, json!({"do": "file.write", "path": "small", "content": "one"}));
     let most = room(&rt) - "large".len() - 1000;
     assert!(full(user(&mut rt, NOW, write("large", most + 1001))));
@@ -643,7 +655,8 @@ fn nothing_grows_past_the_storage() {
         json!({"do": "app.set", "name": "A", "values": {"a": long}}),
         json!({"do": "view.save", "name": "B", "code": format!("// {long}")}),
         // Its code is short, and what it starts with is not.
-        json!({"do": "view.save", "name": "B", "code": "let a = 'x'.repeat(5000); function view() { return [] }"}),
+        json!({"do": "view.save", "name": "B", "code": starts_large}),
+        json!({"do": "app.restart", "name": "C", "fresh": true}),
         json!({"do": "view.save", "name": "B", "tree": {"type": "text", "text": long}}),
     ] {
         assert!(full(user(&mut rt, NOW, more.clone())), "{}", more.to_string().chars().take(80).collect::<String>());

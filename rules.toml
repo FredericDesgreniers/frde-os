@@ -324,7 +324,7 @@ without = "false"
 test = "crates/sim/tests/screen.rs apps_that_break"
 
 [[rule]]
-rule = "Nothing that is kept can grow past the storage"
+rule = "Files can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
 code = "(self.state.kept_bytes() - was).saturating_add(size) <= self.budget"
 without = "true"
@@ -599,6 +599,13 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+[[rule]]
+rule = "A small page can't show so much that it doesn't fit in memory"
+file = "crates/ui/src/preset.rs"
+code = "self.live.get() == 0"
+without = "false"
+test = "crates/ui/src/arrange.rs live_data_shares_the_room_of_a_page"
 
 # What an agent sees
 
