@@ -16,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, Outside, Read, Status, To};
+use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
@@ -29,11 +29,6 @@ pub use tabs::{Note, Tab, Wanted};
 const EMPTY_MS: u64 = 10_000;
 /// Always this list: a computer can be built with another one, which may be private.
 const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
-
-/// The account that the page can connect.
-const GOOGLE: &str = "google";
-/// What an app or the agent hears when someone doesn't want that.
-const NOT_NOW: &str = "the person was asked to connect Google, and said not now. Go on without it, and only try again if they want to";
 
 /// Something that happened in the page.
 #[derive(Deserialize)]
@@ -281,7 +276,6 @@ impl<D: BlockDevice> Machine<D> {
         let outcome = match wanted {
             Wanted::User(c) => self.rt.submit_on(screen, now, Actor::User, c)?,
             Wanted::View { name, action } => self.rt.submit_raw(screen, now, &name, &action)?,
-            Wanted::NotNow => return self.rt.go_without(now, NOT_NOW).map(|()| None),
         };
         Ok(match outcome {
             Outcome::Rejected(why) => Some(why),
@@ -408,9 +402,6 @@ impl<D: BlockDevice> Machine<D> {
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
         let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
-        if out.outside.take_if(|o| *o == Outside::NotNow).is_some() {
-            self.want(now, Wanted::NotNow)?;
-        }
         if let Some(c) = self.surface.shell.left(self.rt.state()) {
             self.rt.submit_on(self.screen, now, Actor::User, c)?;
         }

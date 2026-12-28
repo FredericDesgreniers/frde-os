@@ -262,7 +262,8 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(49) {
+    match rng.below(50) {
+        49 => json!({"do": "account.skip", "account": "google"}),
         48 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);

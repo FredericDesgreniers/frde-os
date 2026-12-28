@@ -109,7 +109,7 @@ publishes `main`, and needs the right to push to the website.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
   connect them, only to read. What needed them waits for your answer, also when you
-  reload the page, and then goes on. An app that looks for news by itself never asks:
+  reload the page, and then goes on. "Not now" is for everything that waits. An app that looks for news by itself never asks:
   press Refresh in it. The browser asks Google itself, and keeps the proof in the memory
   of the open tabs: it's gone after an hour or when the last one closes, and the website never
   gets it. What the agent looks up does go to the model, through the website.

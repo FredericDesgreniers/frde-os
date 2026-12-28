@@ -892,6 +892,7 @@ impl<D: BlockDevice> Runtime<D> {
                 s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown),
                 "there's nothing to settle",
             ),
+            Command::AccountSkip { account } => need(s.wants(account).next().is_some(), "nothing waits for that account"),
         }
     }
 
@@ -1011,16 +1012,22 @@ impl<D: BlockDevice> Runtime<D> {
                 let kind = EffectKind::Web(w.clone());
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
-                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.asker));
-                if let Some((id, asker)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
-                    if asker.is_some() && asker != self.asker.filter(|_| !self.shared) {
-                        self.emit(by, Body::EffectShared { id });
+                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.clone()));
+                if let Some((id, e)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
+                    let live = |t: &u64| self.state.turns.contains_key(t);
+                    // A turn that wants the same waits for it too, instead of asking again and again.
+                    let turn = self.asker.filter(|t| live(t) && !e.turn.as_ref().is_some_and(live));
+                    let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
+                    let wanted = !e.wanted && self.state.personal(turn, self.cause.unwrap_or(0));
+                    if turn.is_some() || others || wanted {
+                        self.emit(by, Body::EffectShared { id, turn });
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
                 self.request(by, kind)
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
+            Command::AccountSkip { account } => self.go_without(by, &account),
         }
         Outcome::Done(done)
     }
@@ -1045,17 +1052,27 @@ impl<D: BlockDevice> Runtime<D> {
         self.missing = account;
     }
 
-    /// The person won't connect the missing account, so nothing waits for it any longer.
-    pub fn go_without(&mut self, now: u64, why: &str) -> Result<(), Fatal> {
-        self.tick(now);
-        let waiting: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
+    /// Nothing waits for this account any longer. Who wanted something from it hears that.
+    fn go_without(&mut self, by: &Actor, account: &str) {
+        let waiting: Vec<u64> = self.state.wants(account).collect();
         for id in waiting {
             // Hearing of one can end others.
-            if let Some(effect) = self.state.effects.get(&id).cloned() {
-                self.led_by(effect.cause, |rt| rt.take_result(id, effect, EffectResult::Failed(why.into())));
+            let Some(effect) = self.state.effects.get(&id).cloned() else { continue };
+            let listener = self.state.listener(id).map(String::from);
+            self.emit(by, Body::EffectResolved { id, again: false });
+            let why = format!("asked to connect {account}, the answer was: not now. Go on without it, and only try again if the person wants to");
+            let EffectKind::Web(w) = &effect.kind else { continue };
+            if let (Some(app), Some(tag)) = (listener, &w.tag) {
+                // What the app does now comes from its own request, and isn't something that they want.
+                let cause = self.cause.replace(effect.cause);
+                self.answer(&effect, |rt| rt.tell(&app, tag, EffectResult::Failed(why), effect.turn));
+                self.cause = cause;
+            } else if let Actor::Agent { turn } = effect.by {
+                if self.state.turns.contains_key(&turn) {
+                    self.emit(by, Body::TurnFeedback { turn, text: format!("{} failed: {why}", w.describe()) });
+                }
             }
         }
-        self.commit()
     }
 
     /// The start of an answer has arrived, up to and including `text`.

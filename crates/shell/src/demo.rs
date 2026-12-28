@@ -25,8 +25,6 @@ pub enum Outside {
     Open(String),
     /// Connect a Google account. The page warns what that means first.
     Connect,
-    /// Go on without that account.
-    NotNow,
     /// Erase the disk, if the person is sure.
     StartOver,
 }

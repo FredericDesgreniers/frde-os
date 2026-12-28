@@ -455,7 +455,7 @@ fn a_hostile_page_changes_nothing() {
                         r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
                         r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
-                        r#"{"do":{"tab":"x","n":3,"wanted":"notnow"}}"#,
+                        r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
                     ];
                     let note = rng.pick(&notes).as_bytes();
                     let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
@@ -777,7 +777,7 @@ fn the_agent_waits_for_the_account() {
         });
         let heard = heard.expect("the turn goes on");
         (0..30).for_each(|_| p.step().unwrap());
-        assert!(heard.contains(if yes { "Dentist" } else { "said not now" }), "{heard}");
+        assert!(heard.contains(if yes { "Dentist" } else { "the answer was: not now" }), "{heard}");
         assert!(!p.shows("Connect Google"));
     }
 }
@@ -819,6 +819,55 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
             assert!(p.shows("Connect Google"));
         }
     }
+}
+
+/// The agent waits too when an app of theirs already asked, instead of trying again and again.
+/// Whoever wants what an app only looked for by itself is asked too. And an app that is gone wants nothing.
+#[test]
+fn whoever_wants_the_same_waits_for_it() {
+    let mut p = Page::new(4);
+    p.event(Event::CanConnect, b"").unwrap();
+    let mut calls = 0;
+    let run = |p: &mut Page, calls: &mut u32| for _ in 0..200 {
+        p.step().unwrap();
+        for (id, _) in std::mem::take(&mut p.waiting) {
+            *calls += 1;
+            let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+            p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        }
+    };
+    p.ask("/install Calendar");
+    run(&mut p, &mut calls);
+    p.ask("look at my calendar");
+    run(&mut p, &mut calls);
+    assert_eq!(calls, 1, "it kept trying");
+    assert!(p.shows("Connect Google"));
+    p.press("Stop");
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+    let delete = Command::ViewDelete { name: "Calendar".into() };
+    assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
+    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+    p.event(Event::CanConnect, b"").unwrap();
+    run(&mut p, &mut calls);
+    assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
+
+    // The app looks by itself while there is no network, and then someone presses Refresh.
+    let mut p = Page::new(4);
+    p.ask("/install Calendar");
+    p.run(30);
+    p.ask("/open Calendar");
+    p.run(30);
+    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::Online(false), b"").unwrap();
+    p.up += 600_000;
+    p.run(30);
+    assert_eq!(p.m().state().effects.len(), 1);
+    p.press("Refresh");
+    p.run(30);
+    assert!(!p.shows("Connect Google"), "without a network they can't");
+    p.event(Event::Online(true), b"").unwrap();
+    p.run(60);
+    assert!(p.shows("Connect Google"));
 }
 
 /// While something waits for the account, the plug is pulled at any write and time goes by. Once

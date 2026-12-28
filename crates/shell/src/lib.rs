@@ -112,7 +112,9 @@ pub enum Intent {
     View { name: String, action: Value },
 }
 
-/// How it asks for an account.
+/// The account that it can ask for.
+pub const GOOGLE: &str = "google";
+/// How it asks for that.
 const ASKS: &str = "For this I need your Google account, to read your calendar and mail for an hour. Shall we connect it?";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1102,10 +1104,7 @@ impl Shell {
                 self.outside = Some(Outside::Connect);
                 return None;
             }
-            Touch::Offer(Offer::NotNow) => {
-                self.outside = Some(Outside::NotNow);
-                return None;
-            }
+            Touch::Offer(Offer::NotNow) => return Some(Intent::User(Command::AccountSkip { account: GOOGLE.into() })),
             Touch::Send => {
                 self.keys = Keys::Prompt;
                 return self.send(state);

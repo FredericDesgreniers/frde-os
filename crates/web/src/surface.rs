@@ -2,7 +2,7 @@
 //! the machine is here or in another tab, because it only needs the state.
 use crate::{key, sites, Event};
 use fos_harness::State;
-use fos_shell::{Demo, Intent, Read, Shell, Status};
+use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 
@@ -82,7 +82,7 @@ impl Surface {
 
     /// Whether to ask for the Google account, because something waits for it. Without a network it couldn't be connected.
     pub fn asks(&self, state: &State, connected: bool) -> bool {
-        self.can_connect && !connected && state.network.is_some() && state.wants(crate::GOOGLE).next().is_some()
+        self.can_connect && !connected && state.network.is_some() && state.wants(GOOGLE).next().is_some()
     }
 
     /// Someone tried to connect Google. The page may say that it worked, but only proof counts.

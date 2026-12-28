@@ -805,8 +805,7 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                let of_turn = turn.or(ev.for_turn()).and_then(|t| self.turns.get(&t));
-                let wanted = of_turn.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
+                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, wanted });
             }
             Body::EffectStarted { id } => {
@@ -829,9 +828,12 @@ impl State {
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
-            Body::EffectShared { id } => {
+            Body::EffectShared { id, turn } => {
+                let wanted = self.personal(*turn, ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
+                    e.turn = turn.or(e.turn);
+                    e.wanted |= wanted;
                 }
             }
             Body::UndoLost { turn, gone } => {
@@ -1148,10 +1150,16 @@ impl State {
         }
     }
 
+    /// Whether a person wants what a turn does, or if there is none, what this event led to.
+    pub(crate) fn personal(&self, turn: Option<u64>, cause: u64) -> bool {
+        turn.and_then(|t| self.turns.get(&t)).map_or(cause == self.pressed, |t| t.wanted)
+    }
+
     /// What waits to use this account, because a person or a turn of theirs wants it.
     pub fn wants<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
         let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
-        self.effects.iter().filter(move |(_, e)| e.wanted && its(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
+        let there = |e: &Effect| !matches!(&e.by, Actor::View { name } if !self.views.contains_key(name));
+        self.effects.iter().filter(move |(_, e)| e.wanted && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
     /// Whether a turn is still waiting for something it started.
@@ -1244,7 +1252,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} finished: {r}")
         }
         Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
-        Body::EffectShared { id } => format!("effect {id} was asked for again"),
+        Body::EffectShared { id, .. } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::Erased { path } => format!("erased {path} from history"),

@@ -8,7 +8,7 @@
 use crate::{distant::{About, Answer, Distant}, sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
-use fos_shell::{Intent, Outside, Status};
+use fos_shell::{Intent, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -46,8 +46,6 @@ pub enum Note {
 pub enum Wanted {
     User(Command),
     View { name: String, action: Value },
-    /// Go on without the account that something waits for.
-    NotNow,
 }
 
 impl From<Intent> for Wanted {
@@ -63,7 +61,7 @@ impl Wanted {
     /// In words, if anyone would miss it.
     fn describe(&self) -> Option<String> {
         match self {
-            Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) | Wanted::NotNow => None,
+            Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) => None,
             Wanted::User(c) => Some(c.describe()),
             Wanted::View { name, .. } => Some(format!("The button in {name}")),
         }
@@ -158,9 +156,6 @@ impl Follower {
 
     fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
-        if step.outside.take_if(|o| *o == Outside::NotNow).is_some() {
-            self.want(Wanted::NotNow, me, out);
-        }
         if !self.joined && self.asked.is_none_or(|at| up >= at + ASK_MS) {
             self.asked = Some(up);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
@@ -260,8 +255,6 @@ impl<D: BlockDevice> Tab<D> {
         if let Some((token, until)) = &self.google {
             m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
         }
-        // They may have said not now.
-        m.look_for_account(self.up);
         for wanted in std::mem::take(&mut f.queue) {
             m.want(now, wanted)?;
         }

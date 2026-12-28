@@ -13,9 +13,9 @@ pub const SERVICES: &str = "/os/api";
 const FRESH_MS: u64 = 60_000;
 const MOST_FRESH: usize = 20;
 const MOST_WAITING: usize = 40;
-/// Where proof of who the visitor is may be shown.
 /// A sign-in counts for a little less than it says, so that it doesn't expire on its way.
 pub const SPARE_MS: u64 = 60_000;
+/// Where proof of who the visitor is may be shown.
 const ACCOUNT_SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
 
 #[derive(Deserialize)]

@@ -25,6 +25,8 @@ struct Browser {
     new: bool,
     /// Whether there is a disk that outlasts the tabs.
     durable: bool,
+    /// Whether the pages can connect an account.
+    connects: bool,
     trouble: BTreeMap<String, &'static str>,
     moves: u32,
     /// The model takes its time.
@@ -44,7 +46,7 @@ struct Browser {
 impl Browser {
     fn new(seed: u64) -> Self {
         Browser {
-            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true,
+            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true, connects: false,
             trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
             said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(),
         }
@@ -53,6 +55,9 @@ impl Browser {
         let mut t = Tab::new(name.into(), screen);
         // Drawing isn't what this is about, and a small screen is quick.
         t.event(NOW, Event::Size(0, 0), b"").unwrap();
+        if self.connects {
+            t.event(NOW, Event::CanConnect, b"").unwrap();
+        }
         self.tabs.insert(name.into(), (t, VecDeque::new()));
         self.host();
     }
@@ -924,15 +929,17 @@ fn every_tab_reaches_its_own_page() {
 #[test]
 fn any_tab_can_answer_for_the_account() {
     for yes in [true, false] {
-        let mut b = two();
-        for tab in ["a", "b"] {
-            b.event(tab, Event::CanConnect);
-        }
+        let mut b = Browser::new(1);
+        // Pages say that they can connect it before their tab knows anything.
+        b.connects = true;
+        b.open("a", None);
+        b.open("b", None);
+        b.run(5);
         b.ask("a", "/install Calendar");
         b.run(60);
         assert_eq!(b.signed(), 0);
         // One that never joined answers for nobody.
-        b.slip("a", Note::Do { tab: "x".into(), n: 1, wanted: Wanted::NotNow });
+        b.slip("a", Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::AccountSkip { account: "google".into() }) });
         b.run(60);
         let label = if yes { "Connect Google" } else { "Not now" };
         assert!(b.at("a", label).is_some());
@@ -948,6 +955,8 @@ fn any_tab_can_answer_for_the_account() {
         assert_eq!(b.signed() > 0, yes);
         assert!(["a", "b"].iter().all(|tab| b.at(tab, label).is_none()));
         assert!(b.outside.is_empty() && b.state("a").effects.is_empty());
+        // The log says whose answer it was.
+        assert_eq!(b.said.iter().any(|n| n.contains(r#""by":"user""#) && n.contains("effect_resolved")), !yes);
         b.agree();
     }
 }
