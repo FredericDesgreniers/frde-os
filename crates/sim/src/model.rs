@@ -379,6 +379,9 @@ pub fn tree(rng: &mut Rng, depth: u32) -> Value {
     }
 }
 
+/// What Markdown is made of.
+const MARKS: [&str; 24] = ["*", "**", "_", "`", "```", "```diff\n@@ -1 +1 @@\n", "```rust\n", "\n", "\n\n", " ", "- ", "- [x] ", "9999. ", "> ", "|", "\n|-|-|\n", "[", "](", ")", "\\", "~~", "# ", "\n---\n", "\t"];
+
 /// A primitive with any of its properties, most of which make no sense together.
 fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value {
     fn any(rng: &mut Rng, of: &[Value]) -> Value {
@@ -389,12 +392,16 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
     let cells = [json!(1), json!(3), json!([2, 3]), json!([1, 7]), json!([400, 400]), json!(0)];
     let tracks = [json!(1), json!(7), json!(400), json!([40, "fill", "fit"]), json!({"count": 24, "size": 20}), json!({"min": 100}), json!(["20%", "2fr"])];
     let colors = [json!("accent"), json!("card"), json!("blue/20"), json!("#ffffff"), json!("red"), json!("")];
-    let mut n = match rng.below(if depth > 9 { 4 } else { 9 }) {
+    let mut n = match rng.below(if depth > 9 { 5 } else { 10 }) {
+        4 => {
+            let text: String = (0..rng.below(20)).map(|_| if rng.below(3) == 0 { w(rng) } else { rng.pick(&MARKS).to_string() }).collect();
+            json!({"type": "markdown", "text": text, "mark": (*rng.pick(&["", "a", "piece of", "漢"]))})
+        }
         0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(3) {
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
-            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
+            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5), "send": rng.below(2) == 0, "focus": rng.below(3) == 0}),
             _ => {
                 let mut shapes = vec![
                     json!({"text": w(rng), "at": [rng.below(900), 9]}), json!({"text": w(rng), "at": [rng.below(900), 9]}),
@@ -414,7 +421,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
-                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)])] {
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {
                     f[key] = any(rng, all);
                 }

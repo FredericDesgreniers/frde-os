@@ -18,7 +18,6 @@ pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 pub const T3: &str = "t3://";
 /// How long a request that watches waits before it leaves, so that news comes at most this often.
 pub const WATCH_GAP_MS: u64 = 250;
-/// Results a turn may hold for the model. The oldest go first.
 /// Bytes of results that the model is shown at once. The oldest are shortened first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
 /// Characters of one thing that the model is shown, unless it asks for more, and the most

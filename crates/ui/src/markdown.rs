@@ -119,10 +119,11 @@ fn rule(s: &str) -> bool {
     marks().count() >= 3 && ['-', '*', '_'].iter().any(|m| marks().all(|c| c == *m))
 }
 
-fn cells(s: &str) -> Vec<&str> {
+/// What is in a row, in at most so many cells. The last one takes all that is left.
+fn cells(s: &str, most: usize) -> Vec<&str> {
     let s = s.trim();
     let s = s.strip_prefix('|').unwrap_or(s);
-    s.strip_suffix('|').unwrap_or(s).split('|').map(str::trim).take(MOST_COLUMNS).collect()
+    s.strip_suffix('|').unwrap_or(s).splitn(most, '|').map(str::trim).collect()
 }
 
 /// The line below the names of the columns of a table.
@@ -178,10 +179,10 @@ fn read(lines: &[&str], deep: u32) -> Vec<Block> {
             out.push(Block::Point((far / 2).min(4) as i32, mark.to_string(), spans(&joined(words, rest))));
         } else if s.contains('|') && lines.get(at).is_some_and(|l| below_names(l)) {
             at += 1;
-            let names = cells(s);
+            let names = cells(s, MOST_COLUMNS);
             let rows = more(&mut at, &|l| l.contains('|'));
             let row = |all: &[&str]| (0..names.len()).map(|i| spans(all.get(i).unwrap_or(&""))).collect::<Vec<_>>();
-            out.push(Block::Table([row(&names)].into_iter().chain(rows.iter().map(|r| row(&cells(r)))).collect()));
+            out.push(Block::Table([row(&names)].into_iter().chain(rows.iter().map(|r| row(&cells(r, names.len())))).collect()));
         } else {
             let rest = more(&mut at, &|l| !l.trim().is_empty() && !begins(l));
             out.push(Block::Words(spans(&joined(line, rest))));
@@ -228,9 +229,9 @@ fn diff(lines: &[&str], language: &str) -> Vec<Change> {
         }
         let (mark, rest) = match l.chars().next() {
             Some(m @ ('+' | '-' | ' ')) => (m, &l[1..]),
-            Some('@') => {
+            Some('@') if l.starts_with("@@") => {
                 next = place(l).or(Some((1, 1)));
-                ('@', l.split("@@").nth(2).unwrap_or("").trim())
+                ('@', l.splitn(3, "@@").nth(2).unwrap_or(l).trim())
             }
             _ => (' ', *l),
         };
@@ -383,7 +384,9 @@ fn link(s: &str) -> Option<(&str, usize)> {
     let end = s.find("](")?;
     let name = &s[..end];
     let to = s[end + 2..].find(')')?;
-    (!name.is_empty() && !name.contains(['[', '\n'])).then_some((name, to))
+    // An address has no spaces. Only a title in quotes can come after it.
+    let address = s[end + 2..][..to].split_once(char::is_whitespace).is_none_or(|(_, title)| title.starts_with(['"', '\'']));
+    (address && !name.is_empty() && !name.contains(['[', '\n'])).then_some((name, to))
 }
 
 #[cfg(test)]
@@ -420,6 +423,8 @@ mod tests {
             ("an *important* _word_", "an important word"),
             ("see [the docs](https://a.b/c) now", "see [the docs] now"),
             ("list[0](x", "list[0](x"),
+            ("f[0](a and b)", "f[0](a and b)"),
+            ("[a](b \"so\")", "[a]"),
             ("\\*not\\* ~~old~~", "*not* old"),
             ("`never closed", "`never closed"),
             ("still **writ", "still **writ"),
@@ -443,7 +448,7 @@ mod tests {
             Block::Point(0, "✓".into(), w("done")),
             Block::Point(0, "☐".into(), w("open")),
             Block::Quote(vec![Block::Words(w("said so"))]),
-            Block::Table(vec![vec![w("a"), w("b")], vec![w("1"), w("2")], vec![w("4"), w("")]]),
+            Block::Table(vec![vec![w("a"), w("b")], vec![w("1"), w("2 | 3")], vec![w("4"), w("")]]),
             Block::Line,
             Block::Code("rust".into(), painted("rust", "let a = [1];\n\n# no title")),
             Block::Words(w("End")),
@@ -475,30 +480,62 @@ mod tests {
         assert_eq!(shown("js", "/* never"), "m</* never>");
     }
 
-    /// Nothing that a server or a model writes can stop the screen, and no letter gets lost.
+    /// Every word of a text is one of its own, so that it can be found again.
+    fn nonsense(parts: &[&str], seed: &mut u64) -> String {
+        let mut text = String::new();
+        for n in 0..14 {
+            *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match parts[(*seed >> 33) as usize % parts.len()] {
+                "word" => text.push(char::from_u32(0x4e00 + n).unwrap()),
+                part => text += part,
+            }
+        }
+        text
+    }
+    fn is_word(c: &char) -> bool {
+        ('\u{4e00}'..='\u{4e20}').contains(c)
+    }
+    fn said(all: &[Block]) -> String {
+        let row = |s: &[Span]| s.iter().map(|s| s.text.as_str()).collect::<String>();
+        all.iter().map(|b| match b {
+            Block::Heading(_, s) | Block::Words(s) | Block::Point(_, _, s) => row(s),
+            Block::Code(language, s) => language.clone() + &row(s),
+            Block::Quote(all) => said(all),
+            Block::Diff(all) => all.iter().map(|c| row(&c.text)).collect(),
+            Block::Table(rows) => rows.iter().flatten().map(|s| row(s)).collect(),
+            Block::Line => String::new(),
+        }).collect()
+    }
+
+    /// Nothing that a server or a model writes can stop the screen, and no word gets lost or said twice.
+    /// Left out are only where a link leads, and what is said about code beside its language.
     #[test]
     fn any_text_can_be_shown() {
-        let parts = ["*", "**", "_", "`", "```", "\n", "\n\n", " ", "- ", "1. ", "> ", "|", "|-|", "[", "](", ")", "!", "\\", "~~", "é", "a", "#", "# ", "---", "\t", "𝄞"];
+        let marks = ["*", "**", "_", "`", "```", "\n", "\n\n", " ", "- ", "1. ", "> ", "|", "|-|", "[", "](", ")", "!", "\\", "~~", "word", "word", "word", "a", "#", "# ", "---", "\t"];
         let mut seed = 5u64;
-        for _ in 0..40_000 {
-            let mut text = String::new();
-            for _ in 0..14 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                text += parts[(seed >> 33) as usize % parts.len()];
+        let mut words = 0;
+        for _ in 0..60_000 {
+            let text = nonsense(&marks, &mut seed);
+            let all = said(&blocks(&text));
+            let beside = |l: &str, w: char| fence(l.trim_start_matches(['>', ' ', '\t'])).is_some() && l.contains(w);
+            for w in text.chars().filter(is_word) {
+                let leads = text.split_whitespace().any(|t| t.split_once(w).is_some_and(|(a, b)| a.contains("](") && b.contains(')')));
+                let times = all.matches(w).count();
+                assert!(times == 1 || times == 0 && (leads || text.lines().any(|l| beside(l, w))), "{w} is there {times} times: {text:?} became {all:?}");
+                words += times;
             }
-            let all = format!("{:?}", blocks(&text));
-            assert!(all.matches('𝄞').count() <= text.matches('𝄞').count(), "{text:?}");
         }
-        let parts = ["'", "\"", "`", "\\", "/*", "*/", "//", "#", "--", "<!--", "-->", "\n", " ", "let", "é", "1", "𝄞", "@@ -", "+", "-"];
+        assert!(words > 50_000, "{words}");
+        // The same for code and for changes, where only what Git says about files and places is left out.
+        let code = ["'", "\"", "`", "\\", "/*", "*/", "//", "#", "--", "<!--", "-->", "\n", " ", "let", "word", "word", "1", "𝄞", "@@ -", "@@ -1 +1 @@", "@", "+", "-"];
         for i in 0..20_000 {
-            let mut text = String::new();
-            for _ in 0..14 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                text += parts[(seed >> 33) as usize % parts.len()];
-            }
+            let text = nonsense(&code, &mut seed);
             let language = ["rust", "js", "python", "sql", "html", "json", "css"][i % 7];
             assert_eq!(painted(language, &text).iter().map(|s| s.text.as_str()).collect::<String>(), text, "{language}");
-            diff(&text.lines().collect::<Vec<_>>(), language);
+            let all = said(&[Block::Diff(diff(&text.lines().collect::<Vec<_>>(), language))]);
+            for l in text.lines().filter(|l| !l.starts_with("--- ") && !l.starts_with("@@")) {
+                l.chars().filter(is_word).for_each(|w| assert_eq!(all.matches(w).count(), 1, "{w}: {text:?} became {all:?}"));
+            }
         }
         assert_eq!(blocks(&">".repeat(9000)).len(), 1);
     }

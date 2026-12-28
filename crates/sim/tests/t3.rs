@@ -1,8 +1,10 @@
 //! Threads of T3 Code, from its server to whoever looks at them: with
 //! connections that break, power cuts, and servers that send nonsense.
+use fos_effects::{Carrier, To, Wire};
 use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
 use fos_sim::{disk::SimDisk, t3::T3, Rng, EXTENSIONS};
 use fos_t3::{trust, Ask, Bridge};
+use fos_net::{Failure, Request, Response};
 use fos_ui::Node;
 use fos_json::{json, Value};
 
@@ -21,11 +23,49 @@ struct World {
     bridge: Bridge,
     up: bool,
     now: u64,
+    /// What the machine asked and has no answer to yet. Without a ticket, its connection broke.
+    waits: Vec<(u64, Ask, Option<u64>)>,
+    /// Nobody has paired this computer yet.
+    unpaired: bool,
+}
+
+/// The way from the machine to the program next to it, as `xtask` answers there.
+impl Wire for World {
+    fn start(&mut self, now: u64, id: u64, _: To, request: Request) {
+        assert!(request.method == "POST" && request.url.ends_with("/t3"), "{request:?}");
+        let ask = Ask::from(&fos_json::from_slice(&request.body).unwrap());
+        let ticket = self.bridge.ask(now, &ask);
+        self.waits.push((id, ask, Some(ticket)));
+    }
+    fn keep(&mut self, _: u64, wanted: impl Fn(u64) -> bool) {
+        for (_, _, ticket) in self.waits.extract_if(.., |w| !wanted(w.0)) {
+            ticket.into_iter().for_each(|t| self.bridge.forget(t));
+        }
+    }
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
+        let mut out = vec![];
+        for (id, ask, ticket) in core::mem::take(&mut self.waits) {
+            let answer = match ticket {
+                None => Err(Failure { reason: "the connection broke".into(), maybe: true }),
+                // Whoever watches waits until someone pairs.
+                Some(_) if self.unpaired && !ask.watch => Ok(ask.unpaired()),
+                Some(t) => match if self.unpaired { None } else { self.bridge.answer(self.now, t) } {
+                    Some(answer) => Ok(answer),
+                    None => {
+                        self.waits.push((id, ask, ticket));
+                        continue;
+                    }
+                },
+            };
+            out.push((id, answer.map(|(status, body)| Response { status, headers: vec![], body: body.into_bytes(), truncated: false })));
+        }
+        out
+    }
 }
 
 impl World {
     fn new() -> World {
-        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0 };
+        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0, waits: vec![], unpaired: false };
         w.connect();
         w
     }
@@ -511,13 +551,11 @@ fn spoil(v: &mut Value, rng: &mut Rng, huge: &str) {
 struct Desk {
     w: World,
     rt: Runtime<SimDisk>,
-    /// What it asked and has no answer to yet.
-    waits: Vec<(u64, Ask, u64)>,
+    /// What the kernel has too.
+    carrier: Carrier,
     /// What the system's own agent does, one list of commands per step, and what it was told of them.
     steps: Vec<Value>,
     seen: Vec<Value>,
-    /// Nobody has paired this computer yet.
-    unpaired: bool,
 }
 
 const NOW: u64 = 1_798_380_000_000;
@@ -534,8 +572,9 @@ impl Desk {
         Desk::with(1, false)
     }
     fn with(seed: u64, unpaired: bool) -> Desk {
-        let mut d = Desk { w: World::new(), rt: runtime(seed), waits: vec![], steps: vec![], seen: vec![], unpaired };
+        let mut d = Desk { w: World::new(), rt: runtime(seed), carrier: Carrier::new("http://host.test"), steps: vec![], seen: vec![] };
         d.w.now = NOW;
+        d.w.unpaired = unpaired;
         d.tell(json!({"do": "app.install", "name": "Threads"}));
         d.tell(json!({"do": "view.open", "name": "Threads"}));
         d.pass(1000);
@@ -549,41 +588,21 @@ impl Desk {
         let end = self.w.now + ms;
         while self.w.now < end {
             self.w.settle();
-            for s in self.rt.pump(self.w.now).unwrap() {
+            let now = self.w.now;
+            for s in self.rt.pump(now).unwrap() {
                 if let EffectKind::Model { .. } = &s.kind {
                     self.seen.push(s.request["results"].clone());
                     let commands = if self.steps.is_empty() { json!([]) } else { self.steps.remove(0) };
                     self.rt.effect_done(self.w.now, s.id, EffectResult::Ok(json!({"say": "ok", "commands": commands}).to_string())).unwrap();
                     continue;
                 }
-                let EffectKind::Web(web) = &s.kind else { panic!("{:?}", s.kind) };
-                if self.unpaired && !web.watch {
-                    self.rt.effect_done(self.w.now, s.id, EffectResult::Answer { status: 424, body: "not paired".into(), truncated: false }).unwrap();
-                    continue;
-                }
-                let ask = Ask { method: web.method.clone(), url: web.url.clone(), body: web.body.clone(), watch: web.watch };
-                let ticket = self.w.bridge.ask(self.w.now, &ask);
-                self.waits.push((s.id, ask, ticket));
+                assert!(self.carrier.start(&mut self.w, now, &s), "{:?}", s.kind);
             }
+            let rt = &self.rt;
+            self.carrier.keep(&mut self.w, now, |id| rt.state().effects.contains_key(&id));
             self.w.settle();
-            for (id, ask, ticket) in core::mem::take(&mut self.waits) {
-                // What was given up is asked no more.
-                if !self.rt.state().effects.contains_key(&id) {
-                    self.w.bridge.forget(ticket);
-                    continue;
-                }
-                if self.unpaired {
-                    self.waits.push((id, ask, ticket));
-                    continue;
-                }
-                match self.w.bridge.answer(self.w.now, ticket) {
-                    Some((204, _)) if ask.watch => {
-                        let ticket = self.w.bridge.ask(self.w.now, &ask);
-                        self.waits.push((id, ask, ticket));
-                    }
-                    Some((status, body)) => self.rt.effect_done(self.w.now, id, EffectResult::Answer { status, body, truncated: false }).unwrap(),
-                    None => self.waits.push((id, ask, ticket)),
-                }
+            for (id, result) in self.carrier.finished(&mut self.w, now) {
+                self.rt.effect_done(now, id, result).unwrap();
             }
             self.w.now += 50;
         }
@@ -595,15 +614,16 @@ impl Desk {
         disk.power_cycle();
         self.rt = Runtime::open(disk, self.w.now, EXTENSIONS).ok().unwrap().0;
         self.rt.network(self.w.now, Some("10.0.0.7".into())).unwrap();
-        self.waits.drain(..).for_each(|(_, _, ticket)| self.w.bridge.forget(ticket));
+        self.carrier = Carrier::new("http://host.test");
+        self.w.keep(self.w.now, |_| false);
     }
     /// The program next to the machine starts again, and knows nothing of before.
     fn host_restarts(&mut self, word: &str) {
         self.w.bridge = Bridge::new(word, &["laptop".into()]);
         self.w.connect();
         // The machine sees its connections break.
-        for (id, _, _) in core::mem::take(&mut self.waits) {
-            self.rt.effect_done(self.w.now, id, EffectResult::Unknown).unwrap();
+        for w in &mut self.w.waits {
+            w.2 = None;
         }
     }
     fn tree(&self) -> Node {
@@ -704,7 +724,7 @@ fn a_day_of_work() {
     d.w.t3.end(&id, "completed");
     d.pass(500);
     assert!(d.chat().last().unwrap().ends_with("is done."), "{:?}", d.chat());
-    assert!(d.waits.iter().all(|w| w.1.url.starts_with("t3://threads?")), "nobody looks at the conversation: {:?}", d.waits);
+    assert!(d.w.waits.iter().all(|w| w.1.url.starts_with("t3://threads?")), "nobody looks at the conversation: {:?}", d.w.waits);
 }
 
 /// Whatever breaks on the way, every message arrives, none arrives twice, and
@@ -787,7 +807,7 @@ fn rough_day(seed: u64, count: &mut [u32; 5]) {
     for words in sent.iter().rev().take(1).chain(&spoken) {
         assert!(shows.contains(words.trim()), "seed {seed}: {words} doesn't show in {shows}");
     }
-    assert_eq!(d.waits.len(), 2, "seed {seed}: it watches the list and the thread, and nothing else: {:?}", d.waits);
+    assert_eq!(d.w.waits.len(), 2, "seed {seed}: it watches the list and the thread, and nothing else: {:?}", d.w.waits);
 }
 
 #[test]
@@ -858,6 +878,12 @@ fn watching() {
     // Only threads can be watched. A website would hold on to us for as long as it likes.
     let said = format!("{:?}", submit(&mut rt, now, json!({"do": "app.run", "name": "W", "action": "plain"})));
     assert!(rt.state().effects.len() == 1, "{said}");
+    // Neither can something that changes them, or without a name to tell it by.
+    for ask in [json!({"method": "PUT", "tag": "w"}), json!({"method": "GET"})] {
+        let mut c = json!({"do": "web.request", "url": "t3://threads", "watch": true});
+        ask.as_object().unwrap().iter().for_each(|(k, v)| c[k.as_str()] = v.clone());
+        assert!(matches!(submit(&mut rt, now, c), Outcome::Rejected(_)), "{ask}");
+    }
     // None of this leaves less room for what the agent should know.
     assert!(!rt.state().recent.iter().any(|r| format!("{r:?}").contains("effect")), "{:?}", rt.state().recent);
 }
@@ -885,8 +911,8 @@ fn before_and_after_pairing() {
     let mut d = Desk::with(1, true);
     assert!(d.shows().contains("t3 pair") && !d.shows().contains("New thread"), "{}", d.shows());
     d.pass(60_000);
-    assert_eq!(d.waits.len(), 1, "one question waits, and nothing is asked again and again");
-    d.unpaired = false;
+    assert_eq!(d.w.waits.len(), 1, "one question waits, and nothing is asked again and again");
+    d.w.unpaired = false;
     d.pass(1000);
     assert!(d.shows().contains("Fix the login page") && !d.shows().contains("t3 pair"), "{}", d.shows());
 }

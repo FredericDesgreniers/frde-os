@@ -104,6 +104,21 @@ fn typing_a_request_opens_what_the_model_made() {
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
+/// Shift+Enter, and each line of what is pasted, never sends what is there so far.
+#[test]
+fn a_new_line_sends_nothing() {
+    let mut p = Page::new(6);
+    p.event(Event::Key("Escape".into()), b"").unwrap();
+    for key in ["/write lines a", "NewLine", "b"].iter().flat_map(|k| if *k == "NewLine" { vec![k.to_string()] } else { k.chars().map(String::from).collect() }) {
+        p.event(Event::Key(key), b"").unwrap();
+    }
+    p.run(3);
+    assert!(!p.m().state().files.contains_key("lines"));
+    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.run(3);
+    assert_eq!(&*p.m().state().files["lines"].content, "a b", "a prompt has one line");
+}
+
 #[test]
 fn any_window_and_any_key_works() {
     let mut p = Page::new(2);

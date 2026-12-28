@@ -15,7 +15,7 @@ use fos_json::{json, Value};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::exit,
     sync::{
@@ -78,18 +78,10 @@ impl Site {
             return Err(bad());
         }
         let site = Site { secure, host, port };
-        if !site.secure && !site.private() {
+        if !trust::may_name(site.secure, &site.host) {
             return Err(format!("{} isn't encrypted, so others could read along. Use an address that starts with https://, one of Tailscale, or this computer's own", site.origin()));
         }
         Ok(site)
-    }
-
-    /// This computer itself, or Tailscale, which encrypts everything.
-    fn private(&self) -> bool {
-        match self.host.parse::<Ipv4Addr>() {
-            Ok(ip) => ip.is_loopback() || trust::tailscale(ip),
-            Err(_) => self.host == "localhost" || self.host.ends_with(".ts.net"),
-        }
     }
 
     /// The machines it leads to right now. A name may have been given another meaning since we
@@ -466,16 +458,14 @@ impl T3 {
 
     /// Answer one question of the machine. This can take until there is something new.
     pub fn answer(&self, v: &Value) -> (u16, String) {
-        let text = |name: &str| v[name].as_str().unwrap_or("").to_string();
-        let ask = Ask { method: text("method"), url: text("url"), body: text("body"), watch: v["watch"] == true };
+        let ask = Ask::from(v);
         let since = Instant::now();
         loop {
             match self.shared() {
                 Ok(Some(s)) => return s.answer(&ask),
                 // Whoever watches hears of it as soon as someone pairs.
                 Ok(None) if ask.watch && since.elapsed() < UNPAIRED => thread::sleep(Duration::from_secs(1)),
-                Ok(None) if ask.watch => return (204, String::new()),
-                Ok(None) => return (424, "this computer isn't paired with T3 Code yet".into()),
+                Ok(None) => return ask.unpaired(),
                 Err(why) => return (500, why),
             }
         }

@@ -609,6 +609,14 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     m.keys(&["ctrl", "right"]);
     wrote(m, "ef");
 
+    // Shift+Enter is a new line, and sends nothing.
+    let from = m.seen.len();
+    m.type_text("/write lines a");
+    m.keys(&["shift", "ret"]);
+    m.type_text("b");
+    m.keys(&["ret"]);
+    m.expect_after(from, "wrote lines (3 B)");
+
     // Tab takes the keys away from the prompt, and Ctrl+K brings them back without losing what was typed.
     let from = m.seen.len();
     m.type_text("/write back x");

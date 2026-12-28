@@ -924,9 +924,11 @@ impl<'a> Ctx<'a> {
     /// Draw what is in a box that scrolls, as far as it's scrolled.
     fn emit_scrolled(&mut self, p: &Part<'a>, size: (i32, i32), r: Rect, bg: u32, fg: Option<u32>) {
         let n = self.scene.scrolls.len();
-        let most = ((size.0 - r.w).max(0), (size.1 - r.h).max(0));
-        let at = self.scrolled.get(&n).map_or((0, 0), |a| (a.0.clamp(0, most.0), a.1.clamp(0, most.1)));
         let seen = self.clip.map_or(r, |c| c.intersect(&r));
+        // What is around it can cut it off, and then its end has to come further up to be seen.
+        let room = if seen.is_empty() { r } else { Rect { w: seen.x + seen.w - r.x, h: seen.y + seen.h - r.y, ..r } };
+        let most = ((size.0 - room.w).max(0), (size.1 - room.h).max(0));
+        let at = self.scrolled.get(&n).map_or((0, 0), |a| (a.0.clamp(0, most.0), a.1.clamp(0, most.1)));
         self.scene.scrolls.push(Scroll { rect: seen, at, most });
         let (first, clip, within) = (self.scene.ops.len(), self.clip, self.within);
         let from = (r.x - at.0, r.y - at.1);
@@ -943,14 +945,14 @@ impl<'a> Ctx<'a> {
             let long = (room as i64 * room as i64 / all.max(1) as i64).max(24) as i32;
             (at as i64 * (room - long) as i64 / (all - room).max(1) as i64, long)
         };
-        if most.0 > 0 && r.w > 60 && r.h > 12 {
-            let (x, w) = bar(r.w - 8, size.0 - 8, at.0);
-            let rect = Rect::new(r.x + 4 + x as i32, r.y + r.h - 4, w, 3);
+        if most.0 > 0 && room.w > 60 && room.h > 12 {
+            let (x, w) = bar(room.w - 8, size.0 - 8, at.0);
+            let rect = Rect::new(r.x + 4 + x as i32, r.y + room.h - 4, w, 3);
             self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
         }
-        if most.1 > 0 && r.h > 60 && r.w > 12 {
-            let (y, h) = bar(r.h - 8, size.1 - 8, at.1);
-            let rect = Rect::new(r.x + r.w - 4, r.y + 4 + y as i32, 3, h);
+        if most.1 > 0 && room.h > 60 && room.w > 12 {
+            let (y, h) = bar(room.h - 8, size.1 - 8, at.1);
+            let rect = Rect::new(r.x + room.w - 4, r.y + 4 + y as i32, 3, h);
             self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
         }
     }

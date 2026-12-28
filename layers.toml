@@ -83,6 +83,7 @@ pure = true
 uses = ["fos-app", "fos-harness", "fos-json", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs random_input_a",
+    "crates/sim/tests/screen.rs random_input_d",
     "crates/sim/tests/screen.rs field_values_stay_data",
 ]
 

@@ -372,6 +372,10 @@ impl<'a> Canvas<'a> {
     pub fn read(&self, r: Rect) -> Vec<u32> {
         let r = r.intersect(&self.size).times(self.scale);
         let mut out = Vec::with_capacity((r.w * r.h) as usize);
+        // Nothing can be anywhere, also where there are no pixels.
+        if r.w == 0 {
+            return out;
+        }
         for y in r.y..r.y + r.h {
             out.extend_from_slice(&self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize]);
         }
@@ -387,6 +391,9 @@ impl<'a> Canvas<'a> {
     pub fn fade(&mut self, r: Rect, of: Rect, a: &[u32], b: &[u32], part: u32) {
         let of = of.intersect(&self.size).times(self.scale);
         let r = r.times(self.scale).intersect(&of).intersect(&self.clip);
+        if r.w == 0 {
+            return;
+        }
         for y in r.y..r.y + r.h {
             let at = ((y - of.y) * of.w + r.x - of.x) as usize..;
             let (a, b) = (&a[at.clone()][..r.w as usize], &b[at][..r.w as usize]);

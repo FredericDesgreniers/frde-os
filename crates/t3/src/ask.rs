@@ -29,6 +29,21 @@ pub struct Ask {
     pub watch: bool,
 }
 
+impl From<&Value> for Ask {
+    /// As the machine sends it. What isn't there is empty, and refused later.
+    fn from(v: &Value) -> Ask {
+        let text = |name: &str| v[name].as_str().unwrap_or("").into();
+        Ask { method: text("method"), url: text("url"), body: text("body"), watch: v["watch"] == true }
+    }
+}
+
+impl Ask {
+    /// The answer when there is no computer to ask. Whoever watches has only seen nothing new.
+    pub fn unpaired(&self) -> (u16, String) {
+        if self.watch { (204, String::new()) } else { (424, "this computer isn't paired with T3 Code yet".into()) }
+    }
+}
+
 type No = (u16, String);
 
 fn no<T>(status: u16, why: &str) -> Result<T, No> {

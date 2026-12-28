@@ -14,10 +14,11 @@
 //!   cargo xtask land                         check everything, move main to this branch, and publish it
 //!   cargo xtask publish                      put main on the website, if landing couldn't
 //!
-//! Owns: building, running and testing the system on a computer with Linux, and putting it on the website.
+//! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
+//! and what the machine asks of the outside: the model, signing in, and the connections to T3 Code with their keys.
 //! Never: holds behaviour of the system itself.
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
-//! Distrusts: whoever connects to the viewer.
+//! Distrusts: whoever connects to the viewer, what the machine asks, and what the servers it talks to answer.
 mod check;
 mod rules;
 mod connect;
