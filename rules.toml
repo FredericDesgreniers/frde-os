@@ -454,9 +454,30 @@ test = "crates/sim/tests/tools.rs long_words_leave_with_the_file"
 [[rule]]
 rule = "A long text that may repeat an erased file isn't kept"
 file = "crates/harness/src/runtime.rs"
-code = "turn.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.stale(&of))"
+code = "its.flatten().is_some_and(|t| t.stale(&of))"
 without = "false"
 test = "crates/sim/tests/tools.rs long_words_leave_with_the_file"
+
+[[rule]]
+rule = "Nor is one of an app that erased the file itself"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.erasing.keys().any(|p| about(&of, p))"
+without = "false"
+test = "crates/sim/tests/tools.rs long_words_of_an_app_leave_with_the_file"
+
+[[rule]]
+rule = "A script that stops its own request gives no more commands"
+file = "crates/harness/src/runtime.rs"
+code = "matches!(by, Actor::Agent { turn } if !self.state.turns.contains_key(turn))"
+without = "false"
+test = "crates/sim/tests/tools.rs a_script_that_stops_its_request_is_over"
+
+[[rule]]
+rule = "What something was made from counts for what it takes"
+file = "crates/harness/src/state.rs"
+code = "of.iter().map(|p| written(p) + 3).sum()"
+without = "{ _ = of; 0 }"
+test = "crates/sim/tests/tools.rs what_waits_counts_what_it_was_made_from"
 
 [[rule]]
 rule = "Every request that knew a deleted file counts, not only the first"

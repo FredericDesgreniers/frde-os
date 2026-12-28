@@ -937,6 +937,13 @@ fn long_words_leave_with_the_file() {
             let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
             if late {
                 erase(&mut d);
+                // It can be gone before the agent answers, which still has it in mind.
+                let mut now = 1000;
+                while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                    now += 10;
+                    assert!(now < 2_000_000, "erasing never ends");
+                    drop(d.rt.pump(now).unwrap());
+                }
             }
             d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
             let kept = d.rt.state().files.values().any(|f| f.content.contains("well well"));
@@ -955,6 +962,74 @@ fn long_words_leave_with_the_file() {
             assert!(!d.rt.into_device().holds("xyzzy"), "{way}, late: {late}: it's still on the disk");
         }
     }
+}
+
+/// An app can erase what it just read, and there is no request that knows.
+#[test]
+fn long_words_of_an_app_leave_with_the_file() {
+    let app = "function view() { return ['x'] } function key(k) { const d = read('diary'); if (k == 'e') os({do: 'file.erase', path: 'diary'}); os({do: 'prompt', text: 'well '.repeat(3000) + d}) }";
+    for key in ["e", "a"] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 131_072);
+        for command in [json!({"do": "view.save", "name": "R", "code": app}), json!({"do": "app.key", "name": "R", "key": key}), json!({"do": "file.erase", "path": "diary"})] {
+            if key == "a" || command["do"] != "file.erase" {
+                assert!(matches!(d.rt.submit(1000, Actor::User, fos_json::from_value(command).unwrap()).unwrap(), Outcome::Done(_)));
+            }
+        }
+        assert!(d.rt.state().turns.values().any(|t| t.prompt.starts_with("well well")));
+        assert!(!d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), "{key}");
+        let mut now = 1000;
+        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            now += 10;
+            assert!(now < 2_000_000, "erasing never ends");
+            drop(d.rt.pump(now).unwrap());
+        }
+        assert!(!d.rt.into_device().holds("xyzzy"), "{key}: it's still on the disk");
+    }
+}
+
+#[test]
+fn a_script_that_stops_its_request_is_over() {
+    let mut d = Desk::new(&[]);
+    let code = format!("const w = c => os({{do: 'file.write', path: c, content: c}}); w('a'); os({{do: 'turn.cancel', turn: {}}}); w('b')", d.call.request["turn"]);
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+    assert!(d.rt.state().turns.is_empty() && d.rt.state().files.keys().eq(["a"]));
+}
+
+/// There can be any number of requests to others, and each notes which files it's from.
+#[test]
+fn what_waits_counts_what_it_was_made_from() {
+    let names: Vec<String> = (0..90).map(|n| format!("{n:0>110}")).collect();
+    let mut d = Desk::new(&names.iter().map(|n| (n.as_str(), "x")).collect::<Vec<_>>());
+    let code = "files().forEach(f => read(f)); for (let n = 0; n < 200; n++) os({do: 'message.send', to: 'amy', body: `${n}`})";
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+    let s = d.rt.state();
+    let takes = fos_json::to_string(&s.effects).len();
+    assert!(s.effects.len() == 200 && takes > 1_500_000 && takes < 2 * s.stored_bytes(), "{takes} bytes, and {} counted", s.stored_bytes());
+}
+
+/// Nor do requests that the agent hasn't begun with, of which there can be as many, grow with every file.
+#[test]
+fn requests_that_wait_have_seen_nothing() {
+    let mut d = Desk::new(&[("a", "x"), ("b", "x")]);
+    for _ in 0..20 {
+        d.rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    }
+    drop(d.rt.pump(1000).unwrap());
+    d.rt.submit(1000, Actor::User, Command::FileDelete { path: "a".into() }).unwrap();
+    d.rt.submit(1000, Actor::User, Command::FileErase { path: "b".into() }).unwrap();
+    let knows = |t: &Turn| t.seen.contains(&"a".into()) && t.forgot.contains(&"b".into());
+    assert!(d.rt.state().turns.values().all(|t| knows(t) == (t.steps > 0) && (t.steps > 0 || t.seen.is_empty() && t.forgot.is_empty())));
+    assert_eq!(d.rt.state().turns.values().filter(|t| t.steps > 0).count(), 8);
+}
+
+#[test]
+fn searching_timers_is_paid_for() {
+    let mut d = Desk::with(&[], 131_072);
+    for _ in 0..5 {
+        d.rt.submit(1000, Actor::User, Command::TimerSet { secs: 9000, label: "tea ".repeat(250_000) }).unwrap();
+    }
+    d.rt.submit(1000, Actor::User, Command::TimerFind { text: "coffee".into() }).unwrap();
+    assert!(d.rt.worked() > 5_000_000, "{}", d.rt.worked());
 }
 
 /// An agent would think that its app stops after those that it hears of.

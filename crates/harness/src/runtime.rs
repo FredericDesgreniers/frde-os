@@ -4,7 +4,7 @@ use crate::{
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{
-        clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
+        about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
     },
     quoted::Quoted,
@@ -733,6 +733,10 @@ impl<D: BlockDevice> Runtime<D> {
         }
         self.scripting = true;
         for c in &commands {
+            // One that stopped its own request gives no more commands: nobody knows any more what that saw.
+            if matches!(by, Actor::Agent { turn } if !self.state.turns.contains_key(turn)) {
+                break;
+            }
             // Scripts read files by themselves, so a line is enough.
             let brief = tools::brief(c, &self.host());
             text += &match self.run_raw(by, c) {
@@ -1380,11 +1384,16 @@ impl<D: BlockDevice> Runtime<D> {
         let mut of = vec![];
         if !personal {
             // It can have words of all that was seen. The conversation keeps those that are in it, but a file doesn't.
-            if let Some(t) = turn.and_then(|t| self.state.turns.get(&t)) {
-                self.named.list(&t.seen);
+            let its = turn.map(|t| self.state.turns.get(&t));
+            match its {
+                Some(Some(t)) => self.named.list(&t.seen),
+                // It's over, so nobody knows what it saw.
+                Some(None) => self.named.any(),
+                None => {}
             }
             of.extend(self.quotes(true));
-            if turn.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.stale(&of)) {
+            let erased = its.flatten().is_some_and(|t| t.stale(&of)) || self.state.erasing.keys().any(|p| about(&of, p));
+            if erased {
                 return format!("{start}\n(This is only the start. The rest isn't kept, because it may repeat a file that was erased.)");
             }
         }
