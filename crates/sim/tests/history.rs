@@ -291,7 +291,7 @@ fn an_emptied_record_shifts_no_numbers() {
         }
     }
     let e = records[records.len() / 2];
-    assert!(log.rewrite_history(&e, &Packed::default()).unwrap());
+    assert!(log.rewrite_history(&[(e, Packed::default())]).unwrap());
     let mut rt = open(log.into_device(), 9000);
     let (mut right, mut earlier) = (0, 0);
     for n in was.keys().copied().filter(|n| *n >= e.first).step_by(50) {
@@ -473,52 +473,140 @@ impl BlockDevice for Loan<'_> {
     }
 }
 
+/// Text that hardly gets smaller.
+fn noise(rng: &mut Rng, n: usize) -> String {
+    (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/")
+}
+
+/// A machine with these files, and then this many changes to `other`: when, and what it had.
+fn with_past(files: &[(&str, String)], many: u64, rng: &mut Rng) -> (Runtime<SimDisk>, Vec<(u64, std::rc::Rc<str>)>) {
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(8192, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
+        assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
+    };
+    for (name, content) in files {
+        write(&mut rt, name, content.clone());
+    }
+    let mut seen = vec![];
+    for n in 0..many {
+        write(&mut rt, "other", format!("{n} {}", noise(rng, 3000)));
+        seen.push((rt.state().events, rt.state().files["other"].content.clone()));
+        rt.pump(1000 + n).unwrap();
+    }
+    seen = seen.into_iter().step_by(25).collect();
+    let before = known(&mut rt, &seen);
+    assert!(before * 25 > many as usize / 2 && rt.log().history().used()[0] > 0, "{before}, {:?}", rt.log().history().used());
+    (rt, seen)
+}
+
+/// How many of these moments can still be seen.
+fn known(rt: &mut Runtime<SimDisk>, seen: &[(u64, std::rc::Rc<str>)]) -> usize {
+    seen.iter().filter(|(n, was)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was)).count()
+}
+
+/// Until nothing is left to erase, or the power fails.
+fn erase(rt: &mut Runtime<SimDisk>) -> bool {
+    for n in 0..20_000 {
+        if rt.pump(5000 + n).is_err() {
+            return false;
+        }
+        if rt.state().erasing.is_empty() && rt.tidy() {
+            return true;
+        }
+    }
+    panic!("erasing never ends")
+}
+
 /// Erasing a large file leaves the past of all others, however well it was packed.
 #[test]
 fn erasing_leaves_the_past_of_others() {
     let mut rng = Rng::new(1);
-    let mut noise = |n: usize| (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/");
     let table = (0..12_000).map(|n| format!("2026-{:02}-{:02}, {}\n", n % 12, n % 28, n * 7)).collect::<String>();
+    let others: Vec<_> = (0..8).map(|n| (["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"][n], noise(&mut rng, 50_000))).collect();
     // Three times nearly the same, so that each is packed by what it shares with the one before.
-    let text = noise(20_000);
-    let alike = [("a-before", format!("1{text}")), ("a-diary", format!("2{text}")), ("a-later", format!("3{text}"))];
-    let alone = |diary: String| vec![("a-diary", diary)];
-    for files in [alone("a".repeat(200_000)), alone(table), alike.to_vec()] {
-        let mut rt = Runtime::open(Runtime::format(SimDisk::new(8192, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
-        let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
-            assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
-        };
-        for (name, content) in &files {
-            write(&mut rt, name, content.clone());
-        }
-        for n in 0..8 {
-            write(&mut rt, &format!("noise{n}"), noise(50_000));
-        }
-        let mut seen = vec![];
-        for n in 0..1500 {
-            write(&mut rt, "other", format!("{n} {}", noise(3000)));
-            seen.push((rt.state().events, rt.state().files["other"].content.clone()));
-            rt.pump(1000 + n).unwrap();
-        }
-        let count = |rt: &mut Runtime<SimDisk>| {
-            let same = |(n, was): &&(u64, _)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was);
-            seen.iter().step_by(25).filter(same).count()
-        };
-        let before = count(&mut rt);
-        assert!(before > 50 && rt.log().history().used()[0] > 0, "{before}, {:?}", rt.log().history().used());
+    // With more in between, the last one is too far from the first for the packer to see.
+    let mut alike = |n: usize, between: usize| {
+        let text = noise(&mut rng, n);
+        let mut others = others.clone();
+        others.extend([("a-before", format!("1{text}")), ("b", noise(&mut rng, between)), ("a-diary", format!("2{text}"))]);
+        others.extend([("c", noise(&mut rng, between)), ("a-later", format!("3{text}"))]);
+        others.rotate_left(8);
+        others
+    };
+    let (near, far) = (alike(20_000, 1), alike(16_000, 14_000));
+    let alone = |diary: String| [vec![("a-diary", diary)], others.clone()].concat();
+    for files in [alone("a".repeat(200_000)), alone(table), near, far] {
+        let (mut rt, seen) = with_past(&files, 1500, &mut Rng::new(2));
+        let before = known(&mut rt, &seen);
         println!("{before} moments, {:?}", rt.log().history().used());
         assert!(matches!(rt.submit(2000, Actor::User, Command::FileErase { path: "a-diary".into() }).unwrap(), Outcome::Done(_)));
-        for n in 0..20_000 {
-            rt.pump(2000 + n).unwrap();
-            if rt.state().erasing.is_empty() && rt.tidy() {
-                break;
-            }
-        }
-        assert!(rt.state().erasing.is_empty());
-        assert_eq!(count(&mut rt), before);
+        assert!(erase(&mut rt));
+        assert_eq!(known(&mut rt, &seen), before);
         let diary = &files.iter().find(|f| f.0 == "a-diary").unwrap().1;
         assert!(!rt.device().holds(&diary[..60]));
     }
+}
+
+/// The power fails at every point while a file is erased that is in two parts of a state.
+/// It's erased all the same, and the past of others stays.
+#[test]
+fn erasing_a_large_file_survives_anything() {
+    let mut rng = Rng::new(1);
+    let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
+    let diary = noise(&mut rng, 60_000);
+    files.push(("diary", diary.clone()));
+    let (mut rt, seen) = with_past(&files, 700, &mut rng);
+    let before = known(&mut rt, &seen);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let disk = rt.into_device();
+    let mut cuts = 0;
+    for at in 0.. {
+        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        rt.device().crash_in = Some(at);
+        let done = erase(&mut rt);
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+        assert!(erase(&mut rt));
+        for part in [&diary[..60], &diary[30_000..30_060], &diary[59_900..59_960]] {
+            assert!(!rt.device().holds(part), "cut {at}: it can still be found");
+        }
+        assert_eq!(known(&mut rt, &seen), before, "cut {at}");
+        if done {
+            break;
+        }
+        cuts += 1;
+    }
+    println!("{cuts} cuts, {before} moments");
+    assert!(cuts > 30);
+}
+
+/// What is stored can be damaged, or left half done by an older version. Then nobody knows
+/// what is in there, and it may be what has to go.
+#[test]
+fn erasing_empties_what_nobody_can_read() {
+    let mut rng = Rng::new(1);
+    let (mut rt, _) = with_past(&[("diary", "dear diary".into()), ("a", noise(&mut rng, 50_000))], 1500, &mut rng);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let mut log = Log::open(rt.into_device()).ok().unwrap().log;
+    let mut key = log.history_start(0).unwrap();
+    assert_eq!(key.kind, Kind::Key);
+    // Its end is missing, but not the file.
+    let half = |b: Vec<u8>| b[..b.len() - 9].to_vec();
+    let mut cut = 0;
+    loop {
+        if key.kind == Kind::Key {
+            let content = half(log.content(&key).unwrap());
+            cut += content.windows(10).any(|w| w == b"dear diary") as u32;
+            assert!(log.rewrite_history(&[(key, Packed::of(&content))]).unwrap());
+        }
+        let Some(next) = log.history_from(0, key.end()) else { break };
+        key = next;
+    }
+    assert!(cut > 0);
+    let mut rt = Runtime::open(log.into_device(), 5000, &[]).ok().unwrap().0;
+    assert!(rt.device().holds("dear diary") && erase(&mut rt));
+    assert!(!rt.device().holds("dear diary"));
 }
 
 /// An agent has read a file in every way there is. Erasing it takes those copies along,

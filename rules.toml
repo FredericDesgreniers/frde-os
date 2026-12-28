@@ -83,10 +83,36 @@ test = "crates/sim/tests/log_chaos.rs a_map_goes_by_what_is_on_the_disk"
 rule = "History is rewritten one mirror at a time"
 file = "crates/log/src/history.rs"
 code = '''
-self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();
+for (e, content) in records.get(range).unwrap_or_default() {
+                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+            }
             self.flush()?;'''
-without = "self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();"
+without = '''
+for (e, content) in records.get(range).unwrap_or_default() {
+                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+            }'''
 test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
+
+[[rule]]
+rule = "The parts of a state that was rewritten are all old or all new, or it can't be read"
+file = "crates/log/src/history.rs"
+code = "versions.iter().position(|v| *v == Some(first.version)).unwrap_or(good)"
+without = "{ let _ = first; good }"
+test = "crates/sim/tests/log_chaos.rs rewriting_a_state_survives_anything"
+
+[[rule]]
+rule = "Repetition is found however far back, or what is left when a file is erased doesn't fit"
+file = "crates/log/src/pack.rs"
+code = "without_far(&raw)"
+without = "{ let _ = without_far; None::<Vec<u8>> }"
+test = "crates/sim/tests/history.rs erasing_leaves_the_past_of_others"
+
+[[rule]]
+rule = "A state that can't be read is emptied when something is erased, because that may be in it"
+file = "crates/harness/src/archive.rs"
+code = "return self.empty(log, &parts)"
+without = "return Ok(Step::More)"
+test = "crates/sim/tests/history.rs erasing_empties_what_nobody_can_read"
 
 [[rule]]
 rule = "A hole in history is never bridged when looking back"
@@ -338,6 +364,13 @@ file = "crates/harness/src/state.rs"
 code = 'saw.iter().for_each(|p| remember(&mut t.seen, p));'
 without = '_ = saw;'
 test = "crates/sim/tests/tools.rs code_may_have_words_that_apps_showed"
+
+[[rule]]
+rule = "What the model is shown of requests in doubt counts as seen too"
+file = "crates/harness/src/runtime.rs"
+code = "self.quoted.borrow_mut().extend(in_doubt.flat_map(|e| e.of.iter().cloned()));"
+without = "drop(in_doubt);"
+test = "crates/sim/tests/tools.rs code_may_have_words_of_requests_in_doubt"
 
 [[rule]]
 rule = "Only results of plain commands can't have been said by code"

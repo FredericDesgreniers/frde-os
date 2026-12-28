@@ -511,7 +511,7 @@ fn rewriting_history_survives_anything() {
             log.commit_history().unwrap();
             let e = log.entry(0, pos).unwrap();
             log.device().crash_in = Some(at);
-            let done = log.rewrite_history(&e, &Packed::of(b"public")).is_ok();
+            let done = log.rewrite_history(&[(e, Packed::of(b"public"))]).is_ok();
             let mut disk = log.into_device();
             disk.power_cycle();
             let mut log = Log::open(disk).unwrap().log;
@@ -520,7 +520,7 @@ fn rewriting_history_survives_anything() {
             assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
             if is == b"public" { new += 1 } else { old += 1 }
             if is != b"public" {
-                assert!(log.rewrite_history(&e, &Packed::of(b"public")).unwrap());
+                assert!(log.rewrite_history(&[(e, Packed::of(b"public"))]).unwrap());
             }
             assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
             // The new content is short, so nothing may be left after the first sector.
@@ -535,6 +535,58 @@ fn rewriting_history_survives_anything() {
     }
     println!("{old} old, {new} new");
     assert!(old > 20 && new > 60);
+}
+
+/// The same for a state in several records. Some old and some new ones are no state at all.
+#[test]
+fn rewriting_a_state_survives_anything() {
+    let (mut old, mut new) = (0, 0);
+    let long = |word: &str, n: usize| (0..500).map(|i| format!("{word} {n} {i} ")).collect::<String>().into_bytes();
+    let content = |log: &mut Log<SimDisk>, at: &[u64], n: usize| {
+        let e = log.entry(0, at[n]).expect("a record");
+        log.content(&e)
+    };
+    for seed in 0..40 {
+        for at in 0.. {
+            let mut log = Log::format(SimDisk::new(BLOCKS, seed * 100 + at), 1, &[]).unwrap();
+            let mut places = vec![];
+            for n in 0..3 {
+                let chapter = places.first().copied();
+                let note = Note { kind: Kind::Key, first: 1, last: 1, from: 1, to: 1, chapter, ends: n == 2, marks: [0; MARKS] };
+                places.push(log.put_history(0, note, &Packed::of(&long("secret", n))).unwrap().unwrap());
+            }
+            log.commit_history().unwrap();
+            let entries = |log: &mut Log<SimDisk>, word: &str| -> Vec<_> {
+                (0..3).map(|n| (log.entry(0, places[n]).unwrap(), Packed::of(&long(word, n)))).collect()
+            };
+            // It was done before, so that not only one of them has a version.
+            let first = entries(&mut log, "Secret");
+            assert!(log.rewrite_history(&first).unwrap());
+            let records = entries(&mut log, "public");
+            log.device().crash_in = Some(at);
+            let done = log.rewrite_history(&records).is_ok();
+            let mut disk = log.into_device();
+            disk.power_cycle();
+            let mut log = Log::open(disk).unwrap().log;
+            // In any order: whichever is read first, they stay together.
+            let order = [[0, 1, 2], [2, 1, 0], [1, 0, 2]][seed as usize % 3];
+            let is: Vec<bool> = order.map(|n| match content(&mut log, &places, n) {
+                Some(is) if is == long("public", n) => true,
+                Some(is) if is == long("Secret", n) => false,
+                _ => panic!("seed {seed}, cut {at}: part {n} is neither the old nor the new one"),
+            }).to_vec();
+            assert!(is.iter().all(|new| *new == is[0]) && (is[0] || !done), "seed {seed}, cut {at}: {is:?}");
+            if is[0] { new += 1 } else { old += 1 }
+            let again = entries(&mut log, "public");
+            assert!(is[0] || log.rewrite_history(&again).unwrap());
+            assert!(!log.device().holds("ecret"), "seed {seed}, cut {at}: a copy is out of date");
+            if done {
+                break;
+            }
+        }
+    }
+    println!("{old} old, {new} new");
+    assert!(old > 100 && new > 100);
 }
 
 /// A record is whole when its last sector is still the old one, if the record
@@ -634,7 +686,7 @@ fn a_record_has_room_to_be_packed_again() {
         let pos = log.put_history(0, note, &Packed::of(&content)).unwrap().unwrap();
         let e = log.history_from(0, pos).unwrap();
         content.extend_from_slice(b"a few more");
-        assert!(log.rewrite_history(&e, &Packed::of(&content)).unwrap(), "{len}");
+        assert!(log.rewrite_history(&[(e, Packed::of(&content))]).unwrap(), "{len}");
     }
 }
 

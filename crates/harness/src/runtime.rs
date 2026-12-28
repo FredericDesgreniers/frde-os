@@ -796,6 +796,9 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         let actions = self.actions(now)?;
+        // And what was asked of others, if nobody knows how that went.
+        let in_doubt = self.state.effects.values().filter(|e| e.state == EffectState::Unknown);
+        self.quoted.borrow_mut().extend(in_doubt.flat_map(|e| e.of.iter().cloned()));
         let saw = self.quotes(false);
         self.quoted.take();
         Some(Look { apps, actions, saw })

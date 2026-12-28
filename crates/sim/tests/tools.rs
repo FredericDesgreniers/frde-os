@@ -708,6 +708,29 @@ fn code_may_have_words_that_apps_showed() {
     }
 }
 
+/// A request that nobody knows the end of is shown to the agent, with all that was sent.
+#[test]
+fn code_may_have_words_of_requests_in_doubt() {
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    let post = json!({"do": "run", "code": "os({do: 'web.request', method: 'POST', url: 'https://a.b', body: read('diary')})"});
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [post], "done": true}).to_string())).unwrap();
+    let asked = d.rt.pump(1000).unwrap().pop().unwrap();
+    assert!(matches!(asked.kind, EffectKind::Web { .. }), "{:?}", asked.kind);
+    d.rt.effect_done(1000, asked.id, EffectResult::Unknown).unwrap();
+    let mut ready = d.rt.pump(1000).unwrap();
+    if let Some(call) = ready.pop() {
+        d.rt.effect_done(1000, call.id, EffectResult::Ok(json!({"commands": []}).to_string())).unwrap();
+    }
+    assert!(d.rt.state().turns.is_empty());
+    d.rt.submit(1000, Actor::User, Command::Prompt { text: "go on".into() }).unwrap();
+    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+    assert!(d.call.request["unsettled"].to_string().contains("xyzzy"), "{}", d.call.request);
+    assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
+    d.step(json!([{"do": "file.erase", "path": "diary"}]));
+    let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+    assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{turns}");
+}
+
 /// What an app says comes from its code, however the agent gets to hear it.
 #[test]
 fn what_apps_say_may_have_words_of_files() {

@@ -83,6 +83,8 @@ pub struct Entry {
     pub ends: bool,
     /// Which words are inside, see [`mark`].
     pub marks: [u64; MARKS],
+    /// How often it was rewritten. All parts of a key say the same.
+    version: u64,
     n: u64,
     prev: u64,
     jump: Jump,
@@ -227,7 +229,7 @@ impl Entry {
             self.chapter, self.n, self.prev, self.jump.pos, self.jump.n, self.jump.first, self.jump.from,
             self.raw as u64 | (self.len as u64) << 32, self.blocks as u64 | (self.crc as u64) << 32,
         ];
-        for (i, v) in words.iter().chain(&self.marks).enumerate() {
+        for (i, v) in words.iter().chain(&self.marks).chain([&self.version]).enumerate() {
             b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
         }
         let crc = crc32c(0, &b[..ENTRY - 4]);
@@ -251,6 +253,7 @@ impl Entry {
             chapter: v(7), n: v(8), prev: v(9), jump: Jump { pos: v(10), n: v(11), first: v(12), from: v(13) },
             raw: v(14) as u32, len: (v(14) >> 32) as u32, blocks: v(15) as u32, crc: (v(15) >> 32) as u32,
             marks: core::array::from_fn(|i| v(16 + i)),
+            version: v(16 + MARKS),
         })
     }
 
@@ -321,7 +324,7 @@ impl<D: BlockDevice> Log<D> {
         let nowhere = Jump { pos: NOWHERE, n: 0, first: 0, from: 0 };
         let mut entry = Entry {
             tier, pos: ring.head, kind: Kind::Pad, first: note.first, last: note.last, from: note.from, to: note.to, chapter: NOWHERE,
-            raw: 0, ends: false, marks: [0; MARKS], n: ring.n, prev: ring.last, jump: nowhere, len: 0, blocks: to_end as u32, crc: 0,
+            raw: 0, ends: false, marks: [0; MARKS], version: 0, n: ring.n, prev: ring.last, jump: nowhere, len: 0, blocks: to_end as u32, crc: 0,
         };
         if start != ring.head {
             let mut raw = vec![0u8; BLOCK];
@@ -416,7 +419,8 @@ impl<D: BlockDevice> Log<D> {
     ///
     /// When the power fails while a record is rewritten, one copy can be new and
     /// the other old, or one can be broken. So each is judged by its own header,
-    /// and the first good one wins, which either finishes or undoes the rewrite.
+    /// and the first good one wins, which either finishes or undoes the rewrite. The parts
+    /// of a key do the same as its first one, or they wouldn't belong together.
     pub fn packed(&mut self, e: &Entry) -> Option<Packed> {
         let r = self.history.now.rings[e.tier];
         if e.pos < r.tail || e.kind == Kind::Pad {
@@ -425,15 +429,24 @@ impl<D: BlockDevice> Log<D> {
         let place = self.place(e.tier, e.pos);
         let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
         let mut copies = [None, None];
+        let mut versions = [None, None];
         for m in 0..2 {
             let mut b = vec![0u8; e.bytes()];
             if self.dev.read(place + m * self.layout.mirror, &mut b).is_ok() {
                 let found = Entry::decode(&b, self.salt).filter(same);
                 let packed = found.and_then(|f| f.packed(&b).filter(|p| crc32c(0, &p.bytes) == f.crc));
+                versions[m as usize] = found.filter(|_| packed.is_some()).map(|f| f.version);
                 copies[m as usize] = Some((b, packed));
             }
         }
-        let good = copies.iter().position(|c| c.as_ref().is_some_and(|(_, packed)| packed.is_some()))?;
+        let mut good = versions.iter().position(Option::is_some)?;
+        if e.kind == Kind::Key && e.chapter != e.pos && versions[1].is_some_and(|v| versions[0] != Some(v)) {
+            let first = self.entry(e.tier, e.chapter).filter(|f| f.chapter == f.pos);
+            // Reading it settles which one it is.
+            if let Some(first) = first.filter(|f| self.packed(f).is_some()).and_then(|f| self.entry(f.tier, f.pos)) {
+                good = versions.iter().position(|v| *v == Some(first.version)).unwrap_or(good);
+            }
+        }
         let packed = copies[good].as_mut()?.1.take()?;
         let mut whole = copies[good].as_ref()?.0.clone();
         clear_rest(&mut whole, ENTRY + packed.bytes.len());
@@ -513,26 +526,35 @@ impl<D: BlockDevice> Log<D> {
         self.entry(e.tier, e.prev).or_else(|| self.last_before(e.tier, e.pos))
     }
 
-    /// Replace a record's content where it is. False if it doesn't fit there.
-    /// One mirror at a time, so that there is a good copy at every moment.
-    pub fn rewrite_history(&mut self, e: &Entry, content: &Packed) -> Result<bool, AppendError> {
+    /// Replace the content of a record, or of all parts of a key, where it is. False if it
+    /// doesn't fit there. One mirror at a time, so that there is a good copy of all of it at
+    /// every moment. Read them first, which settles what an earlier try has left.
+    pub fn rewrite_history(&mut self, records: &[(Entry, Packed)]) -> Result<bool, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        if !e.fits(content) {
+        if !records.iter().all(|(e, content)| e.fits(content)) {
             return Ok(false);
         }
+        let version = records.iter().map(|(e, _)| e.version).max().unwrap_or(0) + 1;
+        // The first part says which copy counts, and it's the first one that can be read. So
+        // the second mirror comes first, then that part, and then the others.
+        for (m, range) in [(1, 0..records.len()), (0, 0..1), (0, 1..records.len())] {
+            for (e, content) in records.get(range).unwrap_or_default() {
+                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+            }
+            self.flush()?;
+        }
+        Ok(true)
+    }
+
+    fn put_again(&mut self, mirror: u64, e: &Entry, content: &Packed) -> Result<(), crate::IoError> {
         let (raw, content) = (content.raw, &content.bytes[..]);
         let new = Entry { raw, len: content.len() as u32, crc: crc32c(0, content), ..*e };
         let mut b = vec![0u8; e.bytes()];
         b[..ENTRY].copy_from_slice(&new.encode(self.salt));
         b[ENTRY..ENTRY + content.len()].copy_from_slice(content);
-        let place = self.place(e.tier, e.pos);
-        for m in 0..2 {
-            self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();
-            self.flush()?;
-        }
-        Ok(true)
+        self.dev.write(self.place(e.tier, e.pos) + mirror * self.layout.mirror, &b)
     }
 
     /// Clear what is left of old data in unused space, a piece at a time. True

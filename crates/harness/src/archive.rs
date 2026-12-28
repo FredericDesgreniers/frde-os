@@ -538,7 +538,7 @@ impl Erase {
         };
         self.next = e.end();
         if e.kind == Kind::Events {
-            let Some(raw) = log.content(&e) else { return Ok(Step::More) };
+            let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -555,7 +555,11 @@ impl Erase {
                 p.add(b"\n");
             }
             if found {
-                self.rewrite(log, &e, p.finish())?;
+                let content = p.finish();
+                // Older records have no room to spare.
+                if !log.rewrite_history(&[(e, content.clone())])? && !log.rewrite_history(&[(e, content.tighter())])? {
+                    return self.empty(log, &[e]);
+                }
             }
             return Ok(Step::More);
         }
@@ -565,32 +569,24 @@ impl Erase {
             self.next = more.end();
             parts.push(more);
         }
-        let mut raws = vec![];
-        for p in &parts {
-            let Some(raw) = log.content(p) else { return Ok(Step::More) };
-            raws.push(raw);
-        }
-        let Some(mut state) = read_state(&raws.concat()) else { return Ok(Step::More) };
+        let raws: Option<Vec<Vec<u8>>> = parts.iter().map(|p| log.content(p)).collect();
+        let Some((mut state, raws)) = raws.and_then(|r| Some((read_state(&r.concat())?, r))) else { return self.empty(log, &parts) };
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
-            let whole = cut_again(&new, &old);
-            for (n, part) in parts.iter().enumerate() {
-                // If nothing fits, it goes entirely: erasing was asked for, and comes first.
-                let content = whole.as_ref().map_or(Packed::default(), |w| w[n].clone());
-                log.rewrite_history(part, &content)?;
-            }
+            // If nothing fits, it goes entirely, like what can't be read.
+            let cut = cut_again(&new, &old).unwrap_or_else(|| vec![Packed::default(); parts.len()]);
+            // Together, because a new part and an old one are no state.
+            log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())?;
         }
         Ok(Step::More)
     }
 
-    /// If it doesn't fit, it goes entirely: erasing was asked for, and comes first.
-    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, content: Packed) -> Result<(), AppendError> {
-        // Older records have no room to spare.
-        if !log.rewrite_history(e, &content)? && !log.rewrite_history(e, &content.tighter())? {
-            log.rewrite_history(e, &Packed::default())?;
-        }
-        Ok(())
+    /// What doesn't fit or can't be read goes entirely: erasing was asked for, and comes
+    /// first. Nobody can say what is in there, and it's of no use to anyone else.
+    fn empty<D: BlockDevice>(&self, log: &mut Log<D>, records: &[Entry]) -> Result<Step, AppendError> {
+        log.rewrite_history(&records.iter().map(|e| (*e, Packed::default())).collect::<Vec<_>>())?;
+        Ok(Step::More)
     }
 }
 
