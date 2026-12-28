@@ -108,9 +108,12 @@ fn hash(key: &str) -> u32 {
 #[test]
 fn keys_made_to_collide_are_not_slow() {
     const N: usize = 30_000;
-    let some = |wanted: fn(&String) -> bool| (0..).map(|n| format!("{n:08}")).filter(wanted).take(N).collect::<Vec<_>>();
+    let some = |n: usize, wanted: fn(&String) -> bool| (0..).map(|n| format!("{n:08}")).filter(wanted).take(n).collect::<Vec<_>>();
     // These belong in the first 256 of 65536 places, so each would have to pass most others.
-    let (good, bad) = (some(|_| true), some(|k| hash(k) % (1 << 16) < 256));
+    let (good, bad) = (some(N, |_| true), some(N, |k| hash(k) % (1 << 16) < 256));
+    // And a few of them can't make all others slow, in whatever order those come.
+    let many: Vec<_> = (0..5 * N).map(|n| format!("{}", 99_999_998 - n)).collect();
+    let mixed = [some(300, |k| hash(k) % (1 << 19) < 64), many.clone()].concat();
     let time = |keys: &[String]| {
         let start = std::time::Instant::now();
         let text = format!("{{{}}}", keys.iter().map(|k| format!("\"{k}\":\"{k}\"")).collect::<Vec<_>>().join(","));
@@ -125,10 +128,12 @@ fn keys_made_to_collide_are_not_slow() {
         for k in &keys[..20] {
             assert!(one_by_one.remove(k).is_some() && !one_by_one.contains_key(k));
         }
-        assert!(one_by_one.keys().eq(&keys[20..]) && one_by_one.contains_key(&keys[N - 1]));
+        assert!(one_by_one.keys().eq(&keys[20..]) && one_by_one.contains_key(&keys[keys.len() - 1]));
         start.elapsed()
     };
-    let (good, bad) = (time(&good), time(&bad));
-    println!("{good:?} for usual keys, {bad:?} for these");
-    assert!(bad < good * 20, "{good:?} for usual keys, {bad:?} for these");
+    for (good, bad) in [(good, bad), (many, mixed)] {
+        let (good, bad) = (time(&good), time(&bad));
+        println!("{good:?} for usual keys, {bad:?} for these");
+        assert!(bad < good * 20, "{good:?} for usual keys, {bad:?} for these");
+    }
 }

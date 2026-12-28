@@ -13,7 +13,7 @@
 //!   takes any `Source`), `flatten` (its fields are among these) and `skip_serializing`
 //!
 //! Owns: the code that a type gets, and the words in `#[json(...)]`.
-//! Never: reads or writes JSON itself.
+//! Never: reads or writes JSON itself, except for the quotes around a name, which can only be one that needs no escapes.
 //! Instead: the code calls what is in `json`.
 //! Distrusts: nothing. It only ever sees our own source, while that is built.
 use proc_macro::{Delimiter, TokenStream, TokenTree};
@@ -88,8 +88,8 @@ struct Type {
 // Reading the type.
 
 fn unquote(s: &str) -> Res<String> {
-    let inside = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|s| !s.contains('\\'));
-    inside.map(String::from).ok_or(format!("{s} should be a text without escapes"))
+    let inside = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|inside| format!("{inside:?}") == s);
+    inside.map(String::from).ok_or(format!("{s} should be a text that needs no escapes"))
 }
 
 /// Everything before the next item: attributes and visibility.

@@ -1,5 +1,5 @@
 use crate::{write::last_eight, Value};
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{fmt, iter, ops, slice};
 
 /// Up to this many keys, looking at each is faster than anything else.
@@ -20,8 +20,8 @@ enum Index {
     /// of it is in use, and a key is less than `FAR` after where it should be.
     Hashed(Vec<(u32, u32)>),
     /// Sorted by key. Whoever knows how the hashes are made can choose keys that all
-    /// have the same one, and this stays fast then.
-    Sorted(Vec<u32>),
+    /// have the same one, and this stays fast then, also for all keys that come after them.
+    Sorted(BTreeMap<String, u32>),
 }
 const FREE: (u32, u32) = (0, 0);
 const FAR: usize = 128;
@@ -54,19 +54,16 @@ impl Index {
         index
     }
 
-    fn sorted(all: &[(String, Value)]) -> Vec<u32> {
-        let mut sorted: Vec<u32> = (0..all.len() as u32).collect();
-        // Those with the same key stay in order.
-        sorted.sort_by(|a, b| all[*a as usize].0.cmp(&all[*b as usize].0));
-        sorted
+    fn sorted(all: &[(String, Value)]) -> Index {
+        Index::Sorted(all.iter().zip(0..).map(|((k, _), n)| (k.clone(), n)).collect())
     }
 
     fn find(&self, all: &[(String, Value)], key: &str) -> Option<usize> {
         match self {
             Index::Hashed(slots) => {
-                let (h, mask) = (hash(key), slots.len() - 1);
-                for n in 0..FAR {
-                    let (other, at) = slots[(h as usize + n) & mask];
+                let h = hash(key);
+                for place in places(h, slots.len()) {
+                    let (other, at) = slots[place];
                     if at == 0 {
                         break;
                     }
@@ -76,7 +73,7 @@ impl Index {
                 }
                 None
             }
-            Index::Sorted(s) => s.binary_search_by(|at| (*all[*at as usize].0).cmp(key)).ok().map(|n| s[n] as usize),
+            Index::Sorted(s) => s.get(key).map(|n| *n as usize),
         }
     }
 
@@ -86,17 +83,16 @@ impl Index {
             Index::Hashed(slots) if slots.len() < 2 * (n + 1) => {
                 let mut more = vec![FREE; slots.len() * 2];
                 let known = slots.iter().filter(|s| **s != FREE).all(|s| put(&mut more, *s));
-                *self = if known { Index::Hashed(more) } else { Index::Sorted(Index::sorted(&all[..n])) };
+                *self = if known { Index::Hashed(more) } else { Index::sorted(&all[..n]) };
                 self.add(all, n);
             }
             Index::Hashed(slots) => {
                 if !put(slots, (hash(&all[n].0), n as u32 + 1)) {
-                    *self = Index::Sorted(Index::sorted(&all[..=n]));
+                    *self = Index::sorted(&all[..=n]);
                 }
             }
             Index::Sorted(s) => {
-                let at = s.partition_point(|at| all[*at as usize].0 < all[n].0);
-                s.insert(at, n as u32);
+                s.insert(all[n].0.clone(), n as u32);
             }
         }
     }
@@ -107,8 +103,7 @@ impl Index {
         match self {
             Index::Hashed(slots) => {
                 let mask = slots.len() - 1;
-                let start = hash(key) as usize;
-                if let Some(mut gap) = (start..start + FAR).map(|at| at & mask).find(|at| slots[*at].1 == place) {
+                if let Some(mut gap) = places(hash(key), slots.len()).find(|at| slots[*at].1 == place) {
                     slots[gap] = FREE;
                     // Nothing may be behind a gap that it was put past.
                     let mut at = (gap + 1) & mask;
@@ -124,17 +119,22 @@ impl Index {
                 slots.iter_mut().for_each(|s| s.1 -= u32::from(s.1 > place));
             }
             Index::Sorted(s) => {
-                s.retain(|at| *at != n as u32);
-                s.iter_mut().for_each(|at| *at -= u32::from(*at > n as u32));
+                s.remove(key);
+                s.values_mut().for_each(|at| *at -= u32::from(*at > n as u32));
             }
         }
     }
 }
 
+/// Where a hash may be, starting where it should be.
+fn places(hash: u32, len: usize) -> impl Iterator<Item = usize> {
+    let from = hash as usize;
+    (from..from + FAR).map(move |n| n & (len - 1))
+}
+
 /// Whether there was a place for it that is near enough.
 fn put(slots: &mut [(u32, u32)], it: (u32, u32)) -> bool {
-    let (from, mask) = (it.0 as usize, slots.len() - 1);
-    let free = (from..from + FAR).map(|n| n & mask).find(|at| slots[*at] == FREE);
+    let free = places(it.0, slots.len()).find(|at| slots[*at] == FREE);
     if let Some(at) = free {
         slots[at] = it;
     }
@@ -176,7 +176,9 @@ impl Map {
 
     /// The same when some keys may be there twice, or were made to be slow.
     fn from_doubles(mut all: Vec<(String, Value)>) -> Map {
-        let sorted = Index::sorted(&all);
+        let mut sorted: Vec<u32> = (0..all.len() as u32).collect();
+        // Those with the same key stay in order.
+        sorted.sort_by(|a, b| all[*a as usize].0.cmp(&all[*b as usize].0));
         let mut keep = vec![false; all.len()];
         let groups: Vec<(usize, usize)> =
             sorted.chunk_by(|a, b| all[*a as usize].0 == all[*b as usize].0).map(|g| (g[0] as usize, g[g.len() - 1] as usize)).collect();

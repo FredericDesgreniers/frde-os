@@ -20,6 +20,7 @@ pure = true
 uses = ["fos-json-derive"]
 attacks = [
     "crates/json/tests/hostile.rs broken_text_is_an_error",
+    "crates/json/tests/hostile.rs keys_made_to_collide_are_not_slow",
     "crates/json/tests/hostile.rs nothing_takes_forever",
 ]
 
