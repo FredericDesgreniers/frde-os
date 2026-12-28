@@ -147,6 +147,7 @@ fn fuzz_replies() {
 
 /// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it.
 fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
+    let runs = (seeds.end - seeds.start) as u32;
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let (mut partial, mut past, mut moved) = (0, 0, 0);
@@ -281,11 +282,12 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
     }
-    assert!(partial > 400, "only {partial} partial frames");
-    assert!(past > 10, "only {past} clicks in the past");
+    assert!(partial > runs * 10, "only {partial} partial frames");
+    assert!(past > runs / 4, "only {past} clicks in the past");
 }
 #[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
-#[test] fn random_input_b() { random_input(40..80, false) }
+#[test] fn random_input_b() { random_input(40..60, false) }
+#[test] fn random_input_d() { random_input(60..80, false) }
 // Seed 575 once changed a page that was still coming in.
 #[test] fn random_input_c() { random_input(560..604, false) }
 
