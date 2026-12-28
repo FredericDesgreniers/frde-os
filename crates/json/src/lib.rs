@@ -23,6 +23,28 @@ mod write;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt;
 
+/// Words in `#[json(...)]` that mean nothing where they are, don't compile:
+///
+/// ```
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase")]
+/// struct A { #[json(flatten)] a: fos_json::Map }
+/// ```
+/// ```compile_fail
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase")]
+/// struct A(fos_json::Map);
+/// ```
+/// ```compile_fail
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase")]
+/// struct A { #[json(flatten, rename = "b")] a: fos_json::Map }
+/// ```
+/// ```compile_fail
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase", tag = "b")]
+/// struct A { #[json(flatten)] a: fos_json::Map }
+/// ```
 pub use fos_json_derive::{FromJson, ToJson};
 pub use map::Map;
 pub use number::Number;

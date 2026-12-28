@@ -117,6 +117,8 @@ pub struct Runtime<D> {
     saying: Option<(u64, String)>,
     /// What this build offers to install.
     library: &'static [Extension],
+    /// An account that isn't connected, and that the person can be asked for.
+    missing: Option<&'static str>,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -209,7 +211,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -1281,6 +1283,7 @@ impl<D: BlockDevice> Runtime<D> {
                 s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown),
                 "there's nothing to settle",
             ),
+            Command::AccountSkip { account } => need(s.wants(account).next().is_some(), "nothing waits for that account"),
         }
     }
 
@@ -1321,7 +1324,9 @@ impl<D: BlockDevice> Runtime<D> {
         match command {
             Command::Prompt { text } => self.emit(by, Body::TurnStarted { id, prompt: text }),
             Command::CancelTurn { turn } => {
-                let mine = |e: &Effect| (e.by == Actor::Agent { turn } || e.turn == Some(turn)) && matches!(e.state, EffectState::Waiting { .. });
+                // What an app asked for by itself or for someone else goes on, also if this turn waited for it too.
+                let its = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn, e.asker) == (Some(turn), Some(turn));
+                let mine = |e: &Effect| its(e) && matches!(e.state, EffectState::Waiting { .. });
                 let waiting: Vec<u64> = self.state.effects.iter().filter(|(_, e)| mine(e)).map(|(id, _)| *id).collect();
                 for id in waiting {
                     self.emit(by, Body::EffectResolved { id, again: false });
@@ -1485,26 +1490,33 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
                 // An app that keeps asking while there's no network gets one answer when it's back.
-                let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
-                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.asker));
-                if let Some((id, asker)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
-                    if asker.is_some() && asker != self.asker.filter(|_| !self.shared) {
-                        self.emit(by, Body::EffectShared { id });
+                let live = |t: &u64| self.state.turns.contains_key(t);
+                let turn = self.awaits(by);
+                // Only one turn can wait for an effect.
+                let taken = |e: &Effect| turn.is_some() && e.turn != turn && e.turn.as_ref().is_some_and(live);
+                let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown && !taken(e);
+                let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.clone()));
+                if let Some((id, e)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
+                    // A turn that wants the same waits for it too, instead of asking again and again.
+                    let turn = turn.filter(|_| e.turn != turn);
+                    let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
+                    let wanted = !e.wanted && self.state.personal(turn.or(self.asker), self.cause.unwrap_or(0));
+                    if turn.is_some() || others || wanted {
+                        self.emit(by, Body::EffectShared { id, turn });
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
                 self.request(by, kind)
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
+            Command::AccountSkip { account } => self.go_without(by, &account),
         }
         Outcome::Done(done)
     }
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
-        // What an app asks for when the turn is over is its own.
-        let waits = |t: &u64| self.state.turns.get(t).is_some_and(|t| t.asked < MAX_AWAITED);
-        let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && !self.loose && waits(t));
+        let turn = self.awaits(by);
         // Where it goes may be from a file that was read, and what comes back says that too.
         let of = match effect {
             EffectKind::Web(_) | EffectKind::Send { .. } => self.quotes(false),
@@ -1513,11 +1525,53 @@ impl<D: BlockDevice> Runtime<D> {
         self.emit(by, Body::EffectRequested { id, effect, turn, of });
     }
 
+    /// The turn that waits for what is asked for now, whether that is new or on its way already.
+    /// What an app asks for when the turn is over is its own.
+    fn awaits(&self, by: &Actor) -> Option<u64> {
+        let waits = |t: &u64| self.state.turns.get(t).is_some_and(|t| t.asked < MAX_AWAITED);
+        self.asker.filter(|t| matches!(by, Actor::View { .. }) && !self.loose && waits(t))
+    }
+
     /// The machine finished an effect it was given. Late or repeated reports are harmless.
     pub fn effect_done(&mut self, now: u64, id: u64, result: EffectResult) -> Result<(), Fatal> {
         self.tick(now);
         self.finish(id, result);
         self.commit()
+    }
+
+    /// This account isn't connected, but the person can be asked for it. What they want from it
+    /// doesn't start until that changes, however long they take.
+    pub fn missing(&mut self, account: Option<&'static str>) {
+        self.missing = account;
+    }
+
+    /// Nothing waits for this account any longer. Who wanted something from it hears that.
+    fn go_without(&mut self, by: &Actor, account: &str) {
+        let waiting: Vec<u64> = self.state.wants(account).collect();
+        let screen = self.screen;
+        // Those who hear of it may quote something else than whoever says so.
+        let (quoted, named) = (self.quoted.take(), self.named.take());
+        for id in waiting {
+            // Hearing of one can end others.
+            let Some(effect) = self.state.effects.get(&id).cloned() else { continue };
+            let listener = self.state.listener(id).map(String::from);
+            self.emit(by, Body::EffectResolved { id, again: false });
+            let why = format!("asked to connect {account}, the answer was: not now. Go on without it, and only try again if the person wants to");
+            let EffectKind::Web(w) = &effect.kind else { continue };
+            if let Some(app) = listener {
+                // What the app does now comes from its own request, and isn't something that they want.
+                let cause = self.cause.replace(effect.cause);
+                self.answer(&effect, |rt| rt.tell(&app, w, EffectResult::Failed(why), &effect));
+                (self.cause, self.screen) = (cause, screen);
+            } else if let Actor::Agent { turn } = effect.by {
+                if self.state.turns.contains_key(&turn) {
+                    self.quoted = RefCell::new(effect.of.iter().cloned().collect());
+                    self.result(by, turn, String::new(), format!("{} failed: {why}", effect.what()), true);
+                }
+            }
+        }
+        self.quoted.replace(quoted);
+        self.named.replace(named);
     }
 
     /// The start of an answer has arrived, up to and including `text`.
@@ -1805,9 +1859,10 @@ impl<D: BlockDevice> Runtime<D> {
         }
         // Without a network, whatever needs one waits for it.
         let online = self.state.network.is_some();
+        let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
         for (id, e) in &self.state.effects {
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);
-            if due && (online || !e.kind.needs_network()) {
+            if due && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
             }
         }

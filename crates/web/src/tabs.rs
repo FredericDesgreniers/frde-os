@@ -5,7 +5,7 @@
 //!
 //! The browser gives the disk to the next tab when the one with the machine is
 //! gone. To the machine, that is a power cut.
-use crate::{distant::{About, Answer, Distant}, surface::Surface, Event, Machine, Step};
+use crate::{distant::{About, Answer, Distant}, sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
@@ -153,7 +153,7 @@ impl Follower {
         }
     }
 
-    fn step(&mut self, now: u64, up: u64, me: &str, seen: bool, out: &mut Vec<Note>) -> Step {
+    fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         if !self.joined && self.asked.is_none_or(|at| up >= at + ASK_MS) {
             self.asked = Some(up);
@@ -176,7 +176,7 @@ impl Follower {
         if let Some(state) = &self.state {
             let found = self.joined && self.past.show(state, |all| self.surface.shell.recall(all));
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
-            let status = Status { durable: self.durable, saying: self.saying.as_deref() };
+            let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);
@@ -318,7 +318,10 @@ impl<D: BlockDevice> Tab<D> {
         self.up = up;
         match &mut self.role {
             Role::Machine(m) => m.step(now, up),
-            Role::Follower(f) => Ok(f.step(now, up, &self.name, self.seen, &mut self.out)),
+            Role::Follower(f) => {
+                let connected = self.google.as_ref().is_some_and(|(_, until)| up + sites::SPARE_MS < *until);
+                Ok(f.step(now, up, (&self.name, self.seen), connected, &mut self.out))
+            }
         }
     }
 

@@ -857,3 +857,36 @@ fn a_flood_from_an_app_is_saved() {
         }
     }
 }
+
+/// Nor does it wait for an app that asks again and again for what is on its way already: the same
+/// two things whenever either arrives, or what its own tick just asked for.
+#[test]
+fn a_request_doesnt_wait_forever_for_what_it_shares() {
+    let two = "let state = {n: 0}; function event(e) { if (e.type === 'web') ask() }
+function ask() { state.n++; for (const u of ['a', 'b']) os({do: 'web.request', url: 'https://a.test/' + u, tag: u}) }
+const actions = {go: {about: 'go', run() { ask() }}};";
+    let ticks = "let state = {n: 0}; let every = 20000; function event(e) { if (e.type === 'web') ask() }
+function ask() { os({do: 'web.request', url: 'https://a.test/' + state.n, tag: 'x'}) }
+function tick() { state.n++; ask() }
+const actions = {go: {about: 'go', run() { ask() }}};";
+    for code in [two, ticks] {
+        let mut rt = big();
+        user(&mut rt, NOW, json!({"do": "view.save", "name": "E", "code": code}));
+        user(&mut rt, NOW, json!({"do": "view.open", "name": "E"}));
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+        step(&mut rt, NOW, json!([{"do": "app.run", "name": "E", "action": "go"}]));
+        // Each answer takes as long as a tick, so that nothing else holds the app back.
+        let mut late = vec![];
+        let goes_on = (1..200).any(|round| {
+            let now = NOW + round * 20_000;
+            let starts = rt.pump(now).unwrap();
+            let model = starts.iter().any(|s| matches!(s.kind, EffectKind::Model { .. }));
+            let web = starts.into_iter().filter(|s| matches!(s.kind, EffectKind::Web(_))).map(|s| s.id).collect();
+            for id in std::mem::replace(&mut late, web) {
+                rt.effect_done(now, id, EffectResult::Answer { status: 200, body: "more".into(), truncated: false }).unwrap();
+            }
+            model
+        });
+        assert!(goes_on, "the agent never hears anything: {code}");
+    }
+}

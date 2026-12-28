@@ -16,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, Outside, Read, Status, To};
+use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
 use fos_json::FromJson;
 use sites::Fetches;
@@ -293,7 +293,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
             Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
-            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor()),
+            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor(self.fetches.now)),
             Event::Note => {
                 if let Ok(note) = fos_json::from_slice(body) {
                     self.hear(now, note)?;
@@ -357,6 +357,12 @@ impl<D: BlockDevice> Machine<D> {
         Ok(())
     }
 
+    /// While Google isn't connected, what someone wants from there waits.
+    fn look_for_account(&mut self, up: u64) {
+        let ask = self.surface.can_connect && !self.fetches.knows_visitor(up);
+        self.rt.missing(ask.then_some(GOOGLE));
+    }
+
     /// Tell the other tabs what happened.
     fn tell(&mut self) {
         let (events, beat) = (self.rt.news(), self.rt.beat());
@@ -408,6 +414,7 @@ impl<D: BlockDevice> Machine<D> {
         }
         let state = self.rt.state();
         self.carrier.keep(&mut self.fetches, up, |id| state.effects.contains_key(&id));
+        self.look_for_account(up);
         for start in self.rt.pump(now)? {
             if let EffectKind::Power { reboot } = start.kind {
                 out.power = Some(reboot);
@@ -422,7 +429,7 @@ impl<D: BlockDevice> Machine<D> {
         out.give = self.heir();
         out.drawn = {
             let fresh = self.surface.shell.recall(&mut self.rt);
-            let status = Status { durable: self.durable, saying: self.rt.saying() };
+            let status = Status { durable: self.durable, saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);

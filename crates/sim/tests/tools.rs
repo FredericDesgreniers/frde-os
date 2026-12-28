@@ -759,6 +759,24 @@ fn what_apps_say_may_have_words_of_files() {
     }
 }
 
+/// So does what the agent hears when nobody connects the account that it needs for one.
+#[test]
+fn going_without_an_account_brings_nothing_back() {
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    let code = "os({do: 'web.request', sign_in: 'google', url: 'https://a.b/?q=' + read('diary').slice(5)})";
+    d.rt.missing(Some("google"));
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+    assert_eq!(d.rt.pump(1000).unwrap(), [], "it waits for the account");
+    let skip = fos_json::from_value(json!({"do": "account.skip", "account": "google"})).unwrap();
+    assert!(matches!(d.rt.submit(1000, Actor::User, skip).unwrap(), Outcome::Done(_)));
+    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+    let told = d.call.request["results"].to_string();
+    assert!(told.contains("q=xyzzy failed: asked to connect google"), "{told}");
+    d.step(json!([{"do": "file.erase", "path": "diary"}]));
+    let turns = fos_json::to_string(&d.rt.state().turns);
+    assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{turns}");
+}
+
 /// Long answers are kept as files. One that may repeat what a file said goes when that is erased.
 #[test]
 fn long_answers_leave_with_the_file() {

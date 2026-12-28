@@ -278,7 +278,10 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         58 => json!({"do": "plan", "text": "go on"}),
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
-        63 => json!({"do": "tour", "on": rng.below(3) > 0}),
+        63 => match rng.below(6) {
+            0 => json!({"do": "account.skip", "account": "google"}),
+            n => json!({"do": "tour", "on": n % 3 > 0}),
+        },
         // What was sent stays on the disk, so it's not all of the word. The site gives back the rest.
         67 | 68 => json!({"do": "run", "code": format!("const w = (read('{}') || '').split(' ')[0]; os({{do: 'web.request', url: 'd.test/' + (w[0] == 's' ? w.slice(1) : 'nothing')}})", secret(rng))}),
         64 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),

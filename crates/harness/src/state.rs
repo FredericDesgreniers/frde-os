@@ -207,6 +207,9 @@ pub struct Turn {
     /// that it writes can have words of any of them, whether it says so or not.
     #[json(default, skip_serializing_if = "Vec::is_empty")]
     pub seen: Vec<String>,
+    /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
+    #[json(default = "yes")]
+    pub wanted: bool,
 }
 
 /// Add a name to one of these lists.
@@ -335,6 +338,9 @@ pub struct Effect {
     pub of: Vec<String>,
     #[json(default)]
     pub hidden: bool,
+    /// The person did something in an app that led to it, or a turn of theirs did that is over. An app that works by itself never bothers anyone.
+    #[json(default)]
+    pub wanted: bool,
     /// Bytes it takes to keep.
     #[json(skip)]
     pub(crate) size: usize,
@@ -351,6 +357,20 @@ impl Effect {
             EffectKind::Power { .. } => "Turning off".into(),
         }
     }
+}
+
+impl Effect {
+    /// The turn that waits for it.
+    fn waiter(&self) -> Option<u64> {
+        match self.by {
+            Actor::Agent { turn } => Some(turn),
+            _ => self.turn,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn system() -> Actor {
@@ -430,6 +450,8 @@ pub struct State {
     pub screens: BTreeMap<u64, Screen>,
     /// Where the person last did something.
     pub last_screen: u64,
+    /// The event with which they last did something. It's the cause of all that this led to.
+    pressed: u64,
     /// Only in old snapshots: what the only screen showed.
     #[json(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
@@ -486,6 +508,7 @@ impl Default for State {
             views: BTreeMap::new(),
             screens: BTreeMap::from([(0, Screen::default())]),
             last_screen: 0,
+            pressed: 0,
             open_view: None,
             theme: "dark".into(),
             tour: None,
@@ -791,6 +814,7 @@ impl State {
         }
         if matches!(ev.by, Actor::User | Actor::Press { .. }) {
             self.last_screen = ev.screen;
+            self.pressed = ev.cause.unwrap_or(first);
         }
         let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
         self.tour = self.tour.map(|t| t.after(ev));
@@ -802,7 +826,10 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new() };
+                // One that a turn starts is wanted as much as that turn is.
+                let by = ev.for_turn().and_then(|t| self.turns.get(&t));
+                let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new(), wanted };
                 self.turns.insert(*id, turn);
                 self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
@@ -820,6 +847,10 @@ impl State {
             }
             Body::TurnEnded { turn, error } => {
                 if let Some(t) = self.turns.remove(turn) {
+                    if t.wanted && error.is_none() {
+                        // It's done, and the person still wants what it asked for last.
+                        self.effects.values_mut().filter(|e| e.waiter() == Some(*turn)).for_each(|e| e.wanted = true);
+                    }
                     self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did });
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();
@@ -989,9 +1020,6 @@ impl State {
             }
             Body::EffectRequested { id, effect, turn, of } => {
                 used(*id);
-                if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
-                    t.asked = t.asked.saturating_add(1);
-                }
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps = t.steps.saturating_add(1);
@@ -1000,10 +1028,12 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, of: of.clone(), hidden: false, size: request_size(effect) };
+                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
+                self.wait_for(*id, *turn);
             }
             Body::EffectStarted { id, saw } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
@@ -1034,10 +1064,13 @@ impl State {
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
-            Body::EffectShared { id } => {
+            Body::EffectShared { id, turn } => {
+                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
+                    e.wanted |= wanted;
                 }
+                self.wait_for(*id, *turn);
             }
             Body::UndoLost { turn, gone } => {
                 if let Some(d) = self.did_mut(*turn) {
@@ -1067,8 +1100,14 @@ impl State {
                         e.cause = ev.cause.unwrap_or(self.events);
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
-                } else {
-                    self.effects.remove(id);
+                } else if let Some(e) = self.effects.remove(id).filter(|e| matches!(e.state, EffectState::Waiting { .. })) {
+                    // Whoever wanted it has their answer. If it's tried again, that isn't for them.
+                    if let Some(t) = e.waiter().and_then(|t| self.turns.get_mut(&t)) {
+                        t.wanted = false;
+                    }
+                    if self.pressed == e.cause {
+                        self.pressed = 0;
+                    }
                 }
             }
         }
@@ -1078,6 +1117,16 @@ impl State {
                 self.change_view(name, |v| v.touched = events);
             }
             self.settle_app(turn, name);
+        }
+    }
+
+    /// This turn, if there is one, now waits for an effect. That always counts, or an app could
+    /// keep it waiting forever.
+    fn wait_for(&mut self, effect: u64, turn: Option<u64>) {
+        let (Some(turn), Some(e)) = (turn, self.effects.get_mut(&effect)) else { return };
+        e.turn = Some(turn);
+        if let Some(t) = self.turns.get_mut(&turn) {
+            t.asked = t.asked.saturating_add(1);
         }
     }
 
@@ -1384,6 +1433,19 @@ impl State {
         }
     }
 
+    /// Whether what this event led to comes from something that the person did, and not from a turn.
+    pub(crate) fn personal(&self, turn: Option<u64>, cause: u64) -> bool {
+        turn.is_none() && cause == self.pressed
+    }
+
+    /// What waits to use this account, because the person or a turn of theirs wants it.
+    pub fn wants<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
+        let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
+        let there = |e: &Effect| !matches!(&e.by, Actor::View { name } if !self.views.contains_key(name));
+        let wanted = |e: &Effect| e.wanted || e.waiter().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.wanted);
+        self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
+    }
+
     /// Whether a turn is still waiting for something it started.
     pub fn busy(&self, id: u64) -> bool {
         self.effects.values().any(|e| match &e.kind {
@@ -1509,7 +1571,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} finished: {r}")
         }
         Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
-        Body::EffectShared { id } => format!("effect {id} was asked for again"),
+        Body::EffectShared { id, .. } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::Erased { path } => format!("erased {path} from history"),
