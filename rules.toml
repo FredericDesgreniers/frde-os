@@ -308,6 +308,20 @@ without = "its(e)"
 test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
 
 [[rule]]
+rule = "An app that is gone asks for no account"
+file = "crates/harness/src/state.rs"
+code = "!self.views.contains_key(name)"
+without = "false"
+test = "crates/sim/tests/browser.rs whoever_wants_the_same_waits_for_it"
+
+[[rule]]
+rule = "An app that hears not now can't ask again by itself"
+file = "crates/harness/src/runtime.rs"
+code = "self.cause.replace(effect.cause)"
+without = "self.cause"
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/lib.rs"
 code = "Url::parse(&self.request.url).is_ok_and(|u| u.origin() == self.url.origin())"

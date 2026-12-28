@@ -961,6 +961,30 @@ fn any_tab_can_answer_for_the_account() {
     }
 }
 
+/// The agent can give the answer too. The app hears it where it is, and what the agent does next is where it was asked.
+#[test]
+fn an_agent_goes_on_without_the_account_on_its_own_screen() {
+    let mut b = Browser::new(1);
+    b.connects = true;
+    b.open("a", None);
+    b.open("b", None);
+    b.run(5);
+    b.ask("a", "/install Calendar");
+    b.run(3);
+    b.ask("a", "/open Calendar");
+    b.run(60);
+    assert!(b.at("a", "Not now").is_some());
+    b.slow = true;
+    b.ask("b", "never mind my calendar");
+    b.run(3);
+    let commands = serde_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
+    b.late[0].2 = serde_json::json!({"say": "", "done": true, "commands": commands}).to_string();
+    b.slow = false;
+    b.run(60);
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Calendar"), Some("Calendar")));
+    assert!(b.at("a", "Not now").is_none() && b.state("a").effects.is_empty());
+}
+
 /// A tab without the machine has the proof as well, and says no more than that allows.
 #[test]
 fn every_tab_says_whether_it_connected() {

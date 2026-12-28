@@ -842,7 +842,17 @@ fn whoever_wants_the_same_waits_for_it() {
     run(&mut p, &mut calls);
     assert_eq!(calls, 1, "it kept trying");
     assert!(p.shows("Connect Google"));
-    p.press("Stop");
+    // So does another turn.
+    p.ask("look at my calendar again");
+    run(&mut p, &mut calls);
+    assert_eq!(calls, 2, "it kept trying");
+    // Stopping them leaves what the person asked for themselves.
+    for _ in 0..2 {
+        p.press("Stop");
+        run(&mut p, &mut calls);
+    }
+    assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"));
+    assert_eq!(p.m().state().effects.len(), 1);
     let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
     let delete = Command::ViewDelete { name: "Calendar".into() };
     assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
@@ -868,6 +878,30 @@ fn whoever_wants_the_same_waits_for_it() {
     p.event(Event::Online(true), b"").unwrap();
     p.run(60);
     assert!(p.shows("Connect Google"));
+}
+
+/// An app that tries again when it hears "not now" doesn't make the question come back.
+#[test]
+fn not_now_is_the_end_of_it() {
+    let code = r#"let tries = 0;
+        function look() { tries++; os({do: "web.request", url: "https://www.googleapis.com/x", sign_in: "google", tag: "t"}) }
+        function event(e) { if (e.type === "web" && tries < 3) look() }
+        function view() { return {type: "button", label: "Look", action: look} }"#;
+    let mut p = Page::new(4);
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
+        assert!(matches!(rt.submit(NOW, Actor::User, serde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    }
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.event(Event::CanConnect, b"").unwrap();
+    p.run(30);
+    p.press("Look");
+    p.run(60);
+    assert!(p.shows("Connect Google"));
+    p.press("Not now");
+    p.run(60);
+    assert!(!p.shows("Connect Google"));
+    assert_eq!(p.m().state().views["Other"].vars["tries"], 3, "it never tried again");
 }
 
 /// While something waits for the account, the plug is pulled at any write and time goes by. Once

@@ -903,7 +903,9 @@ impl<D: BlockDevice> Runtime<D> {
         match command {
             Command::Prompt { text } => self.emit(by, Body::TurnStarted { id, prompt: text }),
             Command::CancelTurn { turn } => {
-                let mine = |e: &Effect| (e.by == Actor::Agent { turn } || e.turn == Some(turn)) && matches!(e.state, EffectState::Waiting { .. });
+                // What an app asked for by itself or for someone else goes on, also if this turn waited for it too.
+                let its = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn, e.asker) == (Some(turn), Some(turn));
+                let mine = |e: &Effect| its(e) && matches!(e.state, EffectState::Waiting { .. });
                 let waiting: Vec<u64> = self.state.effects.iter().filter(|(_, e)| mine(e)).map(|(id, _)| *id).collect();
                 for id in waiting {
                     self.emit(by, Body::EffectResolved { id, again: false });
@@ -1011,12 +1013,15 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
                 // An app that keeps asking while there's no network gets one answer when it's back.
-                let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
+                let live = |t: &u64| self.state.turns.contains_key(t);
+                let turn = self.asker.filter(live);
+                // Only one turn can wait for an effect.
+                let taken = |e: &Effect| turn.is_some() && e.turn != turn && e.turn.as_ref().is_some_and(live);
+                let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown && !taken(e);
                 let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.clone()));
                 if let Some((id, e)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
-                    let live = |t: &u64| self.state.turns.contains_key(t);
                     // A turn that wants the same waits for it too, instead of asking again and again.
-                    let turn = self.asker.filter(|t| live(t) && !e.turn.as_ref().is_some_and(live));
+                    let turn = turn.filter(|_| e.turn != turn);
                     let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
                     let wanted = !e.wanted && self.state.personal(turn, self.cause.unwrap_or(0));
                     if turn.is_some() || others || wanted {
@@ -1055,6 +1060,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Nothing waits for this account any longer. Who wanted something from it hears that.
     fn go_without(&mut self, by: &Actor, account: &str) {
         let waiting: Vec<u64> = self.state.wants(account).collect();
+        let screen = self.screen;
         for id in waiting {
             // Hearing of one can end others.
             let Some(effect) = self.state.effects.get(&id).cloned() else { continue };
@@ -1066,7 +1072,7 @@ impl<D: BlockDevice> Runtime<D> {
                 // What the app does now comes from its own request, and isn't something that they want.
                 let cause = self.cause.replace(effect.cause);
                 self.answer(&effect, |rt| rt.tell(&app, tag, EffectResult::Failed(why), effect.turn));
-                self.cause = cause;
+                (self.cause, self.screen) = (cause, screen);
             } else if let Actor::Agent { turn } = effect.by {
                 if self.state.turns.contains_key(&turn) {
                     self.emit(by, Body::TurnFeedback { turn, text: format!("{} failed: {why}", w.describe()) });
