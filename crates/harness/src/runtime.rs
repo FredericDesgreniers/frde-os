@@ -1,7 +1,7 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     library::Extension,
-    model::{model_request, parse_command, parse_reply, said_so_far},
+    model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{clip, cut, date, forget_result, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     tools,
@@ -69,8 +69,8 @@ pub struct Runtime<D> {
     uses: u64,
     /// Milliseconds between the ticks of each app, as far as we know them.
     rhythm: BTreeMap<String, u64>,
-    /// Whether it has an `event`. Unlike its code, this always stays.
-    hearing: BTreeMap<String, bool>,
+    /// What each app is for. Unlike its code, this always stays.
+    learned: BTreeMap<String, Learned>,
     /// The apps on a screen, and when each last ticked.
     ticking: BTreeMap<String, u64>,
     /// The turn on whose behalf commands are running.
@@ -127,6 +127,15 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// What is known of an app without its code.
+#[derive(Default)]
+struct Learned {
+    /// Whether it has an `event`.
+    hears: bool,
+    /// Its actions, and what each does.
+    actions: Vec<(String, String)>,
+}
+
 /// Bytes of the path to a variable of an app.
 const MAX_PLACE: usize = 1000;
 /// Bytes that the log keeps about why something failed. It may quote what an app made.
@@ -166,7 +175,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), hearing: BTreeMap::new(), ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -240,7 +249,12 @@ impl<D: BlockDevice> Runtime<D> {
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
-            self.hearing.remove(name);
+            self.learned.remove(name);
+        }
+        // What an app says of itself may be words from a file.
+        if matches!(ev.body, Body::EraseStarted { .. }) {
+            self.learned.clear();
+            self.programs.clear();
         }
         if self.batch.is_empty() {
             self.since = self.now;
@@ -717,12 +731,29 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Whether an app wants to know what happens.
     fn hears(&mut self, name: &str) -> bool {
-        if let Some(hears) = self.hearing.get(name) {
-            return *hears;
+        if !self.learned.contains_key(name) {
+            let learned = self.program(name).map_or(Learned::default(), |p| Learned { hears: p.hears, actions: p.actions.clone() });
+            self.learned.insert(name.into(), learned);
         }
-        let hears = self.program(name).is_ok_and(|p| p.hears);
-        self.hearing.insert(name.into(), hears);
-        hears
+        self.learned.get(name).is_some_and(|l| l.hears)
+    }
+
+    /// What each app can be asked to do, or `None` if finding out is too much for now.
+    fn actions(&mut self) -> Option<Value> {
+        let names: Vec<String> = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")).map(|(n, _)| n.clone()).collect();
+        let mut out = serde_json::Map::new();
+        for name in names {
+            if !self.learned.contains_key(&name) && self.busy() {
+                return None;
+            }
+            self.hears(&name);
+            let known = self.learned.get(&name).map_or(&[][..], |l| &l.actions);
+            if !known.is_empty() {
+                let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
+                out.insert(name, Value::Object(known.collect()));
+            }
+        }
+        Some(Value::Object(out))
     }
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
@@ -1481,6 +1512,10 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         for id in overdue {
+            // An app may do much with each.
+            if self.busy() {
+                break;
+            }
             self.finish(id, EffectResult::Unknown);
         }
         // A turn with nothing left in progress is ready for its next step.
@@ -1502,6 +1537,20 @@ impl<D: BlockDevice> Runtime<D> {
                 ready.push(*id);
             }
         }
+        // What the model has to see of apps takes running them, so it may have to wait.
+        let mut apps = BTreeMap::new();
+        for id in &ready {
+            let Some(EffectKind::Model { turn }) = self.state.effects.get(id).map(|e| e.kind.clone()) else { continue };
+            if self.busy() {
+                break;
+            }
+            let Some(actions) = self.actions() else { break };
+            let here = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));
+            let open = self.state.open_on(here).filter(|v| self.state.views.get(*v).is_some_and(|v| v.is_app()));
+            let app = open.map(|name| crate::apps::describe(&self.state, name, &self.host(), MAX_TREE));
+            apps.insert(*id, (app, actions));
+        }
+        ready.retain(|id| apps.contains_key(id) || !self.state.effects.get(id).is_some_and(|e| matches!(e.kind, EffectKind::Model { .. })));
         for id in &ready {
             self.emit(&Actor::System, Body::EffectStarted { id: *id });
         }
@@ -1520,7 +1569,10 @@ impl<D: BlockDevice> Runtime<D> {
             .filter_map(|id| {
                 let kind = self.state.effects.get(&id)?.kind.clone();
                 let request = match kind {
-                    EffectKind::Model { turn } => model_request(&self.state, self.library, turn),
+                    EffectKind::Model { turn } => {
+                        let (app, actions) = apps.remove(&id)?;
+                        model_request(&self.state, self.library, turn, app, actions)
+                    }
                     _ => Value::Null,
                 };
                 Some(Start { id, kind, request })

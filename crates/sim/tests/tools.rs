@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 struct Desk {
     rt: Runtime<SimDisk>,
     call: Start,
-    /// Milliseconds of work and megabytes that the last step took.
+    /// Milliseconds of work and megabytes that the slowest call of the last step took.
     cost: (u64, isize),
-    /// The same work in counted steps.
+    /// The most counted steps of one.
     counted: u64,
 }
 
@@ -29,24 +29,40 @@ impl Desk {
         let call = rt.pump(1000).unwrap().pop().unwrap();
         Desk { rt, call, cost: (0, 0), counted: 0 }
     }
+    /// Every call that the kernel makes has to end long before it gives up, and to count
+    /// what it does. Clearing away and saving take a little that isn't counted.
+    fn timed<T>(&mut self, what: impl FnOnce(&mut Runtime<SimDisk>) -> T) -> T {
+        let start = worked();
+        let mut out = None;
+        let most = used(|| out = Some(what(&mut self.rt)));
+        let (took, counted) = ((worked() - start) / 1_000_000, self.rt.worked());
+        assert!(counted < MAX_WORK + LAST_WORK, "{counted} steps in one call");
+        assert!(took < 1000 + counted * cost::STEP / 1_000_000, "{took} ms for {counted} steps");
+        self.cost = (self.cost.0.max(took), self.cost.1.max(most));
+        self.counted = self.counted.max(counted);
+        out.unwrap()
+    }
     /// The agent gives these commands. Returns what it sees next about each.
     fn step(&mut self, commands: Value) -> Vec<Value> {
         let n = commands.as_array().unwrap().len();
         let reply = EffectResult::Ok(json!({"commands": commands}).to_string());
-        let start = worked();
-        let most = used(|| self.rt.effect_done(1000, self.call.id, reply).map(|_| ()).unwrap());
-        self.cost = ((worked() - start) / 1_000_000, most);
-        self.counted = self.rt.worked();
+        let id = self.call.id;
+        (self.cost, self.counted) = ((0, 0), 0);
+        self.timed(|rt| rt.effect_done(1000, id, reply).map(|_| ()).unwrap());
         // What apps ask of the web comes to nothing, until it's the model's turn.
+        let mut idle = 0;
         self.call = loop {
-            let (mut asked, others): (Vec<_>, Vec<_>) = self.rt.pump(1000).unwrap().into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
+            let (mut asked, others): (Vec<_>, Vec<_>) = self.timed(|rt| rt.pump(1000).unwrap()).into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
             for other in &others {
-                self.rt.effect_done(1000, other.id, EffectResult::Failed("offline".into())).unwrap();
+                let id = other.id;
+                self.timed(|rt| rt.effect_done(1000, id, EffectResult::Failed("offline".into())).map(|_| ()).unwrap());
             }
             match asked.pop() {
                 Some(call) => break call,
-                None => assert!(!others.is_empty(), "nobody asks the model"),
+                // Apps that do a lot at once can make it wait.
+                None => idle += others.is_empty() as u32,
             }
+            assert!(idle < 20, "nobody asks the model");
         };
         let results = self.call.request["results"].as_array().unwrap();
         results[results.len().saturating_sub(n)..].to_vec()
@@ -418,9 +434,6 @@ fn no_step_takes_forever() {
         d.step(json!(commands));
         let (took, most) = d.cost;
         println!("{what}: {took} ms, {most} MB, {} million steps", d.counted / 1_000_000);
-        assert!(d.counted < MAX_WORK + LAST_WORK, "{what}: {}", d.counted);
-        // What isn't counted at all is more than this. Clearing away and saving take a little.
-        assert!(took < 1000 + d.counted * cost::STEP / 1_000_000, "{what}: {took} ms for {} steps", d.counted);
         // Without optimization. The kernel gives up after 15 seconds.
         assert!(took < 15_000, "{what}: {took} ms");
         // The smallest machines that we start have 512.
@@ -485,6 +498,51 @@ fn large_commands_are_paid_for() {
     };
     let small = counted(json!({"do": "nothing"}));
     assert!(counted(json!({"do": "nothing", "l": "x".repeat(1_000_000)})) >= small + 250_000);
+}
+
+/// The model hears what every app can do, and sees the one that's open. Finding that
+/// out runs them, so with many requests at once some wait a little.
+#[test]
+fn asking_is_paid_for() {
+    let code = "const c = 'Σ'.repeat(100000); for (let i = 0; i < 12; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }";
+    let mut d = Desk::new(&[("a.js", code)]);
+    while d.rt.state().views.len() < MAX_VIEWS {
+        let n = d.rt.state().views.len();
+        d.step(json!((n..MAX_VIEWS.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
+    }
+    d.step(json!([{"do": "view.open", "name": "v1"}]));
+    for _ in 0..7 {
+        d.rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    }
+    // Then nothing is known of any app.
+    let Desk { rt, call, .. } = d;
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    rt.network(2000, Some("10.0.0.7".into())).unwrap();
+    let mut d = Desk { rt, call, cost: (0, 0), counted: 0 };
+    let mut asked = vec![];
+    for _ in 0..30 {
+        asked.extend(d.timed(|rt| rt.pump(200_000).unwrap()));
+    }
+    println!("{} ms, {} steps", d.cost.0, d.counted);
+    assert!(asked.len() >= 7, "{} requests", asked.len());
+    for a in &asked {
+        assert_eq!(a.request["actions"].as_object().unwrap().len(), MAX_VIEWS);
+        assert_eq!(a.request["actions"]["v3"]["a"], "does it");
+        assert!(a.request["open_app"]["code"].is_string());
+    }
+}
+
+/// What an app says of itself is asked for again after words were erased.
+#[test]
+fn erased_words_leave_what_apps_can_do() {
+    let mut d = Desk::new(&[("diary", "secret words")]);
+    let code = "const actions = {look: {about: 'has ' + read('diary'), run() { return 1 }}}";
+    d.step(json!([{"do": "view.save", "name": "R", "code": code}]));
+    assert_eq!(d.call.request["actions"]["R"]["look"], "has secret words");
+    d.step(json!([{"do": "file.erase", "path": "diary"}]));
+    assert!(!d.call.request["actions"].to_string().contains("secret words"), "{}", d.call.request["actions"]);
 }
 
 /// When many apps hear of the same thing, they don't all do their work at once.

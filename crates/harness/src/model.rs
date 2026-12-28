@@ -11,7 +11,7 @@ const PREVIEW: usize = 400;
 /// Files to show the model. Of more, those that changed last.
 const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
-const MAX_TREE: usize = 16 * 1024;
+pub(crate) const MAX_TREE: usize = 16 * 1024;
 
 /// Bytes of one result to show, and of all that are shown in full. The rest
 /// are shortened, and then only counted: `result.read` has them.
@@ -70,8 +70,9 @@ fn results(t: &Turn) -> Vec<Value> {
 }
 
 /// Everything the model sees for the next step of a turn. Built from state when
-/// the call starts, so a retry after a crash sees what is true now.
-pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Value {
+/// the call starts, so a retry after a crash sees what is true now. Runs no code
+/// of apps: `app` is the one it looks at, and `actions` what each can be asked to do.
+pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Option<Value>, actions: Value) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
     let mut files: Vec<_> = state.files.iter().collect();
@@ -88,8 +89,6 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
     let open_view = state.open_on(here);
     let open = open_view.and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
-    let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
-    let app = app.map(|name| crate::apps::describe(state, name, &crate::Live(state, state.now), MAX_TREE));
     let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
@@ -107,7 +106,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
         "timers": state.timers.iter()
             .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
         "views": state.views.keys().collect::<Vec<_>>(),
-        "actions": crate::apps::actions(state),
+        "actions": actions,
         "can_install": library.iter().filter(|a| !state.views.contains_key(a.name))
             .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
         "open_view": open_view,

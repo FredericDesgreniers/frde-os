@@ -1369,6 +1369,9 @@ impl fos_app::Host for Live<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
     }
+    /// For drawing the one app that someone looks at. Where many may run after each
+    /// other, the runtime counts it: see `Noting`.
+    fn spent(&self, _: u64) {}
 }
 impl Data for Live<'_> {
     fn files(&self) -> Vec<FileRow> {

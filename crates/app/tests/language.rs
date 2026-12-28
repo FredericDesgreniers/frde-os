@@ -15,6 +15,7 @@ impl Host for Nothing {
     fn read(&self, path: &str) -> Option<String> {
         (path == "a.txt").then(|| "one\ntwo".into())
     }
+    fn spent(&self, _: u64) {}
     fn files(&self) -> Vec<String> {
         vec!["a.txt".into()]
     }
@@ -517,6 +518,16 @@ fn made_texts_are_paid_for() {
         host.1.get()
     };
     assert!(steps("l") > steps("k"));
+    // Looking letters up takes longer than anything else that goes over them.
+    let calls = |what: &str| {
+        let host = files(vec![]);
+        let code = format!("const k = 'Σ'.repeat(100000); for (let i = 0; i < 50; i++) {{ {what} }}");
+        assert_eq!(fos_app::script(&code, &host).error, None);
+        host.1.get()
+    };
+    for what in ["k.toLowerCase()", "k.toUpperCase()", "k.localeCompare('a')", "'a'.localeCompare(k)"] {
+        assert!(calls(what) > calls("k.includes('a')") + 50 * 200_000 / 5, "{what}");
+    }
 }
 
 /// Every kind of code, very long, and run again and again. Lists in code can only

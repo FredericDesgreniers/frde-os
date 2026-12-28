@@ -33,7 +33,7 @@ fn live(rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64, agent: &mut Agent, we
             let r = match &s.kind {
                 EffectKind::Web(w) => web(w),
                 EffectKind::Model { .. } => {
-                    agent.seen.push(s.request["results"].clone());
+                    agent.seen.push(s.request.clone());
                     let commands = if agent.steps.is_empty() { vec![] } else { agent.steps.remove(0) };
                     EffectResult::Ok(json!({"say": "ok", "commands": commands}).to_string())
                 }
@@ -77,10 +77,10 @@ fn the_calendar() {
         seen: vec![],
     };
     live(&mut rt, &mut now, 2000, &mut agent, &mut google(&mut asked));
-    let first = agent.seen[1].to_string();
+    let first = agent.seen[1]["results"].to_string();
     order(&first, &["Install Calendar", "Calendar answered", "Standup", "Holiday", "Dentist"]);
     assert!(!first.contains("Breakfast"), "it's over: {first}");
-    let second = agent.seen[2].as_array().unwrap().last().unwrap().to_string();
+    let second = agent.seen[2]["results"].as_array().unwrap().last().unwrap().to_string();
     assert!(second.contains("Dentist") && !second.contains("Holiday"), "{second}");
     assert!(rt.state().turns.is_empty() && rt.state().effects.is_empty());
     let file = |rt: &Runtime<SimDisk>| rt.state().files["calendar.txt"].content.to_string();
@@ -114,7 +114,7 @@ fn the_calendar() {
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "Calendar", "action": "refresh"})]], seen: vec![] };
     user(&mut rt, now, json!({"do": "prompt", "text": "refresh it"}));
     live(&mut rt, &mut now, 1000, &mut agent, &mut |_| EffectResult::Failed("the sign-in to Google has expired".into()));
-    assert!(agent.seen[1].to_string().contains("has expired"), "{:?}", agent.seen);
+    assert!(agent.seen[1]["results"].to_string().contains("has expired"), "{:?}", agent.seen);
     order(&screen(&rt, "Calendar", now), &["may be out of date", "has expired", "Standup"]);
     assert!(file(&rt).contains("Standup"));
 }
@@ -138,9 +138,9 @@ fn the_mail() {
     };
     user(&mut rt, now, json!({"do": "prompt", "text": "what's the boiler code?"}));
     live(&mut rt, &mut now, 1000, &mut agent, &mut google(&mut asked));
-    let seen = agent.seen[1].to_string();
+    let seen = agent.seen[1]["results"].to_string();
     assert!(seen.contains("Dinner on Friday?") && !seen.contains("invoice") && seen.contains("Boiler manual"), "{seen}");
-    let seen = agent.seen[2].to_string();
+    let seen = agent.seen[2]["results"].to_string();
     assert!(seen.contains("The code for the boiler is 7305.") && seen.contains(r#"\"found\":[]"#), "{seen}");
 
     // The person still sees the inbox, until they search for something.
@@ -302,7 +302,7 @@ fn an_agent_makes_its_own_tools() {
     ask(&mut rt);
     let mut agent = Agent { steps: vec![vec![json!({"do": "view.save", "name": "Sums", "code": COUNTER})]], seen: vec![] };
     live(&mut rt, &mut now, 200, &mut agent, &mut |_| panic!());
-    let request = model_request(rt.state(), EXTENSIONS, 0);
+    let request = agent.seen.last().unwrap();
     assert_eq!(request["actions"]["Sums"]["double"], "double n. with: {n}");
     assert!(request["can_install"].to_string().contains("Google Calendar"));
 
@@ -310,7 +310,7 @@ fn an_agent_makes_its_own_tools() {
     let run = |action: &str, with: Value| json!({"do": "app.run", "name": "Sums", "action": action, "with": with});
     let mut agent = Agent { steps: vec![vec![run("double", json!({"n": 21})), run("double", json!(null)), run("fly", json!({})), run("double", json!({"n": 4}))]], seen: vec![] };
     live(&mut rt, &mut now, 200, &mut agent, &mut |_| panic!());
-    let seen: Vec<&str> = agent.seen[1].as_array().unwrap().iter().map(|r| r["result"].as_str().unwrap()).collect();
+    let seen: Vec<&str> = agent.seen[1]["results"].as_array().unwrap().iter().map(|r| r["result"].as_str().unwrap()).collect();
     assert_eq!((seen[0], seen[3]), ("Sums answered to double: 42", "Sums answered to double: 8"));
     assert!(seen[1].contains("rejected") && seen[2].contains("only: ask, double"), "{seen:?}");
 }
@@ -343,7 +343,7 @@ const actions = {go: {about: 'go', run() { ask() }}};";
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "E", "action": "go"})]], seen: vec![] };
     live(&mut rt, &mut now, 5000, &mut agent, &mut |_| EffectResult::Failed("no".into()));
     assert!(rt.state().views["E"].error.as_ref().unwrap().contains("too many commands"));
-    assert!(rt.state().turns.is_empty() && agent.seen[1].to_string().contains("E stopped"), "{:?}", agent.seen);
+    assert!(rt.state().turns.is_empty() && agent.seen[1]["results"].to_string().contains("E stopped"), "{:?}", agent.seen);
 
     // While it's waiting for an app, a turn can be stopped.
     user(&mut rt, now, json!({"do": "app.restart", "name": "E"}));
@@ -429,7 +429,7 @@ fn only_what_a_build_offers_can_be_installed() {
     const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
     let now = NOW;
     let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[LAMP]).ok().unwrap().0;
-    let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0)["can_install"].clone();
+    let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0, None, Value::Null)["can_install"].clone();
     assert_eq!(offered(&rt, &[LAMP]), json!([{"name": "Lamp", "about": "the light on the desk"}]));
     let mail = json!({"do": "app.install", "name": "Mail"});
     assert!(matches!(user(&mut rt, now, mail.clone()), Outcome::Rejected(w) if w.contains("Lamp") && !w.contains("Calendar")));

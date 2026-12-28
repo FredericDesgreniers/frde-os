@@ -83,8 +83,8 @@ pub trait Host {
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
     fn files(&self) -> Vec<String>;
-    /// Hears how many steps code took, also when it failed.
-    fn spent(&self, _steps: u64) {}
+    /// Hears how many steps code took, also when it failed. Who doesn't count them says why.
+    fn spent(&self, steps: u64);
 }
 
 pub struct Machine<'h> {

@@ -774,6 +774,10 @@ impl Machine<'_> {
         let position = |b: Option<usize>| found(b.map(|b| chars(&s[..b])));
         let first = if args.is_empty() { "".into() } else { self.text(&arg(0))? };
         let len = chars(s);
+        // Each letter is looked up in tables for this.
+        if name == "localeCompare" || name.ends_with("Case") {
+            self.work((s.len() + first.len()) / 4)?;
+        }
         let out: String = match name {
             "slice" => cut(s, place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?),
             "substring" | "substr" => {

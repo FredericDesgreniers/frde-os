@@ -1324,7 +1324,7 @@ fn everything_has_its_screen() {
     }
     rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
     let turn = *rt.state().turns.keys().next().unwrap();
-    assert!(model_request(rt.state(), &[], turn).get("screens").is_none(), "one screen needs no list");
+    assert!(model_request(rt.state(), &[], turn, None, serde_json::Value::Null).get("screens").is_none(), "one screen needs no list");
     for screen in 1..4 {
         assert!(rt.screen(1000, screen, true).unwrap());
     }
@@ -2050,7 +2050,7 @@ fn long_lists_of_files_end() {
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
     assert_eq!(listed, (0..FILES_LISTED).map(name).collect::<Vec<_>>());
-    let request = model_request(&s, &[], 1);
+    let request = model_request(&s, &[], 1, None, serde_json::Value::Null);
     let told = request["files"].as_array().unwrap();
     assert_eq!(told.len(), 60);
     assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));

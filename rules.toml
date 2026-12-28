@@ -501,6 +501,27 @@ without = "false"
 test = "crates/sim/tests/tools.rs crowded_answers_are_small"
 
 [[rule]]
+rule = "The model waits when finding out what apps can do is too much at once"
+file = "crates/harness/src/runtime.rs"
+code = "!self.learned.contains_key(&name) && self.busy()"
+without = "false"
+test = "crates/sim/tests/tools.rs asking_is_paid_for"
+
+[[rule]]
+rule = "What apps say of themselves is asked for again after words were erased"
+file = "crates/harness/src/runtime.rs"
+code = "matches!(ev.body, Body::EraseStarted { .. })"
+without = "false"
+test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
+
+[[rule]]
+rule = "Changing the case of a text pays for looking up its letters"
+file = "crates/app/src/lib_calls.rs"
+code = "self.work((s.len() + first.len()) / 4)?;"
+without = ""
+test = "crates/app/tests/language.rs made_texts_are_paid_for"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"
