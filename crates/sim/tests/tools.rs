@@ -478,6 +478,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     // The address has other words of the file, because what was sent stays known.
     let ask = |what: &str| json!([{"do": "run", "code": format!("const word = read('diary').slice(0, 4); os({{do: {what}}})")}]);
     let (web, send) = (ask("'web.request', url: 'https://a.b/?q=' + word"), ask("'message.send', to: word, body: word"));
+    let save = ask("'web.request', save: 'page.html', url: 'https://a.b/?q=' + word");
     let page = |status| EffectResult::Answer { status, body: "Nothing at dear xyzzy".into(), truncated: false };
     let failed = || EffectResult::Failed("dear xyzzy wasn't found".into());
     let long = " ".repeat(300);
@@ -489,6 +490,9 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "run", "code": "const t = 'xyzzy'; if (t == 'x') read('diary')"}]),
         json!([{"do": "run", "code": "const t = 'xyzzy'; read('dia' + 'ry')"}]),
         json!([{"do": "file.find", "text": "xyzzy m"}]),
+        // Names where no command has one, in what an app would be given.
+        json!([{"do": "app.run", "name": "none", "action": "a", "with": {"name": "diary", "text": "dear xyzzy"}}]),
+        json!([{"do": "app.run", "name": "none", "action": "a", "with": {"diary": "dear xyzzy"}}]),
         // Most code is too long to be repeated, and that must not hide what it names.
         json!([{"do": "run", "code": format!("const t = 'xyzzy'; print(t);{long} if (t == 'x') read('diary')")}]),
         json!([{"do": "run", "code": format!("const t = 'xyzzy';{long} if (t) throw t; read(`diary`)")}]),
@@ -507,23 +511,44 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     let app = "let state = {n: 0}; function view() { return ['x'] } function event(e) { if (e.type == 'web') state.n++ } const actions = {go: {about: 'go', run() { os({do: 'web.request', tag: 't', url: 'https://a.b/?q=' + read('diary').slice(0, 4)}) }}}";
     let app = json!([{"do": "view.save", "name": "W", "code": app}, {"do": "app.run", "name": "W", "action": "go"}]);
     ways.extend([page(404), failed()].map(|r| (app.clone(), Some(r))));
+    ways.push((save.clone(), Some(page(200))));
+    // These make commands of the answer, which are refused or ask again.
+    for makes in ["os({do: 'file.delete', path: e.body})", "os({do: e.body})", "if (e.tag == 't') os({do: 'web.request', tag: 'u', url: 'https://a.b/?q=' + e.body.slice(0, 7)})"] {
+        let app = serde_json::from_str(&app.to_string().replace("state.n++", makes)).unwrap();
+        ways.push((app, Some(page(404))));
+    }
     // This one keeps the answer, so what came before the erase stays in it.
     let keeps = serde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
-    for (commands, answer) in ways {
+    // Names that look different where they're used, in code between single quotes too.
+    let names = ["diary", "mum's diary", "/home/diary"];
+    let rename = |v: &Value, name: &str| {
+        let text = v.to_string().replace("'diary'", "'NAME'").replace("diary", name);
+        text.replace("NAME", &name.replace('\'', "\\\\'"))
+    };
+    for ((commands, answer), name) in ways.iter().flat_map(|w| names.map(|n| (w, n))) {
+        if name != "diary" && commands.to_string().contains("'dia'") {
+            continue;
+        }
+        let given = rename(commands, name);
         for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
-            if when == After && commands == keeps {
+            // What was saved or kept before is a copy, and stays.
+            if when == After && (*commands == keeps || *commands == save) {
                 continue;
             }
-            let what = format!("{commands}, {answer:?}, erased {when:?}");
-            let mut d = Desk::new(&[("diary", "dear xyzzy")]);
-            d.give(json!({"do": "file.read", "path": "diary"}));
+            let what = format!("{given}, {answer:?}, {name} erased {when:?}");
+            let mut d = Desk::new(&[(name, "dear xyzzy")]);
+            d.give(json!({"do": "file.read", "path": name}));
             let turn = d.rt.state().turns.keys().next().unwrap().to_string();
             let mut now = 1000;
+            let mut answered = false;
             let mut asked = vec![];
+            let mut erased = false;
             let mut erase = |d: &mut Desk, asked: &mut Vec<Start>, long: bool| {
-                // The script can have done it already.
-                _ = d.rt.submit(now, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+                // Only once, because another would clean what the first one missed.
+                if !std::mem::replace(&mut erased, true) {
+                    _ = d.rt.submit(now, Actor::User, Command::FileErase { path: name.into() }).unwrap();
+                }
                 while long && !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
                     now += 1;
                     assert!(now < 20_000, "erasing never ends");
@@ -534,30 +559,31 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
             if matches!(when, BeforeTheModel | LongBeforeTheModel) {
                 erase(&mut d, &mut asked, when == LongBeforeTheModel);
             }
-            d.rt.effect_done(6000, d.call.id, EffectResult::Ok(json!({"commands": commands}).to_string().replace("TURN", &turn))).unwrap();
+            d.rt.effect_done(6000, d.call.id, EffectResult::Ok(format!("{{\"commands\":{}}}", given.replace("TURN", &turn)))).unwrap();
             asked.extend(d.rt.pump(6000).unwrap());
             if matches!(when, BeforeTheAnswer | LongBeforeTheAnswer) {
                 erase(&mut d, &mut asked, when == LongBeforeTheAnswer);
             }
-            if let Some(other) = asked.iter().position(|s| !matches!(s.kind, EffectKind::Model { .. })) {
+            while let Some(other) = asked.iter().position(|s| !matches!(s.kind, EffectKind::Model { .. })) {
                 d.rt.effect_done(6000, asked.remove(other).id, answer.clone().unwrap()).unwrap();
                 asked.extend(d.rt.pump(6000).unwrap());
-            } else {
-                assert!(answer.is_none() || matches!(when, BeforeTheModel | LongBeforeTheModel), "{what}: nothing was asked");
+                answered = true;
             }
+            assert!(answered || answer.is_none() || matches!(when, BeforeTheModel | LongBeforeTheModel), "{what}: nothing was asked");
             if when == After {
                 erase(&mut d, &mut asked, false);
             }
-            // The model hears of it once more, now that it's over.
+            // The model hears of it once more.
             // If it was stopped, nobody asks it any more.
             d.call.request = json!(null);
             if let Some(call) = asked.pop() {
                 d.call = call;
                 d.give(json!({"do": "file.list"}));
             }
+            // Now it only has to end.
             erase(&mut d, &mut asked, true);
             // The chat is kept, with why a message didn't get there.
-            let chat = matches!((&answer, commands == send), (Some(EffectResult::Failed(_)), true));
+            let chat = matches!((answer, *commands == send), (Some(EffectResult::Failed(_)), true));
             let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), serde_json::to_value(d.rt.state()).unwrap()];
             left[0][0]["chat"].take();
             left[1]["chat"].take();

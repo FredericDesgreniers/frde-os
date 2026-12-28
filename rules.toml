@@ -251,8 +251,8 @@ test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
 [[rule]]
 rule = "Whatever writes a command down notes the files that it names"
 file = "crates/harness/src/tools.rs"
-code = "note(command, \"\", &forgot, host);"
-without = ""
+code = "Names { host, forgot }.all(command, \"\");"
+without = "_ = Names { host, forgot };"
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 
 [[rule]]
@@ -279,8 +279,22 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "Code that names an erased file may quote it, also if it never gets to it"
 file = "crates/harness/src/tools.rs"
-code = 'note_code(name, forgot, host);'
-without = '_ = forgot;'
+code = 'self.code(text);'
+without = ''
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "A name that was erased since the model was asked is still a name"
+file = "crates/harness/src/tools.rs"
+code = 'self.forgot.contains(n)'
+without = 'false'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "A name with a quote in it is found in code too"
+file = "crates/harness/src/tools.rs"
+code = 'pieces.remove(text).unwrap_or_default()'
+without = '{ pieces.remove(text); Vec::<&str>::new() }'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
@@ -291,10 +305,10 @@ without = '{ let _ = (looks, within); false }'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
-rule = "An app isn't told what comes after an erase either"
+rule = "What an app makes of an answer may repeat what the request was made from"
 file = "crates/harness/src/runtime.rs"
-code = 'self.clean(effect, &mut result);'
-without = '_ = &mut result;'
+code = 'self.quoted.replace(effect.of.iter().cloned().collect());'
+without = 'self.quoted.take();'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
@@ -335,8 +349,8 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "An answer that comes after an erase isn't told"
 file = "crates/harness/src/runtime.rs"
-code = 'forget_answer(result);'
-without = '_ = result;'
+code = 'forget_answer(&mut result);'
+without = '_ = &mut result;'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]

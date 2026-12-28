@@ -842,9 +842,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
-    fn tell(&mut self, name: &str, tag: &str, mut result: EffectResult, effect: &Effect) {
+    fn tell(&mut self, name: &str, tag: &str, result: EffectResult, effect: &Effect) {
         let turn = effect.turn;
-        self.clean(effect, &mut result);
         let mut event = serde_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
         // An answer that may repeat a file isn't written down. What the app made of it is.
         let logged = (!effect.of.is_empty()).then(|| Input::Event(event.clone()));
@@ -859,7 +858,8 @@ impl<D: BlockDevice> Runtime<D> {
         let asked_on = turn.and_then(|t| self.state.turns.get(&t)).map(|t| self.state.place(t.screen));
         self.screen = asked_on.unwrap_or_else(|| self.home_of(name));
         let app = Actor::View { name: name.into() };
-        self.quoted.take();
+        // What it does with the answer may repeat what the request was made from.
+        self.quoted.replace(effect.of.iter().cloned().collect());
         self.named.take();
         let (out, answer) = self.give(&app, name, Input::Event(event), logged, None);
         let text = match (out, answer) {
@@ -1432,8 +1432,10 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn take_result(&mut self, id: u64, effect: Effect, mut result: EffectResult) {
-        if matches!(effect.kind, EffectKind::Model { .. }) && matches!(result, EffectResult::Failed(_)) {
-            self.clean(&effect, &mut result);
+        // What a model answers is cleaned where it's used, because most of it is fine.
+        let hidden = self.hidden(&effect) && !matches!((&effect.kind, &result), (EffectKind::Model { .. }, EffectResult::Ok(_)));
+        if hidden {
+            forget_answer(&mut result);
         }
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
@@ -1473,7 +1475,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.finished(id, EffectResult::Ok(format!("answered {status}")));
                     let result = EffectResult::Answer { status, body, truncated };
                     self.answer(&effect, |rt| rt.tell(app, tag, result, &effect));
-                } else if let (Some(path), 200..=299) = (w.save, status) {
+                } else if let (Some(path), 200..=299, false) = (w.save, status, hidden) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
@@ -1499,22 +1501,17 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    /// Take out what an answer says if it may repeat a file that was erased meanwhile.
-    fn clean(&self, e: &Effect, result: &mut EffectResult) {
-        let hidden = match e.kind {
+    /// Whether what comes of this may repeat a file that was erased while it was on its way.
+    fn hidden(&self, e: &Effect) -> bool {
+        match e.kind {
             EffectKind::Model { turn } => self.state.turns.get(&turn).is_none_or(|t| !t.forgot.is_empty()),
             _ => e.hidden,
-        };
-        if hidden {
-            forget_answer(result);
         }
     }
 
-    /// Record how something ended. If a file that it was made from was erased while it was
-    /// on its way, the answer may bring back what the file held.
-    fn finished(&mut self, id: u64, mut result: EffectResult) {
+    /// Record how something ended, and which files that may repeat.
+    fn finished(&mut self, id: u64, result: EffectResult) {
         let Some(e) = self.state.effects.get(&id) else { return };
-        self.clean(e, &mut result);
         let of = match e.kind {
             // A service may repeat what it was asked, and that had what the agent read.
             EffectKind::Model { .. } if matches!(result, EffectResult::Failed(_)) => vec![ANY.into()],
