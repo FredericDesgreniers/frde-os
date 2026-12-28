@@ -1574,6 +1574,9 @@ impl<D: BlockDevice> Runtime<D> {
                     self.quoted.take();
                     self.named.take();
                     let did = tools::brief(c, &self.host());
+                    if let Some(t) = self.state.turns.get(&turn).filter(|_| tools::has_code(c)) {
+                        self.named.borrow_mut().extend(t.seen.iter().cloned());
+                    }
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,

@@ -218,10 +218,29 @@ struct Names<'a> {
     imports: RefCell<BTreeSet<String>>,
 }
 
+/// The parts of a path, without the steps in it that lead nowhere.
+fn parts(path: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => _ = parts.pop(),
+            part => parts.push(part),
+        }
+    }
+    parts
+}
+
 /// The last part of a path, as an import may write it.
 fn tail(path: &str) -> &str {
-    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    let last = if path.contains('/') { parts(path).pop().unwrap_or("") } else { path };
     last.strip_suffix(".js").unwrap_or(last)
+}
+
+/// Whether what a command does comes from code. The names in that say which files it had
+/// in mind, but not always, so its result counts as about all that the agent has seen.
+pub fn has_code(command: &Value) -> bool {
+    matches!(command["do"].as_str(), Some("run" | "app.try" | "view.save" | "app.run"))
 }
 
 /// What can be around a name in code.
@@ -270,8 +289,8 @@ impl Names<'_> {
         }
         self.imports.borrow_mut().insert(tail(text).into());
         // It can be gone, and be erased later.
-        let name = text.trim_start_matches("../").trim_start_matches("./").trim_start_matches('/');
-        for n in [name.into(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
+        let name = parts(text).join("/");
+        for n in [name.clone(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
             self.host.named.borrow_mut().insert(mark(&n));
         }
     }
@@ -313,7 +332,10 @@ impl Names<'_> {
             }
             if !text.is_empty() {
                 self.one(text, before.ends_with("read("));
-                if ["from", "import"].iter().any(|w| before.trim_end().ends_with(w)) {
+                // There can be a comment between.
+                let word = before.trim_end();
+                let word = word.strip_suffix("*/").and_then(|w| w.rsplit_once("/*")).map_or(word, |(w, _)| w.trim_end());
+                if ["from", "import"].iter().any(|w| word.ends_with(w)) {
                     self.import(text);
                 }
                 before = text;

@@ -265,7 +265,7 @@ test = "crates/sim/tests/tools.rs the_web_keeps_no_words_of_a_file"
 [[rule]]
 rule = "A turn remembers what was erased while the model was asked"
 file = "crates/harness/src/state.rs"
-code = 'self.forgot.push(path.into());'
+code = 'remember(&mut self.forgot, path);'
 without = ''
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
@@ -281,7 +281,7 @@ rule = "Code that names an erased file may quote it, also if it never gets to it
 file = "crates/harness/src/tools.rs"
 code = 'self.code(text);'
 without = ''
-test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
 rule = "A name that was erased since the model was asked is still a name"
@@ -295,21 +295,35 @@ rule = "A name with a quote in it is found in code too"
 file = "crates/harness/src/tools.rs"
 code = 'pieces.borrow_mut().remove(tail(text)).unwrap_or_default()'
 without = '{ pieces.borrow_mut().remove(tail(text)); Vec::<&str>::new() }'
-test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
 rule = "An import can mean any file that ends like it"
 file = "crates/harness/src/tools.rs"
 code = 'imports.contains(tail(f))'
 without = 'false'
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
+
+[[rule]]
+rule = "What an agent's code says may be from any file that it has seen"
+file = "crates/harness/src/runtime.rs"
+code = 'self.named.borrow_mut().extend(t.seen.iter().cloned());'
+without = '_ = t;'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "A turn remembers which files were deleted while it runs"
+file = "crates/harness/src/state.rs"
+code = 'self.turns.values_mut().for_each(|t| remember(&mut t.seen, path));'
+without = ''
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
 rule = "An import doesn't have to begin with a dot"
 file = "crates/harness/src/tools.rs"
-code = '["from", "import"].iter().any(|w| before.trim_end().ends_with(w))'
+code = '["from", "import"].iter().any(|w| word.ends_with(w))'
 without = 'false'
-test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
 rule = "Apps don't hear what the model's service said"
@@ -365,7 +379,7 @@ rule = "Code that looks for a file that is gone may quote it"
 file = "crates/harness/src/tools.rs"
 code = 'self.named.borrow_mut().insert(mark(path));'
 without = ''
-test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
 rule = "An answer that comes after an erase isn't told"
@@ -394,6 +408,13 @@ file = "crates/harness/src/archive.rs"
 code = "old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found)"
 without = "{ let _ = (old, did, of); false }"
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
+
+[[rule]]
+rule = "A record of history has room to be packed again, or all in it would be lost"
+file = "crates/log/src/history.rs"
+code = "spare(len)"
+without = "0"
+test = "crates/sim/tests/log_chaos.rs a_record_has_room_to_be_packed_again"
 
 [[rule]]
 rule = "Clearing old data isn't called done while some of it has to wait"

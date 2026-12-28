@@ -622,6 +622,22 @@ fn dropped_history_is_cleared_too() {
     }
 }
 
+/// Taking words out can make the rest a little larger, however full its blocks are.
+#[test]
+fn a_record_has_room_to_be_packed_again() {
+    let mut rng = Rng::new(1);
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    // Nothing that gets smaller, up to the end of the first block and past it.
+    for len in BLOCK - 400..BLOCK {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let mut content = (0..len).map(|_| rng.below(256) as u8).collect::<Vec<_>>();
+        let pos = log.put_history(0, note, &Packed::of(&content)).unwrap().unwrap();
+        let e = log.history_from(0, pos).unwrap();
+        content.extend_from_slice(b"a few more");
+        assert!(log.rewrite_history(&e, &Packed::of(&content)).unwrap(), "{len}");
+    }
+}
+
 /// A record that doesn't fit before the end of a ring leaves a gap there, which counts
 /// as used. What was in it before has to go too.
 #[test]

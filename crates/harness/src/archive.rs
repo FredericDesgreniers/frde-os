@@ -518,7 +518,7 @@ impl Erase {
                 p.add(b"\n");
             }
             if found {
-                self.rewrite(log, &e, &p.finish())?;
+                self.rewrite(log, &e, p.finish())?;
             }
             return Ok(Step::More);
         }
@@ -540,7 +540,7 @@ impl Erase {
             for (i, (part, raw)) in parts.iter().zip(&raws).enumerate() {
                 // What is left over goes in the last part, which can't need more than all did.
                 let end = if i + 1 == parts.len() { new.len() } else { new.len().min(done + raw.len()) };
-                self.rewrite(log, part, &Packed::of(&new[done..end]))?;
+                self.rewrite(log, part, Packed::of(&new[done..end]))?;
                 done = end;
             }
         }
@@ -548,8 +548,9 @@ impl Erase {
     }
 
     /// If it doesn't fit, it goes entirely: erasing was asked for, and comes first.
-    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, content: &Packed) -> Result<(), AppendError> {
-        if !log.rewrite_history(e, content)? {
+    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, content: Packed) -> Result<(), AppendError> {
+        // Older records have no room to spare.
+        if !log.rewrite_history(e, &content)? && !log.rewrite_history(e, &content.tighter())? {
             log.rewrite_history(e, &Packed::default())?;
         }
         Ok(())

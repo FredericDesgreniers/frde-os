@@ -1,7 +1,10 @@
 //! Makes the content of history's records smaller.
 use alloc::{boxed::Box, vec::Vec};
 use miniz_oxide::{
-    deflate::core::{compress_to_output, CompressionStrategy, CompressorOxide, TDEFLFlush},
+    deflate::{
+        compress_to_vec,
+        core::{compress_to_output, CompressionStrategy, CompressorOxide, TDEFLFlush},
+    },
     inflate::decompress_to_vec_with_limit,
     DataFormat,
 };
@@ -63,6 +66,12 @@ impl Packed {
         let mut p = Packer::default();
         p.add(bytes);
         p.finish()
+    }
+    /// The same in fewer bytes, if there's a way. It takes longer.
+    pub fn tighter(self) -> Packed {
+        let Some(raw) = self.open() else { return self };
+        let bytes = compress_to_vec(&raw, 10);
+        if bytes.len() < self.bytes.len() { Packed { bytes, ..self } } else { self }
     }
     pub fn open(&self) -> Option<Vec<u8>> {
         if self.bytes.is_empty() {

@@ -113,6 +113,15 @@ pub struct Note {
     pub marks: [u64; MARKS],
 }
 
+/// Room to leave after a record. When words are taken out of it, it's packed again, and
+/// that can take a few bytes more although there is less in it.
+const fn spare(len: usize) -> usize {
+    64 + len / 32
+}
+fn blocks_for(len: usize) -> u64 {
+    (ENTRY + len + spare(len)).div_ceil(BLOCK) as u64
+}
+
 /// Whether something fits in a ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fits {
@@ -294,7 +303,7 @@ impl<D: BlockDevice> Log<D> {
         }
         let (raw_len, content) = (content.raw, &content.bytes[..]);
         let len = self.layout.tiers[tier];
-        let blocks = (ENTRY + content.len()).div_ceil(BLOCK) as u64;
+        let blocks = blocks_for(content.len());
         let limit = self.history.done.rings[tier].tail + len;
         let mut ring = self.history.now.rings[tier];
         if len == 0 || blocks > len {
@@ -455,7 +464,10 @@ impl<D: BlockDevice> Log<D> {
     fn measure(&mut self, start: &Entry) -> (u64, u64) {
         let mut at = *start;
         let mut largest = 0;
+        // Older records have no room to spare, and get it there.
+        let mut more = 0;
         let end = loop {
+            more += blocks_for(at.len as usize).saturating_sub(at.end() - at.pos);
             // As much as the largest record can be lost at the end of a ring.
             largest = largest.max(at.end() - at.pos);
             match self.history_from(at.tier, at.end()) {
@@ -464,7 +476,7 @@ impl<D: BlockDevice> Log<D> {
                 None => break u64::MAX,
             }
         };
-        (end, at.end() - start.pos + largest + 2)
+        (end, at.end() - start.pos + more + largest + 2)
     }
 
     /// The first readable record at or after a position. Padding and damage are skipped.

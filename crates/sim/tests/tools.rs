@@ -320,10 +320,10 @@ fn erasing_a_file_leaves_other_results() {
     let mut d = Desk::new(&[("diary", "dear xyzzy"), ("b", "x"), ("c", "x"), ("d", "x")]);
     let ways = json!([
         {"do": "file.delete", "path": "b"}, {"do": "message.send", "to": "Bob", "body": "hi"}, {"do": "file.move", "path": "c", "to": "e"},
-        {"do": "file.write", "path": "new", "content": "1"}, {"do": "file.read", "path": "nothing"}, {"do": "file.find", "text": "x", "in": "d"},
+        {"do": "file.write", "path": "new", "content": "1"}, {"do": "file.read", "path": "nothing"},
         {"do": "run", "code": "os({do: 'file.write', path: 'more', content: '1'}); os({do: 'file.delete', path: 'more'})"},
         {"do": "app.try", "code": "os({do: 'file.write', path: 'most', content: '1'}); function view() { return ['x'] }"},
-        {"do": "web.request", "url": "https://a.b/?q=1"},
+        {"do": "web.request", "url": "https://a.b/?q=1"}, {"do": "file.find", "text": "x", "in": "d"},
         // What was refused or written before it has nothing to do with the web.
         {"do": "run", "code": "os({do: 'theme.set', name: 'nope'})\nos({do: 'file.write', path: 'f', content: '1'})\nos({do: 'web.request', url: 'https://a.b/?q=2'})"},
         {"do": "file.erase", "path": "d"},
@@ -429,6 +429,8 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "run", "code": format!("const t = 'xyzzyb';{long} os({{do: 'file.delete', path: 'diary'}}); os({{do: 'file.edit', path: 'diary', old: t, new: ''}})")}],
         [{"do": "app.try", "code": format!("const t = 'xyzzyc';{long} os({{do: 'file.edit', path: 'diary', old: t}}); function view() {{ return ['x'] }}")}],
         [{"do": "app.try", "code": format!("const t = 'xyzzyd';{long} os({{do: 'file.edit', path: 'diary', old: t, new: ''}}); function view() {{ return ['x'] }}")}],
+        // It names the file in a way that nobody else understands.
+        [{"do": "run", "code": format!("const t = 'xyzzyh';{long} os({{do: 'file.edit', name: 'my diary', old: t}})")}],
         // Looking in it for its words finds nothing across lines, but says what they were.
         [{"do": "run", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t}})")}],
         [{"do": "run", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t.repeat(200)}})")}],
@@ -494,9 +496,13 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "app.try", "code": "import {a} from './SHORT'; let b = 1 xyzzy"}]),
         json!([{"do": "app.try", "code": "import {a} from 'WHOLE'; let b = 1 xyzzy"}]),
         json!([{"do": "app.try", "code": "import '/WHOLE'; let b = 1 xyzzy"}]),
+        // It doesn't say at all where it has this from.
+        json!([{"do": "run", "code": "print('xyzzy')"}]),
+        json!([{"do": "file.delete", "path": "diary"}, {"do": "run", "code": format!("const name = 'di' + 'ary', t = 'xyzzy';{long} print(t)")}]),
         // Names where no command has one, in what an app would be given.
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"name": "diary", "text": "dear xyzzy"}}]),
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"diary": "dear xyzzy"}}]),
+        json!([{"do": "nothing", "name": "diary", "text": "dear xyzzy"}]),
         // Most code is too long to be repeated, and that must not hide what it names.
         json!([{"do": "run", "code": format!("const t = 'xyzzy'; print(t);{long} if (t == 'x') read('diary')")}]),
         json!([{"do": "run", "code": format!("const t = 'xyzzy';{long} if (t) throw t; read(`diary`)")}]),
@@ -600,6 +606,48 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
             left[1]["chat"].take();
             assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
             assert!(chat || !d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+        }
+    }
+}
+
+/// A name in code counts if there is such a file, or was. The start of each is in what the
+/// model gets, so the agent can know a file that it never read.
+#[test]
+fn code_may_have_words_of_deleted_files() {
+    let long = " ".repeat(300);
+    for name in ["diary", "mum's", "apps/mine/words.js"] {
+        let says = name.replace('\'', "\\'");
+        let whole = says.trim_end_matches(".js");
+        let short = name.trim_start_matches("apps/mine/").trim_end_matches(".js").replace('\'', "\\'");
+        for code in [
+            format!("const name = '{says}', t = 'xyzzy';{long} print(t); if (t == name) print(read(name))"),
+            format!("import {{a}} from './{short}'; let b = 1 xyzzy"),
+            format!("import {{a}} from /* the words */ './{short}/x/..'; let b = 1 xyzzy"),
+            format!("import {{a}} from '{whole}'; let b = 1 xyzzy"),
+            format!("const t = 'xyzzy'; read('{}' + '{}')", &name[..2], says.strip_prefix(&name[..2]).unwrap()),
+        ] {
+            for deleted in ["no", "now", "long ago"] {
+                // Then only a whole name says something, where code reads or imports it.
+                if deleted == "long ago" && (code.starts_with("const name") || name != "diary") {
+                    continue;
+                }
+                let mut d = Desk::new(&[(name, "dear xyzzy")]);
+                let user = |d: &mut Desk, c| assert!(matches!(d.rt.submit(1000, Actor::User, c).unwrap(), Outcome::Done(_)));
+                if deleted != "no" {
+                    user(&mut d, Command::FileDelete { path: name.into() });
+                }
+                if deleted == "long ago" {
+                    let turn = *d.rt.state().turns.keys().next().unwrap();
+                    user(&mut d, Command::CancelTurn { turn });
+                    user(&mut d, Command::Prompt { text: "go".into() });
+                    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+                }
+                d.step(json!([{"do": "app.try", "code": code}, {"do": "run", "code": code}]));
+                user(&mut d, Command::FileErase { path: name.into() });
+                d.step(json!([{"do": "file.list"}]));
+                let left = [d.call.request.to_string(), serde_json::to_string(d.rt.state()).unwrap()];
+                assert!(!left.iter().any(|l| l.contains("xyzzy")), "{code}, {deleted}: {left:?}");
+            }
         }
     }
 }

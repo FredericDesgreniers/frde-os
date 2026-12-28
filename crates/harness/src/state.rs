@@ -147,16 +147,25 @@ pub struct Turn {
     /// them, so what it answers can quote them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forgot: Vec<String>,
+    /// Files that its results may quote, and those that were deleted since it began. Code
+    /// that it writes can have words of any of them, whether it says so or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
+}
+
+/// Add a name to one of these lists.
+fn remember(list: &mut Vec<String>, path: &str) {
+    if list.len() >= MAX_REMEMBERED {
+        *list = Vec::from([ANY.into()]);
+    } else if !list.iter().any(|p| p == path || p == ANY) {
+        list.push(path.into());
+    }
 }
 
 impl Turn {
     fn forget(&mut self, path: &str) {
         self.feedback.iter_mut().for_each(|f| _ = f.forget(path));
-        if self.forgot.len() >= MAX_FORGOT {
-            self.forgot = Vec::from([ANY.into()]);
-        } else if !about(&self.forgot, path) {
-            self.forgot.push(path.into());
-        }
+        remember(&mut self.forgot, path);
     }
 
     /// Whether a new result about these files may quote one of those.
@@ -178,8 +187,8 @@ pub struct Feedback {
 }
 pub const ANY: &str = "*";
 
-/// Names of erased files that a turn remembers. After more, it's as if all were erased.
-const MAX_FORGOT: usize = 100;
+/// Names of files in each list that a turn remembers. After more, it's as if it had all.
+const MAX_REMEMBERED: usize = 100;
 
 /// Stands for a name that isn't a file's. It says next to nothing of it, but is the same
 /// again when a file with that name is erased.
@@ -695,12 +704,15 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new() };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new() };
                 self.turns.insert(*id, turn);
                 self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
             Body::AgentSaid { turn, text } => self.put_in_chat(Some(*turn), Chat::Agent, text.clone()),
             Body::TurnFeedback { turn, text, did, of } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    of.iter().for_each(|p| remember(&mut t.seen, p));
+                }
                 self.feed(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
             }
             Body::TurnPlanned { turn, text } => {
@@ -747,6 +759,8 @@ impl State {
             }
             Body::FileDeleted { path } => {
                 self.set_file(path, None);
+                // Nobody can tell from the files that there was one with this name.
+                self.turns.values_mut().for_each(|t| remember(&mut t.seen, path));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::TimerSet { id, due, label } => {
