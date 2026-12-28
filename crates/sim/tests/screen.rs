@@ -2692,6 +2692,133 @@ fn the_way_back_is_at_the_top() {
     assert!(d.draw() == files);
 }
 
+/// Where this is on the screen, once everything stands still.
+fn place(d: &mut Desk, text: &str) -> Option<Rect> {
+    for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    }
+    d.shell.read().into_iter().find(|r| r.text == text).map(|r| r.rect)
+}
+
+fn page(d: &Desk) -> String {
+    d.shell.read().pop().unwrap().text
+}
+
+/// Going back, a page is where someone left it, and one that is opened begins at its top.
+#[test]
+fn a_page_remembers_how_far_it_was_scrolled() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    for n in 0..60 {
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "file.write", "path": format!("{n}.md"), "content": "line\n".repeat(200)})).unwrap()).unwrap();
+    }
+    d.key(Key::F(2));
+    d.pass(20);
+    let top = place(&mut d, "Files").unwrap();
+    d.shell.wheel(300);
+    let left = place(&mut d, "Files").unwrap();
+    assert_eq!(top.y - left.y, 300);
+    d.typed("/show 7.md");
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.shell.ends().0), ("7.md", true));
+    d.shell.wheel(500);
+    let back = d.shell.back();
+    d.carry_out(back);
+    d.pass(20);
+    assert_eq!(place(&mut d, "Files"), Some(left));
+    // From Home it's opened anew.
+    d.key(Key::F(1));
+    d.pass(20);
+    d.key(Key::F(2));
+    d.pass(20);
+    assert_eq!(place(&mut d, "Files"), Some(top));
+}
+
+/// Back in a browser is one step at a time: out of the conversation, then a file, then its list.
+#[test]
+fn back_goes_one_step() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/write a.md x");
+    d.typed("/show a.md");
+    d.pass(20);
+    d.key(Key::Agent);
+    d.draw();
+    let mut steps = vec![];
+    while d.shell.depth() > 0 {
+        steps.push((page(&d), d.shell.depth()));
+        let back = d.shell.back();
+        d.carry_out(back);
+        d.pass(20);
+        d.draw();
+    }
+    assert_eq!(steps, [("a.md".to_string(), 3), ("a.md".to_string(), 2), ("Files".to_string(), 1)]);
+    assert_eq!(page(&d), "Home");
+    // There is nowhere to go from there. And from a screen it's Home, also for the system.
+    assert_eq!(d.shell.back(), None);
+    d.typed("any");
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.rt.state().open_on(0)), ("Any", Some("Any")));
+    let back = d.shell.back();
+    d.carry_out(back);
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.rt.state().open_on(0)), ("Home", None));
+}
+
+/// What may or may not have happened before a crash is asked at Home, and the line at the top leads there.
+#[test]
+fn what_needs_an_answer_is_one_press_away() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.rt.submit(d.now, Actor::User, Command::Web(Web { method: "POST".into(), url: "https://a.test/".into(), body: "x".into(), ..Default::default() })).unwrap();
+    assert_eq!(d.rt.pump(d.now).unwrap().len(), 1);
+    let mut d = d.restart();
+    d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
+    for by in ["mouse", "keyboard"] {
+        d.key(Key::F(2));
+        d.pass(20);
+        let at = place(&mut d, "Something needs an answer").expect("it says so");
+        assert_eq!(page(&d), "Files");
+        if by == "mouse" {
+            let press = d.shell.click(at.x + at.w / 2, at.y + at.h / 2, d.rt.state());
+            d.carry_out(press);
+        } else {
+            assert!((0..20).any(|_| {
+                d.key(Key::Tab);
+                d.shell.read().iter().any(|r| r.here && r.text == "Something needs an answer")
+            }));
+            d.key(Key::Enter);
+        }
+        d.pass(20);
+        d.draw();
+        assert_eq!(page(&d), "Home", "by {by}");
+    }
+}
+
+/// There can be more screens than fit above the conversation, and then their names scroll.
+#[test]
+fn the_names_above_the_conversation_scroll() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    for n in 0..40 {
+        let save = Command::ViewSave { name: format!("Screen {n:02}"), tree: None, code: Some("let state = {}; function view() { return [] }".into()) };
+        d.rt.submit(d.now, Actor::User, save).unwrap();
+    }
+    d.key(Key::Agent);
+    place(&mut d, "Home").expect("the names are there");
+    // One in the middle, because those at the ends are cut.
+    let name = d.shell.read().into_iter().filter(|r| r.text.starts_with("Screen")).nth(2).unwrap().text;
+    let first = place(&mut d, &name).unwrap();
+    let (x, y) = (first.x + first.w / 2, first.y + first.h / 2);
+    d.shell.pan(x, y, 40, 0);
+    assert_eq!(first.x - place(&mut d, &name).unwrap().x, 40);
+    // Not beyond where they begin, and not from elsewhere.
+    d.shell.pan(x, y, -9000, 0);
+    assert_eq!(place(&mut d, &name), Some(first));
+    d.shell.pan(x, y + 200, 200, 0);
+    assert_eq!(place(&mut d, &name), Some(first));
+}
+
 /// While it works, its button stops it, unless there is something to send.
 #[test]
 fn the_round_button_stops_the_agent() {
