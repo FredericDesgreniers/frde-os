@@ -30,7 +30,8 @@ pub struct Answer {
 impl Answer {
     /// As the machine gets it: the answer, and a last line that says what it cost.
     pub fn told(&self) -> String {
-        self.text.clone() + &self.cost.map_or(String::new(), |c| format!("\ncost {c}"))
+        // Always, or a model could end its answer with a line like that itself.
+        format!("{}\ncost {}", self.text, self.cost.map_or("unknown".into(), |c| c.to_string()))
     }
 }
 
@@ -116,9 +117,9 @@ fn question(name: &str, effort: &str, instructions: &str, request: &Value) -> Va
 
 #[cfg(test)]
 #[test]
-fn a_cost_is_only_told_if_its_known() {
+fn what_it_cost_is_always_the_last_line() {
     let told = |cost| Answer { text: "{}".into(), cost, ..Default::default() }.told();
-    assert_eq!((told(Some(0.0012)), told(None)), ("{}\ncost 0.0012".into(), "{}".into()));
+    assert_eq!((told(Some(0.0012)), told(None)), ("{}\ncost 0.0012".into(), "{}\ncost unknown".into()));
 }
 
 #[cfg(test)]

@@ -274,6 +274,11 @@ pub struct Finished {
     pub last: u64,
     #[json(default)]
     pub did: Did,
+    /// As in the turn, for what it still starts. An agent can stop itself and ask again in one step.
+    #[json(default)]
+    spent: u64,
+    #[json(default)]
+    root: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -828,7 +833,9 @@ impl State {
                 // One that a turn starts is wanted as much as that turn is.
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
                 let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
-                let (root, spent) = by.map_or((*id, 0), |t| (t.root, t.spent));
+                let over = ev.for_turn().and_then(|t| self.finished.iter().find(|f| f.turn == t && f.root > 0));
+                let paid = by.map(|t| (t.root, t.spent)).or(over.map(|f| (f.root, f.spent)));
+                let (root, spent) = paid.unwrap_or((*id, 0));
                 let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0, spent, root, wanted };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
@@ -841,7 +848,7 @@ impl State {
                         // It's done, and the person still wants what it asked for last.
                         self.effects.values_mut().filter(|e| e.waiter() == Some(*turn)).for_each(|e| e.wanted = true);
                     }
-                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did });
+                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did, spent: t.spent, root: t.root });
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();
                     }
@@ -1006,9 +1013,9 @@ impl State {
             Body::BudgetChanged { millionths } => self.budget = *millionths,
             Body::Spent { turn, millionths } => {
                 let root = self.turns.get(turn).map(|t| t.root);
-                for t in self.turns.values_mut().filter(|t| Some(t.root) == root) {
-                    t.spent = t.spent.saturating_add(*millionths);
-                }
+                let turns = self.turns.values_mut().map(|t| (t.root, &mut t.spent));
+                let all = turns.chain(self.finished.iter_mut().map(|f| (f.root, &mut f.spent)));
+                all.filter(|(r, _)| Some(*r) == root).for_each(|(_, spent)| *spent = spent.saturating_add(*millionths));
             }
             Body::Tour { on } => {
                 let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
@@ -1654,7 +1661,8 @@ impl Data for Live<'_> {
             .iter()
             .map(|(id, t)| TimerRow {
                 id: *id,
-                label: t.label.clone(),
+                // It has one line on a page.
+                label: cut(&t.label, 300),
                 secs_left: t.due.saturating_sub(self.1).div_ceil(1000),
             })
             .collect();

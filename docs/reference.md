@@ -640,7 +640,7 @@ shown at once is limited, and then it's told how much there is and how to see th
   and a person is told so. All apps together can watch for news of 32 things at once.
 - There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
 - What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
-  asked under `asked/`, and what an agent said under `said/`, until something else needs the room. Of a timer's label, apps hear the first 2000 bytes.
+  asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room. Of a timer's label, apps hear the first 2000 bytes.
 - When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
 - A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
   timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.

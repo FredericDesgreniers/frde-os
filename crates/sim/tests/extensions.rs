@@ -952,17 +952,21 @@ fn a_request_stops_at_its_budget() {
 #[test]
 fn an_agent_that_asks_itself_stops_too() {
     let mut rt = runtime();
-    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
-    let mut n = 0;
-    while !rt.state().turns.is_empty() {
-        for s in rt.pump(NOW).unwrap() {
-            n += 1;
-            assert!(n < 100, "it goes on forever");
-            let again = json!({"do": "prompt", "text": "go on"});
-            rt.effect_done(NOW, s.id, EffectResult::Ok(json!({"commands": [again, again], "done": true}).to_string() + "\ncost 0.1")).unwrap();
+    for stops_itself in [false, true] {
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+        let mut n = 0;
+        while !rt.state().turns.is_empty() {
+            for s in rt.pump(NOW).unwrap() {
+                n += 1;
+                assert!(n < 100, "it goes on forever");
+                let again = json!({"do": "prompt", "text": "go on"});
+                let turn = if stops_itself { s.request["turn"].clone() } else { json!(0) };
+                let commands = json!([{"do": "turn.cancel", "turn": turn}, again, again]);
+                rt.effect_done(NOW, s.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string() + "\ncost 0.1")).unwrap();
+            }
         }
+        assert!(n >= 10, "{n}");
     }
-    assert!(n >= 10, "{n}");
     // What the person asks next does.
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     assert_eq!(rt.pump(NOW).unwrap()[0].request["budget"]["spent"], "$0.00");
@@ -974,6 +978,7 @@ fn what_is_too_much_at_once_waits() {
     let mut rt = big();
     for n in 0..30 {
         assert!(matches!(user(&mut rt, NOW, json!({"do": "prompt", "text": format!("{n}")})), Outcome::Done(_)));
+        assert_eq!(rt.state().chat.back().unwrap().text.contains("has to wait"), n >= 8);
     }
     let (mut asked, mut sent, mut now) = (vec![], 0, NOW);
     let mut waiting: Vec<u64> = vec![];
@@ -1030,6 +1035,18 @@ fn long_words_are_kept_whole() {
     assert_eq!(&*all.content, book(7000));
     let sent = rt.pump(NOW).unwrap().into_iter().find_map(|s| match s.kind { EffectKind::Send { body, .. } => Some(body), _ => None });
     assert_eq!(sent, Some(book(8000)));
+    // When something else needs the room, only what the agent said goes. And its start stays, also when there's no room at all.
+    let mut n = 0;
+    while matches!(user(&mut rt, NOW, json!({"do": "file.write", "path": format!("f{n}"), "content": "x".repeat(60_000)})), Outcome::Done(_)) {
+        n += 1;
+    }
+    let long: Vec<&String> = rt.state().files.keys().filter(|p| p.contains('/')).collect();
+    assert_eq!(long, [&path]);
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().into_iter().find(|s| s.request["prompt"] == "go").unwrap();
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"say": book(9000)}).to_string())).unwrap();
+    let said = &rt.state().chat.back().unwrap().text;
+    assert!(said.starts_with("Line 0\n") && said.contains("as far as there was room"), "{said}");
 }
 
 /// What waits, and timers, count for what they take, so that they can always be saved.

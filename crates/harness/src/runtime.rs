@@ -1036,10 +1036,9 @@ impl<D: BlockDevice> Runtime<D> {
         if text.len() <= MAX_PROMPT {
             return text;
         }
-        let all = text.chars().count();
+        let (start, all) = (crate::state::cut(&text, MAX_PROMPT / 2), text.chars().count());
         text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0))));
         let path = format!("{what}/{}", self.state.events);
-        let start = crate::state::cut(&text, MAX_PROMPT / 2);
         let left = if text.chars().count() < all { ", as far as there was room" } else { "" };
         self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched });
         format!("{start}\n(This is only the start. All {all} characters are in {path}{left}.)")
@@ -1065,11 +1064,11 @@ impl<D: BlockDevice> Runtime<D> {
         let mut done = command.describe();
         match command {
             Command::Prompt { text } => {
-                let prompt = self.start_of(text, "asked", false);
+                let prompt = self.start_of(text, "asked", !matches!(by, Actor::User | Actor::Press { .. }));
                 let before = self.state.turns.len();
                 self.emit(by, Body::TurnStarted { id, prompt });
-                if before >= TURNS_AT_ONCE && *by == Actor::User {
-                    self.emit(&Actor::System, Body::Noticed { text: format!("That comes after others: {before} requests aren't done yet. /stop ends the last one.") });
+                if before >= TURNS_AT_ONCE && matches!(by, Actor::User | Actor::Press { .. }) {
+                    self.emit(&Actor::System, Body::Noticed { text: format!("That has to wait, because {before} other requests aren't done yet.") });
                 }
             }
             Command::TimerFind { text } => return Outcome::Done(self.find_timers(&text)),
