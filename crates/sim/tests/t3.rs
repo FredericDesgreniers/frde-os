@@ -1371,6 +1371,23 @@ fn everyone_gets_a_turn_to_watch() {
     }
 }
 
+/// A copy of the machine hears of events from elsewhere, and any time may be in them.
+#[test]
+fn watching_at_the_end_of_time() {
+    let mut s = fos_harness::State::default();
+    let at = u64::MAX - 5;
+    for body in [
+        json!({"event": "effect_requested", "id": 1, "effect": {"kind": "web", "method": "GET", "url": "t3://threads", "tag": "w", "watch": true}}),
+        json!({"event": "effect_started", "id": 1}),
+        json!({"event": "effect_retry", "id": 1, "not_before": u64::MAX, "reason": ""}),
+    ] {
+        let mut ev = json!({"at": at, "by": {"view": {"name": "W"}}});
+        body.as_object().unwrap().iter().for_each(|(k, v)| ev[k.as_str()] = v.clone());
+        s.apply(&fos_json::from_value(ev).unwrap());
+    }
+    assert!(!s.awaited(1) && s.effects[&1].attempts == 1);
+}
+
 /// After a power cut, what T3 Code does only once is sent again. What a website may do twice isn't.
 #[test]
 fn only_threads_are_told_again() {

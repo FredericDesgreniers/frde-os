@@ -1550,10 +1550,13 @@ impl<D: BlockDevice> Runtime<D> {
         let places = WATCHES_AT_ONCE.saturating_sub(watching.len());
         let begin = news.len().min(places).min(free);
         ready.extend(news[..begin].iter().map(|(_, id)| *id));
-        // Nothing may ever be new for some, so they make way for those that are left. When all
-        // places are taken by other requests, those would get this one, and nobody would watch.
+        // Nothing may ever be new for some, so they make way for those that are left.
         watching.sort_unstable();
-        let long = watching.iter().filter(|(since, _)| free > 0 && now >= since + WATCH_TURN_MS);
+        if free == 0 {
+            // Other requests would get these places, and nobody would watch.
+            watching.clear();
+        }
+        let long = watching.iter().filter(|(since, _)| now >= since.saturating_add(WATCH_TURN_MS));
         for (_, id) in long.take(news.len().saturating_sub(places)) {
             self.emit(&Actor::System, Body::EffectRetry { id: *id, not_before: now + WATCH_TURN_MS, reason: "others wait too".into() });
         }

@@ -1047,7 +1047,7 @@ impl State {
                         t.asked = 0;
                     }
                 }
-                let state = EffectState::Waiting { not_before: ev.at + if effect.watches() { WATCH_GAP_MS } else { 0 } };
+                let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, size: request_size(effect) });
                 self.wait_for(*id, *turn);
@@ -1061,7 +1061,7 @@ impl State {
             Body::EffectRetry { id, not_before, .. } => {
                 if let Some(e) = self.effects.get_mut(id) {
                     // Whoever could watch this long wasn't failing, also when it only made way for others.
-                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since + WATCH_TURN_MS) {
+                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(WATCH_TURN_MS)) {
                         e.attempts = 1;
                     }
                     e.state = EffectState::Waiting { not_before: *not_before };
