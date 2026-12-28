@@ -1652,10 +1652,6 @@ impl<D: BlockDevice> Runtime<D> {
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
-                // Only here, where what it watched before is gone and what is watched already was found.
-                if w.watch && self.state.effects.values().filter(|e| e.kind.watches()).count() >= WATCHES_AT_ONCE {
-                    return self.reject(by, &done, "too much is being watched already".into());
-                }
                 self.request(by, kind)
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
@@ -2033,14 +2029,40 @@ impl<D: BlockDevice> Runtime<D> {
         let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
+        let mut news = Vec::new();
         for (id, e) in &self.state.effects {
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);
+            if e.kind.watches() {
+                if let (EffectState::Waiting { not_before }, true, true) = (e.state, due, online) {
+                    news.push((not_before, *id));
+                }
+                continue;
+            }
             // The agent never waits for what others get from the web.
             let place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. });
             if due && place && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
                 free = free.saturating_sub(1);
             }
+        }
+        // Whoever has waited longest for a place to watch from gets it first.
+        news.sort_unstable();
+        let mut watching: Vec<(u64, u64)> = self.state.effects.iter().filter(|(_, e)| e.kind.watches()).filter_map(|(id, e)| match e.state {
+            EffectState::Running { since } => Some((since, *id)),
+            _ => None,
+        }).collect();
+        let places = WATCHES_AT_ONCE.saturating_sub(watching.len());
+        let begin = news.len().min(places).min(free);
+        ready.extend(news[..begin].iter().map(|(_, id)| *id));
+        // Nothing may ever be new for some, so they make way for those that are left.
+        watching.sort_unstable();
+        if free == 0 {
+            // Other requests would get these places, and nobody would watch.
+            watching.clear();
+        }
+        let long = watching.iter().filter(|(since, _)| now >= since.saturating_add(WATCH_TURN_MS));
+        for (_, id) in long.take(news.len().saturating_sub(places)) {
+            self.emit(&Actor::System, Body::EffectRetry { id: *id, not_before: now + WATCH_TURN_MS, reason: "others wait too".into() });
         }
         // What the model has to see of apps takes running them, so it may have to wait. All
         // requests wait together, or each would wait for those before it.

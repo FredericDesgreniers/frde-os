@@ -273,9 +273,9 @@ fn a_script_does_many_things_at_once() {
     assert!(said.contains("line 2: nope isn't defined") && said.contains("hello"), "{said}");
     assert_eq!(d.file("a.csv"), "1\n2\n3");
     // What is refused is told, and scripts don't start each other.
-    let said = d.give(json!({"do": "run", "code": "os({do: 'run', code: ''}); os({do: 'file.delete', path: 'no'}); os({do: 'theme.set', name: 'light'})"}));
+    let said = d.give(json!({"do": "run", "code": "os({do: 'run', code: ''}); os({do: 'file.delete', path: 'no'}); os({do: 'theme.set', name: 'dark'})"}));
     assert!(said.contains("can't start another") && said.contains("2 of them were rejected"), "{said}");
-    assert_eq!(d.rt.state().theme, "light");
+    assert_eq!(d.rt.state().theme, "dark");
     // Nor do many of them keep everything else waiting.
     let many = d.step(json!(vec![json!({"do": "run", "code": "print(1); while (true) {}"}); 32]));
     assert!(many[0]["result"].as_str().unwrap().contains("It printed:\n1") && many[31]["result"].as_str().unwrap().contains("too much at once"));
@@ -1172,7 +1172,7 @@ fn apps_in_a_row_fit_in_memory() {
     for (row, fits) in [(3, true), (5, false)] {
         let mut d = Desk::new(&[]);
         for n in 1..=row {
-            let then = if n == row { "os({do: 'theme.set', name: 'light'})".into() } else { format!("os({{do: 'app.key', name: 'A{}', key: 'a'}})", n + 1) };
+            let then = if n == row { "os({do: 'theme.set', name: 'dark'})".into() } else { format!("os({{do: 'app.key', name: 'A{}', key: 'a'}})", n + 1) };
             let code = format!("function key() {{ {then}; os({{do: 'file.list', l: Array(14).fill('x'.repeat(1000000))}}) }} function view() {{ return ['x'] }}");
             let said = d.give(json!({"do": "view.save", "name": format!("A{n}"), "code": code}));
             assert!(!said.contains("rejected"), "{said}");

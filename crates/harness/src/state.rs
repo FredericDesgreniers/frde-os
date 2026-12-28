@@ -496,6 +496,8 @@ pub struct State {
     /// Time of the last event.
     pub now: u64,
     pub events: u64,
+    /// The last event that may change what a screen shows. That an app goes on watching for news doesn't.
+    pub showed: u64,
     next_id: u64,
     pub files: BTreeMap<String, File>,
     pub timers: BTreeMap<u64, Timer>,
@@ -562,6 +564,7 @@ impl Default for State {
             boots: 0,
             now: 0,
             events: 0,
+            showed: 0,
             next_id: 1,
             files: BTreeMap::new(),
             timers: BTreeMap::new(),
@@ -922,6 +925,10 @@ impl State {
         self.now = self.now.max(ev.at);
         let first = self.events.saturating_add(1);
         self.events = self.events.saturating_add(ev.count());
+        let watches = |id: &u64| self.effects.get(id).is_some_and(|e| e.kind.watches());
+        if !matches!(&ev.body, Body::EffectStarted { id, .. } | Body::EffectRetry { id, .. } if watches(id)) {
+            self.showed = self.events;
+        }
         self.note(ev, first);
         self.witness(ev);
         if let Some(turn) = ev.for_turn() {
@@ -1165,7 +1172,7 @@ impl State {
                         t.asked = 0;
                     }
                 }
-                let state = EffectState::Waiting { not_before: ev.at + if effect.watches() { WATCH_GAP_MS } else { 0 } };
+                let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
@@ -1190,6 +1197,10 @@ impl State {
             }
             Body::EffectRetry { id, not_before, .. } => {
                 if let Some(e) = self.effects.get_mut(id) {
+                    // Whoever could watch this long wasn't failing, also when it only made way for others.
+                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(WATCH_TURN_MS)) {
+                        e.attempts = 1;
+                    }
                     e.state = EffectState::Waiting { not_before: *not_before };
                 }
             }
@@ -1567,6 +1578,11 @@ impl State {
     /// Whether an app is still getting something for a turn, so that nobody knows yet what it will show.
     pub(crate) fn unseen(&self, turn: u64) -> bool {
         self.effects.values().any(|e| e.turn == Some(turn) && e.state != EffectState::Unknown)
+    }
+
+    /// Whether someone still waits for the answer to what was started. What made way for others asks again later.
+    pub fn awaited(&self, id: u64) -> bool {
+        self.effects.get(&id).is_some_and(|e| !(e.kind.watches() && matches!(e.state, EffectState::Waiting { .. })))
     }
 
     /// The app that wants to hear how a request ended.

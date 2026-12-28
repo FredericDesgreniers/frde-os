@@ -9,8 +9,10 @@ pub const MAX_NOTICE: usize = 300;
 pub const MAX_SCREENS: usize = 16;
 /// Effects that go on at the same time, because each holds a connection and its answer. The rest wait.
 pub const EFFECTS_AT_ONCE: usize = 64;
-/// Of those that wait for news, which can take forever and would hold up the rest.
+/// Of those, how many wait for news, which can take forever and would hold up the rest. When there are more, they take turns.
 pub const WATCHES_AT_ONCE: usize = 32;
+/// How long one of them can count on its place, and is without it after that.
+pub const WATCH_TURN_MS: u64 = 10_000;
 /// Requests that the agent works on at the same time, because each holds its results. The rest wait.
 pub const TURNS_AT_ONCE: usize = 8;
 /// Bytes of a text that stay in the conversation. Of a longer one that's the start, and all of it goes to a file.
