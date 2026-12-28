@@ -286,7 +286,8 @@ extern "C" fn step(now: f64, up: f64) {
         Some(Outside::Connect) => unsafe { connect() },
         // SAFETY: it takes nothing.
         Some(Outside::StartOver) => unsafe { start_over() },
-        None => {}
+        // The machine hears that itself.
+        Some(Outside::NotNow) | None => {}
     }
     if let Some(r) = out.drawn {
         TAB.with_borrow(|t| {

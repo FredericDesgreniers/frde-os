@@ -206,6 +206,16 @@ pub struct Effect {
     pub asker: Option<u64>,
 }
 
+impl Effect {
+    /// The turn that waits for it.
+    pub fn waiter(&self) -> Option<u64> {
+        match self.by {
+            Actor::Agent { turn } => Some(turn),
+            _ => self.turn,
+        }
+    }
+}
+
 fn system() -> Actor {
     Actor::System
 }
@@ -1130,6 +1140,16 @@ impl State {
             }
             _ => None,
         }
+    }
+
+    /// Whether someone waits for this effect: a turn that isn't over, or a person who just used the
+    /// app that asked. An app that works by itself has nobody waiting.
+    pub fn awaited(&self, id: u64) -> bool {
+        self.effects.get(&id).is_some_and(|e| match (e.waiter(), &e.by) {
+            (Some(turn), _) => self.turns.contains_key(&turn),
+            (None, Actor::View { name }) => self.views.get(name).is_some_and(|v| v.event == e.cause),
+            (None, by) => *by != Actor::System,
+        })
     }
 
     /// Whether a turn is still waiting for something it started.

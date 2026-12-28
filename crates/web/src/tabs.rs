@@ -8,7 +8,7 @@
 use crate::{distant::{About, Answer, Distant}, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
-use fos_shell::{Intent, Status};
+use fos_shell::{Intent, Outside, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -26,11 +26,11 @@ pub enum Note {
     Here { tab: Option<String> },
     /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, asks: bool, durable: bool },
     /// There are too many already.
     Full { tab: String },
     /// What happened after the state had `after` events.
-    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String> },
+    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String>, asks: bool },
     Seen { tab: String, seen: bool },
     Do { tab: String, n: u64, wanted: Wanted },
     /// The machine took what `Do` asked, or says why not.
@@ -46,6 +46,8 @@ pub enum Note {
 pub enum Wanted {
     User(Command),
     View { name: String, action: Value },
+    /// Go on without the account that something waits for.
+    NotNow,
 }
 
 impl From<Intent> for Wanted {
@@ -61,7 +63,7 @@ impl Wanted {
     /// In words, if anyone would miss it.
     fn describe(&self) -> Option<String> {
         match self {
-            Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) => None,
+            Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) | Wanted::NotNow => None,
             Wanted::User(c) => Some(c.describe()),
             Wanted::View { name, .. } => Some(format!("The button in {name}")),
         }
@@ -75,6 +77,7 @@ struct Follower {
     state: Option<State>,
     beat: u64,
     saying: Option<String>,
+    asks: bool,
     past: Distant,
     durable: bool,
     joined: bool,
@@ -93,7 +96,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
+            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, asks: false, past: Distant::default(), durable: true, joined: false,
             asked: None, waiting: None, full: false, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -119,10 +122,10 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
+            Note::Welcome { tab, screen, mut state, saying, asks, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 self.past.forget();
-                self.saying = saying;
+                (self.saying, self.asks) = (saying, asks);
                 if self.state.is_none() {
                     self.surface.restart(screen, &state);
                 } else {
@@ -135,14 +138,14 @@ impl Follower {
                 }
             }
             Note::Full { tab } if tab == me => self.full = true,
-            Note::Events { after, events, beat, saying } if self.joined => {
+            Note::Events { after, events, beat, saying, asks } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
                     // We missed something, so start from the state again.
                     (self.joined, self.asked) = (false, None);
                     return;
                 };
                 events.iter().for_each(|e| state.apply(e));
-                (self.beat, self.saying) = (beat, saying);
+                (self.beat, self.saying, self.asks) = (beat, saying, asks);
             }
             Note::Told { tab, about, answer } if tab == me => self.past.hear(about, answer),
             Note::Did { tab, n, refused } if tab == me => {
@@ -156,6 +159,9 @@ impl Follower {
 
     fn step(&mut self, now: u64, up: u64, me: &str, seen: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
+        if step.outside.take_if(|o| *o == Outside::NotNow).is_some() {
+            self.want(Wanted::NotNow, me, out);
+        }
         if !self.joined && self.asked.is_none_or(|at| up >= at + ASK_MS) {
             self.asked = Some(up);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
@@ -177,7 +183,7 @@ impl Follower {
         if let Some(state) = &self.state {
             let found = self.joined && self.past.show(state, |all| self.surface.shell.recall(all));
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
-            let status = Status { durable: self.durable, saying: self.saying.as_deref() };
+            let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.asks };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);

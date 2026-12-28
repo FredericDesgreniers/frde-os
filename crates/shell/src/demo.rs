@@ -16,8 +16,6 @@ pub struct Demo {
     pub id: String,
     /// The services it can read from, as many of them ask: a text and a link.
     pub credits: Vec<(String, String)>,
-    /// Whether the page can connect someone's Google account.
-    pub can_connect: bool,
 }
 
 /// Something that only the web page around the machine can do.
@@ -27,6 +25,8 @@ pub enum Outside {
     Open(String),
     /// Connect a Google account. The page warns what that means first.
     Connect,
+    /// Go on without that account.
+    NotNow,
     /// Erase the disk, if the person is sure.
     StartOver,
 }
@@ -36,7 +36,6 @@ impl Outside {
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
-            _ if action["connect"] == true => Some(Outside::Connect),
             _ => (action["start_over"] == true).then_some(Outside::StartOver),
         }
     }
@@ -60,10 +59,7 @@ impl Demo {
     /// For Home, where people find it later.
     pub(crate) fn section(&self) -> [Node; 2] {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
-        let mut buttons = vec![button("About this demo", json!({"about": true}))];
-        if self.can_connect {
-            buttons.push(button("Connect Google", json!({"connect": true})));
-        }
+        let buttons = vec![button("About this demo", json!({"about": true}))];
         [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
     }
 

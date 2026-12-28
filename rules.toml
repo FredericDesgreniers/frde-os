@@ -294,6 +294,13 @@ without = "secret.map_or(body.to_string(), |_| body.to_string())"
 test = "crates/sim/tests/effects.rs signing_in"
 
 [[rule]]
+rule = "An app that works by itself never asks for an account"
+file = "crates/web/src/lib.rs"
+code = "self.state().awaited(start.id)"
+without = "true"
+test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
+
+[[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/lib.rs"
 code = "Url::parse(&self.request.url).is_ok_and(|u| u.origin() == self.url.origin())"

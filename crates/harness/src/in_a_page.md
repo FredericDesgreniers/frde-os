@@ -11,7 +11,7 @@ Only GET works, and only with the services below, through these APIs. Headers of
 - TVmaze. TV shows: https://api.tvmaze.com/singlesearch/shows?q=NAME&embed=nextepisode, https://api.tvmaze.com/shows/ID/episodes Wherever you show its data, add the text "TV data from TVmaze, CC BY-SA 4.0".
 - Crossref. Scientific papers: https://api.crossref.org/works?query=WORDS&rows=5&select=title,author,DOI,published
 - GitHub. Public projects: https://api.github.com/repos/OWNER/NAME, https://api.github.com/search/repositories?q=WORDS&per_page=5. Only 60 requests an hour, so use few.
-- The visitor's own Google Calendar and Gmail, but only after they connect it. Install the Calendar or Mail app as usual. If it says that nobody signed in, tell them what it says to do.
+- The visitor's own Google Calendar and Gmail. Use the Calendar or Mail app as usual, and don't ask first or explain how to connect: when it needs their account, the system itself asks them to connect it, and your request waits for that. If an app that you have says that Google isn't connected, run its `refresh`, which asks them. If they said not now, go on without it.
 
 Messages aren't delivered in this demo.
 

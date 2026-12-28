@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true, saying: None };
+const STATUS: Status = Status { durable: true, saying: None, asks: false };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
@@ -2334,7 +2334,7 @@ fn the_status_line_keeps_what_matters() {
     }
     let line = |durable: bool, now: u64| {
         let mut px = vec![0u32; (PHONE * H) as usize];
-        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None, asks: false }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
         px.truncate((PHONE * 40) as usize);
         px
     };

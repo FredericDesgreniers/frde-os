@@ -3,7 +3,7 @@
 use fos_harness::{Command, State, Tour};
 use fos_log::Sparse;
 use fos_net::Request;
-use fos_shell::Outside;
+use fos_shell::{Outside, Read};
 use fos_ui::Rect;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
 use fos_web::{Event, Machine, Note, Tab, Wanted};
@@ -38,6 +38,7 @@ struct Browser {
     copied: Vec<(String, String)>,
     outside: Vec<(String, Outside)>,
     texts: BTreeMap<String, Vec<Rect>>,
+    words: BTreeMap<String, Vec<Read>>,
 }
 
 impl Browser {
@@ -45,7 +46,7 @@ impl Browser {
         Browser {
             tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true,
             trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
-            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(),
+            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(),
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
@@ -141,6 +142,9 @@ impl Browser {
         if let Some(texts) = out.texts {
             self.texts.insert(name.into(), texts);
         }
+        if let Some(words) = out.words {
+            self.words.insert(name.into(), words);
+        }
         for (id, r) in out.requests {
             let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.late.push((name.into(), id, reply));
@@ -187,6 +191,10 @@ impl Browser {
     /// How many requests went out with the sign-in since the last time.
     fn signed(&mut self) -> usize {
         std::mem::take(&mut self.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
+    }
+    /// Where a tab shows this, for someone who only hears it.
+    fn at(&self, name: &str, text: &str) -> Option<Rect> {
+        self.words.get(name)?.iter().find(|w| w.text == text).map(|w| w.rect)
     }
     fn picture(&self, name: &str) -> Vec<u32> {
         self.tabs[name].0.frame().0.to_vec()
@@ -894,38 +902,11 @@ fn a_new_tab_keeps_the_screen_it_used() {
 #[test]
 fn every_tab_reaches_its_own_page() {
     let mut b = two();
-    let last = |b: &mut Browser, tab: &str| {
-        // Twice, as some of them put others away.
-        for n in (1..=6).chain(1..=6) {
-            b.keys(tab, &["Escape"]);
-            b.keys(tab, &vec!["BackTab"; n]);
-            b.keys(tab, &["Enter"]);
-            b.run(2);
-            b.keys(tab, &["F1", "Escape"]);
-            b.run(1);
-        }
-        let mut asked = std::mem::take(&mut b.outside);
-        asked.retain(|(_, o)| !matches!(o, Outside::Open(_)));
-        asked.dedup();
-        asked
-    };
     for tab in ["a", "b"] {
         b.keys(tab, &["h", "e", "y", "All", "Cut"]);
         b.run(1);
         assert_eq!(std::mem::take(&mut b.copied), [(tab.to_string(), "hey".to_string())]);
-        // The last button of the page, before the agent's own, connects Google, if the page can.
-        for expected in [vec![], vec![(tab.to_string(), Outside::Connect)]] {
-            assert_eq!(last(&mut b, tab), expected);
-            b.event(tab, Event::CanConnect);
-            b.run(2);
-        }
     }
-    // A page says so at once, before its tab knows the state.
-    b.open("c", None);
-    b.event("c", Event::CanConnect);
-    b.run(5);
-    assert_eq!(last(&mut b, "c"), [("c".to_string(), Outside::Connect)]);
-    b.close("c");
     // It knows where to type, also after a change.
     // What was said on the way there has to be gone.
     b.run(800);
@@ -934,8 +915,38 @@ fn every_tab_reaches_its_own_page() {
     b.command("b", serde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
     b.ask("b", "/open Form");
     b.run(200);
-    let field = |tab: &str| b.texts[tab].iter().any(|r| r.w > 250);
+    // Home has wider ones that fill the prompt, but an input is always this high.
+    let field = |tab: &str| b.texts[tab].iter().any(|r| r.w > 250 && r.h == 40);
     assert!(!field("a") && field("b"), "{:?}", b.texts);
+}
+
+/// Every tab asks for the account that something waits for, and each can answer.
+#[test]
+fn any_tab_can_answer_for_the_account() {
+    for yes in [true, false] {
+        let mut b = two();
+        for tab in ["a", "b"] {
+            b.event(tab, Event::CanConnect);
+        }
+        b.ask("a", "/install Calendar");
+        b.run(60);
+        assert_eq!(b.signed(), 0);
+        let label = if yes { "Connect Google" } else { "Not now" };
+        assert!(b.at("a", label).is_some());
+        let r = b.at("b", label).expect("the other tab asks too");
+        b.event("b", Event::Click(r.x + r.w / 2, r.y + r.h / 2));
+        b.run(5);
+        if yes {
+            assert_eq!(std::mem::take(&mut b.outside), [("b".to_string(), Outside::Connect)]);
+            // The page tells the others.
+            ["b", "a"].iter().for_each(|tab| b.event(tab, google()));
+        }
+        b.run(60);
+        assert_eq!(b.signed() > 0, yes);
+        assert!(["a", "b"].iter().all(|tab| b.at(tab, label).is_none()));
+        assert!(b.outside.is_empty() && b.state("a").effects.is_empty());
+        b.agree();
+    }
 }
 
 /// A tab without the machine has the proof as well, and says no more than that allows.
@@ -1174,7 +1185,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = serde_json::to_string(b.state("a")).unwrap();
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, durable: true };
+    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, asks: false, durable: true };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,

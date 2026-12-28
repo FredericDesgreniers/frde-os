@@ -13,7 +13,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
+use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, Start, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{Edit, Key, Outside, Read, Status, To};
@@ -29,6 +29,9 @@ pub use tabs::{Note, Tab, Wanted};
 const EMPTY_MS: u64 = 10_000;
 /// Always this list: a computer can be built with another one, which may be private.
 const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
+
+/// What an app or the agent hears then.
+const NOT_NOW: &str = "the person was asked to connect Google, and said not now. Go on without it, and only try again if they want to";
 
 /// Something that happened in the page.
 #[derive(Deserialize)]
@@ -182,6 +185,10 @@ pub struct Machine<D> {
     beat: u64,
     /// What the other tabs last heard that the agent is saying.
     said: Option<String>,
+    /// What waits until the visitor connects their Google account. Its effects are in the log, so after a restart it's asked again.
+    held: Vec<Start>,
+    /// What the other tabs last heard of whether something waits for that.
+    asked: bool,
     out: Vec<Note>,
     joined: Vec<String>,
 }
@@ -205,7 +212,7 @@ impl<D: BlockDevice> Machine<D> {
         let screen = rt.state().place(0);
         Ok(Machine {
             surface: Surface::new(screen, rt.state()), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
-            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, out: vec![], joined: vec![],
+            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, held: vec![], asked: false, out: vec![], joined: vec![],
         })
     }
 
@@ -276,6 +283,7 @@ impl<D: BlockDevice> Machine<D> {
         let outcome = match wanted {
             Wanted::User(c) => self.rt.submit_on(screen, now, Actor::User, c)?,
             Wanted::View { name, action } => self.rt.submit_raw(screen, now, &name, &action)?,
+            Wanted::NotNow => return self.let_go(now, |_, _| true).map(|()| None),
         };
         Ok(match outcome {
             Outcome::Rejected(why) => Some(why),
@@ -293,7 +301,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
             Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
-            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor()),
+            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor(self.fetches.now)),
             Event::Note => {
                 if let Ok(note) = serde_json::from_slice(body) {
                     self.hear(now, note)?;
@@ -331,7 +339,7 @@ impl<D: BlockDevice> Machine<D> {
                 }
                 self.guests.insert(tab.clone(), Guest { screen, seen });
                 let state = Box::new(self.rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, saying: self.rt.saying().map(String::from), durable: self.durable });
+                self.out.push(Note::Welcome { tab, screen, state, saying: self.rt.saying().map(String::from), asks: self.asks(), durable: self.durable });
             }
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {
@@ -357,16 +365,35 @@ impl<D: BlockDevice> Machine<D> {
         Ok(())
     }
 
+    /// Go on without the account, for those of what waits for it.
+    fn let_go(&mut self, now: u64, which: impl Fn(&State, u64) -> bool) -> Result<(), Fatal> {
+        let state = self.rt.state();
+        let gone: Vec<Start> = self.held.extract_if(.., |s| which(state, s.id)).collect();
+        gone.iter().try_for_each(|s| self.rt.effect_done(now, s.id, EffectResult::Failed(NOT_NOW.into())))
+    }
+
+    /// Whether something waits until the visitor connects their Google account.
+    fn asks(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Whether this needs the visitor's account, and they can be asked for it now. An app
+    /// that works by itself never interrupts them.
+    fn must_ask(&self, start: &Start, up: u64) -> bool {
+        let google = matches!(&start.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some("google"));
+        google && self.surface.can_connect && !self.fetches.knows_visitor(up) && self.state().awaited(start.id)
+    }
+
     /// Tell the other tabs what happened.
     fn tell(&mut self) {
         let (events, beat) = (self.rt.news(), self.rt.beat());
-        let new = !events.is_empty() || beat != self.beat || self.rt.saying() != self.said.as_deref();
+        let new = !events.is_empty() || beat != self.beat || self.rt.saying() != self.said.as_deref() || self.asks() != self.asked;
         if new {
-            (self.beat, self.said) = (beat, self.rt.saying().map(String::from));
+            (self.beat, self.said, self.asked) = (beat, self.rt.saying().map(String::from), self.asks());
         }
         if new && !self.guests.is_empty() {
             let after = self.rt.state().events - events.len() as u64;
-            self.out.push(Note::Events { after, events, beat, saying: self.said.clone() });
+            self.out.push(Note::Events { after, events, beat, saying: self.said.clone(), asks: self.asked });
         }
     }
 
@@ -396,6 +423,9 @@ impl<D: BlockDevice> Machine<D> {
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
         let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
+        if out.outside.take_if(|o| *o == Outside::NotNow).is_some() {
+            self.want(now, Wanted::NotNow)?;
+        }
         if let Some(c) = self.surface.shell.left(self.rt.state()) {
             self.rt.submit_on(self.screen, now, Actor::User, c)?;
         }
@@ -408,7 +438,14 @@ impl<D: BlockDevice> Machine<D> {
         }
         let state = self.rt.state();
         self.carrier.keep(&mut self.fetches, up, |id| state.effects.contains_key(&id));
-        for start in self.rt.pump(now)? {
+        // Someone who stops the agent has answered too.
+        self.let_go(now, |s, id| s.effects.get(&id).is_none_or(|e| e.waiter().is_some() && !s.awaited(id)))?;
+        let held = if self.fetches.knows_visitor(up) { std::mem::take(&mut self.held) } else { vec![] };
+        for start in held.into_iter().chain(self.rt.pump(now)?) {
+            if self.must_ask(&start, up) {
+                self.held.push(start);
+                continue;
+            }
             if let EffectKind::Power { reboot } = start.kind {
                 out.power = Some(reboot);
             } else if !self.carrier.start(&mut self.fetches, up, &start) {
@@ -422,7 +459,7 @@ impl<D: BlockDevice> Machine<D> {
         out.give = self.heir();
         out.drawn = {
             let fresh = self.surface.shell.recall(&mut self.rt);
-            let status = Status { durable: self.durable, saying: self.rt.saying() };
+            let status = Status { durable: self.durable, saying: self.rt.saying(), asks: !self.held.is_empty() };
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);

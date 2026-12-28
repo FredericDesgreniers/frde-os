@@ -112,12 +112,17 @@ pub enum Intent {
     View { name: String, action: Value },
 }
 
+/// How it asks for an account.
+const ASKS: &str = "For this I need your Google account, to read your calendar and mail for an hour. Shall we connect it?";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status<'a> {
     /// False when running from memory because there's no usable disk.
     pub durable: bool,
     /// What the agent is saying, while its answer is still coming.
     pub saying: Option<&'a str>,
+    /// Something waits until the person connects their Google account, or says no.
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +286,8 @@ pub struct Shell {
     demo: Option<Demo>,
     /// Whether someone new has seen that it's a demo.
     welcomed: bool,
+    /// Whether it asks for an account, as in `Status`.
+    asks: bool,
     outside: Option<Outside>,
 }
 
@@ -354,6 +361,7 @@ impl Shell {
             tree: Node::Divider,
             demo: None,
             welcomed: true,
+            asks: false,
             outside: None,
         }
     }
@@ -361,13 +369,6 @@ impl Shell {
     /// This machine is a demo, and says so.
     pub fn demo(self, demo: Demo) -> Self {
         Shell { demo: Some(demo), welcomed: false, ..self }
-    }
-
-    /// The page around this demo can connect a Google account, so offer that.
-    pub fn can_connect(&mut self) {
-        if let Some(demo) = &mut self.demo {
-            demo.can_connect = true;
-        }
     }
 
     /// What was asked of the web page around this since the last time.
@@ -379,6 +380,11 @@ impl Shell {
         // Time to read it.
         self.notice_ms = 5000 + 70 * text.len() as u64;
         self.notice = Some(text);
+    }
+
+    /// Take back what `notify` said.
+    pub fn quiet(&mut self) {
+        self.notice = None;
     }
 
     /// Whether things should get where they go at once, for people who get sick from motion.
@@ -976,10 +982,6 @@ impl Shell {
                     Page::Home if action["go"].is_string() => return self.named(action["go"].as_str()?, &State::default()).and_then(|p| self.go(p)),
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
-                    Page::Home if action["connect"] == true => {
-                        self.outside = Outside::from(action);
-                        return None;
-                    }
                     Page::About => {
                         self.outside = Outside::from(action);
                         return None;
@@ -1096,6 +1098,14 @@ impl Shell {
                 return None;
             }
             Touch::Offer(Offer::About) => return self.go(Page::About),
+            Touch::Offer(Offer::Connect) => {
+                self.outside = Some(Outside::Connect);
+                return None;
+            }
+            Touch::Offer(Offer::NotNow) => {
+                self.outside = Some(Outside::NotNow);
+                return None;
+            }
             Touch::Send => {
                 self.keys = Keys::Prompt;
                 return self.send(state);
@@ -1396,6 +1406,10 @@ impl Shell {
             self.forget();
         }
         self.agent.hear(status.saying);
+        if core::mem::replace(&mut self.asks, status.asks) != status.asks && status.asks {
+            // The question is in the bubble, which an open conversation hides.
+            self.agent.set_open(false);
+        }
         let above = self.above().map(|(_, name)| name);
         let (line, back, settle) = status_line(state, now, status, above, c.size.w, fonts, &t);
         (self.back, self.settle) = (back, settle);
@@ -1403,7 +1417,7 @@ impl Shell {
             self.line = line;
             self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));
         }
-        let working = !state.turns.is_empty() && state.network.is_some();
+        let working = !state.turns.is_empty() && state.network.is_some() && !status.asks;
         self.glow.aim(if working { 256 } else { 0 });
         self.lay_out(state, now, c.size, fonts, &t);
         self.draw_moved(state, c, fonts)
@@ -1465,9 +1479,10 @@ impl Shell {
         let n = c.scale();
         Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(stale, |c| self.paint(stale, c, fonts, &t));
         self.drawn = drawn;
-        let hint = state.tour.and_then(|t| self.hint(t, state));
+        let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
-            hint,
+            hint: question.or_else(|| state.tour.and_then(|t| self.hint(t, state))),
+            asks: self.asks,
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
