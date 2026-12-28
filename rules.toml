@@ -513,8 +513,8 @@ test = "crates/sim/tests/tools.rs asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.rs"
-code = "matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. })"
-without = "false"
+code = "self.learned.retain(|name, _| !reads(name));"
+without = ""
 test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
 
 [[rule]]
@@ -541,8 +541,8 @@ test = "crates/sim/tests/tools.rs busy_apps_hold_nobody_up"
 [[rule]]
 rule = "What an app can do is found out again when files changed"
 file = "crates/harness/src/runtime.rs"
-code = "matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. })"
-without = "false"
+code = "self.programs.retain(|name, _| !reads(name));"
+without = ""
 test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
 
 [[rule]]
