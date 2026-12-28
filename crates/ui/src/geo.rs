@@ -130,7 +130,7 @@ impl Map {
     }
 
     /// How many kilometres each marker is from here, the closest first. Which of them are in sight
-    /// depends on the page and the screen, so nobody else can know that.
+    /// depends on the page and the screen, so this doesn't say that.
     pub fn from(&self, at: Spot) -> Vec<(f64, &Marker)> {
         let mut markers: Vec<_> = self.markers.iter().map(|m| (apart((at.lat, at.lon), (m.at[0], m.at[1])), m)).collect();
         markers.sort_by(|a, b| a.0.total_cmp(&b.0));

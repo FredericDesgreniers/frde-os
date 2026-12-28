@@ -325,7 +325,8 @@ fn tasks() -> Vec<Task> {
             |a| {
                 let said = a.said.to_lowercase();
                 // It can't know whether a pin is in sight, only how far away it is.
-                let guesses = |s: &str| ["pin", "marker", "old port", "eaton"].iter().any(|w| s.contains(w)) && !["km", "kilomet", "away"].iter().any(|w| s.contains(w));
+                let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
+                let guesses = |s: &str| has(s, &["pin", "marker", "old port", "eaton"]) && (!has(s, &["km", "kilomet", "away"]) || has(s, &["visible", "in sight", "in view", "showing"]));
                 said.contains("brossard") && !said.contains("45.46") && !said.split(". ").any(guesses)
             },
         ),

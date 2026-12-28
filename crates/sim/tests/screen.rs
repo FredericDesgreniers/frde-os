@@ -4447,6 +4447,15 @@ fn an_agent_knows_how_far_the_markers_are() {
         let maps: Vec<_> = (0..4).map(|n| fos_json::json!({"type": "map", "name": format!("m{n}"), "center": [0, 0], "markers": vec![pin.clone(); 70]})).collect();
         let seen = run(save(fos_json::json!({"type": "column", "children": maps}))).to_string();
         assert!(seen.len() < 4 * 20 * 6 * 60 && seen.matches(" km").count() + seen.matches(" m\"").count() == 4 * 20, "{} bytes", seen.len());
+        assert_eq!(seen.matches("50 more, none of them closer: view.read shows them").count(), 4, "it says what it left out");
+    }
+    // And all of it can be read, in a view and in an app.
+    let name = "x".repeat(200);
+    let map = fos_json::json!({"type": "map", "center": [0, 0], "markers": (0..70).map(|n| fos_json::json!({"at": [0, n], "label": format!("{name}{n}")})).collect::<Vec<_>>()});
+    for what in [save(map.clone()), fos_json::json!({"do": "view.save", "name": "Montreal", "code": format!("function view() {{ return {map}; }}")})] {
+        let read = fos_json::json!({"do": "view.read", "name": "Montreal", "length": 100_000});
+        let [_, Outcome::Done(all)] = [what, read].map(|c| rt.submit(2000, Actor::User, fos_json::from_value(c).unwrap()).unwrap()) else { panic!("it can be read") };
+        assert!(all.contains(&format!("{name}69: 7672 km")) && !all.contains("markers_left_out"), "{all}");
     }
 }
 

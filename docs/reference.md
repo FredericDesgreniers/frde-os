@@ -367,7 +367,7 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
   seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
   after a restart, until the view itself says something else about where the map is. `open_view_maps`, or `maps` in
-  `open_app`, tells the agent where the maps on the screen are and how far the markers are from there, the history shows a map where it was, and an app hears the event `{type: "map"}`.
+  `open_app`, tells the agent where the maps on the screen are and how far the markers are from there: the closest 20, and how many more there are, which `view.read` lists. The history shows a map where it was, and an app hears the event `{type: "map"}`.
 - **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
   which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
   the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
