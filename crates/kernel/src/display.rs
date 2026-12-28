@@ -9,12 +9,17 @@ use core::{
 use fos_ui::{Canvas, Rect};
 
 const POINTER: (i32, i32) = (11, 17);
+/// How many places to type in the host hears of. More don't fit on a screen.
+const TEXTS: usize = 32;
 
 pub struct Display {
     screen: Screen,
     frame: Vec<u32>,
     /// Goes up when drawing starts and again when it ends, so it is odd meanwhile.
     count: &'static AtomicU64,
+    /// How many places there are to type in, and then each as x, y, width and height of
+    /// 16 bits. They change together with the frame. A phone shows its keyboard for these.
+    texts: &'static [AtomicU64; 1 + TEXTS],
     /// What was drawn since it was last shown.
     fresh: Option<Rect>,
     pointer: Option<(i32, i32)>,
@@ -24,16 +29,23 @@ impl Display {
     pub fn new(screen: Screen) -> Self {
         let frame = vec![0; (screen.width * screen.height) as usize];
         let count = Box::leak(Box::new(AtomicU64::new(0)));
-        log!("SCREEN {}x{} pixels={} count={}", screen.width, screen.height, frame.as_ptr() as u64, count.as_ptr() as u64);
-        Display { screen, frame, count, fresh: None, pointer: None }
+        let texts: &[_; _] = Box::leak(Box::new([const { AtomicU64::new(0) }; 1 + TEXTS]));
+        let (pixels, counts, places) = (frame.as_ptr() as u64, count.as_ptr() as u64, texts.as_ptr() as u64);
+        log!("SCREEN {}x{} pixels={pixels} count={counts} texts={places}", screen.width, screen.height);
+        Display { screen, frame, count, texts, fresh: None, pointer: None }
     }
 
-    /// `f` returns the part that it may have changed.
-    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> Rect) {
+    /// `f` returns the part that it may have changed, and where there are texts to type in.
+    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> (Rect, Vec<Rect>)) {
         let (w, h) = (self.screen.width, self.screen.height);
         self.count.fetch_add(1, SeqCst);
         fence(SeqCst);
-        let r = f(&mut Canvas::new(&mut self.frame, w, h, w as usize));
+        let (r, texts) = f(&mut Canvas::new(&mut self.frame, w, h, w as usize));
+        self.texts[0].store(texts.len().min(TEXTS) as u64, SeqCst);
+        for (to, t) in self.texts[1..].iter().zip(texts) {
+            let t = t.intersect(&Rect::new(0, 0, w, h));
+            to.store([t.x, t.y, t.w, t.h].iter().fold(0, |all, n| all << 16 | *n as u16 as u64), SeqCst);
+        }
         fence(SeqCst);
         self.count.fetch_add(1, SeqCst);
         self.fresh = Some(self.fresh.map_or(r, |old| old.around(&r)));

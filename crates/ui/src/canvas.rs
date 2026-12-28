@@ -76,6 +76,7 @@ struct Glyph {
 pub struct Fonts {
     faces: [fontdue::Font; 3],
     cache: BTreeMap<(Font, u8, char), Glyph>,
+    icons: BTreeMap<(&'static str, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
 }
@@ -100,6 +101,7 @@ impl Fonts {
                 load(include_bytes!("../../../assets/fonts/mono.ttf")),
             ],
             cache: BTreeMap::new(),
+            icons: BTreeMap::new(),
             warmed: 0,
         }
     }
@@ -119,6 +121,11 @@ impl Fonts {
                 coverage,
             }
         })
+    }
+
+    /// The coverage of an icon, as a square. There are only so many sizes.
+    pub(crate) fn icon(&mut self, name: &'static str, size: i32) -> &[u8] {
+        self.icons.entry((name, size)).or_insert_with(|| crate::draw::icon(name, size))
     }
 
     /// Prepare the common characters of one more style, so that nothing
@@ -302,7 +309,7 @@ impl<'a> Canvas<'a> {
         let ((a, a_end), (b, b_end)) = if steep { ((from.1, to.1), (from.0, to.0)) } else { ((from.0, to.0), (from.1, to.1)) };
         let ((a, b), (a_end, b_end)) = if a <= a_end { ((a, b), (a_end, b_end)) } else { ((a_end, b_end), (a, b)) };
         let long = (a_end - a).max(1) as i64;
-        let length = ((dx * dx + dy * dy) as u64 * 65536).isqrt() as i64;
+        let length = ((dx * dx + dy * dy) as u128 * 65536).isqrt() as i64;
         // Thickness measured across, in 1/256 pixel.
         let across = (width.max(1) as i64 * length / long).max(256);
         let c = self.clip;
@@ -315,7 +322,7 @@ impl<'a> Canvas<'a> {
                 let q0 = (q as i64) << 8;
                 let covered = (end.min(q0 + 256) - start.max(q0)).clamp(0, 256) as u32;
                 let (x, y) = if steep { (q, p) } else { (p, q) };
-                self.blend(x, y, color, covered);
+                self.blend(x, y, color, (covered * (256 - (color >> 24))) >> 8);
             }
         }
     }

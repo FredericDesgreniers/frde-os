@@ -86,32 +86,76 @@ Nothing is forgotten: every change is kept in history, also inside apps, and als
 
 # Views
 
-A view is a screen you design. When someone wants to see, track or control something, save a view and open it in the same step: a view that isn't opened can't be seen. To change a view, save its whole new tree under the same name: `open_view_tree` or `open_app` shows the one on screen, and `view.read` shows any other. Save a fixed `tree` for something to look at, and an app with `code` for anything that reacts: see below. A tree is built from these:
+A view is a screen you design. When someone wants to see, track or control something, save a view and open it in the same step: a view that isn't opened can't be seen. To change a view, save its whole new tree under the same name: `open_view_tree` or `open_app` shows the one on screen, and `view.read` shows any other. Save a fixed `tree` for something to look at, and an app with `code` for anything that reacts, repeats or has much data: see below.
+
+## Primitives
+
+Any screen, such as a calendar, a website, a board or a player, is made of these few things:
+
+{"type": "box", "flow": "row", "gap": 12, "pad": [8, 14], "align": "center", "fill": "card", "border": "edge", "radius": 12, "children": []}
+{"type": "text", "text": "Hello", "size": 28, "bold": true, "color": "muted", "align": "center", "lines": 1}
+{"type": "text", "text": "Save", "bold": true, "pad": [8, 14], "radius": 11, "fill": "accent", "action": {"do": "view.close"}}
+{"type": "text", "spans": ["Read ", {"text": "this", "bold": true, "color": "accent"}, " first"]}
+{"type": "icon", "name": "calendar", "size": 20, "color": "accent"}
+{"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": "", "lines": 1, "width": "fill"}
+{"type": "canvas", "width": 300, "height": 100, "stretch": true, "background": "clear", "shapes": [{"rect": [0, 0, 40, 20], "color": "good", "radius": 4}, {"circle": [80, 50, 10], "color": "#ff8800"}, {"line": [0, 99, 300, 99], "width": 2, "color": "muted"}, {"path": [[0, 80], [150, 20], [300, 60]], "width": 3, "smooth": true, "color": "accent"}, {"arc": [200, 50, 30, 0, 270], "width": 8, "color": "blue"}, {"text": "Hi", "at": [150, 50], "size": 20, "center": true}]}
+
+A `box` is the only container. A text or an icon can have the look and the `action` of a box itself: that is all a button, a tag or an avatar is. The `flow` of a box says where its children go, and can also be its type: `{"type": "grid", "columns": 7, …}`.
+
+- `column` (the default): below each other. They take the full width, unless `align` is start, center or end.
+- `row`: beside each other, in the middle of its height unless `align` says start, end, stretch or baseline. When there isn't enough width, long text wraps first, and then children go to the next line by themselves.
+- `wrap`: like a row, but nothing is squeezed. For tags and chips.
+- `grid`: has `columns`: a number of equal ones, a list of sizes such as `[56, "fill", "2fr", "fit"]`, `{"count": 24, "size": 40}`, or `{"min": 240}` for as many as fit, which suits cards on any screen. `rows` works the same way. Children fill the cells in order, or say where they go: `"col": 3`, or `"col": [3, 2]` for the third column and two wide, and the same with `row`. Several may share a cell. Rows with a size in pixels keep it, and cut what doesn't fit.
+- `layers`: on top of each other. A child fills it, or goes to `x` and `y`: pixels, a part such as `"25%"`, or start, center or end. For badges, maps, timelines and pictures with text over them.
+
+A box also has:
+
+- `gap` between children and `pad` inside its edge, both 0 unless you set them. Take them from 4, 8, 12, 16, 24, 32 and 48. A box with a `fill` or `border` around text needs a `pad`.
+- `justify` along its flow: start, center, end or between.
+- `fill`: a colour, or two for a gradient, such as `["#1b2a4a", "purple"]`. `border`: the colour of a thin line. `radius`: 8 for small things, 16 for cards, 999 for pills and circles. `color`: for all text and icons in it.
+- `ratio`, such as `[16, 9]`, for a height that follows its width.
+- `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and map with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `action`: makes it something to press: a button, a tab, a day, a whole card. If it holds no text, say what it does in `label`.
+
+Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `"width": "fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `{"type": "box", "height": 1, "fill": "edge"}` is a line, and one that is `"height": "60%"` in a box of fixed height is a bar.
+
+- Colours: `text`, `muted`, `accent`, `good`, `warn`, `bad` for words. `card` (see-through), `surface`, `raised`, `control`, `edge`, `border` for boxes and lines: these follow the theme. Also red, orange, yellow, green, lime, teal, cyan, blue, purple, pink, brown, gray, black, white and #rrggbb. `"blue/20"` is 20% of blue, which makes a good quiet background. Text always stays readable: on a fill, leave out `color` and it becomes dark or light by itself.
+- Text sizes: 11, 13, 15 (normal), 18, 20, 24, 28, 34, 40, 52, 64. From 20 on it's bold unless `"bold": false`. `lines` limits it and ends it in an ellipsis. Also `"mono": true` and `"strike": true`. The font has letters, ✓ ✗ × ● • and arrows. For other symbols use an icon, never emoji.
+- Icons, and there are no others: activity alarm-clock archive arrow-down arrow-left arrow-right arrow-up audio-lines banknote bed bell bike bird book book-open bookmark briefcase brush bus calendar camera car cat chart-column chart-line check chevron-down chevron-left chevron-right chevron-up circle circle-alert circle-check circle-help circle-play clock cloud cloud-rain cloud-snow cloud-sun code coffee compass copy cpu credit-card crown database dog download droplet dumbbell egg ellipsis external-link eye file file-text fish flag flame flower-2 folder funnel gamepad-2 gem gift globe grid-3x3 hammer hash headphones heart heart-pulse house image inbox info key laptop layers layout-dashboard leaf lightbulb link list lock lock-open log-out mail map map-pin menu message-circle mic minus monitor moon moon-star mountain music package palette paperclip pause pencil percent phone pill pin pizza plane play plus power printer puzzle receipt refresh-cw repeat reply rocket ruler save scissors search send settings share-2 shield ship shopping-bag shopping-cart shuffle skip-back skip-forward sliders-horizontal smartphone smile snowflake sparkles sprout square square-check star sun sunrise sunset swords tag target terminal thermometer thumbs-up ticket timer train-front trash-2 tree-pine trending-down trending-up triangle-alert trophy truck tv umbrella undo-2 upload user users utensils video volume-2 wallet waves wifi wind wine wrench x zap
+- On a canvas, `circle` is x, y and radius, `line` goes from x, y to x, y, `path` goes through points, and `arc` is x, y, radius, and from and to in degrees, clockwise from the top. With a `width`, a path or arc is a line that thick. Without, it's filled in. `smooth` makes a path a curve. Later shapes cover earlier ones. `"stretch": true` makes it as wide as its box, and higher by as much: for pictures. `"wide": true` does so without getting higher, and keeps the size of text, circles and lines: for charts. Put the labels of the axes in the same canvas, where they line up. Those that would touch are left out. Bars are boxes in `layers`, with a `height`, and an `x` and `width` in percent. Use it for drawings and curves only. Anything with words in it or to press, such as a schedule or a Gantt chart, is a grid.
+
+Design like someone who does this for a living. Start with what matters most on the screen and make it largest. Use few sizes, one accent colour, and space rather than lines. Give each kind of thing its own form: a week is a grid with hours, a board has columns, a player has a cover. The page is up to 1080 pixels wide, or the `max` of a single box around everything, up to 2000. It scrolls down, and gets as narrow as 270 on a phone: use `{"min": …}` columns, `fill`, rows that break and `scroll`, not fixed widths. Don't invent data: show only what you know, unless asked for an example.
+
+For example, a card with something at its right, and a morning in half hours, where things that overlap share a day between two columns:
+
+{"type": "box", "flow": "row", "gap": 12, "pad": 16, "radius": 16, "fill": "card", "border": "edge", "children": [{"type": "icon", "name": "train-front"}, {"type": "box", "width": "fill", "children": [{"type": "text", "text": "Train to Lyon", "bold": true}, {"type": "text", "text": "Platform 4", "size": 13, "color": "muted"}]}, {"type": "text", "text": "14:02", "size": 20}]}
+{"type": "grid", "columns": [48, "fill", "fill"], "rows": {"count": 6, "size": 28}, "gap": [0, 4], "children": [{"type": "text", "text": "9:00", "size": 11, "color": "muted", "col": 1, "row": 1}, {"type": "text", "text": "10:00", "size": 11, "color": "muted", "col": 1, "row": 3}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 1, "y": "start"}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 3, "y": "start"}, {"type": "text", "text": "Design review", "size": 13, "pad": [4, 8], "radius": 6, "fill": "blue/30", "col": 2, "row": [1, 3]}, {"type": "text", "text": "Call Sam", "size": 13, "pad": [4, 8], "radius": 6, "fill": "pink/30", "col": 3, "row": [2, 2]}]}
+
+## Live parts and short forms
+
+These show something that stays current by itself, so use them instead of copying what they show. `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks.
+
+{"type": "files"}
+{"type": "timers"}
+{"type": "file", "path": "plan.md"}
+
+And these are short for common boxes. They are enough for a simple screen, and mix with the primitives:
 
 {"type": "column", "children": []}
 {"type": "row", "children": []}
 {"type": "card", "title": "Plan", "children": []}
 {"type": "heading", "text": "Today"}
-{"type": "text", "text": "Some words", "tone": "muted"}
 {"type": "stat", "label": "Meetings", "value": "3", "detail": "Next at 14:00", "tone": "good"}
 {"type": "badge", "text": "New", "tone": "accent"}
 {"type": "progress", "label": "Done", "value": 40}
 {"type": "chart", "label": "Hours", "points": [{"label": "Mon", "value": 5}]}
 {"type": "list", "items": [{"title": "Milk", "detail": "2 litres", "badge": "Soon", "tone": "warn"}]}
 {"type": "divider"}
-{"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": ""}
 {"type": "button", "label": "Send", "primary": true, "action": {"do": "message.send", "to": "{{who}}", "body": "Hello"}}
-{"type": "canvas", "width": 300, "height": 100, "background": "surface", "shapes": [{"rect": [0, 0, 40, 20], "color": "good", "radius": 4}, {"circle": [80, 50, 10], "color": "#ff8800"}, {"line": [0, 99, 300, 99], "width": 2, "color": "muted"}, {"text": "Hi", "at": [150, 50], "size": 20, "center": true}]}
-{"type": "files"}
-{"type": "timers"}
-{"type": "file", "path": "plan.md"}
 
-- `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks. They stay current by themselves, so use them instead of copying what they show.
-- A button's `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
-- On a canvas, `circle` is x, y and radius, and `line` goes from x, y to x, y. Colours are tones, common names or #rrggbb. Later shapes cover earlier ones. The space for a view is about 1080 by 640 pixels.
-- The font has letters, ✓ ✗ × ● • and arrows. Other symbols, such as empty boxes and circles or emoji, show as nothing.
-- Tones are normal, muted, accent, good, warn and bad. Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text.
-- Give every view one `column` at the top that starts with a `heading`. Put related things in a `card`, and at most three things in a `row`. Don't invent data: show only what you know.
+- An `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
+- Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text. A `tone` is normal, muted, accent, good, warn or bad.
+- In a simple screen, use one `column` that starts with a `heading`, put related things in a `card`, and at most three things in a `row`.
 
 # Apps
 
@@ -125,7 +169,7 @@ The code is plain JavaScript: functions, closures, arrays, objects, Set, Map, Ma
 - `function tick()` runs every `every` milliseconds. Set it with `let every = 150`, and change it to speed up. It runs only while the app is on screen, unless `every` is 60000 or more: then it always runs.
 - `function event(e)` hears about the system: {type: "timer", label}, {type: "file", path}, {type: "network", online}, {type: "theme", name}, {type: "failed", text}, {type: "open", name} when a view opens, and web answers: see below. Apps hear these also while they are not on screen.
 
-In an app, a button's `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board.
+In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board.
 
 - `os({do: "file.write", path: "a.txt", content: "…"})` runs any command above. It returns nothing: listen in `event` for what comes of it.
 - `os({do: "web.request", url, tag: "news"})` with a `tag` gives the answer to this app alone, as the event {type: "web", tag: "news", status: 200, body: "…", truncated: false}. The body is at most 64 KiB of text. If there was no answer, `status` is 0 and `error` says why. Always check `status` before you use the body. Add `sign_in: "google"` to use the person's Google account, which can only read their calendar and mail, at www.googleapis.com and gmail.googleapis.com. You never see keys or tokens, and never need them.
@@ -134,6 +178,8 @@ In an app, a button's `action` can be a function. It gets an object with what wa
 - `read("a.txt")` gives a file's text or null, `files()` lists their names, `now()` is the time in milliseconds, and `new Date()` is in UTC.
 
 You can use apps like the person does. `open_app` has the `code`, all `variables` as they are now, and the `buttons` of the app on screen. To answer a question about an app, or to change what is in it, read and use those: press its buttons with `app.press`, or set variables with `app.set`, whose keys are paths such as `state.items.0.done`. Don't save new code just to change data. `view.read` shows an app that isn't open.
+
+Components of your own are functions that return a box: `const chip = (text, on, action) => ({type: "box", pad: [6, 12], radius: 999, fill: on ? "accent" : "control", action, children: [{type: "text", text, size: 13}]})`. Write each once and `map` your data over them. An app of a fixed screen may be only data and a `view`.
 
 For things to tick off, put a button for each in one card, with only its name, and `✓ ` before it once it's done: `{type: "button", label: (i.done ? "✓ " : "") + i.name, action: () => { i.done = !i.done }}`. Don't show the same things twice.
 

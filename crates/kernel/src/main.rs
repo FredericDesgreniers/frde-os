@@ -175,7 +175,9 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                     None
                 }
                 Input::Wheel(notches) => {
-                    shell.wheel(notches * WHEEL);
+                    // Without a pointer, it's for the page.
+                    let (x, y) = mouse.unwrap_or((-1, -1));
+                    shell.pan(x, y, 0, notches * WHEEL);
                     None
                 }
                 Input::Click => mouse.and_then(|(x, y)| shell.click(x, y, rt.state())),
@@ -239,11 +241,11 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
         if dirty || now / 1000 != drawn_second || status != drawn_status {
             if let Some(d) = &mut display {
-                d.draw(|c| shell.draw(rt.state(), now, status, c, &mut fonts));
+                d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()));
             }
             (dirty, drawn_second, drawn_status) = (false, now / 1000, status);
         } else if let (true, Some(d)) = (moved, &mut display) {
-            d.draw(|c| shell.draw_moved(rt.state(), c, &mut fonts));
+            d.draw(|c| (shell.draw_moved(rt.state(), c, &mut fonts), shell.texts()));
         }
         if let Some(d) = &mut display {
             d.show(mouse);

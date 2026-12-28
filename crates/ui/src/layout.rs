@@ -1,4 +1,9 @@
-use crate::{canvas::{see_through, CLEAR}, Canvas, Font, Fonts, Node, Rect, Style, Theme, Tone};
+use crate::{
+    canvas::{see_through, CLEAR},
+    draw::{arc, curve, stroke, UNIT},
+    prim::SIZES,
+    Canvas, Font, Fonts, Node, Rect, Style, Theme,
+};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -10,12 +15,15 @@ use core::ops::Range;
 use serde_json::Value;
 
 pub const GAP: i32 = 12;
-const PAD: i32 = 16;
 const RADIUS: i32 = 16;
 const CONTROL_RADIUS: i32 = 11;
 const CONTROL: i32 = 36;
-/// So that buttons with a letter or nothing on them still line up, as on a board.
-const MIN_BUTTON: i32 = 44;
+const MOST_LINES: i32 = 20;
+
+/// The height of an input with this many lines.
+fn field(lines: i32) -> i32 {
+    CONTROL + (lines.clamp(1, MOST_LINES) - 1) * Style::BODY.line_height()
+}
 
 pub struct FileRow {
     pub path: String,
@@ -40,6 +48,11 @@ pub enum Op {
     Fill { rect: Rect, color: u32 },
     Text { rect: Rect, style: Style, color: u32, text: String },
     Line { from: (i32, i32), to: (i32, i32), width: i32, color: u32 },
+    /// Outlines that are filled in, and the area that they reach.
+    Shape { rect: Rect, outlines: Vec<Vec<(i32, i32)>>, color: u32 },
+    Icon { rect: Rect, name: &'static str, color: u32 },
+    /// From one colour at the top to another at the bottom.
+    Shade { rect: Rect, radius: i32, from: u32, to: u32 },
     /// Drawn relative to `rect`, and clipped to it.
     Group { rect: Rect, ops: Vec<Op> },
 }
@@ -49,6 +62,7 @@ impl Op {
     fn reach(&self) -> Rect {
         match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
+            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } => *rect,
             Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
             Op::Line { from, to, width, .. } => {
                 let (x, y) = (from.0.min(to.0), from.1.min(to.1));
@@ -56,21 +70,64 @@ impl Op {
             }
         }
     }
+
+    pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
+        match self {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } => {
+                (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
+            }
+            Op::Line { from, to, .. } => [from, to].into_iter().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
+            Op::Shape { rect, outlines, .. } => {
+                (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
+                outlines.iter_mut().flatten().for_each(|p| *p = (p.0 + dx * UNIT, p.1 + dy * UNIT));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    /// `value` is the text in it, and `stops` the places on screen where the
-    /// caret can go: how many bytes come before each, and its x in `rect`.
-    Input { name: String, value: String, stops: Vec<(usize, i32)> },
+    /// `value` is the text in it, and `lines` are those on screen.
+    Input { name: String, value: String, lines: Vec<InputLine> },
     Button { action: Value },
-    /// `scale` is how many canvas pixels there are to a number of screen pixels.
-    Canvas { action: Value, scale: (i32, i32) },
+    /// `scale` is how many canvas pixels there are to a number of screen pixels, across and down.
+    Canvas { action: Value, scale: [(i32, i32); 2] },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputLine {
+    /// Its top, in the input's `rect`.
+    pub y: i32,
+    /// Where the caret can go: how many bytes come before each place, and its x in `rect`.
+    pub stops: Vec<(usize, i32)>,
+}
+
+/// A box that scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scroll {
+    /// What can be seen of it.
+    pub rect: Rect,
+    /// How far it's scrolled, across and down, and how far it can be.
+    pub at: (i32, i32),
+    pub most: (i32, i32),
+}
+
+/// The box that scrolls around what is being drawn.
+#[derive(Clone, Copy)]
+pub(crate) struct Within {
+    pub n: usize,
+    /// Where what is in it begins.
+    pub from: (i32, i32),
+    /// All that can come into sight.
+    pub reach: Rect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
+    /// What can be seen of it. Nothing, if it first has to be scrolled into sight.
     pub rect: Rect,
+    /// The number of the box in which it scrolls, and where it is in there.
+    pub inside: Option<(usize, Rect)>,
     pub target: Target,
 }
 
@@ -79,26 +136,34 @@ pub struct Hit {
 pub struct Scene {
     pub ops: Vec<Op>,
     pub hits: Vec<Hit>,
-    /// Which ops are the backs of cards, stats and charts, in the order of `Node::walk`.
-    cards: Vec<usize>,
+    /// Where the cards are, in the order of `Node::walk`.
+    cards: Vec<Rect>,
+    /// The boxes that scroll, in the same order.
+    pub scrolls: Vec<Scroll>,
     /// Which op is the caret, if an input has the focus.
     caret: Option<usize>,
     pub height: i32,
 }
 
 impl Scene {
-    /// Where the cards, stats and charts are, in the order of `Node::walk`.
+    /// Where the cards are, in the order of `Node::walk`. One that can't be seen is empty.
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
-        self.cards.iter().filter_map(|i| match self.ops.get(*i) {
-            Some(Op::Panel { rect, .. }) => Some(*rect),
-            _ => None,
-        })
+        self.cards.iter().copied()
+    }
+
+    pub(crate) fn card(&mut self, r: Rect) {
+        self.cards.push(r);
+    }
+
+    /// It went into a group, together with everything from this op on.
+    pub(crate) fn forget_caret(&mut self, first: usize) {
+        self.caret = self.caret.filter(|c| *c < first);
     }
 
     /// Something that is partly to the left or to the right of a page this wide.
     fn sticks_out(&self, width: i32) -> Option<&Op> {
         self.ops.iter().find(|op| match op {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
             Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
         })
     }
@@ -129,7 +194,7 @@ impl Scene {
 
     /// Light up these cards, by their place in `cards`. `light` goes up to 256.
     pub fn light_cards(&self, c: &mut Canvas, by: (i32, i32), which: &[usize], light: u32, t: &Theme) {
-        for (_, r) in self.cards().enumerate().filter(|(i, _)| which.contains(i)) {
+        for (_, r) in self.cards().enumerate().filter(|(i, r)| which.contains(i) && !r.is_empty()) {
             let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
             c.around(r, RADIUS, 0, t.lamp, light * 90 / 256);
             c.rounded(r, RADIUS, see_through(t.lamp, 100 - light * 9 / 256));
@@ -159,6 +224,19 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
                 let r = shift(rect);
                 if visible(&r) {
                     c.text(fonts, *style, r.x, r.y, *color, text);
+                }
+            }
+            Op::Shape { rect, outlines, color } => c.outlines(outlines, *rect, by, *color),
+            Op::Icon { rect, name, color } => {
+                let r = shift(rect);
+                if visible(&r) {
+                    c.stamp(fonts.icon(name, r.w), r, *color)
+                }
+            }
+            Op::Shade { rect, radius, from, to } => {
+                let r = shift(rect);
+                if visible(&r) {
+                    c.shade(r, *radius, *from, *to)
                 }
             }
             Op::Line { from, to, width, color } => {
@@ -228,20 +306,26 @@ pub fn wrap(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Stri
 
 /// Where each line of `wrap` is in the text, with the spaces at its end.
 pub fn breaks(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Range<usize>> {
+    breaks_by(text, width, |_, c| fonts.advance(style, c))
+}
+
+/// The same, when not all of it looks the same: `advance` gets where in the text a
+/// character is, and says how wide that one is, in 1/64 pixel.
+pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, char) -> i32) -> Vec<Range<usize>> {
     let limit = width.max(1) << 6;
     let mut lines = Vec::new();
     let (mut start, mut at) = (0, 0);
     for para in text.split('\n') {
         let mut used = 0;
         for word in para.split_inclusive(' ') {
-            let trimmed: i32 = word.trim_end().chars().map(|c| fonts.advance(style, c)).sum();
-            if used > 0 && used + trimmed > limit {
+            let trimmed: i32 = word.trim_end().char_indices().fold(0, |sum, (i, c)| advance(at + i, c).saturating_add(sum));
+            if used > 0 && trimmed.saturating_add(used) > limit {
                 lines.push(start..at);
                 start = at;
                 used = 0;
             }
             for c in word.chars() {
-                let a = fonts.advance(style, c);
+                let a = advance(at, c);
                 if used > 0 && used + a > limit && c != ' ' {
                     lines.push(start..at);
                     start = at;
@@ -294,13 +378,17 @@ fn fill(action: &Value, fields: &BTreeMap<String, String>, left: &mut usize) -> 
     })
 }
 
-struct Ctx<'a> {
-    fonts: &'a mut Fonts,
-    theme: &'a Theme,
-    data: &'a dyn Data,
+pub(crate) struct Ctx<'a> {
+    pub(crate) fonts: &'a mut Fonts,
+    pub(crate) theme: &'a Theme,
+    pub(crate) data: &'a dyn Data,
     fields: &'a BTreeMap<String, String>,
     focus: Option<(usize, Selection)>,
-    scene: Scene,
+    pub(crate) scene: Scene,
+    /// What can be seen of the box that is being drawn, if something cuts it.
+    pub(crate) clip: Option<Rect>,
+    pub(crate) within: Option<Within>,
+    pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
 }
 
 /// Lay a view out at the given width. `focus` is an index into [`Scene::hits`],
@@ -314,8 +402,27 @@ pub fn layout(
     fields: &BTreeMap<String, String>,
     focus: Option<(usize, Selection)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default() };
-    let h = cx.node(node, 0, 0, width.max(1));
+    layout_scrolled(node, width, fonts, theme, data, fields, focus, &BTreeMap::new())
+}
+
+/// The same, with how far each box that scrolls is, by its place in [`Scene::scrolls`].
+#[expect(clippy::too_many_arguments, reason = "each is a different thing that a page depends on")]
+pub fn layout_scrolled(
+    node: &Node,
+    width: i32,
+    fonts: &mut Fonts,
+    theme: &Theme,
+    data: &dyn Data,
+    fields: &BTreeMap<String, String>,
+    focus: Option<(usize, Selection)>,
+    scrolled: &BTreeMap<usize, (i32, i32)>,
+) -> Scene {
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled };
+    let item = cx.item(node);
+    let mut page = cx.solve(item, width.max(1));
+    let h = page.height();
+    cx.settle(&mut page, h);
+    cx.emit(&page, 0, 0, theme.bg, None);
     cx.scene.height = h;
     // Clipping hides what sticks out, so every test that shows a page looks for it here.
     // Narrower than on a screen of 320 pixels, not everything can fit.
@@ -324,18 +431,7 @@ pub fn layout(
 }
 
 impl Ctx<'_> {
-    fn tone(&self, t: Tone) -> u32 {
-        match t {
-            Tone::Normal => self.theme.text,
-            Tone::Muted => self.theme.muted,
-            Tone::Accent => self.theme.accent,
-            Tone::Good => self.theme.good,
-            Tone::Warn => self.theme.warn,
-            Tone::Bad => self.theme.bad,
-        }
-    }
-
-    fn line(&mut self, x: i32, y: i32, style: Style, color: u32, text: &str) -> i32 {
+    pub(crate) fn line(&mut self, x: i32, y: i32, style: Style, color: u32, text: &str) -> i32 {
         let w = self.fonts.width(style, text);
         let rect = Rect::new(x, y, w, style.line_height());
         self.scene.ops.push(Op::Text { rect, style, color, text: text.to_string() });
@@ -366,323 +462,196 @@ impl Ctx<'_> {
         first.to_string()
     }
 
-    fn stack(&mut self, children: &[Node], x: i32, y: i32, w: i32) -> i32 {
-        let mut h = 0;
-        for (i, c) in children.iter().enumerate() {
-            if i > 0 {
-                h += GAP;
-            }
-            h += self.node(c, x, y + h, w);
+    pub(crate) fn hit(&mut self, rect: Rect, target: Target) -> bool {
+        let inside = self.within.filter(|w| !w.reach.intersect(&rect).is_empty());
+        let inside = inside.map(|w| (w.n, Rect { x: rect.x - w.from.0, y: rect.y - w.from.1, ..rect }));
+        let rect = self.clip.map_or(rect, |c| c.intersect(&rect));
+        if rect.is_empty() && inside.is_none() {
+            return false;
         }
-        h
-    }
-
-    /// Width of components that size to their content. The rest share the space left.
-    fn natural(&mut self, n: &Node) -> Option<i32> {
-        match n {
-            Node::Button { label, .. } => Some((self.fonts.width(Style::STRONG, label) + 28).max(MIN_BUTTON)),
-            Node::Badge { text, .. } => Some(self.fonts.width(Style::CAPTION, text) + 16),
-            _ => None,
-        }
-    }
-
-    fn row(&mut self, children: &[Node], x: i32, y: i32, w: i32) -> i32 {
-        let widths: Vec<_> = children.iter().map(|c| self.natural(c)).collect();
-        let fixed: i32 = widths.iter().flatten().sum();
-        let flexible = widths.iter().filter(|w| w.is_none()).count() as i32;
-        let free = w - fixed - GAP * (children.len() as i32 - 1).max(0);
-        if free < flexible * 120 {
-            return self.stack(children, x, y, w);
-        }
-        let start = self.scene.ops.len();
-        let (mut cx, mut tallest, mut spans) = (x, 0, Vec::new());
-        for (c, natural) in children.iter().zip(widths) {
-            let cw = natural.unwrap_or_else(|| free / flexible);
-            let first = self.scene.ops.len();
-            let h = self.node(c, cx, y, cw);
-            spans.push((first, c.is_card()));
-            tallest = tallest.max(h);
-            cx += cw + GAP;
-        }
-        debug_assert!(start <= self.scene.ops.len());
-        // Panels side by side get equal heights.
-        for (first, is_panel) in spans {
-            if is_panel {
-                if let Some(Op::Panel { rect, .. }) = self.scene.ops.get_mut(first) {
-                    rect.h = tallest;
-                }
-            }
-        }
-        tallest
-    }
-
-    /// Draw a panel sized to whatever `body` puts in it.
-    fn panel(&mut self, x: i32, y: i32, w: i32, body: impl FnOnce(&mut Self, i32, i32, i32) -> i32) -> i32 {
-        let at = self.scene.ops.len();
-        let (border, fill) = (self.theme.edge, self.theme.card);
-        self.scene.cards.push(at);
-        self.scene.ops.push(Op::Panel { rect: Rect::default(), radius: RADIUS, border, fill });
-        // Panels deep inside each other run out of width. Give up the margin first.
-        let side = PAD.min((w - 1) / 2).max(0);
-        let h = body(self, x + side, y + PAD, (w - 2 * side).max(1)) + 2 * PAD;
-        if let Op::Panel { rect, .. } = &mut self.scene.ops[at] {
-            *rect = Rect::new(x, y, w, h);
-        }
-        h
-    }
-
-    fn hit(&mut self, rect: Rect, target: Target) -> bool {
         let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
-        self.scene.hits.push(Hit { rect, target });
+        self.scene.hits.push(Hit { rect, inside, target });
         focused
     }
 
-    fn bar(&mut self, x: i32, y: i32, w: i32, h: i32, part: i64, whole: i64) {
-        let whole = whole.max(1);
-        // Values come from a model, so they can be as large as i64 allows.
-        let filled = (w as i128 * part.clamp(0, whole) as i128 / whole as i128) as i32;
-        let (track, accent) = (self.theme.control, self.theme.accent);
-        self.scene.ops.push(Op::Panel { rect: Rect::new(x, y, w, h), radius: h / 2, border: track, fill: track });
-        if filled > 0 {
-            let rect = Rect::new(x, y, filled, h);
-            self.scene.ops.push(Op::Panel { rect, radius: h / 2, border: accent, fill: accent });
-        }
-    }
-
-    /// Two-column rows separated by hairlines.
-    fn rows(&mut self, rows: &[(String, String, String, Tone)], empty: &str, x: i32, y: i32, w: i32) -> i32 {
-        if rows.is_empty() {
-            return self.para(x, y, w, Style::BODY, self.theme.muted, empty);
-        }
-        let mut h = 0;
-        for (i, (title, detail, side, tone)) in rows.iter().enumerate() {
-            if i > 0 {
-                let color = self.theme.edge;
-                self.scene.ops.push(Op::Fill { rect: Rect::new(x, y + h + 7, w, 1), color });
-                h += 15;
-            }
-            let side = self.fitted(side, Style::CAPTION, w / 3);
-            let sw = self.fonts.width(Style::CAPTION, &side);
-            if sw > 0 {
-                let color = if *tone == Tone::Normal { self.theme.muted } else { self.tone(*tone) };
-                self.line(x + w - sw, y + h + 1, Style::CAPTION, color, &side);
-            }
-            h += self.para(x, y + h, w - sw - GAP, Style::BODY, self.theme.text, title);
-            if !detail.is_empty() {
-                h += self.para(x, y + h, w - sw - GAP, Style::CAPTION, self.theme.muted, detail);
-            }
-        }
-        h
-    }
-
-    fn node(&mut self, n: &Node, x: i32, y: i32, w: i32) -> i32 {
-        let t = *self.theme;
+    pub(crate) fn input_height(&mut self, n: &Node, w: i32) -> i32 {
         match n {
-            Node::Column { children } => self.stack(children, x, y, w),
-            Node::Row { children } => self.row(children, x, y, w),
-            Node::Card { title, children } => self.panel(x, y, w, |cx, x, y, w| {
-                let mut h = 0;
-                if !title.is_empty() {
-                    h += cx.para(x, y, w, Style::STRONG, t.text, title) + GAP;
-                }
-                h + cx.stack(children, x, y + h, w)
-            }),
-            Node::Heading { text } => self.para(x, y, w, Style::HEADING, t.text, text),
-            Node::Text { text, tone, mono } => {
-                let style = if *mono { Style::MONO } else { Style::BODY };
-                self.para(x, y, w, style, self.tone(*tone), text)
+            Node::Input { label, lines, .. } if !label.is_empty() => {
+                field(*lines) + 4 + breaks(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
             }
-            Node::Stat { label, value, detail, tone } => self.panel(x, y, w, |cx, x, y, w| {
-                let mut h = cx.para(x, y, w, Style::CAPTION, t.muted, label);
-                h += cx.para(x, y + h, w, Style::FIGURE, cx.tone(*tone), value);
-                if !detail.is_empty() {
-                    h += cx.para(x, y + h, w, Style::CAPTION, t.muted, detail);
-                }
-                h
-            }),
-            Node::Badge { text, tone } => {
-                let text = self.fitted(text, Style::CAPTION, w - 16);
-                let bw = self.fonts.width(Style::CAPTION, &text) + 16;
-                let rect = Rect::new(x, y, bw, 24);
-                self.scene.ops.push(Op::Panel { rect, radius: 12, border: t.control, fill: t.control });
-                self.line(x + 8, y + 3, Style::CAPTION, self.tone(*tone), &text);
-                24
-            }
-            Node::Progress { label, value } => {
-                let value = (*value).clamp(0, 100);
-                let pct = format!("{value}%");
-                let pw = self.fonts.width(Style::CAPTION, &pct);
-                self.line(x + w - pw, y + 1, Style::CAPTION, t.muted, &pct);
-                let h = self.para(x, y, w - pw - GAP, Style::BODY, t.text, label) + 4;
-                self.bar(x, y + h, w, 8, value, 100);
-                h + 8
-            }
-            Node::Chart { label, points } => self.panel(x, y, w, |cx, x, y, w| {
-                let mut h = cx.para(x, y, w, Style::STRONG, t.text, label) + 8;
-                let max = points.iter().map(|p| p.value).max().unwrap_or(0).max(1);
-                let name_w = (w / 3).min(140);
-                for p in points {
-                    let name = cx.fitted(&p.label, Style::CAPTION, name_w);
-                    cx.line(x, y + h, Style::CAPTION, t.muted, &name);
-                    let value = cx.fitted(&p.value.to_string(), Style::CAPTION, w - name_w - GAP);
-                    let vw = cx.fonts.width(Style::CAPTION, &value);
-                    cx.line(x + w - vw, y + h, Style::CAPTION, t.text, &value);
-                    let bar_w = w - name_w - vw - 2 * GAP;
-                    if bar_w > 0 {
-                        cx.bar(x + name_w + GAP, y + h + 3, bar_w, 12, p.value, max);
-                    }
-                    h += 24;
-                }
-                h
-            }),
-            Node::List { items } => {
-                let rows: Vec<_> = items
-                    .iter()
-                    .map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone))
-                    .collect();
-                self.rows(&rows, "Nothing here yet.", x, y, w)
-            }
-            Node::Divider => {
-                self.scene.ops.push(Op::Fill { rect: Rect::new(x, y, w, 1), color: t.edge });
-                1
-            }
-            Node::Input { name, label, placeholder, value } => {
-                let mut h = 0;
-                if !label.is_empty() {
-                    h += self.para(x, y, w, Style::CAPTION, t.muted, label) + 4;
-                }
-                let rect = Rect::new(x, y + h, w, CONTROL);
-                let typed = self.fields.get(name).unwrap_or(value).clone();
-                let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.within(&typed));
-                let room = w - 24;
-                // If it's too long, show its end, unless the caret is before that.
-                let mut stops = stops(self.fonts, Style::BODY, &typed, 0..typed.len());
-                let all = stops.last().map_or(0, |s| s.1);
-                let first = stops.iter().position(|(at, x)| all - x <= room || marked.is_some_and(|m| m.caret == *at));
-                stops.drain(..first.unwrap_or(0));
-                let left = stops[0].1;
-                stops.retain(|(_, x)| x - left <= room.max(0));
-                stops.iter_mut().for_each(|(_, x)| *x += 12 - left);
-                let shown = stops[0].0..stops[stops.len() - 1].0;
-                let shown = typed[shown].to_string();
-                let focused = self.hit(rect, Target::Input { name: name.clone(), value: typed.clone(), stops: stops.clone() });
-                let border = if focused { t.accent } else { t.muted };
-                self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
-                let ty = y + h + 8;
-                if typed.is_empty() && !focused {
-                    let hint = self.fitted(placeholder, Style::BODY, room);
-                    self.line(x + 12, ty, Style::BODY, t.muted, &hint);
-                } else {
-                    if let Some((from, to)) = marked.and_then(|m| span(&stops, m.range())) {
-                        let rect = Rect::new(x + from, ty, to - from, Style::BODY.line_height());
-                        self.scene.ops.push(Op::Fill { rect, color: t.marked() });
-                    }
-                    self.line(x + 12, ty, Style::BODY, t.text, &shown);
-                    let caret = marked.and_then(|m| stops.iter().find(|(at, _)| *at == m.caret));
-                    if let Some((_, at)) = caret {
-                        let rect = Rect::new(x + 1 + at, ty + 1, 2, 18);
-                        self.scene.caret = Some(self.scene.ops.len());
-                        self.scene.ops.push(Op::Fill { rect, color: t.accent });
-                    }
-                }
-                h + CONTROL
-            }
-            Node::Button { label, primary, action } => {
-                let label = self.fitted(label, Style::STRONG, w - 28);
-                let text = self.fonts.width(Style::STRONG, &label);
-                let bw = (text + 28).max(MIN_BUTTON).min(w);
-                let rect = Rect::new(x, y, bw, CONTROL);
-                let focused = self.hit(rect, Target::Button { action: action.clone() });
-                let (fill, fg) = if *primary { (t.accent, t.on_accent) } else { (t.control, t.text) };
-                let border = match (focused, primary) {
-                    (true, _) => t.text,
-                    (false, true) => t.accent,
-                    (false, false) => t.edge,
-                };
-                self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill });
-                if focused {
-                    // A second line, so focus shows without relying on colour.
-                    let rect = rect.inset(1);
-                    self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS - 1, border, fill: CLEAR });
-                }
-                self.line(x + (bw - text) / 2, y + 8, Style::STRONG, fg, &label);
-                CONTROL
-            }
-            Node::Canvas { width, height, background, shapes, action } => {
-                // Too wide a picture is scaled down to fit.
-                let scale = if *width > w { (w, *width) } else { (1, 1) };
-                let s = |v: i32| (v.clamp(-10_000, 10_000) as i64 * scale.0 as i64 / scale.1 as i64) as i32;
-                let rect = Rect::new(x, y, s(*width).max(1), s(*height).max(1));
-                if !action.is_null() {
-                    self.hit(rect, Target::Canvas { action: action.clone(), scale: (scale.1, scale.0) });
-                }
-                let fill = t.color(background).unwrap_or(t.bg);
-                let mut ops = Vec::with_capacity(shapes.len() + 1);
-                ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
-                for shape in shapes {
-                    let color = t.color(&shape.color).unwrap_or(t.text);
-                    if let Some([x, y, w, h]) = shape.rect {
-                        // Scale the edges, so that neighbours still touch.
-                        let end = (s(x.saturating_add(w)), s(y.saturating_add(h)));
-                        let rect = Rect::new(s(x), s(y), (end.0 - s(x)).max(0), (end.1 - s(y)).max(0));
-                        ops.push(match s(shape.radius) {
-                            ..=0 => Op::Fill { rect, color },
-                            radius => Op::Panel { rect, radius: radius.min(200), border: color, fill: color },
-                        });
-                    }
-                    if let Some([x, y, r]) = shape.circle {
-                        let r = s(r).clamp(0, 2000);
-                        let rect = Rect::new(s(x) - r, s(y) - r, 2 * r, 2 * r);
-                        ops.push(Op::Panel { rect, radius: r, border: color, fill: color });
-                    }
-                    if let Some([x1, y1, x2, y2]) = shape.line {
-                        let width = s(shape.width.clamp(1, 200)).max(1);
-                        ops.push(Op::Line { from: (s(x1), s(y1)), to: (s(x2), s(y2)), width, color });
-                    }
-                    if let Some(text) = &shape.text {
-                        // A few fixed sizes, so that the glyph cache stays small.
-                        let wanted = if shape.size > 0 { s(shape.size) } else { 15 };
-                        let size = [13u8, 15, 20, 28, 40, 64].into_iter().min_by_key(|z| (*z as i32 - wanted).abs()).unwrap_or(15);
-                        let font = if size >= 20 { Font::Semibold } else { Font::Regular };
-                        let style = Style { font, size };
-                        let (w, h) = (self.fonts.width(style, text), style.line_height());
-                        let (mut x, mut y) = (s(shape.at[0]), s(shape.at[1]));
-                        if shape.center {
-                            (x, y) = (x - w / 2, y - h / 2);
-                        }
-                        ops.push(Op::Text { rect: Rect::new(x, y, w, h), style, color, text: text.clone() });
-                    }
-                }
-                self.scene.ops.push(Op::Group { rect, ops });
-                rect.h
-            }
-            Node::Files => {
-                let rows: Vec<_> = self
-                    .data
-                    .files()
-                    .into_iter()
-                    .map(|f| (f.path, String::new(), format!("{} B", f.bytes), Tone::Normal))
-                    .collect();
-                self.rows(&rows, "No files yet.", x, y, w)
-            }
-            Node::Timers => {
-                let rows: Vec<_> = self
-                    .data
-                    .timers()
-                    .into_iter()
-                    .map(|t| (t.label, String::new(), clock(t.secs_left), Tone::Accent))
-                    .collect();
-                self.rows(&rows, "No timers running.", x, y, w)
-            }
-            Node::File { path } => match self.data.file(path) {
-                Some(text) => self.para(x, y, w, Style::BODY, t.text, &text),
-                None => self.para(x, y, w, Style::BODY, t.muted, &format!("{path} doesn't exist yet.")),
-            },
+            Node::Input { lines, .. } => field(*lines),
+            _ => CONTROL,
         }
+    }
+
+    pub(crate) fn input(&mut self, n: &Node, x: i32, y: i32, w: i32) {
+        let Node::Input { name, label, placeholder, value, lines, .. } = n else { return };
+        // Nobody could type in less, or read its label.
+        if w < 24 {
+            return;
+        }
+        let t = *self.theme;
+        let mut h = 0;
+        if !label.is_empty() {
+            h += self.para(x, y, w, Style::CAPTION, t.muted, label) + 4;
+        }
+        let rect = Rect::new(x, y + h, w, field(*lines));
+        let typed = self.fields.get(name).unwrap_or(value).clone();
+        let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.within(&typed));
+        let room = w - 24;
+        let shown = if *lines > 1 { self.rows(&typed, room, *lines, marked) } else { vec![self.one_row(&typed, room, marked)] };
+        let shown: Vec<InputLine> = shown.into_iter().zip(0..).map(|(mut stops, i)| {
+            stops.iter_mut().for_each(|(_, x)| *x += 12);
+            InputLine { y: 8 + i * Style::BODY.line_height(), stops }
+        }).collect();
+        let focused = self.hit(rect, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
+        let border = if focused { t.accent } else { t.muted };
+        self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
+        if typed.is_empty() && !focused {
+            let hint = self.fitted(placeholder, Style::BODY, room);
+            self.line(x + 12, rect.y + 8, Style::BODY, t.muted, &hint);
+            return;
+        }
+        let mut caret = None;
+        for l in &shown {
+            let ty = rect.y + l.y;
+            if let Some((from, to)) = marked.and_then(|m| span(&l.stops, m.range())) {
+                let rect = Rect::new(x + from, ty, to - from, Style::BODY.line_height());
+                self.scene.ops.push(Op::Fill { rect, color: t.marked() });
+            }
+            let part = l.stops[0].0..l.stops[l.stops.len() - 1].0;
+            self.line(x + 12, ty, Style::BODY, t.text, &typed[part]);
+            // At the end of one line and the start of the next, it's on the next.
+            let at = marked.and_then(|m| l.stops.iter().find(|(at, _)| *at == m.caret));
+            caret = at.map(|(_, at)| Rect::new(x + 1 + at, ty + 1, 2, 18)).or(caret);
+        }
+        if let Some(rect) = caret {
+            self.scene.caret = Some(self.scene.ops.len());
+            self.scene.ops.push(Op::Fill { rect, color: t.accent });
+        }
+    }
+
+    /// The part of a single line that shows: its end, unless the caret is before that.
+    fn one_row(&mut self, typed: &str, room: i32, marked: Option<Selection>) -> Vec<(usize, i32)> {
+        let mut stops = stops(self.fonts, Style::BODY, typed, 0..typed.len());
+        let all = stops.last().map_or(0, |s| s.1);
+        let first = stops.iter().position(|(at, x)| all - x <= room || marked.is_some_and(|m| m.caret == *at));
+        stops.drain(..first.unwrap_or(0));
+        let left = stops[0].1;
+        stops.retain(|(_, x)| x - left <= room.max(0));
+        stops.iter_mut().for_each(|(_, x)| *x -= left);
+        stops
+    }
+
+    /// The lines that show of a longer text: its last ones, unless the caret is before those.
+    fn rows(&mut self, typed: &str, room: i32, count: i32, marked: Option<Selection>) -> Vec<Vec<(usize, i32)>> {
+        let all = breaks(self.fonts, Style::BODY, typed, room);
+        let count = count.clamp(1, MOST_LINES) as usize;
+        let last = all.len().saturating_sub(count);
+        let first = marked.and_then(|m| all.iter().rposition(|l| l.start <= m.caret)).map_or(last, |l| l.min(last));
+        all.into_iter().skip(first).take(count).map(|l| {
+            let mut stops = stops(self.fonts, Style::BODY, typed, l);
+            // Spaces at the end of a line hang over its edge.
+            stops.iter_mut().for_each(|(_, x)| *x = (*x).min(room.max(0)));
+            stops
+        }).collect()
+    }
+
+    pub(crate) fn picture(&mut self, n: &Node, x: i32, y: i32, w: i32) {
+        let Node::Canvas { width, height, background, shapes, action, stretch, wide } = n else { return };
+        let t = *self.theme;
+        // Too wide a picture is scaled down to fit.
+        let scale = if *width > w || *stretch || *wide { (w, *width) } else { (1, 1) };
+        // Only across, or both ways.
+        let down = if *wide { (1, 1) } else { scale };
+        let shrunk = w < *width;
+        // Lines and text keep their size when a picture grows.
+        let thin = |v: i32| if *wide || *stretch && w > *width { v } else { (v as i64 * scale.0 as i64 / scale.1 as i64) as i32 };
+        let s = |v: i32| (v.clamp(-10_000, 10_000) as i64 * scale.0 as i64 / scale.1 as i64) as i32;
+        // Down, and for sizes.
+        let sy = |v: i32| (v.clamp(-10_000, 10_000) as i64 * down.0 as i64 / down.1 as i64) as i32;
+        let rect = Rect::new(x, y, s(*width).max(1), sy(*height).max(1));
+        if !action.is_null() {
+            self.hit(rect, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] });
+        }
+        let fill = t.color(background).unwrap_or(t.bg);
+        let mut ops = Vec::with_capacity(shapes.len() + 1);
+        ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
+        for shape in shapes {
+            let color = t.color(&shape.color).unwrap_or(t.text);
+            if let Some([x, y, w, h]) = shape.rect {
+                // Scale the edges, so that neighbours still touch.
+                let end = (s(x.saturating_add(w)), sy(y.saturating_add(h)));
+                let rect = Rect::new(s(x), sy(y), (end.0 - s(x)).max(0), (end.1 - sy(y)).max(0));
+                ops.push(match sy(shape.radius) {
+                    ..=0 => Op::Fill { rect, color },
+                    radius => Op::Panel { rect, radius: radius.min(200), border: color, fill: color },
+                });
+            }
+            if let Some([x, y, r]) = shape.circle {
+                let r = sy(r).clamp(0, 2000);
+                let rect = Rect::new(s(x) - r, sy(y) - r, 2 * r, 2 * r);
+                ops.push(Op::Panel { rect, radius: r, border: color, fill: color });
+            }
+            if let Some([x1, y1, x2, y2]) = shape.line {
+                let width = thin(shape.width.clamp(1, 200)).max(1);
+                ops.push(Op::Line { from: (s(x1), sy(y1)), to: (s(x2), sy(y2)), width, color });
+            }
+            // A path or an arc, in finer units than a pixel.
+            let fine = |v: i32| (v.clamp(-10_000, 10_000) as i64 * UNIT as i64 * scale.0 as i64 / scale.1 as i64) as i32;
+            let fine_y = |v: i32| (v.clamp(-10_000, 10_000) as i64 * UNIT as i64 * down.0 as i64 / down.1 as i64) as i32;
+            let path = shape.path.as_ref().map(|p| p.iter().map(|[x, y]| (fine(*x), fine_y(*y))).collect::<Vec<_>>());
+            let path = if shape.smooth { path.map(|p| curve(&p)) } else { path };
+            let round = shape.arc.map(|[x, y, r, from, to]| {
+                let center = (fine(x), fine_y(y));
+                let mut points = arc(center, fine_y(r.clamp(0, 4000)), from, to);
+                if shape.width <= 0 && (to as i64 - from as i64).abs() < 360 {
+                    points.push(center);
+                }
+                points
+            });
+            for points in [path, round].into_iter().flatten().filter(|p| !p.is_empty()) {
+                let mut outlines = vec![];
+                if shape.width > 0 {
+                    let width = if thin(1) == 1 { shape.width.min(400) * UNIT } else { fine(shape.width.min(400)) };
+                    stroke(&points, width.max(UNIT), &mut outlines);
+                } else {
+                    outlines.push(points);
+                }
+                let of = |f: fn(&(i32, i32)) -> i32| {
+                    let all = || outlines.iter().flatten().map(f);
+                    (all().min().unwrap_or(0).div_euclid(UNIT), all().max().unwrap_or(0).div_euclid(UNIT) + 1)
+                };
+                let ((x1, x2), (y1, y2)) = (of(|p| p.0), of(|p| p.1));
+                ops.push(Op::Shape { rect: Rect::new(x1, y1, x2 - x1, y2 - y1), outlines, color });
+            }
+            if let Some(text) = &shape.text {
+                // A few fixed sizes, so that the glyph cache stays small.
+                let wanted = if shape.size > 0 { if *stretch || *wide { shape.size.min(999) } else { s(shape.size) } } else { 15 };
+                let size = SIZES.into_iter().min_by_key(|z| (*z as i32 - wanted).abs()).unwrap_or(15);
+                let font = if size >= 20 { Font::Semibold } else { Font::Regular };
+                let style = Style { font, size };
+                let (w, h) = (self.fonts.width(style, text), style.line_height());
+                let (mut x, mut y) = (s(shape.at[0]), sy(shape.at[1]));
+                if shape.center {
+                    (x, y) = (x - w / 2, y - h / 2);
+                }
+                if *wide {
+                    x = x.min(rect.w - w).max(0);
+                }
+                // What had room on a wider picture would now be written over each other.
+                let at = Rect::new(x, y, w, h);
+                if (shrunk || *wide) && ops.iter().any(|o| matches!(o, Op::Text { rect, .. } if !rect.intersect(&at).is_empty())) {
+                    continue;
+                }
+                ops.push(Op::Text { rect: at, style, color, text: text.clone() });
+            }
+        }
+        self.scene.ops.push(Op::Group { rect, ops });
     }
 }
 
-fn clock(secs: u64) -> String {
+pub(crate) fn clock(secs: u64) -> String {
     if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     } else {

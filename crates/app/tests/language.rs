@@ -135,6 +135,7 @@ fn texts_numbers_and_time() {
         json!(["1.01", "3.0", "1,234,567.891", "ff", 42, 3.5, 0, true]));
     is("[Math.max(1, 5, 3), Math.floor(-1.5), Math.round(2.5), Math.sign(-3), Math.hypot(3, 4), Math.abs(-2), Math.trunc(2.7)]", json!([5, -2, 3, -1, 5, 2, 2]));
     is("const r = Math.random(); out = r >= 0 && r < 1 && r !== Math.random()", json!(true));
+    is("Date.UTC(2024, 1, 29) === new Date(2024, 1, 29).getTime()", json!(true));
     is("const d = new Date(0); const e = new Date('2024-02-29T13:05:09'); out = [d.getFullYear(), d.getDay(), e.getMonth(), e.getDate(), e.getHours(), e.getTime(), new Date(2024, 1, 29).getTime(), e.toISOString()]",
         json!([1970, 4, 1, 29, 13, 1709211909000u64, 1709164800000u64, "2024-02-29T13:05:09.000Z"]));
     is("[JSON.stringify({b: [1, 'x\"', null], a: undefined}), JSON.parse('{\"a\": [1.5]}').a[0]]", json!(["{\"b\":[1,\"x\\\"\",null]}", 1.5]));
@@ -831,7 +832,7 @@ fn an_app_works_and_keeps_its_data() {
     press(&mut app, "Add", json!({"who": ""}));
     let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
     assert_eq!(children[0], Node::Heading { text: "2".into() });
-    assert!(matches!(&children[1], Node::Text { text, .. } if text == "many"));
+    assert!(matches!(&children[1], Node::Text(t) if t.text == "many"));
     assert!(matches!(&children[4], Node::Canvas { width: 100, shapes, .. } if shapes.len() == 2 && shapes[1].rect == Some([21, 0, 5, 5])));
     let data = app.vars["state"].clone();
     assert_eq!(data, json!({"n": 2, "names": ["Kim"]}));
@@ -840,6 +841,45 @@ fn an_app_works_and_keeps_its_data() {
     let code = COUNTER.replace("n: 0", "n: 0, extra: 1").replace("names: []", "names: ''");
     let (app, _) = App::start(&code, &data, &Nothing).unwrap();
     assert_eq!(app.vars["state"], json!({"n": 2, "names": "", "extra": 1}));
+}
+
+/// What JavaScript leaves behind in a component means what it would in a web page.
+#[test]
+fn a_box_takes_what_code_gives_it() {
+    let code = r#"
+let on = false, third = 100 / 3;
+function view() { return {type: "box", width: third, pad: [third, 8.6], radius: 7.5, fill: on && "red", border: on && "blue", label: on && "x", col: [1.2, 2],
+  children: [on && {type: "text", text: "gone"}, {type: "text", text: third > 0 && "a", bold: 1, strike: on, mono: null},
+    {type: "canvas", width: 10, height: 10, stretch: 1, shapes: [{path: [[0, third], [third, 0]], smooth: 1, center: 0 > 1}]}]} }
+"#;
+    let (app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let plain = json!({"type": "box", "width": 33, "pad": [33, 9], "radius": 8, "col": [1, 2], "children": [
+        {"type": "text", "text": "a", "bold": true, "strike": false, "mono": false},
+        {"type": "canvas", "width": 10, "height": 10, "stretch": true, "shapes": [{"path": [[0, 33], [33, 0]], "smooth": true, "center": false}]}]});
+    assert_eq!(app.view(&Nothing).unwrap(), serde_json::from_value::<Node>(plain).unwrap());
+}
+
+/// An app from before there were primitives may hold what did nothing then, and would be a mistake now.
+#[test]
+fn an_old_app_still_opens() {
+    let code = r##"
+let state = {n: 0};
+function view() { return [
+  {type: "row", gap: "large", style: {margin: 4}, children: [{type: "text", text: "Hello", size: "large", color: "blurple", weight: 700}]},
+  {type: "input", name: "who", required: true, width: "wide"},
+  {type: "canvas", width: 100, height: 50, stretch: "yes please", id: 7, shapes: [{rect: [0, 0, 5, 5], path: "none"}]},
+  {type: "button", label: "Add", action: () => { state.n++ }}] }
+"##;
+    let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
+    assert_eq!(children[0], serde_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
+    press(&mut app, "Add", json!({}));
+    assert_eq!(app.vars["state"]["n"], 1);
+    // Who writes one now hears about it.
+    let why = try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err();
+    assert!(why.contains("isn't a gap"), "{why}");
+    let blank = "function view() { return {type: 'canvas', width: 9, height: 9, shapes: []} }";
+    assert!(try_out(blank, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err().contains("nothing on it"));
 }
 
 #[test]

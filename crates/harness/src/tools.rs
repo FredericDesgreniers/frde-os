@@ -272,6 +272,39 @@ impl Host for Noting<'_> {
     }
 }
 
+/// Most files to remember of what one app reads as it starts.
+const READ: usize = 100;
+
+/// Also remembers which files the code asked for, whether they are there or not.
+/// `None` once that's too many, or it wanted to know of all.
+pub struct Reading<'a> {
+    pub host: Noting<'a>,
+    pub read: RefCell<Option<BTreeSet<String>>>,
+}
+impl Host for Reading<'_> {
+    fn now(&self) -> u64 {
+        self.host.now()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        let mut read = self.read.borrow_mut();
+        // There can't be a file with a longer name.
+        if let Some(r) = read.as_mut().filter(|r| path.len() <= MAX_PATH && !r.contains(path)) {
+            r.insert(path.into());
+            if r.len() > READ {
+                *read = None;
+            }
+        }
+        self.host.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        *self.read.borrow_mut() = None;
+        self.host.files()
+    }
+    fn spent(&self, steps: u64) {
+        self.host.spent(steps);
+    }
+}
+
 /// Run a script: what to say about it, and the commands it gave. The error is
 /// why it failed, with what it printed.
 pub fn script(host: &Noting, code: &str) -> Result<(String, Vec<Value>), String> {

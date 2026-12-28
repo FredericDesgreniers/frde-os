@@ -13,6 +13,11 @@ instead (`--web` always does this). Anyone who has the whole address can use the
 machine, and the connection is plain HTTP, so keep it to networks you trust.
 `--name=x` runs a second, separate machine with its own disk.
 
+On a phone, that page brings up the keyboard when you tap a text, a finger scrolls, and two
+fingers zoom in. The keys are those of a US keyboard, so é arrives as e, and a letter of
+another alphabet not at all. The page has no automatic test, only what the machine tells it
+(e2e case `texts`).
+
 `--port=n` is for a machine that is always on. Its address stays the same, and only
 this computer can open it. Let something else pass it on to your own devices, such as
 `tailscale serve --bg --http=<n> http://127.0.0.1:<n>`. The secret last part of the
@@ -241,6 +246,46 @@ and which event led to it: a press leads to the commands that an app then gives,
 to the answers that these get later. What the agent does has the number of its request instead.
 `Runtime::run` in `crates/harness` is the one place every command passes, so
 that is where a later layer could judge them.
+
+## What screens are made of
+
+Five primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+will be familiar.
+
+| | |
+|---|---|
+| `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
+| `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
+| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
+| `input` | A line to type in. |
+| `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
+
+- Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
+  `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
+- The other components, such as `card`, `list`, `chart` and `button`, are short forms.
+  `preset.rs` writes each one in the primitives.
+- A component of an app's own is a function that returns a box.
+- **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
+  a row that doesn't fit breaks, on any screen. Where that makes no sense, as in a week, a box has a
+  `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
+  With a fixed `height` it scrolls down too. One can't be inside another.
+- **A word that has no room is cut**, and ends in an ellipsis.
+- **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
+- An `input` can have several `lines`. Enter then starts a new one.
+- A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
+- **Text can be read on any fill.** A colour that contrasts too little with what is behind it
+  is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
+- A property, colour or icon that doesn't exist is an error that says which ones do, so that
+  a model can correct itself.
+- A view has at most 1200 components, 14 deep. Its paths and arcs have at most 20,000 points
+  together, where a full arc counts for 181 and each point of a smooth path for 8.
+
+What is missing: photos, dragging one thing onto another, and anything that moves by itself,
+other than by drawing it again.
+
+`./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
+pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
+default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
 
 ## Apps
 

@@ -1,4 +1,9 @@
-use crate::see_through;
+use crate::{canvas::mix, see_through};
+
+/// What WCAG asks of normal text.
+const READABLE: f32 = 4.5;
+/// Black, but softer, for text on light colours.
+const INK: u32 = 0x10110f;
 
 /// Design tokens. Components only ever use these, never raw colours.
 ///
@@ -90,6 +95,13 @@ impl Theme {
 
     /// A colour as an app writes it. Tones follow the theme.
     pub fn color(&self, name: &str) -> Option<u32> {
+        // `blue/20` is 20% of it, over whatever is there.
+        if let Some((name, part)) = name.split_once('/') {
+            let part = part.trim_end_matches('%').parse::<u32>().ok().filter(|p| *p <= 100)?;
+            let color = self.color(name)?;
+            let solid = 255 - (color >> 24);
+            return Some((color & 0xffffff) | (255 - solid * part / 100) << 24);
+        }
         if let Some(hex) = name.strip_prefix('#') {
             let n = u32::from_str_radix(hex, 16).ok()?;
             return match hex.len() {
@@ -108,6 +120,9 @@ impl Theme {
             "warn" => self.warn,
             "bad" => self.bad,
             "background" => self.bg,
+            "card" => self.card,
+            "control" => self.control,
+            "edge" => self.edge,
             "clear" | "transparent" => see_through(self.bg, 100),
             "surface" => self.surface,
             "raised" => self.raised,
@@ -130,6 +145,26 @@ impl Theme {
         })
     }
 
+    /// This colour where it can be read on `bg`, and otherwise the nearest that can:
+    /// darker or lighter, whichever contrasts more. Whoever picks two colours, the
+    /// words on them stay readable.
+    pub fn readable(&self, color: u32, bg: u32) -> u32 {
+        let (color, bg) = (color & 0xffffff, bg & 0xffffff);
+        if contrast(color, bg) >= READABLE {
+            return color;
+        }
+        let end = match contrast(0, bg) > contrast(0xffffff, bg) {
+            true if contrast(INK, bg) >= READABLE => INK,
+            true => 0,
+            false => 0xffffff,
+        };
+        // Our own text colour has no hue to keep.
+        if color == self.text || color == self.on_accent {
+            return end;
+        }
+        (1..8).map(|i| mix(color, end, i * 32)).find(|c| contrast(*c, bg) >= READABLE).unwrap_or(end)
+    }
+
     /// How strongly the agent's light shines while it works.
     pub const fn glow(&self) -> u32 {
         if self.light { 200 } else { 64 }
@@ -145,11 +180,56 @@ impl Theme {
     }
 }
 
+/// How much light each value of a channel gives. A table, because there is no
+/// `powf` without an operating system.
+const LIGHT: [f32; 256] = {
+    let mut out = [0.0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let v = i as f32 / 255.0;
+        out[i] = if v <= 0.04045 {
+            v / 12.92
+        } else {
+            // v^2.4 is v^2 times the fifth root of v^2, which Newton finds.
+            let v = (v + 0.055) / 1.055;
+            let square = v * v;
+            let (mut root, mut n) = (1.0, 0);
+            while n < 24 {
+                root = (4.0 * root + square / (root * root * root * root)) / 5.0;
+                n += 1;
+            }
+            square * root
+        };
+        i += 1;
+    }
+    out
+};
+
+pub(crate) fn contrast(a: u32, b: u32) -> f32 {
+    let of = |c: u32| 0.2126 * LIGHT[(c >> 16 & 255) as usize] + 0.7152 * LIGHT[(c >> 8 & 255) as usize] + 0.0722 * LIGHT[(c & 255) as usize];
+    let (a, b) = (of(a), of(b));
+    (if a > b { a } else { b } + 0.05) / (if a > b { b } else { a } + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::wallpaper;
     extern crate std;
+
+    /// Any two colours that a model picks.
+    #[test]
+    fn text_is_readable_on_any_colour() {
+        for t in [Theme::DARK, Theme::LIGHT] {
+            for i in 0..4096u32 {
+                let of = |n: u32| ((n >> 8 & 15) * 0x110000) | ((n >> 4 & 15) * 0x1100) | ((n & 15) * 0x11);
+                for color in [t.text, t.muted, t.accent, of(i.wrapping_mul(1237) & 4095)] {
+                    let (bg, text) = (of(i), t.readable(color, of(i)));
+                    assert!(super::contrast(text, bg) >= READABLE && contrast(text, bg) >= 4.49, "{text:06x} for {color:06x} on {bg:06x}");
+                }
+            }
+        }
+    }
 
     fn luminance(c: u32) -> f64 {
         let ch = |s: u32| {

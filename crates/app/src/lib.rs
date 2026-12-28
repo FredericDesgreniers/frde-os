@@ -165,6 +165,8 @@ pub struct Program {
     pub hears: bool,
     /// What others can ask of it, and what each is about.
     pub actions: Vec<(String, String)>,
+    /// Whether every mistake in what it shows counts, as when it's tried out.
+    strict: bool,
 }
 
 /// The host while the code runs from the top.
@@ -191,7 +193,7 @@ impl Program {
         let (names, code) = read(code)?;
         let start = STATEMENT * code.len() as u64 + names.list.len() as u64 / PER_STEP;
         let room = names.size * TREE + code_len;
-        let mut p = Program { names, room, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, actions: vec![] };
+        let mut p = Program { names, room, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
@@ -290,7 +292,7 @@ impl Program {
             }
             Input::Press(p) => {
                 let mut actions = vec![];
-                let tree = show(&mut m, &mut actions).map_err(Fault::Broke)?;
+                let tree = show(&mut m, &mut actions, self.strict).map_err(Fault::Broke)?;
                 m.looked();
                 m.refill(STEPS);
                 let (action, arg) = find(&tree, p).map_err(Fault::Refused)?;
@@ -343,7 +345,7 @@ impl Program {
     pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
         let birth = AtBirth(host, self.born);
         let (mut m, _) = self.wake(vars, host, &birth)?;
-        show(&mut m, &mut vec![])
+        show(&mut m, &mut vec![], self.strict)
     }
 }
 
@@ -423,7 +425,7 @@ fn fitting(vars: &Json) -> Result<(), String> {
     Ok(())
 }
 
-fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
+fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, String> {
     m.looking = true;
     let shown = match m.global("view") {
         Some(f) => m.call(&f, vec![], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))),
@@ -438,9 +440,18 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
         Some(v) => v,
         None => return Err("view() returned nothing".into()),
     };
-    let node: Node = serde_json::from_value(tree).map_err(|e| wrong(&e))?;
-    node.validate(&mut |_| Ok(())).map_err(|e| wrong(&e.0))?;
-    Ok(node)
+    let read = |tree: &Json| {
+        let node = Node::deserialize(tree).map_err(|e| start(&e, 500))?;
+        node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
+        Ok(node)
+    };
+    // One that is being tried out hears of every mistake. One that is in use may be
+    // from before some of them were mistakes.
+    let node = match read(&tree) {
+        Err(why) if !strict => read(&Node::as_before(tree)).map_err(|_: String| why),
+        node => node,
+    };
+    node.map_err(|e| wrong(&e))
 }
 
 /// What there is to see of an app that has no view().
@@ -458,8 +469,8 @@ fn without_a_screen(m: &mut Machine) -> Node {
 pub fn buttons(tree: &Node) -> Vec<(String, Json)> {
     let mut out = vec![];
     tree.walk(&mut |n| {
-        if let Node::Button { label, action, .. } = n {
-            out.push((label.clone(), action.clone()));
+        if let Some((label, action)) = n.press() {
+            out.push((label, action.clone()));
         }
     });
     out
@@ -587,7 +598,6 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
         }
         Json::Object(mut o) => {
             let kind = o.get("type").and_then(Json::as_str).unwrap_or("").to_string();
-            let canvas = pixels || kind == "canvas";
             for (k, v) in o.iter_mut() {
                 let old = core::mem::take(v);
                 *v = match (k.as_str(), old) {
@@ -596,20 +606,25 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
                     ("text" | "label" | "title" | "detail" | "badge" | "placeholder", Json::Null) => Json::String(String::new()),
                     ("value", Json::Number(n)) if kind == "stat" || kind == "input" => Json::String(n.to_string()),
                     ("value", Json::Number(n)) => whole(&n),
-                    ("primary" | "mono", v) => Json::Bool(!matches!(v, Json::Null | Json::Bool(false))),
-                    (_, Json::Number(n)) if canvas => whole(&n),
+                    ("primary" | "mono" | "bold" | "strike" | "stretch" | "smooth" | "center", v) => Json::Bool(!matches!(v, Json::Null | Json::Bool(false))),
+                    (_, Json::Number(n)) => whole(&n),
+                    // What is left of `chosen && "accent"`.
+                    (_, Json::Bool(false)) => Json::Null,
+                    // A list of components, and not of numbers or parts of a text.
+                    ("children" | "items" | "points", v @ Json::Array(_)) => tidy(v, false).unwrap_or(Json::Null),
                     ("shapes", v) => {
                         let mut out = vec![];
                         shapes(v, &mut out);
                         Json::Array(out)
                     }
-                    (_, v @ (Json::Array(_) | Json::Object(_))) => tidy(v, canvas).unwrap_or(Json::Null),
+                    (_, v @ (Json::Array(_) | Json::Object(_))) => tidy(v, true).unwrap_or(Json::Null),
                     (_, v) => v,
                 };
             }
             o.retain(|_, v| !v.is_null());
             Some(Json::Object(o))
         }
+        // Only what is measured in pixels: `"50%"` stays a text.
         Json::Number(n) if pixels => Some(whole(&n)),
         v => Some(v),
     }
@@ -689,8 +704,10 @@ fn try_all(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> R
         if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }
     };
     let (mut app, did) = App::start(code, saved, host)?;
+    app.program.strict = true;
     check(did, &app)?;
     let first = app.view(host)?;
+    first.slip().map_err(|e| e.0)?;
     let begun = app.vars.clone();
     for round in 0..3 {
         for _ in 0..if app.program.ticks { 20 } else { 0 } {

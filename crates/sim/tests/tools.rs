@@ -70,6 +70,13 @@ impl Desk {
         let results = self.call.request["results"].as_array().unwrap();
         results[results.len().saturating_sub(n)..].to_vec()
     }
+    /// Save `a.js` under this many names. It's too slow to do that in one step.
+    fn save_many(&mut self, name: &str, many: usize) {
+        for n in (0..many).step_by(4) {
+            self.step(json!((n..many.min(n + 4)).map(|n| json!({"do": "view.save", "name": format!("{name}{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+        }
+        assert_eq!(self.rt.state().views.len(), many);
+    }
     /// One command, and what came of it.
     fn give(&mut self, command: Value) -> String {
         self.step(json!([command]))[0]["result"].as_str().unwrap().to_string()
@@ -604,15 +611,81 @@ fn files_change_what_apps_can_do() {
     assert!(heard(&rt) > before);
 }
 
-/// What an app says of itself is asked for again after words were erased.
+/// As slow as an app may be to start, with as much code as fits many times.
+fn slow_to_start(rest: &str) -> String {
+    format!("const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); {rest}//{}", "x".repeat(200_000))
+}
+
+/// What an app says of itself is asked for again after words were erased, also when
+/// there are too many apps to ask all of them before the model has to know.
 #[test]
 fn erased_words_leave_what_apps_can_do() {
-    let mut d = Desk::new(&[("diary", "secret words")]);
-    let code = "const actions = {look: {about: 'has ' + read('diary'), run() { return 1 }}}";
-    d.step(json!([{"do": "view.save", "name": "R", "code": code}]));
-    assert_eq!(d.call.request["actions"]["R"]["look"], "has secret words");
-    d.step(json!([{"do": "file.erase", "path": "diary"}]));
-    assert!(!d.call.request["actions"].to_string().contains("secret words"), "{}", d.call.request["actions"]);
+    let code = slow_to_start("const actions = {look: {about: 'has ' + read('diary') + read('w'), run() { return 1 }}}");
+    let mut d = Desk::with(&[("diary", "secret words"), ("a.js", &code)], 131_072);
+    d.save_many("R", 32);
+    assert_eq!(d.call.request["actions"]["R31"]["look"], "has secret wordsnull");
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string())).unwrap();
+    // The request already waits for the apps when the words are erased, so it doesn't wait again.
+    d.rt.submit(2000, Actor::User, Command::FileWrite { path: "w".into(), content: "x".into() }).unwrap();
+    d.rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    assert!(d.timed(|rt| rt.pump(2000).unwrap()).is_empty());
+    d.rt.submit(2000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let asked = d.timed(|rt| rt.pump(2000).unwrap()).remove(0);
+    let actions = asked.request["actions"].to_string();
+    assert!(actions.contains("has null") && !actions.contains("secret words"), "{actions}");
+}
+
+/// Apps that need files to start are looked at again when those change. However often
+/// that is, the model is asked, and the others hear what happens.
+#[test]
+fn changing_files_hold_nobody_up() {
+    let code = slow_to_start("const actions = {a: {about: 'does it', run() { return files().length }}}; files(); function view() { return ['x'] }");
+    let mut d = Desk::with(&[("a.js", &code)], 131_072);
+    d.save_many("v", 28);
+    d.step(json!([{"do": "view.save", "name": "z", "code": "let state = {n: 0}; function event() { state.n++ } function view() { return ['x'] }"}]));
+    let heard = |d: &Desk| d.rt.state().views["z"].vars["state"]["n"].as_u64().unwrap();
+    let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
+    d.rt.effect_done(1000, d.call.id, ended()).unwrap();
+    let (before, mut asked, mut busy, mut calls) = (heard(&d), 0, 0, 0);
+    for n in 0..4 {
+        d.rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        for i in 0..5 {
+            // One that is new each time, and one that changes.
+            d.timed(|rt| rt.submit(2000, Actor::User, Command::FileWrite { path: "w".into(), content: format!("{n} {i}") }).unwrap());
+            calls += 1;
+            let starts = d.timed(|rt| rt.pump(2000).unwrap());
+            busy += (d.rt.worked() > MAX_WORK) as u32;
+            if let Some(s) = starts.first() {
+                assert_eq!(s.request["actions"].as_object().unwrap().len(), 28);
+                d.rt.effect_done(2000, s.id, ended()).unwrap();
+                asked += 1;
+                break;
+            }
+        }
+    }
+    println!("asked {asked} times in {calls} calls, {busy} of them busy, z heard {}", heard(&d) - before);
+    assert!(asked == 4 && busy >= 4, "asked {asked} times, busy {busy} times");
+    assert!(heard(&d) >= before + 2, "{} {before}", heard(&d));
+}
+
+/// One command can change thousands of files. Next to large apps that takes no longer.
+#[test]
+fn many_files_change_at_once() {
+    let large = format!("function view() {{ return ['x'] }} //{}", "x".repeat(200_000));
+    let mut d = Desk::with(&[("a.js", &large)], 131_072);
+    d.save_many("v", 28);
+    let start = d.rt.state().events;
+    for n in 0..3000 {
+        d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("f{n}"), content: "x".into() }).unwrap();
+    }
+    let end = d.rt.state().events;
+    let back = |n: u64| json!({"do": "rewind", "event": n});
+    d.step(json!([back(start)]));
+    assert_eq!(d.rt.state().files.len(), 1);
+    let (there, _) = (d.cost, d.step(json!([back(end), back(start), back(end)])));
+    println!("{there:?}, then {:?} with {} files", d.cost, d.rt.state().files.len());
+    assert!(d.rt.state().files.len() > 3000);
+    assert!(there.0.max(d.cost.0) < 1000, "{there:?} {:?}", d.cost);
 }
 
 /// When many apps hear of the same thing, they don't all do their work at once.

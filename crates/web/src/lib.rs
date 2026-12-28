@@ -39,8 +39,8 @@ pub enum Event {
     Click(i32, i32),
     /// The pointer moved with its button down.
     Drag(i32, i32),
-    /// Pixels, downwards.
-    Wheel(i32),
+    /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
+    Pan(i32, i32, i32, i32),
     Size(i32, i32),
     /// How many pixels a phone's keyboard covers at the bottom, or is about to.
     Covered(i32),

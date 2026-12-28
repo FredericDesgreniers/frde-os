@@ -14,6 +14,8 @@ pub enum To {
     WordRight,
     Start,
     End,
+    /// Before this byte.
+    At(usize),
 }
 
 /// Something you do to the text you're typing.
@@ -77,6 +79,7 @@ fn find(text: &str, from: usize, to: To) -> usize {
         To::WordRight => text.len() - after.trim_start_matches(|c| !word(c)).trim_start_matches(word).len(),
         To::Start => 0,
         To::End => text.len(),
+        To::At(place) => text.floor_char_boundary(place),
     }
 }
 

@@ -15,7 +15,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
 use fos_ui::Theme;
@@ -138,6 +138,17 @@ struct Learned {
     hears: bool,
     /// Its actions, and what each does.
     actions: Vec<(String, String)>,
+    /// The files that its code read, or asked for, as it started. `None` if any may matter.
+    read: Option<BTreeSet<String>>,
+    /// One of them changed since. It still counts for whoever can't wait.
+    old: bool,
+    /// When this was found out, counted in `uses`.
+    at: u64,
+}
+impl Learned {
+    fn has_read(&self, path: &str) -> bool {
+        self.read.as_ref().is_none_or(|r| r.contains(path))
+    }
 }
 
 /// Bytes of the path to a variable of an app.
@@ -255,13 +266,17 @@ impl<D: BlockDevice> Runtime<D> {
             self.rhythm.remove(name);
             self.learned.remove(name);
         }
-        // An app may read a file before anything else. So what it says of itself may be
-        // words of it, also ones that are being erased, and it may fail without it.
-        if matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. }) {
-            let views = &self.state.views;
-            let reads = |name: &String| views.get(name).is_some_and(|v| v.code.contains("read") || v.code.contains("files"));
-            self.learned.retain(|name, _| !reads(name));
-            self.programs.retain(|name, _| !reads(name));
+        // An app may read a file before anything else, so what it can do may change with it.
+        // One command can change thousands of files, so this only looks up a path.
+        if let Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } = &ev.body {
+            self.learned.values_mut().filter(|l| !l.old).for_each(|l| l.old = l.has_read(path));
+        }
+        // What it says of itself may be words of a file. These don't stay for anybody.
+        if let Body::EraseStarted { path } = &ev.body {
+            for l in self.learned.values_mut().filter(|l| l.old || l.has_read(path)) {
+                (l.old, l.actions) = (true, vec![]);
+            }
+            self.programs.clear();
         }
         if self.batch.is_empty() {
             self.since = self.now;
@@ -715,8 +730,16 @@ impl<D: BlockDevice> Runtime<D> {
             known.used = self.uses;
             return Ok(known.program.clone());
         }
-        let p = Rc::new(Program::new(&v.code, v.born, &self.host())?);
-        self.programs.insert(name.into(), Known { code: v.code.clone(), born: v.born, program: p.clone(), used: self.uses });
+        let host = tools::Reading { host: self.host(), read: RefCell::new(Some(BTreeSet::new())) };
+        let made = Program::new(&v.code, v.born, &host);
+        let read = host.read.into_inner();
+        let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
+        let learned = Learned { hears, actions, read, old: false, at: self.uses };
+        let code = v.code.clone();
+        let born = v.born;
+        self.learned.insert(name.into(), learned);
+        let p = Rc::new(made?);
+        self.programs.insert(name.into(), Known { code, born, program: p.clone(), used: self.uses });
         // Better to read some again than to have no memory left. It's rare: this is
         // enough for dozens of everyday apps. The one in use stays, whatever it takes.
         while self.programs.len() > 1 {
@@ -739,22 +762,28 @@ impl<D: BlockDevice> Runtime<D> {
     /// What an app is for, or `None` if finding out is too much for now, because it
     /// takes running its code.
     fn learned(&mut self, name: &str) -> Option<&Learned> {
-        if !self.learned.contains_key(name) {
+        if self.learned.get(name).is_none_or(|l| l.old) {
             if self.busy() {
                 return None;
             }
-            let learned = self.program(name).map_or(Learned::default(), |p| Learned { hears: p.hears, actions: p.actions.clone() });
-            self.learned.insert(name.into(), learned);
+            self.programs.remove(name);
+            // This notes it, also when it fails.
+            let _ = self.program(name);
         }
         self.learned.get(name)
     }
 
     /// What each app can be asked to do, or `None` if finding out is too much for now.
     fn actions(&mut self) -> Option<Value> {
-        let names: Vec<String> = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")).map(|(n, _)| n.clone()).collect();
+        let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions"));
+        let mut names: Vec<(u64, String)> = apps.map(|(n, _)| (self.learned.get(n).map_or(0, |l| l.at), n.clone())).collect();
+        // First those of which nothing is known, so that this ends however often files change.
+        names.sort();
         let mut out = serde_json::Map::new();
-        for name in names {
-            let known = &self.learned(&name)?.actions;
+        for (_, name) in names {
+            // If there's no time to look again, something old is better than to wait.
+            self.learned(&name);
+            let known = &self.learned.get(&name)?.actions;
             if !known.is_empty() {
                 let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -936,8 +965,13 @@ impl<D: BlockDevice> Runtime<D> {
     fn run_hearing(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
-        let mut names: Vec<(u64, String)> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, v)| (v.heard, n.clone())).collect();
-        // Whoever has waited longest goes first.
+        // Whoever has waited longest goes first. After them those that didn't hear anything
+        // when they were looked at, though a file may have changed that.
+        let order = |n: &String, v: &crate::View| match self.learned.get(n) {
+            Some(l) if !l.hears => (true, l.at),
+            _ => (false, v.heard),
+        };
+        let mut names: Vec<((bool, u64), String)> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, v)| (order(n, v), n.clone())).collect();
         names.sort();
         for (_, name) in names {
             let Some(known) = self.learned(&name) else { return };
@@ -1078,7 +1112,7 @@ impl<D: BlockDevice> Runtime<D> {
                 };
                 let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
                 need(size <= MAX_SENT, "that view is too large")?;
-                tree.validate(&mut |a| parse_command(a).map(|_| ())).map_err(|e| e.0)
+                tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
                 let app = s.views.get(name).filter(|v| v.is_app());

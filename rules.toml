@@ -513,7 +513,7 @@ test = "crates/sim/tests/tools.rs asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.rs"
-code = "self.learned.retain(|name, _| !reads(name));"
+code = "(l.old, l.actions) = (true, vec![]);"
 without = ""
 test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
 
@@ -541,9 +541,16 @@ test = "crates/sim/tests/tools.rs busy_apps_hold_nobody_up"
 [[rule]]
 rule = "What an app can do is found out again when files changed"
 file = "crates/harness/src/runtime.rs"
-code = "self.programs.retain(|name, _| !reads(name));"
-without = ""
+code = "l.old = l.has_read(path)"
+without = "()"
 test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
+
+[[rule]]
+rule = "What was known of an app is good enough for a request that would have to wait"
+file = "crates/harness/src/runtime.rs"
+code = "&self.learned.get(&name)?.actions"
+without = "&self.learned(&name)?.actions"
+test = "crates/sim/tests/tools.rs changing_files_hold_nobody_up"
 
 [[rule]]
 rule = "What is too long isn't written out to find that out"
@@ -569,7 +576,7 @@ test = "crates/sim/tests/tools.rs large_apps_leave_room"
 [[rule]]
 rule = "Large apps that don't do anything take no time"
 file = "crates/harness/src/runtime.rs"
-code = "!self.learned.contains_key(name)"
+code = "self.learned.get(name).is_none_or(|l| l.old)"
 without = "true"
 test = "crates/sim/tests/tools.rs large_apps_rest"
 
@@ -712,7 +719,49 @@ test = "crates/sim/tests/screen.rs random_input_a"
 
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
+file = "crates/ui/src/arrange.rs"
+code = "width + dots > r.w << 6 && text.pop().is_some()"
+without = "false"
+test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"
+
+[[rule]]
+rule = "A view can't ask for more points than there is memory to draw"
+file = "crates/ui/src/node.rs"
+code = "count.points > MAX_POINTS"
+without = "false"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+[[rule]]
+rule = "What is out of sight in a box that scrolls can still be reached with the keyboard"
 file = "crates/ui/src/layout.rs"
-code = "cx.fitted(&p.value.to_string(), Style::CAPTION, w - name_w - GAP)"
-without = "p.value.to_string()"
-test = "crates/sim/tests/screen.rs fuzz_trees_c"
+code = "rect.is_empty() && inside.is_none()"
+without = "rect.is_empty()"
+test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything"
+
+[[rule]]
+rule = "An app from before there were primitives still opens"
+file = "crates/app/src/lib.rs"
+code = "read(&Node::as_before(&tree)).map_err(|_: String| why)"
+without = "Err(why)"
+test = "crates/app/tests/language.rs an_old_app_still_opens"
+
+[[rule]]
+rule = "A box that can't scroll any further leaves the wheel to the page"
+file = "crates/shell/src/lib.rs"
+code = "self.scroll_box(*n, (0, dy))"
+without = "{ self.scroll_box(*n, (0, dy)); true }"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "Nothing scrolls behind an open conversation"
+file = "crates/shell/src/lib.rs"
+code = "self.content.contains(x, y) && !self.agent.is_open()"
+without = "self.content.contains(x, y)"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "Nothing scrolls behind the pill or the bubble"
+file = "crates/shell/src/lib.rs"
+code = "!self.agent.covers(x, y)"
+without = "true"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"

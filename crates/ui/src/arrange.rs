@@ -1,0 +1,1220 @@
+//! Where everything goes. Each step goes through the tree once: `needs` asks how
+//! wide things want to be, `solve` gives them a width and learns their height,
+//! `settle` gives them that height, and `emit` draws them.
+//!
+//! A width always comes from around something and a height from inside it, so no
+//! box can stick out at the side, whatever a model writes.
+use crate::{
+    canvas::CLEAR,
+    layout::{breaks_by, Ctx, Scroll, Within},
+    prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
+    Font, Node, Op, Rect, Style, Target, Tone,
+};
+use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
+use core::ops::Range;
+
+/// Nothing wants to be wider than this, so that many together still fit in a number.
+const WIDE: i32 = 100_000;
+
+#[allow(clippy::large_enum_variant, reason = "almost everything is a box or a text, and a pointer to each would only add work. Not `expect`: with 32-bit pointers it is small enough")]
+pub(crate) enum Kind<'a> {
+    Frame(Cow<'a, Frame>, Vec<Item<'a>>),
+    Text(Cow<'a, Text>),
+    Icon(&'a Icon),
+    Input(&'a Node),
+    Canvas(&'a Node),
+}
+
+/// A primitive that is to be placed.
+pub(crate) struct Item<'a> {
+    pub kind: Kind<'a>,
+    pub place: Place,
+    /// Whether it glows when an agent changes it.
+    pub card: bool,
+    pub needs: Option<(i32, i32)>,
+}
+
+/// One that has its size, and its place in the one around it.
+pub(crate) struct Part<'a> {
+    item: Item<'a>,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    /// The height that shows all of it.
+    whole: i32,
+    /// From its top to the line that its first text stands on.
+    base: i32,
+    kids: Vec<Part<'a>>,
+    how: How,
+    /// The size of what is in it, if it scrolls.
+    inside: Option<(i32, i32)>,
+}
+
+enum How {
+    Plain,
+    /// The lines of a text, and the size it got.
+    Lines(Vec<Range<usize>>, Style),
+    /// Which children are on each line of a row, and how high that is.
+    Rows(Vec<(Range<usize>, i32)>),
+    /// The cell of each child, and what the rows need: a height and a share of the rest.
+    Grid(Vec<Area>, Vec<Need>),
+}
+
+#[derive(Clone, Copy)]
+struct Area {
+    col: usize,
+    row: usize,
+    cols: usize,
+    rows: usize,
+}
+
+/// What something asks for along one direction.
+#[derive(Clone, Copy)]
+struct Need {
+    want: i32,
+    least: i32,
+    most: i32,
+    /// Its share of what is left. With one, `want` doesn't count.
+    share: i32,
+}
+impl Need {
+    fn exactly(n: i32) -> Need {
+        Need { want: n, least: n, most: n, share: 0 }
+    }
+}
+
+/// The highest that anything can be.
+const HIGHEST: i32 = 1_000_000;
+/// In less than this, a word that doesn't fit is cut. In more, it's an address or the like, and goes on below.
+const NARROW: i32 = 120;
+
+/// What each gets of `room`. It's never more than that together.
+fn divide(room: i32, needs: &[Need]) -> Vec<i32> {
+    let room = room.max(0) as i64;
+    let mut out: Vec<i64> = needs.iter().map(|n| if n.share > 0 { n.least } else { n.want.max(n.least) } as i64).collect();
+    let total: i64 = out.iter().sum();
+    if total > room {
+        let soft: i64 = needs.iter().zip(&out).map(|(n, o)| o - n.least as i64).sum();
+        let over = (total - room).min(soft);
+        if soft > 0 {
+            let mut seen = 0;
+            for (o, n) in out.iter_mut().zip(needs) {
+                let from = seen;
+                seen += *o - n.least as i64;
+                *o -= over * seen / soft - over * from / soft;
+            }
+        }
+        let total: i64 = out.iter().sum();
+        if total > room {
+            let mut seen = 0;
+            for o in &mut out {
+                let from = seen;
+                seen += *o;
+                *o = room * seen / total - room * from / total;
+            }
+        }
+    } else if needs.iter().any(|n| n.share > 0) {
+        let mut open: Vec<bool> = needs.iter().map(|n| n.share > 0).collect();
+        loop {
+            let taken: i64 = out.iter().zip(&open).filter(|(_, open)| !**open).map(|(o, _)| *o).sum();
+            let (free, shares) = (room - taken, needs.iter().zip(&open).filter(|(_, o)| **o).map(|(n, _)| n.share as i64).sum::<i64>());
+            if shares == 0 {
+                break;
+            }
+            // Those that need more than their share come first, and then those that take less.
+            let fits = |n: &Need, short: bool| {
+                let part = free * n.share as i64 / shares;
+                if short { part >= n.least as i64 } else { part <= n.most.max(n.least) as i64 }
+            };
+            let mut settled = false;
+            for short in [true, false] {
+                for i in 0..needs.len() {
+                    if !settled && open[i] && !fits(&needs[i], short) {
+                        out[i] = if short { needs[i].least } else { needs[i].most.max(needs[i].least) } as i64;
+                        open[i] = false;
+                        settled = true;
+                    }
+                }
+            }
+            if !settled {
+                let mut seen = 0;
+                for (o, n) in out.iter_mut().zip(needs).zip(&open).filter(|(_, open)| **open).map(|(x, _)| x) {
+                    let from = seen;
+                    seen += n.share as i64;
+                    *o = free * seen / shares - free * from / shares;
+                }
+                break;
+            }
+        }
+    }
+    out.into_iter().map(|n| n as i32).collect()
+}
+
+fn px(s: Option<Size>) -> Option<i32> {
+    match s {
+        Some(Size::Px(n)) => Some(n),
+        _ => None,
+    }
+}
+fn part(of: i32, hundredths: i32) -> i32 {
+    (of as i64 * hundredths as i64 / 10_000) as i32
+}
+
+impl Part<'_> {
+    pub fn height(&self) -> i32 {
+        self.h
+    }
+}
+
+impl<'a> Item<'a> {
+    pub fn new(kind: Kind<'a>, place: Place) -> Item<'a> {
+        Item { kind, place, card: false, needs: None }
+    }
+    pub fn is_empty_box(&self) -> bool {
+        matches!(&self.kind, Kind::Frame(_, kids) if kids.is_empty())
+    }
+    /// Whether it takes the width there is when nothing says how wide it is.
+    fn spreads(&self) -> bool {
+        match &self.kind {
+            Kind::Input(_) => true,
+            Kind::Canvas(n) => matches!(n, Node::Canvas { stretch: true, .. } | Node::Canvas { wide: true, .. }),
+            _ => false,
+        }
+    }
+}
+
+/// How far to move something this large, to be at the start, middle or end.
+fn offset(at: Pos, room: i32, size: i32) -> i32 {
+    let free = (room - size).max(0);
+    match at {
+        Pos::Px(n) => n.min(free),
+        Pos::Part(n) => part(room, n).min(free),
+        Pos::Start | Pos::Stretch => 0,
+        Pos::Center => free / 2,
+        Pos::End => free,
+    }
+}
+fn side(a: Option<Align>, otherwise: Pos) -> Pos {
+    match a {
+        None => otherwise,
+        Some(Align::Start | Align::Baseline | Align::Between) => Pos::Start,
+        Some(Align::Center) => Pos::Center,
+        Some(Align::End) => Pos::End,
+        Some(Align::Stretch) => Pos::Stretch,
+    }
+}
+
+/// How the parts of a text look: from which byte on, how, and in which colour.
+type Runs = Vec<(usize, Style, String)>;
+
+fn style_of(t: &Text) -> Style {
+    let wanted = match t.size {
+        0 if t.mono => 13,
+        0 => 15,
+        n => n.clamp(1, 999),
+    };
+    let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
+    let bold = t.bold.unwrap_or(size >= 20);
+    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size }
+}
+
+fn runs(t: &Text, style: Style) -> Runs {
+    let mut at = 0;
+    let mut out = vec![];
+    for s in &t.spans {
+        let font = match s.bold {
+            _ if s.mono => Font::Mono,
+            Some(true) => Font::Semibold,
+            Some(false) => Font::Regular,
+            None => style.font,
+        };
+        out.push((at, Style { font, size: style.size }, s.color.clone()));
+        at += s.text.len();
+    }
+    if out.is_empty() {
+        out.push((0, style, String::new()));
+    }
+    out
+}
+fn run_at(runs: &Runs, at: usize) -> usize {
+    runs.partition_point(|r| r.0 <= at).max(1) - 1
+}
+
+fn baseline(style: Style) -> i32 {
+    let size = style.size as i32;
+    (style.line_height() - size) / 2 + size - size / 6
+}
+
+/// The pads of a frame this wide, which never take more than half of it.
+fn sides(f: &Frame, w: i32) -> (i32, i32) {
+    let [_, r, _, l] = f.pad.0;
+    if l + r <= w / 2 { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
+}
+
+/// What the columns or rows are. More than were given are as large as they need to be.
+fn tracks(t: &Option<Tracks>, count: usize, room: i32, gap: i32) -> Vec<Size> {
+    match t {
+        None => vec![],
+        Some(Tracks::Each(all)) => all.clone(),
+        Some(Tracks::Same(n, size)) => vec![*size; *n as usize],
+        Some(Tracks::Min(least)) => vec![Size::Fill(1); ((room + gap) / (least + gap).max(1)).clamp(1, MAX_TRACKS).min(count.max(1) as i32) as usize],
+    }
+}
+
+/// Which cell each child of a grid is in. Those that don't say go to the next free one.
+fn cells(kids: &[Item], cols: usize) -> (Vec<Area>, usize) {
+    let mut taken: Vec<bool> = vec![];
+    let mut out = vec![];
+    let (mut row, mut col) = (0, 0);
+    let last = MAX_TRACKS as usize;
+    for k in kids {
+        let of = |c: &Option<Cell>| c.map(|c| (c.0 as usize - 1, c.1 as usize));
+        let (at_col, at_row) = (of(&k.place.col), of(&k.place.row));
+        let start = at_col.map(|c| c.0.min(cols - 1));
+        let (wide, high) = (at_col.map_or(1, |c| c.1.min(cols - start.unwrap_or(0))), at_row.map_or(1, |r| r.1));
+        let free = |taken: &Vec<bool>, r: usize, c: usize| {
+            c + wide <= cols && (r..r + high).all(|r| (c..c + wide).all(|c| !taken.get(r * cols + c).copied().unwrap_or(false)))
+        };
+        let (r, c) = match (at_row, start) {
+            (Some((r, _)), Some(c)) => (r, c),
+            (Some((r, _)), None) => (r, (0..cols).find(|c| free(&taken, r, *c)).unwrap_or(0)),
+            (None, Some(c)) => {
+                let mut r = row + (c < col) as usize;
+                while r < last && !free(&taken, r, c) {
+                    r += 1;
+                }
+                (row, col) = (r, c + wide);
+                (r, c)
+            }
+            (None, None) => {
+                while row < last && !free(&taken, row, col) {
+                    col += 1;
+                    if col >= cols {
+                        (row, col) = (row + 1, 0);
+                    }
+                }
+                (row, col)
+            }
+        };
+        let (r, high) = (r.min(last - 1), high.min(last - r.min(last - 1)));
+        taken.resize(taken.len().max((r + high) * cols), false);
+        for r in r..r + high {
+            taken[r * cols + c..][..wide].fill(true);
+        }
+        out.push(Area { col: c, row: r, cols: wide, rows: high });
+    }
+    let rows = out.iter().map(|a| a.row + a.rows).max().unwrap_or(0);
+    (out, rows)
+}
+
+/// The start of each track, and where the one after the last would start.
+fn starts(sizes: &[i32], gap: i32) -> Vec<i32> {
+    let mut at = 0;
+    let mut out = vec![0];
+    for s in sizes {
+        at += s + gap;
+        out.push(at);
+    }
+    out
+}
+
+impl<'a> Ctx<'a> {
+    fn longest(&mut self, text: &str, runs: &Runs, breaks: fn(char) -> bool) -> i32 {
+        let (mut most, mut now) = (0, 0);
+        for (i, c) in text.char_indices() {
+            now = if breaks(c) { 0 } else { self.fonts.advance(runs[run_at(runs, i)].1, c).saturating_add(now) };
+            most = most.max(now);
+        }
+        most.saturating_add(63) >> 6
+    }
+
+    /// The narrowest that is any use, and the width that shows everything best.
+    fn needs(&mut self, item: &mut Item<'a>) -> (i32, i32) {
+        if let Some(known) = item.needs {
+            return known;
+        }
+        let (mut least, mut best) = match &mut item.kind {
+            Kind::Text(t) => {
+                let (text, runs) = (t.plain(), runs(t, style_of(t)));
+                let best = self.longest(&text, &runs, |c| c == '\n');
+                let word = self.longest(&text, &runs, char::is_whitespace).min(200);
+                (if t.lines == 1 { word.min(48) } else { word }, best)
+            }
+            Kind::Icon(i) => (icon_size(i), icon_size(i)),
+            Kind::Input(_) => (120, 240),
+            Kind::Canvas(Node::Canvas { width, stretch, wide, .. }) => (if *stretch || *wide { 120 } else { *width }.min(*width).min(160), *width),
+            Kind::Canvas(_) => (0, 0),
+            Kind::Frame(f, kids) => {
+                let inner = self.inner(f, kids);
+                let pads = f.pad.0[1] + f.pad.0[3];
+                let mut best = inner.1 + pads;
+                if let (Some([a, b]), Some(Size::Px(h))) = (f.ratio, item.place.height) {
+                    best = best.max((h as i64 * a.clamp(1, 1000) as i64 / b.clamp(1, 1000) as i64) as i32);
+                }
+                // What is on a button stays on one line if it can.
+                let button = !f.action.is_null() && best <= 240;
+                let least = match f.scroll {
+                    Some(n) => {
+                        best = best.max(n + pads);
+                        best.min(120)
+                    }
+                    None if button => best,
+                    None => inner.0 + pads,
+                };
+                (least, best)
+            }
+        };
+        if let Some(n) = px(item.place.width) {
+            (least, best) = (n, n);
+        }
+        let most = px(item.place.max).unwrap_or(i32::MAX);
+        let low = px(item.place.min).unwrap_or(0);
+        best = best.min(most).max(low).clamp(0, WIDE);
+        least = least.min(best).max(low);
+        item.needs = Some((least, best));
+        (least, best)
+    }
+
+    /// The same, for what is in a box.
+    fn inner(&mut self, f: &Frame, kids: &mut [Item<'a>]) -> (i32, i32) {
+        let across = if kids.is_empty() { 0 } else { f.gap.1 };
+        if f.is_grid() {
+            let sizes = tracks(&f.columns, kids.len(), 960, across);
+            let cols = sizes.len().max(1);
+            let (areas, _) = cells(kids, cols);
+            let (mut low, mut high) = (vec![0; cols], vec![0; cols]);
+            for (k, a) in kids.iter_mut().zip(areas) {
+                let (l, h) = self.needs(k);
+                if a.cols == 1 {
+                    (low[a.col], high[a.col]) = (low[a.col].max(l), high[a.col].max(h));
+                }
+            }
+            // Equal columns are as wide as the widest needs.
+            let widest = sizes.iter().zip(&high).map(|(s, h)| if let Size::Fill(n) = s { h / n } else { 0 }).max().unwrap_or(0);
+            for (i, s) in sizes.iter().enumerate() {
+                match s {
+                    Size::Px(n) => (low[i], high[i]) = (*n, *n),
+                    Size::Fill(n) => (low[i], high[i]) = (low[i].min(40), widest.saturating_mul(*n).min(WIDE)),
+                    _ => {}
+                }
+            }
+            if let Some(Tracks::Min(n)) = f.columns {
+                (low, high) = (vec![n], vec![n; kids.len().clamp(1, 4)]);
+            }
+            let gaps = |n: usize| across * (n as i32 - 1);
+            (low.iter().sum::<i32>() + gaps(low.len()), high.iter().sum::<i32>() + gaps(high.len()))
+        } else {
+            let all: Vec<(i32, i32)> = kids.iter_mut().map(|k| {
+                let (l, h) = self.needs(k);
+                let x = if let Some(Pos::Px(x)) = k.place.x { x } else { 0 };
+                (l + x, h + x)
+            }).collect();
+            let gaps = across * (all.len() as i32 - 1).max(0);
+            let most = |f: fn(&(i32, i32)) -> i32| all.iter().map(f).max().unwrap_or(0);
+            match f.flow {
+                Flow::Row => (all.iter().map(|n| n.0).sum::<i32>() + gaps, all.iter().map(|n| n.1).sum::<i32>() + gaps),
+                Flow::Wrap => (most(|n| n.0), all.iter().map(|n| n.1).sum::<i32>() + gaps),
+                _ => (most(|n| n.0), most(|n| n.1)),
+            }
+        }
+    }
+
+    /// The width of something that has `room` for itself. `whole` is what a percentage is of.
+    fn width(&mut self, item: &mut Item<'a>, whole: i32, room: i32, stretch: bool) -> i32 {
+        let (_, best) = self.needs(item);
+        let fixed = matches!(item.kind, Kind::Icon(_) | Kind::Canvas(Node::Canvas { stretch: false, wide: false, .. }));
+        let w = match item.place.width {
+            Some(Size::Px(n)) => n,
+            Some(Size::Part(n)) => part(whole, n),
+            Some(Size::Fill(_)) => room,
+            None if stretch && !fixed => room,
+            _ => best,
+        };
+        w.min(px(item.place.max).unwrap_or(i32::MAX)).max(px(item.place.min).unwrap_or(0)).min(room).max(0)
+    }
+
+    pub(crate) fn solve(&mut self, mut item: Item<'a>, w: i32) -> Part<'a> {
+        let place = item.place.clone();
+        let nothing = Kind::Frame(Cow::Owned(Frame::default()), vec![]);
+        let kind = core::mem::replace(&mut item.kind, nothing);
+        let (mut h, base);
+        let (mut kids, mut how) = (vec![], How::Plain);
+        let mut inside = None;
+        item.kind = match kind {
+            Kind::Text(t) => {
+                let text = t.plain();
+                let mut style = style_of(&t);
+                // Rather a smaller text than a broken word.
+                while style.size > SIZES[0] && self.longest(&text, &runs(&t, style), char::is_whitespace) > w {
+                    style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
+                }
+                let runs = runs(&t, style);
+                let fonts = &mut *self.fonts;
+                let mut lines = breaks_by(&text, w, |i, c| fonts.advance(runs[run_at(&runs, i)].1, c));
+                if t.lines > 0 {
+                    lines.truncate(t.lines as usize);
+                }
+                // Where there is no room for a word, its start says more than a column of letters.
+                if w < NARROW {
+                    let space = |s: &str, end: bool| if end { s.ends_with(char::is_whitespace) } else { s.is_empty() || s.starts_with(char::is_whitespace) };
+                    if let Some(broken) = lines.iter().position(|l| !space(&text[..l.end], true) && !space(&text[l.end..], false)) {
+                        lines.truncate(broken + 1);
+                    }
+                }
+                h = lines.len() as i32 * style.line_height();
+                base = baseline(style);
+                how = How::Lines(lines, style);
+                Kind::Text(t)
+            }
+            Kind::Icon(i) => {
+                h = icon_size(i);
+                base = h - h / 8;
+                Kind::Icon(i)
+            }
+            Kind::Input(n) => {
+                h = self.input_height(n, w);
+                base = h - 13;
+                Kind::Input(n)
+            }
+            Kind::Canvas(n) => {
+                h = match n {
+                    Node::Canvas { height, wide: true, .. } => *height,
+                    Node::Canvas { width, height, stretch, .. } if *width > w || *stretch => (*height as i64 * w as i64 / *width as i64) as i32,
+                    Node::Canvas { height, .. } => *height,
+                    _ => 0,
+                }
+                .max(1);
+                base = h;
+                Kind::Canvas(n)
+            }
+            Kind::Frame(f, mut items) => {
+                let (left, right) = sides(&f, w);
+                let mut room = w - left - right;
+                if let Some(keep) = f.scroll {
+                    let (least, best) = self.inner(&f, &mut items);
+                    // Of a row, nothing is squeezed.
+                    let wants = if f.flow == Flow::Row && !f.is_grid() { best } else { least };
+                    room = room.max(keep).max(wants.min(4000));
+                    inside = Some((room + left + right, 0));
+                }
+                (h, kids, how) = self.solve_frame(&f, items, room);
+                kids.iter_mut().for_each(|k| k.x += left);
+                base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
+                h += f.pad.0[0] + f.pad.0[2];
+                // Room for the bar that says where you are.
+                if inside.is_some_and(|i| i.0 > w) {
+                    h += 10;
+                }
+                if let Some([a, b]) = f.ratio {
+                    h = h.max((w as i64 * b.clamp(1, 1000) as i64 / a.clamp(1, 1000) as i64) as i32);
+                }
+                Kind::Frame(f, vec![])
+            }
+        };
+        // Many levels of large ones could otherwise be more than a number holds.
+        let whole = h;
+        h = h.min(HIGHEST).max(px(place.height).unwrap_or(0));
+        if let Some(size) = &mut inside {
+            size.1 = h;
+            h = px(place.height).unwrap_or(h);
+        }
+        Part { item, x: 0, y: 0, w, h, whole, base, kids, how, inside }
+    }
+
+    fn solve_frame(&mut self, f: &Frame, mut items: Vec<Item<'a>>, room: i32) -> (i32, Vec<Part<'a>>, How) {
+        let mut kids = Vec::with_capacity(items.len());
+        let count = items.len() as i32;
+        if f.is_grid() {
+            // Many narrow columns can have less between them than was asked for.
+            let sizes = tracks(&f.columns, items.len(), room, f.gap.1);
+            let sizes = if sizes.is_empty() { vec![Size::Fill(1)] } else { sizes };
+            let gap = f.gap.1.min(room / (2 * sizes.len() as i32));
+            let (areas, used) = cells(&items, sizes.len());
+            let mut needs: Vec<Need> = sizes.iter().map(|s| match s {
+                Size::Px(n) => Need::exactly(*n),
+                Size::Part(n) => Need::exactly(part(room, *n)),
+                Size::Fill(n) => Need { want: 0, least: 0, most: i32::MAX, share: *n },
+                Size::Fit => Need::exactly(0),
+            }).collect();
+            for (k, a) in items.iter_mut().zip(&areas) {
+                if a.cols == 1 && sizes[a.col] == Size::Fit {
+                    let (least, want) = self.needs(k);
+                    let n = &mut needs[a.col];
+                    (n.want, n.least) = (n.want.max(want), n.least.max(least));
+                }
+            }
+            let widths = divide(room - gap * (sizes.len() as i32 - 1), &needs);
+            let at = starts(&widths, gap);
+            let across = side(f.justify, Pos::Stretch);
+            for (mut k, a) in items.into_iter().zip(&areas) {
+                let cell = at[a.col + a.cols] - gap - at[a.col];
+                let pos = k.place.x.unwrap_or(across);
+                let stretch = pos == Pos::Stretch || k.is_empty_box();
+                let w = self.width(&mut k, cell, cell, stretch);
+                let mut p = self.solve(k, w);
+                p.x = at[a.col] + offset(pos, cell, w);
+                kids.push(p);
+            }
+            let sizes = tracks(&f.rows, used, 0, 0);
+            let mut rows = vec![Need { want: 0, least: 0, most: i32::MAX, share: f.rows.is_none() as i32 }; used.max(sizes.len())];
+            for (r, s) in rows.iter_mut().zip(&sizes) {
+                *r = match s {
+                    Size::Px(n) => Need::exactly(*n),
+                    Size::Fill(n) => Need { want: 0, least: 0, most: i32::MAX, share: *n },
+                    _ => Need { want: 0, least: 0, most: i32::MAX, share: 0 },
+                };
+            }
+            let down = f.gap.0;
+            for spanning in [false, true] {
+                for (k, a) in kids.iter().zip(&areas).filter(|(_, a)| (a.rows > 1) == spanning) {
+                    let all = &mut rows[a.row..a.row + a.rows];
+                    let missing = k.h - all.iter().map(|r| r.least).sum::<i32>() - down * (a.rows as i32 - 1);
+                    // Rows of a fixed height keep it, and what doesn't fit is cut.
+                    if let Some(r) = all.iter_mut().rev().find(|r| r.most == i32::MAX).filter(|_| missing > 0) {
+                        r.least += missing;
+                    }
+                }
+            }
+            // Rows that share what is left are in proportion, also when nothing is.
+            if f.rows.is_some() {
+                let unit = rows.iter().filter(|r| r.share > 0).map(|r| (r.least + r.share - 1) / r.share).max().unwrap_or(0);
+                rows.iter_mut().filter(|r| r.share > 0).for_each(|r| r.least = unit * r.share);
+            }
+            rows.iter_mut().for_each(|r| r.want = r.want.max(r.least));
+            let h = rows.iter().map(|r| r.want).sum::<i32>() + down * (rows.len() as i32 - 1).max(0);
+            return (h, kids, How::Grid(areas, rows));
+        }
+        match f.flow {
+            Flow::Row | Flow::Wrap => {
+                let gap = f.gap.1.min(room / (2 * count).max(1));
+                let needs: Vec<Need> = items.iter_mut().map(|k| {
+                    let (least, best) = self.needs(k);
+                    let least = least.min(room);
+                    let most = px(k.place.max).unwrap_or(i32::MAX);
+                    match k.place.width {
+                        Some(Size::Px(n)) => Need::exactly(n.min(room)),
+                        Some(Size::Part(n)) => Need { want: part(room, n), least: least.min(part(room, n)), most, share: 0 },
+                        Some(Size::Fill(n)) => Need { want: best, least, most, share: n },
+                        None if k.spreads() => Need { want: best, least, most, share: 1 },
+                        _ => Need { want: best, least, most, share: 0 },
+                    }
+                }).collect();
+                let mut lines: Vec<Range<usize>> = vec![];
+                let mut used = 0;
+                for (i, n) in needs.iter().enumerate() {
+                    let takes = if f.flow == Flow::Wrap { n.want.min(room) } else { n.least };
+                    match lines.last_mut() {
+                        Some(l) if used + gap + takes <= room => {
+                            l.end = i + 1;
+                            used += gap + takes;
+                        }
+                        _ => {
+                            lines.push(i..i + 1);
+                            used = takes;
+                        }
+                    }
+                }
+                let mut items = items.into_iter();
+                let mut rows = vec![];
+                for line in lines {
+                    let n = line.len() as i32;
+                    let widths = divide(room - gap * (n - 1), &needs[line.clone()]);
+                    let free = room - gap * (n - 1) - widths.iter().sum::<i32>();
+                    let (mut x, between) = match f.justify {
+                        Some(Align::Center) => (free / 2, 0),
+                        Some(Align::End) => (free, 0),
+                        Some(Align::Between) if n > 1 => (0, free / (n - 1)),
+                        _ => (0, 0),
+                    };
+                    for (k, w) in items.by_ref().take(line.len()).zip(widths) {
+                        let mut p = self.solve(k, w);
+                        p.x = x;
+                        x += w + gap + between;
+                        kids.push(p);
+                    }
+                    let line_kids = &kids[line.clone()];
+                    let mut h = line_kids.iter().map(|k| k.h).max().unwrap_or(0);
+                    if f.align == Some(Align::Baseline) {
+                        let base = line_kids.iter().map(|k| k.base).max().unwrap_or(0);
+                        h = line_kids.iter().map(|k| base - k.base + k.h).max().unwrap_or(0);
+                    }
+                    rows.push((line, h));
+                }
+                let h = rows.iter().map(|r| r.1).sum::<i32>() + f.gap.0 * (rows.len() as i32 - 1).max(0);
+                (h, kids, How::Rows(rows))
+            }
+            Flow::Layers => {
+                let across = side(f.justify, Pos::Stretch);
+                for mut k in items {
+                    let pos = k.place.x.unwrap_or(across);
+                    let from = match pos {
+                        Pos::Px(n) => n.min(room - 1).max(0),
+                        Pos::Part(n) => part(room, n).min(room - 1).max(0),
+                        _ => 0,
+                    };
+                    let w = self.width(&mut k, room, room - from, pos == Pos::Stretch);
+                    let mut p = self.solve(k, w);
+                    p.x = from + if from == 0 { offset(pos, room, w) } else { 0 };
+                    kids.push(p);
+                }
+                let bottom = |k: &Part| k.h + if let Some(Pos::Px(y)) = k.item.place.y { y } else { 0 };
+                (kids.iter().map(bottom).max().unwrap_or(0), kids, How::Plain)
+            }
+            _ => {
+                let across = side(f.align, Pos::Stretch);
+                for mut k in items {
+                    let pos = k.place.x.unwrap_or(across);
+                    let stretch = pos == Pos::Stretch || k.is_empty_box();
+                    let w = self.width(&mut k, room, room, stretch);
+                    let mut p = self.solve(k, w);
+                    p.x = offset(pos, room, w);
+                    kids.push(p);
+                }
+                let h = kids.iter().map(|k| k.h).sum::<i32>() + f.gap.0 * (count - 1).max(0);
+                (h, kids, How::Plain)
+            }
+        }
+    }
+
+    /// Give it a height, and with that everything in it a place.
+    pub(crate) fn settle(&mut self, p: &mut Part<'a>, h: i32) {
+        p.h = h.max(0);
+        let Kind::Frame(f, _) = &p.item.kind else { return };
+        let [mut top, _, mut bottom, _] = f.pad.0;
+        // What scrolls has all the height it wants inside.
+        let h = if let Some(size) = &mut p.inside {
+            size.1 = p.h.max(p.whole.min(HIGHEST));
+            size.1
+        } else {
+            p.h
+        };
+        // What is too low gives up its pads first.
+        let short = p.whole - h;
+        if short > 0 && top + bottom > 0 {
+            let keep = (top + bottom - short).max(2.min(top + bottom));
+            (top, bottom) = (keep * top / (top + bottom), keep - keep * top / (top + bottom));
+        }
+        let room = (h - top - bottom).max(0);
+        let gap = f.gap.0;
+        let tall = |k: &Part, room: i32, stretch: bool| {
+            let k_h = k.item.place.height;
+            match k_h {
+                Some(Size::Fill(_)) => room,
+                Some(Size::Part(n)) => part(room, n).max(k.whole.min(HIGHEST)),
+                None if stretch || k.item.is_empty_box() && k.kids.is_empty() && k.h == 0 => room,
+                _ => k.h,
+            }
+        };
+        match &p.how {
+            How::Grid(areas, rows) => {
+                let mut rows = rows.clone();
+                rows.iter_mut().filter(|r| r.share > 0).for_each(|r| r.want = r.least);
+                let heights = divide(room - gap * (rows.len() as i32 - 1).max(0), &rows);
+                let at = starts(&heights, gap);
+                let down = side(f.align, Pos::Stretch);
+                for (k, a) in p.kids.iter_mut().zip(areas) {
+                    let cell = at[a.row + a.rows] - gap - at[a.row];
+                    let pos = k.item.place.y.unwrap_or(down);
+                    let h = tall(k, cell, pos == Pos::Stretch).min(cell);
+                    k.y = top + at[a.row] + offset(pos, cell, h);
+                    self.settle(k, h);
+                }
+            }
+            How::Rows(lines) => {
+                let mut y = top;
+                let one = lines.len() == 1;
+                let level = f.align == Some(Align::Baseline);
+                let down = side(f.align, Pos::Center);
+                for (line, h) in lines {
+                    let line_h = if one { room } else { *h };
+                    let kids = &mut p.kids[line.clone()];
+                    let base = kids.iter().map(|k| k.base).max().unwrap_or(0);
+                    for k in kids {
+                        let pos = k.item.place.y.unwrap_or(down);
+                        let h = tall(k, line_h, pos == Pos::Stretch).min(line_h);
+                        k.y = y + if level { base - k.base } else { offset(pos, line_h, h) };
+                        self.settle(k, h);
+                    }
+                    y += h + gap;
+                }
+            }
+            _ if f.flow == Flow::Layers => {
+                let down = side(f.align, Pos::Stretch);
+                for k in &mut p.kids {
+                    let pos = k.item.place.y.unwrap_or(down);
+                    let from = match pos {
+                        Pos::Px(n) => n.min(room),
+                        Pos::Part(n) => part(room, n),
+                        _ => 0,
+                    };
+                    let h = match k.item.place.height {
+                        // Here the place decides, so that a long text can't move the rest.
+                        Some(Size::Px(n)) => n,
+                        Some(Size::Part(n)) => part(room, n),
+                        Some(Size::Fill(_)) => room - from,
+                        _ => tall(k, room, pos == Pos::Stretch),
+                    }
+                    .min(room - from);
+                    k.y = top + from + if from == 0 { offset(pos, room, h) } else { 0 };
+                    self.settle(k, h);
+                }
+            }
+            _ => {
+                let gaps = gap * (p.kids.len() as i32 - 1).max(0);
+                let needs: Vec<Need> = p.kids.iter().map(|k| match k.item.place.height {
+                    Some(Size::Fill(n)) => Need { want: k.h, least: k.h, most: i32::MAX, share: n },
+                    Some(Size::Part(n)) => Need { want: part(room, n).max(k.whole.min(HIGHEST)), least: k.whole.min(HIGHEST), most: i32::MAX, share: 0 },
+                    _ => Need::exactly(k.h),
+                }).collect();
+                let cut = needs.iter().map(|n| n.least).sum::<i32>() + gaps > room;
+                // What comes first matters most.
+                let heights = if cut { needs.iter().map(|n| n.least).collect() } else { divide(room - gaps, &needs) };
+                let free = (room - gaps - heights.iter().sum::<i32>()).max(0);
+                let (mut y, between) = match f.justify {
+                    Some(Align::Center) => (free / 2, 0),
+                    Some(Align::End) => (free, 0),
+                    Some(Align::Between) if heights.len() > 1 => (0, free / (heights.len() as i32 - 1)),
+                    _ => (0, 0),
+                };
+                for (k, h) in p.kids.iter_mut().zip(heights) {
+                    k.y = top + y;
+                    self.settle(k, h.min((room - y).max(0)));
+                    y += h + gap + between;
+                }
+            }
+        }
+    }
+
+    /// Draw it at `x, y`. `bg` is the colour behind it, and `fg` that of text which doesn't say its own.
+    pub(crate) fn emit(&mut self, p: &Part<'a>, x: i32, y: i32, bg: u32, fg: Option<u32>) {
+        let rect = Rect::new(x + p.x, y + p.y, p.w, p.h);
+        if rect.w <= 0 || rect.h <= 0 {
+            // Still counted, because cards are known by their number.
+            self.skip(p);
+            return;
+        }
+        let cut = p.h < p.whole && p.inside.is_none();
+        let (first, clip, within) = (self.scene.ops.len(), self.clip, self.within);
+        if cut {
+            self.clip = Some(clip.map_or(rect, |c| c.intersect(&rect)));
+            if let Some(w) = &mut self.within {
+                w.reach = w.reach.intersect(&rect);
+            }
+        }
+        self.emit_inside(p, rect, bg, fg);
+        if cut {
+            (self.clip, self.within) = (clip, within);
+            self.group(first, rect);
+        }
+    }
+
+    /// Cut everything from this op on to this place.
+    fn group(&mut self, first: usize, rect: Rect) {
+        let mut ops = self.scene.ops.split_off(first);
+        ops.iter_mut().for_each(|o| o.shift(-rect.x, -rect.y));
+        self.scene.forget_caret(first);
+        self.scene.ops.push(Op::Group { rect, ops });
+    }
+
+    /// Draw what is in a box that scrolls, as far as it's scrolled.
+    fn emit_scrolled(&mut self, p: &Part<'a>, size: (i32, i32), r: Rect, bg: u32, fg: Option<u32>) {
+        let n = self.scene.scrolls.len();
+        let most = ((size.0 - r.w).max(0), (size.1 - r.h).max(0));
+        let at = self.scrolled.get(&n).map_or((0, 0), |a| (a.0.clamp(0, most.0), a.1.clamp(0, most.1)));
+        let seen = self.clip.map_or(r, |c| c.intersect(&r));
+        self.scene.scrolls.push(Scroll { rect: seen, at, most });
+        let (first, clip, within) = (self.scene.ops.len(), self.clip, self.within);
+        let from = (r.x - at.0, r.y - at.1);
+        self.clip = Some(seen);
+        self.within = Some(Within { n, from, reach: if seen.is_empty() { seen } else { Rect::new(from.0, from.1, size.0, size.1) } });
+        for k in &p.kids {
+            self.emit(k, from.0, from.1, bg, fg);
+        }
+        (self.clip, self.within) = (clip, within);
+        self.group(first, r);
+        // How much there is, and which part of it this is.
+        let color = crate::canvas::see_through(self.theme.readable(self.theme.muted, bg), 40);
+        let bar = |room: i32, all: i32, at: i32| {
+            let long = (room as i64 * room as i64 / all.max(1) as i64).max(24) as i32;
+            (at as i64 * (room - long) as i64 / (all - room).max(1) as i64, long)
+        };
+        if most.0 > 0 && r.w > 60 && r.h > 12 {
+            let (x, w) = bar(r.w - 8, size.0 - 8, at.0);
+            let rect = Rect::new(r.x + 4 + x as i32, r.y + r.h - 4, w, 3);
+            self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
+        }
+        if most.1 > 0 && r.h > 60 && r.w > 12 {
+            let (y, h) = bar(r.h - 8, size.1 - 8, at.1);
+            let rect = Rect::new(r.x + r.w - 4, r.y + 4 + y as i32, 3, h);
+            self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
+        }
+    }
+
+    fn skip(&mut self, p: &Part<'a>) {
+        if p.item.card {
+            self.scene.card(Rect::default());
+        }
+        if p.inside.is_some() {
+            self.scene.scrolls.push(Scroll::default());
+        }
+        p.kids.iter().for_each(|k| self.skip(k));
+    }
+
+    fn color(&self, name: &str, bg: u32, fg: Option<u32>) -> u32 {
+        let muted = name == "muted";
+        let given = if name.is_empty() || muted { None } else { self.theme.color(name) };
+        let color = match (given, fg) {
+            (Some(c), _) => c,
+            // On a colour of its own, muted is a quieter version of what is there.
+            (None, Some(fg)) if muted => crate::canvas::mix(fg, bg, 64),
+            (None, None) if muted => self.theme.muted,
+            (None, fg) => fg.unwrap_or(self.theme.text),
+        };
+        self.theme.readable(color, bg)
+    }
+
+    fn emit_inside(&mut self, p: &Part<'a>, r: Rect, bg: u32, fg: Option<u32>) {
+        let t = *self.theme;
+        match &p.item.kind {
+            Kind::Frame(f, _) => {
+                let fills: Vec<u32> = f.fill.0.iter().filter_map(|c| t.color(c)).collect();
+                let edge = t.color(&f.border);
+                let radius = f.radius.clamp(0, 2000);
+                match (&fills[..], edge) {
+                    ([], None) => {}
+                    ([], Some(edge)) => self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR }),
+                    ([fill], edge) if radius == 0 && edge.is_none() => self.scene.ops.push(Op::Fill { rect: r, color: *fill }),
+                    ([fill], edge) => self.scene.ops.push(Op::Panel { rect: r, radius, border: edge.unwrap_or(*fill), fill: *fill }),
+                    ([from, to, ..], edge) => {
+                        self.scene.ops.push(Op::Shade { rect: r, radius, from: *from, to: *to });
+                        if let Some(edge) = edge {
+                            self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR });
+                        }
+                    }
+                }
+                if p.item.card {
+                    let seen = self.clip.map_or(r, |c| c.intersect(&r));
+                    self.scene.card(seen);
+                }
+                let over = |under: u32, c: u32| crate::canvas::mix(under, c, 256 - (c >> 24));
+                let bg = match fills[..] {
+                    [] => bg,
+                    [one] => over(bg, one),
+                    [from, to, ..] => over(bg, crate::canvas::mix(from, to, 128) | (from >> 24) << 24),
+                };
+                let fg = if !f.color.is_empty() {
+                    t.color(&f.color)
+                } else if fills.iter().any(|c| c >> 24 < 128) && t.readable(t.muted, bg) != t.muted {
+                    // On a colour where our own don't work, start again from what does.
+                    Some(t.readable(t.text, bg))
+                } else {
+                    fg
+                };
+                let focused = !f.action.is_null() && self.hit(r, Target::Button { action: f.action.clone() });
+                if let Some(size) = p.inside {
+                    self.emit_scrolled(p, size, r, bg, fg);
+                } else {
+                    p.kids.iter().for_each(|k| self.emit(k, r.x, r.y, bg, fg));
+                }
+                if focused {
+                    // Two lines, so focus shows without relying on colour.
+                    let ring = t.readable(t.text, bg);
+                    self.scene.ops.push(Op::Panel { rect: r, radius, border: ring, fill: CLEAR });
+                    self.scene.ops.push(Op::Panel { rect: r.inset(1), radius: (radius - 1).max(0), border: ring, fill: CLEAR });
+                }
+            }
+            Kind::Text(text) => {
+                let How::Lines(lines, style) = &p.how else { return };
+                let (plain, runs) = (text.plain(), runs(text, *style));
+                let name = match text.tone {
+                    _ if !text.color.is_empty() => &text.color,
+                    Tone::Normal => "",
+                    Tone::Muted => "muted",
+                    Tone::Accent => "accent",
+                    Tone::Good => "good",
+                    Tone::Warn => "warn",
+                    Tone::Bad => "bad",
+                };
+                let color = self.color(name, bg, fg);
+                let high = style.line_height();
+                let shown = lines.len().min((r.h / high).max(1) as usize);
+                for (n, line) in lines.iter().take(shown).enumerate() {
+                    // The last line says so if there is more.
+                    let more = n + 1 == shown && !plain[line.end..].trim().is_empty();
+                    self.text_line(&plain, line.clone(), &runs, more, Rect::new(r.x, r.y + n as i32 * high, r.w, high), text, (bg, color));
+                }
+            }
+            Kind::Icon(i) => {
+                let color = self.color(&i.color, bg, fg);
+                let size = icon_size(i).min(r.w);
+                if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
+                    self.scene.ops.push(Op::Icon { rect: Rect::new(r.x, r.y, size, size), name, color });
+                }
+            }
+            Kind::Input(n) => self.input(n, r.x, r.y, r.w),
+            Kind::Canvas(n) => self.picture(n, r.x, r.y, r.w),
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
+    fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (bg, color): (u32, u32)) {
+        let mut text = plain[line.clone()].trim_end().to_string();
+        let mut wide = |s: &str| s.char_indices().map(|(i, c)| self.fonts.advance(runs[run_at(runs, line.start + i)].1, c)).sum::<i32>();
+        let mut width = wide(&text);
+        if more {
+            let dots = wide("…");
+            while width + dots > r.w << 6 && text.pop().is_some() {
+                width = wide(&text);
+            }
+            text = format!("{}…", text.trim_end());
+            width = wide(&text);
+        }
+        // There isn't even room for one letter.
+        if width > r.w << 6 {
+            return;
+        }
+        let width = (width + 63) >> 6;
+        let from = r.x + offset(side(t.align, Pos::Start), r.w, width);
+        let mut pen = 0;
+        let mut at = 0;
+        while at < text.len() {
+            let run = run_at(runs, line.start + at);
+            // To where the next part begins. The dots belong to the last one.
+            let end = runs.get(run + 1).map_or(text.len(), |n| (n.0 - line.start).min(text.len()));
+            let end = text.floor_char_boundary(end).max(at + 1).min(text.len());
+            let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
+            let (_, style, own) = &runs[run];
+            let color = if own.is_empty() { color } else { self.color(own, bg, None) };
+            self.line(from + (pen >> 6), r.y, *style, color, &text[at..end]);
+            pen += text[at..end].chars().map(|c| self.fonts.advance(*style, c)).sum::<i32>();
+            at = end;
+        }
+        if t.strike && width > 0 {
+            self.scene.ops.push(Op::Fill { rect: Rect::new(from, r.y + r.h / 2 + 1, width.min(r.w), 1), color });
+        }
+    }
+}
+
+/// A few sizes, so that few have to be kept.
+fn icon_size(i: &Icon) -> i32 {
+    let wanted = if i.size == 0 { 18 } else { i.size.clamp(1, 999) };
+    [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96].into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow};
+    use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
+    use serde_json::{json, Value};
+
+    struct Nothing;
+    impl Data for Nothing {
+        fn files(&self) -> Vec<FileRow> { vec![] }
+        fn timers(&self) -> Vec<TimerRow> { vec![] }
+        fn file(&self, _: &str) -> Option<String> { None }
+    }
+    fn node(v: Value) -> Node {
+        let n: Node = serde_json::from_value(v).unwrap();
+        n.validate(&mut |_| Ok(())).unwrap();
+        n
+    }
+    fn show(v: Value, width: i32) -> Scene {
+        layout(&node(v), width, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None)
+    }
+    fn wrong(v: Value) -> String {
+        match serde_json::from_value::<Node>(v) {
+            Ok(n) => n.validate(&mut |_| Ok(())).unwrap_err().0,
+            Err(e) => e.to_string(),
+        }
+    }
+    /// Where everything filled with red is, also in what was cut.
+    fn red(s: &Scene) -> Vec<Rect> {
+        fn of(ops: &[Op], x: i32, y: i32, out: &mut Vec<Rect>) {
+            for op in ops {
+                match op {
+                    Op::Fill { rect, color: 0xe5484d } => out.push(Rect { x: rect.x + x, y: rect.y + y, ..*rect }),
+                    Op::Group { rect, ops } => of(ops, x + rect.x, y + rect.y, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        of(&s.ops, 0, 0, &mut out);
+        out
+    }
+    fn a(mut v: Value) -> Value {
+        v["type"] = json!("box");
+        v["fill"] = json!("red");
+        v
+    }
+
+    #[test]
+    fn a_schedule_is_a_grid() {
+        let long = json!({"type": "text", "text": "Words that need far more room than half an hour has, whatever the size of the screen is"});
+        let day = json!({"type": "grid", "columns": [50, "fill", "fill"], "rows": {"count": 48, "size": 20}, "gap": [0, 10], "children": [
+            a(json!({"col": 2, "row": [3, 4]})), a(json!({"col": [2, 2], "row": 9, "children": [long]})), a(json!({"col": 3, "row": [4, 2]}))
+        ]});
+        let s = show(day, 470);
+        // What is in it can't move the hours.
+        assert_eq!(s.height, 960);
+        assert_eq!(red(&s), [Rect::new(60, 40, 200, 80), Rect::new(60, 160, 410, 20), Rect::new(270, 60, 200, 40)]);
+    }
+
+    #[test]
+    fn a_month_goes_on_after_its_first_day() {
+        let days: Vec<Value> = (0..31).map(|d| a(if d == 0 { json!({"col": 3, "height": 10}) } else { json!({"height": 10}) })).collect();
+        let r = red(&show(json!({"type": "grid", "columns": 7, "children": days}), 700));
+        assert_eq!((r[0].x, r[0].y), (200, 0));
+        assert_eq!((r[5].x, r[5].y), (0, 10));
+        assert_eq!((r[30].x, r[30].y), (400, 40));
+    }
+
+    #[test]
+    fn rows_share_and_then_break() {
+        let row = json!({"type": "row", "gap": 10, "align": "stretch", "children": [
+            a(json!({"width": 100, "height": 30})), a(json!({"width": "fill", "min": 200})), a(json!({"width": "2fr", "min": 200}))
+        ]});
+        assert_eq!(red(&show(row.clone(), 1020)), [Rect::new(0, 0, 100, 30), Rect::new(110, 0, 300, 30), Rect::new(420, 0, 600, 30)]);
+        let narrow = red(&show(row, 320));
+        assert_eq!(narrow.iter().map(|r| (r.x, r.w)).collect::<Vec<_>>(), [(0, 100), (110, 210)]);
+        let cards: Vec<Value> = (0..5).map(|_| a(json!({"height": 10}))).collect();
+        let cards = json!({"type": "grid", "columns": {"min": 200}, "gap": 10, "children": cards});
+        let across = |w| red(&show(cards.clone(), w)).iter().filter(|r| r.y == 0).count();
+        assert_eq!((across(1050), across(630), across(300)), (5, 3, 1));
+    }
+
+    #[test]
+    fn layers_put_things_anywhere() {
+        let map = json!({"type": "layers", "height": 200, "children": [
+            a(json!({"x": "25%", "y": "50%", "width": 20, "height": 20})), a(json!({"x": "end", "y": "end", "width": "50%", "height": 10})), a(json!({"x": 390, "width": 100}))
+        ]});
+        assert_eq!(red(&show(map, 400)), [Rect::new(100, 100, 20, 20), Rect::new(200, 190, 200, 10), Rect::new(390, 0, 10, 200)]);
+        let bars = json!({"type": "row", "height": 100, "align": "end", "children": [a(json!({"width": 10, "height": "60%"})), a(json!({"width": 10, "height": "100%"}))]});
+        assert_eq!(red(&show(bars, 400)), [Rect::new(0, 40, 10, 60), Rect::new(10, 0, 10, 100)]);
+    }
+
+    /// What is cut can't be pressed where it can't be seen.
+    #[test]
+    fn nothing_hidden_can_be_pressed() {
+        let press = |h: i32| json!({"type": "box", "height": h, "action": {"do": "x"}, "label": "Go"});
+        let s = show(json!({"type": "grid", "rows": [50], "children": [{"type": "box", "children": [press(40), press(40), press(40)]}]}), 300);
+        assert_eq!(s.hits.iter().map(|h| h.rect).collect::<Vec<_>>(), [Rect::new(0, 0, 300, 40), Rect::new(0, 40, 300, 10)]);
+    }
+
+    #[test]
+    fn a_box_scrolls_when_there_is_no_room() {
+        let press = |label: &str| json!({"type": "box", "height": 40, "action": {"do": "x"}, "label": label});
+        let week = json!({"type": "grid", "columns": 5, "scroll": 500, "children": (0..5).map(|_| press("Day")).collect::<Vec<_>>()});
+        // With room, there is nothing to scroll.
+        assert_eq!(show(week.clone(), 800).scrolls[0].most, (0, 0));
+        let n = node(week);
+        let at = |x: i32| layout_scrolled(&n, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (x, 0))]));
+        let days = |x| at(x).hits.iter().map(|h| (h.rect.x, h.rect.w)).collect::<Vec<_>>();
+        assert_eq!((at(0).scrolls[0].most, days(0)[..3].to_vec()), ((200, 0), vec![(0, 100), (100, 100), (200, 100)]));
+        // The ones that can't be seen are still there to go to, by where they are.
+        let last = &at(0).hits[4];
+        assert!(last.rect.is_empty());
+        assert_eq!(last.inside, Some((0, Rect::new(400, 0, 100, 40))));
+        // Never further than the end.
+        assert_eq!(days(9999)[2..], [(0, 100), (100, 100), (200, 100)]);
+        // A row keeps the width of everything in it, and a height makes it go down.
+        let row = json!({"type": "row", "scroll": true, "gap": 10, "align": "start", "children": [a(json!({"width": 200, "height": 5})), a(json!({"width": 200, "height": 5}))]});
+        assert_eq!(red(&show(row, 300)), [Rect::new(0, 0, 200, 5), Rect::new(210, 0, 200, 5)]);
+        let list = show(json!({"type": "box", "scroll": true, "height": 100, "children": (0..5).map(|_| press("One")).collect::<Vec<_>>()}), 300);
+        assert_eq!((list.height, list.scrolls[0].most), (100, (0, 100)));
+        assert!(wrong(json!({"type": "box", "scroll": true, "children": [{"type": "box", "scroll": 5, "children": []}]})).contains("inside another"));
+    }
+
+    fn texts(s: &Scene) -> Vec<String> {
+        fn of(ops: &[Op], out: &mut Vec<String>) {
+            for op in ops {
+                match op {
+                    Op::Text { text, .. } => out.push(text.clone()),
+                    Op::Group { ops, .. } => of(ops, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        of(&s.ops, &mut out);
+        out
+    }
+
+    /// What passes the checks can still add up to more than a number holds.
+    #[test]
+    fn the_largest_numbers_fit() {
+        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); 1100], "size": 64});
+        let line = json!({"type": "canvas", "width": 1, "height": 9, "stretch": true, "shapes": [{"line": [-10000, -10000, 10000, 10000], "color": "red"}]});
+        let shares = json!(["1fr", {"count": 399, "size": "100fr"}]);
+        for v in [
+            long.clone(),
+            line,
+            json!({"type": "row", "children": vec![json!({"type": "row", "columns": shares, "children": [{"type": "text", "text": "W".repeat(4000), "size": 64}]}); 9]}),
+            json!({"type": "row", "children": [long]}),
+        ] {
+            let mut px = vec![0; 2000 * 300];
+            show(v, 2000).draw(&mut Canvas::new(&mut px, 2000, 300, 2000), &mut Fonts::new(), Rect::new(0, 0, 2000, 300), 0);
+        }
+    }
+
+    /// One box around everything says how wide the page is.
+    #[test]
+    fn a_page_is_as_wide_as_its_box() {
+        let page = |v: Value| node(v).page();
+        assert_eq!(page(json!({"type": "box", "children": []})), 1080);
+        assert_eq!(page(json!({"type": "box", "max": 1600, "children": []})), 1600);
+        assert_eq!(page(json!({"type": "box", "max": 600, "children": []})), 600);
+        assert_eq!(page(json!({"type": "box", "max": 3999, "children": []})), 2000);
+    }
+
+    #[test]
+    fn a_word_without_room_is_cut_once() {
+        let s = |w: i32| texts(&show(json!({"type": "box", "children": [{"type": "text", "text": "Accessibility audit", "size": 11, "width": w}]}), 300));
+        assert_eq!(s(200), ["Accessibility audit"]);
+        assert_eq!(s(80), ["Accessibility", "audit"]);
+        let cut = s(40);
+        assert!(cut.len() == 1 && cut[0].ends_with('…'), "{cut:?}");
+    }
+
+    #[test]
+    fn a_wide_chart_keeps_its_height_and_its_words_apart() {
+        let labels: Vec<Value> = (0..10).map(|i| json!({"text": format!("Day {i}"), "at": [i * 100, 180], "size": 11})).collect();
+        let mut shapes = vec![json!({"rect": [450, 50, 100, 100], "color": "red"})];
+        shapes.extend(labels);
+        let chart = json!({"type": "canvas", "width": 1000, "height": 200, "wide": true, "shapes": shapes});
+        let (large, small) = (show(chart.clone(), 1000), show(chart, 200));
+        assert_eq!((large.height, small.height), (200, 200));
+        assert_eq!(red(&small), [Rect::new(90, 50, 20, 100)]);
+        assert_eq!((texts(&large).len(), texts(&small)[0].as_str()), (10, "Day 0"));
+        assert!((3..8).contains(&texts(&small).len()), "{:?}", texts(&small));
+    }
+
+    #[test]
+    fn short_ways_mean_the_same() {
+        let long = json!({"type": "box", "justify": "center", "pad": 8, "fill": "accent", "action": {"do": "x"}, "width": 90, "children": [{"type": "text", "text": "Save", "align": "center"}]});
+        assert_eq!(node(json!({"type": "text", "text": "Save", "pad": 8, "fill": "accent", "action": {"do": "x"}, "width": 90})), node(long));
+        assert_eq!(node(json!({"type": "wrap", "gap": 8, "children": []})), node(json!({"type": "box", "flow": "wrap", "gap": 8, "children": []})));
+        assert!(matches!(node(json!({"type": "row", "children": []})), Node::Row { .. }));
+        // What is saved can be read again.
+        let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
+            {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
+        let n = node(all);
+        assert_eq!(node(serde_json::to_value(&n).unwrap()), n);
+    }
+
+    #[test]
+    fn mistakes_are_explained() {
+        for (v, why) in [
+            (json!({"type": "box", "margin": 8, "children": []}), "Use `gap` and `pad`"),
+            (json!({"type": "box", "fill": "blurple", "children": []}), "no colour \"blurple\""),
+            (json!({"type": "box", "width": "wide", "children": []}), "isn't a size"),
+            (json!({"type": "box", "action": {"do": "x"}, "children": []}), "needs text in it, or a `label`"),
+            (json!({"type": "icon", "name": "unicorn"}), "no icon \"unicorn\""),
+        ] {
+            let got = wrong(v);
+            assert!(got.contains(why), "{got}");
+        }
+        assert_eq!(node(json!({"type": "icon", "name": "trash-2", "action": {"do": "x"}})).press().unwrap().0, "trash-2".to_string());
+    }
+}

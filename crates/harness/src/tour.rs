@@ -6,7 +6,6 @@ use crate::{
 };
 use alloc::string::String;
 use fos_app::Input;
-use fos_ui::Node;
 use serde::{Deserialize, Serialize};
 
 /// What someone new does next.
@@ -52,7 +51,7 @@ impl Tour {
         // A model can answer with something to read, where there's nothing to try.
         let useful = open.and_then(|name| state.views.get(name)).is_some_and(|v| {
             let mut found = v.is_app();
-            v.tree.walk(&mut |n| found |= matches!(n, Node::Button { .. }));
+            v.tree.walk(&mut |n| found |= n.press().is_some());
             found
         });
         match self {

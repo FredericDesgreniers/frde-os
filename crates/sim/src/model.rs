@@ -330,10 +330,27 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
     }
 }
 
+/// A page with a box that scrolls both ways, full of things to press and type in,
+/// and with more below it.
+pub fn scrolling() -> Value {
+    let row = |r: usize| json!({"type": "row", "children": (0..12).map(|c| match (r + c) % 3 {
+        0 => json!({"type": "input", "name": format!("i{r}-{c}"), "width": 150}),
+        _ => json!({"type": "box", "width": 150, "height": 60, "fill": "card", "label": "Go", "action": {"do": "timer.set", "secs": 5, "label": "x"}}),
+    }).collect::<Vec<_>>()});
+    json!({"type": "box", "children": [
+        {"type": "box", "scroll": 2000, "height": 500, "children": (0..12).map(row).collect::<Vec<_>>()},
+        {"type": "box", "height": 2000, "fill": "card"},
+    ]})
+}
+
 /// Random component trees, some of them invalid or absurd.
 pub fn tree(rng: &mut Rng, depth: u32) -> Value {
     let words = ["", "ok", "A longer piece of text that has to wrap somewhere", "Ünïcødé 漢字 🙂", "x\ny\nz", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"];
     let w = |rng: &mut Rng| rng.pick(&words).to_string();
+    // What everything is made of comes half of the time.
+    if rng.below(2) == 0 {
+        return primitive(rng, depth, &w);
+    }
     let n = if depth > 6 { 3 + rng.below(12) } else { rng.below(15) };
     match n {
         0..=2 => {
@@ -360,4 +377,58 @@ pub fn tree(rng: &mut Rng, depth: u32) -> Value {
         13 => json!({"type": (*rng.pick(&["files", "timers", "divider"]))}),
         _ => json!({"type": "file", "path": "f1"}),
     }
+}
+
+/// A primitive with any of its properties, most of which make no sense together.
+fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value {
+    fn any(rng: &mut Rng, of: &[Value]) -> Value {
+        rng.pick(of).clone()
+    }
+    let sizes = [json!(0), json!(1), json!(40), json!(500), json!(1e18), json!("50%"), json!("100%"), json!("fill"), json!("3fr"), json!("fit")];
+    let places = [json!(0), json!(30), json!(99999), json!("70%"), json!("start"), json!("center"), json!("end"), json!("stretch")];
+    let cells = [json!(1), json!(3), json!([2, 3]), json!([1, 7]), json!([400, 400]), json!(0)];
+    let tracks = [json!(1), json!(7), json!(400), json!([40, "fill", "fit"]), json!({"count": 24, "size": 20}), json!({"min": 100}), json!(["20%", "2fr"])];
+    let colors = [json!("accent"), json!("card"), json!("blue/20"), json!("#ffffff"), json!("red"), json!("")];
+    let mut n = match rng.below(if depth > 9 { 4 } else { 9 }) {
+        0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
+        2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
+        3 => match rng.below(3) {
+            0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
+            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
+            _ => {
+                let mut shapes = vec![
+                    json!({"text": w(rng), "at": [rng.below(900), 9]}), json!({"text": w(rng), "at": [rng.below(900), 9]}),
+                    json!({"path": [[0, 0], [rng.below(900), 50], [i32::MAX, i32::MIN]], "width": rng.below(9), "color": "blue/50"}),
+                    json!({"arc": [50, 50, rng.below(5000), rng.next() as i32, rng.next() as i32], "width": rng.below(30)}),
+                ];
+                // Sometimes far too many.
+                if rng.below(4) == 0 {
+                    shapes.resize(rng.below(3000) as usize, json!({"arc": [400, 400, 4000, 0, 360], "width": 400}));
+                }
+                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": shapes})
+            }
+        },
+        _ => {
+            let children: Vec<_> = (0..rng.below(6)).map(|_| tree(rng, depth + 1)).collect();
+            let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});
+            for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
+                ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
+                ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)])] {
+                if rng.below(4) == 0 {
+                    f[key] = any(rng, all);
+                }
+            }
+            if rng.below(8) == 0 {
+                f["fill"] = json!(["#0000ff", "accent/30"]);
+            }
+            f
+        }
+    };
+    for (key, all) in [("width", &sizes[..]), ("height", &sizes), ("min", &sizes), ("max", &sizes), ("x", &places), ("y", &places), ("col", &cells), ("row", &cells)] {
+        if rng.below(6) == 0 && n["type"] != "canvas" {
+            n[key] = any(rng, all);
+        }
+    }
+    n
 }
