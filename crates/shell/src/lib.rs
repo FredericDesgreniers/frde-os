@@ -1074,11 +1074,16 @@ impl Shell {
         self.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
     }
 
+    /// Where a hand here is on the page, unless the agent has something in front of it.
+    fn reaches(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
+        on_page.then(|| self.on_page(x, y))
+    }
+
     /// A hand takes hold of the timeline, if that is here.
     fn grab(&mut self, x: i32, y: i32) -> bool {
-        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
-        let (px, py) = self.on_page(x, y);
-        let line = self.scene.hits.iter().find(|h| on_page && self.is_timeline(&h.target) && h.rect.contains(px, py));
+        let Some((px, py)) = self.reaches(x, y) else { return false };
+        let line = self.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(px, py));
         let Some(rect) = line.map(|h| h.rect) else { return false };
         self.history.grab(px - rect.x, rect.w);
         self.sliding = Some(x);
@@ -1170,8 +1175,7 @@ impl Shell {
                 return;
             }
         }
-        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
-        let boxes: Vec<usize> = if on_page { self.scrolls_at(x, y).rev().collect() } else { Vec::new() };
+        let boxes: Vec<usize> = if self.reaches(x, y).is_some() { self.scrolls_at(x, y).rev().collect() } else { Vec::new() };
         if dx != 0 && !self.agent.pan_pages(x, y, dx) {
             boxes.iter().any(|n| self.scroll_box(*n, (dx, 0)));
         }
