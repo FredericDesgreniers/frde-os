@@ -392,8 +392,8 @@ impl<'a> Ctx<'a> {
                 if let (Some([a, b]), Some(Size::Px(h))) = (f.ratio, item.place.height) {
                     best = best.max((h as i64 * a.clamp(1, 1000) as i64 / b.clamp(1, 1000) as i64) as i32);
                 }
-                // What is on a button stays on one line if it can.
-                let button = !f.action.is_null() && best <= 240;
+                // What is on a button stays on one line if it can, unless it says how narrow it may get.
+                let button = !f.action.is_null() && best <= 240 && item.place.min.is_none();
                 let least = match f.scroll {
                     Some(n) => {
                         best = best.max(n + pads);
@@ -472,7 +472,12 @@ impl<'a> Ctx<'a> {
         let fonts = &mut *self.fonts;
         let mut lines = breaks_by(&text, w, |i, before, c| step(fonts, &runs, i, before, c));
         if t.lines > 0 {
+            let more = lines.len() > t.lines as usize;
             lines.truncate(t.lines as usize);
+            // The last one is cut where its room ends, and not a whole word before that.
+            if let Some(last) = lines.last_mut().filter(|_| more) {
+                last.end = text[last.start..].find('\n').map_or(text.len(), |n| last.start + n).max(last.end);
+            }
         } else {
             lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| step(fonts, &runs, i, before, c));
         }
@@ -1062,18 +1067,21 @@ impl<'a> Ctx<'a> {
     #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
     fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (style, bg, color): (Style, u32, u32)) {
         let mut text = plain[line.clone()].trim_end().to_string();
-        let mut wide = |s: &str| {
+        let wide = |fonts: &mut Fonts, s: &str| {
             let mut before = None;
-            s.char_indices().map(|(i, c)| step(self.fonts, runs, line.start + i, before.replace(c), c)).sum::<i32>()
+            s.char_indices().map(|(i, c)| step(fonts, runs, line.start + i, before.replace(c), c)).sum::<i32>()
         };
-        let mut width = wide(&text);
+        let mut width = wide(self.fonts, &text);
+        let more = more || width > r.w << 6 && t.lines > 0;
         if more {
-            let dots = wide("…");
-            while width + dots > r.w << 6 && text.pop().is_some() {
-                width = wide(&text);
-            }
+            let (mut used, mut before) = (wide(self.fonts, "…"), None);
+            let end = text.char_indices().find(|(i, c)| {
+                used += step(self.fonts, runs, line.start + i, before.replace(*c), *c);
+                used > r.w << 6
+            });
+            text.truncate(end.map_or(text.len(), |(i, _)| i));
             text = format!("{}…", text.trim_end());
-            width = wide(&text);
+            width = wide(self.fonts, &text);
         }
         let rest = plain[line.start..].trim_end();
         // There isn't even room for one letter.
@@ -1355,6 +1363,9 @@ mod tests {
         assert_eq!(s(80), ["Accessibility", "audit"]);
         let cut = s(40);
         assert!(cut.len() == 1 && cut[0].ends_with('…'), "{cut:?}");
+        // One line is cut where its room ends, and not a whole word before that.
+        let line = texts(&show(json!({"type": "box", "children": [{"type": "text", "text": "Accessibility audit", "size": 11, "width": 92, "lines": 1}]}), 300));
+        assert!(line.len() == 1 && line[0].starts_with("Accessibility a") && line[0].ends_with('…'), "{line:?}");
     }
 
     #[test]

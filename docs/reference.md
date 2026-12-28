@@ -295,7 +295,7 @@ will be familiar.
   `preset.rs` writes each one in the primitives.
 - A component of an app's own is a function that returns a box.
 - **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
-  a row that doesn't fit breaks, on any screen. Where that makes no sense, as in a week, a box has a
+  a row that doesn't fit breaks, on any screen. A button is as wide as its words, or can shrink to its `min`. Where that makes no sense, as in a week, a box has a
   `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
   With a fixed `height` it scrolls down too. One can't be inside another.
 - **A word that has no room is cut**, and ends in an ellipsis.

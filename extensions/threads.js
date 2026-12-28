@@ -250,8 +250,8 @@ const icon = (name, color, size) => ({type: "icon", name, size: size || 16, colo
 const button = (label, f, primary) => ({type: "button", label, primary: !!primary, action: act(f)});
 // What is chosen has a colour, an edge and a mark, so that nobody needs to see the colour.
 const chip = (label, on, f, sign, plain) => row([(on || sign) && icon(on ? "check" : sign, on ? "accent" : "muted", 14), text(label, {size: 13, lines: 1})], {gap: 6, pad: [6, 12], radius: 999, width: "fit", fill: on ? "accent/18" : plain ? "clear" : "control", border: on ? "accent" : "clear", action: act(f)});
-// One that opens the choices for what it says, right there.
-const opens = (label, name, sign, first) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 5, pad: [6, 8], radius: 999, width: "fit", fill: menu === name ? "control" : "clear", action: act(() => { menu = menu === name ? "" : name; if (menu && first) first() })});
+// One that opens the choices for what it says, right there. Its name can be cut on a narrow screen.
+const opens = (label, name, sign, first) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 5, pad: [6, 8], radius: 999, width: "fit", min: 84, fill: menu === name ? "control" : "clear", action: act(() => { menu = menu === name ? "" : name; if (menu && first) first() })});
 const sign = (name, label, f) => row([icon(name, "text", 16)], {pad: 8, radius: 999, width: "fit", label, action: act(f)});
 // The two that someone's hand goes to all the time, beside what they write.
 const round = (name, label, f, main) => row([icon(name, "text", 18)], {pad: 11, radius: 999, width: "fit", label, fill: main ? "accent" : "control", action: act(f)});
@@ -663,12 +663,11 @@ function composer(o, h, title, inside, going) {
         {type: "input", name: "text", lines: 8, send: true, focus: true, width: "fill", value: state.drafts[id] || "", placeholder: going ? "Say something while it works" : "What should it do next?"},
         going && round("square", "Stop", () => tell(id, "stop", {})), round("arrow-up", "Send", () => send("auto"), true)
       ], {gap: 8, align: "end"}),
-      // In columns, a long name is cut on a narrow screen, and nothing goes on below.
-      {type: "box", flow: "grid", gap: 0, align: "center", columns: ["fit", "fit", ...(h.plan ? ["fit"] : []), "fill", ...(going ? ["fit"] : [])], children: [
+      row([
         opens([w.model || "Model", w.effort].filter(x => x).join(", "), "model", "cpu", models), opens(access(h.access), "access", "shield"),
-        h.plan && chip("Plans first", true, () => plan(id, h)), {type: "box"},
-        going && small("Queue", () => send("queue"))
-      ]}
+        h.plan && chip("Plans first", true, () => plan(id, h)),
+        going && row([small("Queue", () => send("queue"))], {width: "fill", justify: "end"})
+      ], {gap: 0})
     ])
   ], {foot: true, gap: 8, pad: [4, 0, 0, 0]});
 }
