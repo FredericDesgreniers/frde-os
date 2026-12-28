@@ -1464,6 +1464,27 @@ fn a_thread_in_a_copy_of_its_own() {
     assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "next"}));
 }
 
+/// On a new computer someone may write what to do before there is a project. Pressing Start always says something.
+#[test]
+fn the_first_project() {
+    let mut d = Desk::new();
+    d.w.t3.empty = true;
+    d.w.connect();
+    d.pass(2000);
+    d.press("New thread", json!({}));
+    assert!(d.shows().contains("T3 Code has no projects yet."), "{}", d.shows());
+    let asked = d.w.t3.messages.len();
+    d.press("Start", json!({"text": "Make a shop"}));
+    assert!(d.shows().contains("It needs a project to work in.") && d.w.t3.messages.len() == asked, "{}", d.shows());
+    // Someone adds one in T3 Code itself.
+    d.w.good(&put("t3://projects", json!({"id": "add-900", "folder": "/home/sam/site", "create": false})));
+    d.pass(1000);
+    assert!(d.shows().contains("In site") && d.shows().contains("Make a shop") && !d.shows().contains("It needs"), "{}", d.shows());
+    d.press("Start", json!({"text": "Make a shop"}));
+    d.pass(500);
+    assert_eq!(d.w.t3.messages.last().unwrap().1, "Make a shop");
+}
+
 /// The system's own agent reads threads, works with them and answers what they ask.
 #[test]
 fn what_the_agent_can_do() {
