@@ -382,6 +382,12 @@ fn a_hostile_page_changes_nothing() {
     }
 }
 
+/// A small part of that by itself, for the rule that it guards: that has to be quick on a busy computer.
+#[test]
+fn a_tab_only_joins_a_machine_that_it_asked() {
+    (20..24).for_each(hostile_notes_to_a_follower);
+}
+
 /// Returns how often each event was sent, and a box scrolled.
 fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 25], u32) {
     let (mut sent, mut moved) = ([0; 25], 0);

@@ -400,7 +400,7 @@ rule = "A tab only joins a machine that it asked"
 file = "crates/web/src/tabs.rs"
 code = "tab == me && !self.joined && self.asked.is_some()"
 without = "tab == me"
-test = "crates/sim/tests/browser.rs a_hostile_page_changes_nothing"
+test = "crates/sim/tests/browser.rs a_tab_only_joins_a_machine_that_it_asked"
 
 [[rule]]
 rule = "A tab that missed something starts from the state again"
