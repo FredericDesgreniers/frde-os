@@ -184,7 +184,9 @@ impl Machine {
         let mut c = Command::new("qemu-system-x86_64");
         c.args(["-m", "512", "-vga", "none", "-device", if self.sharp { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
         let mut machine = String::from("q35");
-        let shared = PathBuf::from(format!("/dev/shm/frde-os-{}", std::process::id()));
+        // One process can have several machines, each with a folder of its own.
+        let name = dir.file_name().unwrap().display();
+        let shared = PathBuf::from(format!("/dev/shm/frde-os-{}-{name}", std::process::id()));
         if self.share_memory {
             let file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared);
             self.memory = Some(Arc::new(file.expect("create shared memory")));
