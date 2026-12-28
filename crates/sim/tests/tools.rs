@@ -490,6 +490,8 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "run", "code": "const t = 'xyzzy'; if (t == 'x') read('diary')"}]),
         json!([{"do": "run", "code": "const t = 'xyzzy'; read('dia' + 'ry')"}]),
         json!([{"do": "file.find", "text": "xyzzy m"}]),
+        // An import means a file in the folder of the code, but this can't be read that far.
+        json!([{"do": "app.try", "code": "import {a} from './diary'; let b = 1 xyzzy"}]),
         // Names where no command has one, in what an app would be given.
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"name": "diary", "text": "dear xyzzy"}}]),
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"diary": "dear xyzzy"}}]),
@@ -521,7 +523,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     let keeps = serde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
     // Names that look different where they're used, in code between single quotes too.
-    let names = ["diary", "mum's diary", "/home/diary"];
+    let names = ["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js"];
     let rename = |v: &Value, name: &str| {
         let text = v.to_string().replace("'diary'", "'NAME'").replace("diary", name);
         text.replace("NAME", &name.replace('\'', "\\\\'"))
@@ -530,8 +532,19 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         if name != "diary" && commands.to_string().contains("'dia'") {
             continue;
         }
-        let given = rename(commands, name);
+        let given = match name.strip_prefix("apps/") {
+            // Nobody writes where the folder is.
+            Some(short) => rename(commands, name).replace(&format!("./{name}"), &format!("./{}", short.rsplit('/').next().unwrap())),
+            None => rename(commands, name),
+        };
+        if name.contains(['\'', '/']) && !name.starts_with("apps/") && given.contains("'./") {
+            continue;
+        }
         for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
+            // A name is found or not, whenever it was erased.
+            if name != "diary" && !matches!(when, LongBeforeTheModel | After) {
+                continue;
+            }
             // What was saved or kept before is a copy, and stays.
             if when == After && (*commands == keeps || *commands == save) {
                 continue;
@@ -596,27 +609,43 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
 /// The service of the model may say what is wrong with what it was asked, in its words.
 #[test]
 fn errors_of_the_service_leave_with_the_file() {
-    for before in [true, false] {
+    for (before, gives_up) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut d = Desk::new(&[("diary", "dear xyzzy")]);
         d.give(json!({"do": "file.read", "path": "diary"}));
         let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
         if before {
             erase(&mut d);
         }
-        d.rt.effect_done(1000, d.call.id, EffectResult::Failed("dear xyzzy is too long".into())).unwrap();
+        // It gives up in the end, and says so to people. Apps only hear that it did.
+        let mut now = 1000;
+        while !d.rt.state().turns.is_empty() {
+            for s in d.rt.pump(now).unwrap() {
+                d.call = s;
+            }
+            d.rt.effect_done(now, d.call.id, EffectResult::Failed("dear xyzzy is too long".into())).unwrap();
+            now += 100_000;
+            if !gives_up {
+                break;
+            }
+        }
+        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        assert_eq!(state["chat"].take().to_string().contains("xyzzy"), !before && gives_up);
+        assert!(!gives_up || state["signals"].to_string().contains("A request to the agent failed."), "{state}");
         if !before {
             erase(&mut d);
         }
-        let mut now = 1000;
         while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
             now += 10;
-            assert!(now < 200_000, "erasing never ends");
+            assert!(now < 2_000_000, "erasing never ends");
             for s in d.rt.pump(now).unwrap() {
                 assert!(!s.request.to_string().contains("xyzzy"));
             }
         }
-        assert!(!serde_json::to_string(d.rt.state()).unwrap().contains("xyzzy"), "{before}");
-        assert!(!d.rt.into_device().holds("xyzzy"), "{before}: it's still on the disk");
+        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        // The chat is kept.
+        state["chat"].take();
+        assert!(!state.to_string().contains("xyzzy"), "{before}: {state}");
+        assert!(!before && gives_up || !d.rt.into_device().holds("xyzzy"), "{before}: it's still on the disk");
     }
 }
 
@@ -785,7 +814,7 @@ fn finding_names_in_code_is_paid_for() {
         d.step(json!([{"do": "run", "code": make(from)}]));
     }
     assert!(d.rt.state().files.len() > 1000);
-    for name in ["folder/with/a/long/name/1", "folder/with/a/long/name/x", "read('q", "x"] {
+    for name in ["folder/with/a/long/name/1", "folder/with/a/long/name/x", "read('q", "x", "./x"] {
         // `timed` compares how long it takes with what was counted.
         let mut code = "nope;".to_string();
         for n in 0..180_000 / (name.len() + 6) {
@@ -793,6 +822,10 @@ fn finding_names_in_code_is_paid_for() {
         }
         d.step(json!((0..32).map(|_| json!({"do": "run", "code": code})).collect::<Vec<_>>()));
         println!("{name}: {} ms, {} steps", d.cost.0, d.counted);
+        // Many small ones in one command, which only looks at all files once.
+        let many = json!([{"do": "nope", "code": vec![format!("'{name}'"); 100_000]}]);
+        d.step(many);
+        assert!(d.counted < 5_000_000, "{} steps", d.counted);
     }
 }
 

@@ -251,8 +251,8 @@ test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
 [[rule]]
 rule = "Whatever writes a command down notes the files that it names"
 file = "crates/harness/src/tools.rs"
-code = "Names { host, forgot }.all(command, \"\");"
-without = "_ = Names { host, forgot };"
+code = "Names::of(command, forgot, host);"
+without = "_ = Names::of;"
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 
 [[rule]]
@@ -293,9 +293,23 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "A name with a quote in it is found in code too"
 file = "crates/harness/src/tools.rs"
-code = 'pieces.remove(text).unwrap_or_default()'
-without = '{ pieces.remove(text); Vec::<&str>::new() }'
+code = 'pieces.borrow_mut().remove(text).unwrap_or_default()'
+without = '{ pieces.borrow_mut().remove(text); Vec::<&str>::new() }'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An import can mean any file that ends like it"
+file = "crates/harness/src/tools.rs"
+code = 'imports.contains(tail(f))'
+without = 'false'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "Apps don't hear what the model's service said"
+file = "crates/harness/src/state.rs"
+code = 'self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));'
+without = 'self.signal(json!({"type": "failed", "text": e}));'
+test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
 
 [[rule]]
 rule = "Looking for words may say what an erased file held"

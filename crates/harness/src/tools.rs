@@ -16,7 +16,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write;
 use fos_app::{App, Did, Host, Input, Start};
 use serde_json::{json, Value};
@@ -210,20 +210,61 @@ struct Names<'a> {
     host: &'a Noting<'a>,
     /// Erased since the model was asked. It may still have them in mind.
     forgot: BTreeSet<&'a str>,
+    /// Names with a quote in them are in pieces in code. The longest one stands for the
+    /// name. They are looked up once for a command, and each is noted once.
+    pieces: OnceCell<RefCell<BTreeMap<&'a str, Vec<&'a str>>>>,
+    /// What imports end with. Where they start depends on what the code is for, so it
+    /// can be any file that ends like that.
+    imports: RefCell<BTreeSet<String>>,
 }
 
+/// The last part of a path, as an import may write it.
+fn tail(path: &str) -> &str {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    last.strip_suffix(".js").unwrap_or(last)
+}
+
+/// What can be around a name in code.
+const QUOTES: [char; 4] = ['"', '\'', '`', '\\'];
+
 impl Names<'_> {
+    fn of(command: &Value, forgot: BTreeSet<&str>, host: &Noting) {
+        let names = Names { host, forgot, pieces: OnceCell::new(), imports: RefCell::default() };
+        names.all(command, "");
+        let imports = names.imports.take();
+        if !imports.is_empty() {
+            let files = &host.live.0.files;
+            host.spent(files.len() as u64);
+            let files = files.keys().map(String::as_str).chain(names.forgot.iter().copied());
+            host.named.borrow_mut().extend(files.filter(|f| imports.contains(tail(f))).map(String::from));
+        }
+    }
+
     /// Note this if it's a file. A name that isn't a file's now may have been, or be words
     /// from another. So if it stands where a name does, only a mark of it stays, which says nothing.
     fn one(&self, text: &str, place: bool) {
+        if text.is_empty() || text.len() > MAX_PATH {
+            return;
+        }
         let named = &self.host.named;
-        // Folders may be given with a slash, and imports begin with a dot.
-        for n in [text, text.trim_matches('/'), text.strip_prefix("./").unwrap_or(text)] {
-            if n.is_empty() || n.len() > MAX_PATH {
-            } else if self.host.live.0.files.contains_key(n) || self.forgot.contains(n) {
+        let look = |n: &str, place: bool| {
+            if self.host.live.0.files.contains_key(n) || self.forgot.contains(n) {
                 named.borrow_mut().insert(n.into());
             } else if place {
                 named.borrow_mut().insert(mark(n));
+            }
+        };
+        look(text, place);
+        // Folders may be given with a slash.
+        if text.starts_with('/') || text.ends_with('/') {
+            look(text.trim_matches('/'), place);
+        }
+        if text.starts_with('.') {
+            let name = text.trim_start_matches("../").trim_start_matches("./");
+            self.imports.borrow_mut().insert(tail(name).into());
+            // It can be gone, and be erased later.
+            for n in [name.into(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
+                named.borrow_mut().insert(mark(&n));
             }
         }
     }
@@ -249,17 +290,18 @@ impl Names<'_> {
     /// Also where the code never gets to it: whoever wrote it had it in mind. Code can be
     /// inside a text in code, so every kind of quote counts.
     fn code(&self, code: &str) {
-        const QUOTES: [char; 4] = ['"', '\'', '`', '\\'];
-        let files = &self.host.live.0.files;
-        // A name with a quote in it is in pieces here. Its longest one stands for it.
-        let mut pieces: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for name in files.keys().map(String::as_str).chain(self.forgot.iter().copied()).filter(|n| n.contains(QUOTES)) {
-            pieces.entry(name.split(QUOTES).max_by_key(|p| p.len()).unwrap_or("")).or_default().push(name);
-        }
+        let pieces = self.pieces.get_or_init(|| {
+            let files = &self.host.live.0.files;
+            let mut pieces: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for name in files.keys().map(String::as_str).chain(self.forgot.iter().copied()).filter(|n| n.contains(QUOTES)) {
+                pieces.entry(name.split(QUOTES).max_by_key(|p| p.len()).unwrap_or("")).or_default().push(name);
+            }
+            self.host.spent(files.len() as u64);
+            RefCell::new(pieces)
+        });
         let (mut before, mut looked) = ("", 0);
         for text in code.split(QUOTES) {
-            // Each is noted once, however often its piece is there.
-            for name in pieces.remove(text).unwrap_or_default() {
+            for name in pieces.borrow_mut().remove(text).unwrap_or_default() {
                 self.host.named.borrow_mut().insert(name.into());
             }
             if !text.is_empty() {
@@ -268,7 +310,7 @@ impl Names<'_> {
                 looked += 1;
             }
         }
-        self.host.spent(3 * looked + files.len() as u64);
+        self.host.spent(3 * looked);
     }
 }
 
@@ -286,7 +328,7 @@ pub fn brief(command: &Value, host: &Noting) -> String {
         if forgot.contains(ANY) || looks && !within {
             host.named.borrow_mut().insert(ANY.into());
         }
-        Names { host, forgot }.all(command, "");
+        Names::of(command, forgot, host);
     }
     // Written as it goes, so that how large the rest is doesn't matter.
     fn short(v: &Value, out: &mut Start) -> core::fmt::Result {

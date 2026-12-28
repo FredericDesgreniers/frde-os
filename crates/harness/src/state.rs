@@ -658,14 +658,10 @@ impl State {
     }
 
     fn say(&mut self, from: Chat, text: String) {
-        self.say_in(None, from, text)
-    }
-
-    fn say_in(&mut self, turn: Option<u64>, from: Chat, text: String) {
         if from == Chat::Error {
             self.signal(json!({"type": "failed", "text": text}));
         }
-        self.put_in_chat(turn, from, text);
+        self.put_in_chat(None, from, text);
     }
 
     fn put_in_chat(&mut self, turn: Option<u64>, from: Chat, text: String) {
@@ -701,9 +697,9 @@ impl State {
                 used(*id);
                 let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new() };
                 self.turns.insert(*id, turn);
-                self.say_in(Some(*id), Chat::User, prompt.clone());
+                self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
-            Body::AgentSaid { turn, text } => self.say_in(Some(*turn), Chat::Agent, text.clone()),
+            Body::AgentSaid { turn, text } => self.put_in_chat(Some(*turn), Chat::Agent, text.clone()),
             Body::TurnFeedback { turn, text, did, of } => {
                 self.feed(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
             }
@@ -729,7 +725,10 @@ impl State {
                 }
                 self.effects.retain(|_, e| e.kind != EffectKind::Model { turn: *turn });
                 if let Some(e) = error {
-                    self.say_in(Some(*turn), Chat::Error, e.clone());
+                    // The chat says why. Apps don't hear it, because the model's service may
+                    // repeat what it was asked, and that had what the agent read.
+                    self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));
+                    self.put_in_chat(Some(*turn), Chat::Error, e.clone());
                 }
             }
             Body::FileWritten { path, content } => {
