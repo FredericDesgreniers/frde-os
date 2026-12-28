@@ -23,10 +23,13 @@ pub(crate) struct Ink {
     pub work: u32,
 }
 
-/// In pixels that edges pass through, and one for each edge. A tile can have a million edges
+/// In pixels that edges pass through, and one for each edge and each point. A tile can have a million edges
 /// that all go from one side to the other, and drawing those would stop everything else.
 /// The centre of Tokyo takes less than one million.
 pub(crate) const MOST_WORK: u32 = 8_000_000;
+
+/// What looking at a point of a line counts for.
+const LOOK: u32 = 1;
 
 type Point = (i64, i64);
 
@@ -41,6 +44,9 @@ impl Ink {
         let Some(first) = points.next() else { return };
         let mut before = first;
         for p in points {
+            if self.spent(1) {
+                return;
+            }
             self.edge(before, p);
             before = p;
         }
@@ -60,6 +66,10 @@ impl Ink {
         let mut far = 0;
         for p in points {
             let Some(from) = before.replace(p) else { continue };
+            // This takes time too, also if nothing of it shows.
+            if self.spent(LOOK) {
+                return;
+            }
             // A part that is far outside on one side has nothing to show.
             let (low, high) = (from.0.min(p.0), from.0.max(p.0));
             let (top, foot) = (from.1.min(p.1), from.1.max(p.1));
@@ -107,6 +117,17 @@ impl Ink {
         }
     }
 
+    /// Whether there was nothing left for this much more work.
+    fn spent(&mut self, more: u32) -> bool {
+        let out = self.work == 0;
+        self.spend(more);
+        out
+    }
+
+    pub fn spend(&mut self, more: u32) {
+        self.work = self.work.saturating_sub(more);
+    }
+
     fn band(&mut self, a: Point, b: Point, (nx, ny): Point) {
         let all = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
         (0..4).for_each(|i| self.edge(all[i], all[(i + 1) % 4]));
@@ -124,10 +145,9 @@ impl Ink {
     }
 
     fn edge(&mut self, a: Point, b: Point) {
-        if self.work == 0 {
+        if self.spent(1) {
             return;
         }
-        self.work = self.work.saturating_sub(1);
         let (way, a, b) = if a.1 < b.1 { (1, a, b) } else { (-1, b, a) };
         let high = self.h as i64 * FINE;
         if a.1 >= high || b.1 <= 0 || a.1 == b.1 || a.0.min(b.0) >= self.w as i64 * FINE {

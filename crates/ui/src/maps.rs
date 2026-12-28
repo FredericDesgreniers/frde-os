@@ -16,6 +16,8 @@ const TRIED: usize = 3000;
 /// How much work all tiles of all maps on a page may take together each time it's drawn, as `Ink` counts it. A large screen full
 /// of the densest city takes less than half.
 const PICTURE_WORK: u32 = 64_000_000;
+/// What looking at a part of a tile counts for.
+const EACH_PART: u32 = 4;
 /// Between two names.
 const APART: i32 = 5;
 
@@ -89,7 +91,7 @@ impl Maps {
     }
 
     /// A page is drawn, on a screen of this size, with these maps in sight. There is room for two screens,
-    /// which is enough for all that aren't on top of each other. Who comes first stays, or a page
+    /// which is enough for any page that scrolls up and down. Who comes first stays, or a page
     /// with too many would draw them all again each time.
     pub(crate) fn picture<'a>(&mut self, maps: impl Iterator<Item = (&'a str, Rect)>, screen: Rect) {
         self.pictured.clear();
@@ -605,6 +607,9 @@ fn wide(way: Way, zoom: f64) -> f64 {
 impl Drawn {
     fn tile(&self, tile: &Tile, px: &mut [u32], stride: usize, look: &MapLook, work: &mut u32) {
         let most = MOST_WORK.min(*work);
+        if most == 0 {
+            return;
+        }
         let mut ink = Ink::new(self.w as usize, self.h as usize, most);
         let long = |n: i32| (n as i64 * self.size) >> 20;
         let fine = |n: f64| (n * FINE as f64) as i64;
@@ -615,6 +620,8 @@ impl Drawn {
         };
         for kind in tile.areas.chunk_by(|a, b| a.kind == b.kind) {
             let color = look.areas[kind[0].kind as usize];
+            // Looking whether a part is here takes time too, also if it isn't.
+            ink.spend(EACH_PART * kind.len() as u32);
             for part in kind.iter().filter(|p| near(&p.reach, 0)) {
                 // Too small to be more than dust.
                 let side = |a: i16, b: i16| b as i32 - a as i32;
@@ -625,6 +632,7 @@ impl Drawn {
             }
             ink.dry(color, 256, px, stride);
             if kind[0].kind == Area::Building && self.zoom > 16.0 {
+                ink.spend(EACH_PART * kind.len() as u32);
                 for part in kind.iter().filter(|p| near(&p.reach, 2 * FINE)) {
                     tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), fine(self.scale.min(1.5)), None));
                 }
@@ -637,6 +645,7 @@ impl Drawn {
             let strong = (width.min(1.0) * 256.0) as u32;
             let dash = dash.map(|(on, off)| (fine(on * self.scale), fine(off * self.scale)));
             let width = fine(width.max(1.0));
+            ink.spend(EACH_PART * kind.len() as u32);
             for part in kind.iter().filter(|p| near(&p.reach, width)) {
                 tile.lines(part).for_each(|l| ink.line(l.iter().map(at), width, dash));
             }
@@ -667,7 +676,7 @@ impl Drawn {
         for kind in kinds.iter().filter(|k| (Way::Path..=Way::Motorway).contains(&k[0].kind)) {
             let way = kind[0].kind;
             let width = wide(way, self.zoom);
-            let (above, below): (Vec<_>, Vec<_>) = kind.iter().cloned().partition(|p| !p.below);
+            let (above, below): (Vec<_>, Vec<_>) = kind.iter().filter(|p| near(&p.reach, fine((width + 3.0) * self.scale))).cloned().partition(|p| !p.below);
             let (color, dash) = match way {
                 Way::Path | Way::Track => (look.path, Some((3.0, 2.0))),
                 Way::Rail => (look.rail, None),

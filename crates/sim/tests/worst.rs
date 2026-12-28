@@ -293,16 +293,44 @@ fn a_tile_only_takes_so_much_work() {
     assert!(look(&[hog.clone(), road].concat()) == look(&hog), "nothing is left for it");
 }
 
-/// However many tiles there are, and however large the screen is.
+/// How many milliseconds of a processor this thread has used, whatever else the computer does.
+fn used() -> u64 {
+    let all = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    all.split(' ').next().unwrap().parse::<u64>().unwrap() / 1_000_000
+}
+
+/// However many tiles there are, however large the screen is, and wherever their points are.
 #[test]
 fn a_picture_only_takes_so_much_work() {
     let _alone = alone();
-    let mut fonts = Fonts::new();
-    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14, "height": 1000}), 1900, &mut fonts, Some(&hog("transportation", "path", 2)));
-    let px = drawn(&scene, 1900, 1000, &mut fonts);
-    // Pictures are drawn from the top, and here nothing is on top of the ground.
-    let plain = |y: usize| px[y * 3800 + 100..][..3000].iter().all(|p| *p == px[y * 3800 + 100]);
-    assert!((0..200).any(|y| !plain(y)) && (1500..1900).all(plain), "nothing is left for the end");
+    // As many points as a tile can have, all in one corner, or from one side to the other.
+    let many = |step: [u8; 4]| [vec![9, 0, 0, 0xc2, 0xbd, 0xa4, 2], step.repeat(299_500)].concat();
+    let streets = {
+        let street = field(2, &[field(2, &[0, 0, 1, 1]), vec![3 << 3, 2], field(4, &[9, 31, 31, 10, 64, 64])].concat());
+        let says = |text: &str| field(4, &field(1, text.as_bytes()));
+        field(3, &[field(1, b"transportation_name"), street.repeat(190_000), field(3, b"class"), field(3, b"name"), says("motorway"), says(&"Long name ".repeat(8)), vec![5 << 3, 16]].concat())
+    };
+    let hogs = [
+        (14.0, hog("transportation", "path", 2)), (14.0, hog("transportation", "motorway", 2)),
+        (14.0, tile("transportation", "motorway", 2, &many([2, 2, 1, 1]), 1)), (17.4, tile("transportation", "path", 2, &many([32, 32, 31, 31]), 1)),
+        (17.4, tile("building", "", 3, &many([32, 32, 31, 31]), 1)), (14.0, tile("transportation", "motorway", 2, &[9, 0, 0, 10, 2, 2], 190_000)), (14.0, streets),
+    ];
+    for (i, (zoom, tile)) in hogs.iter().enumerate() {
+        let mut fonts = Fonts::new();
+        let map = |east: i32| json!({"type": "map", "center": [48, 8 + east], "zoom": zoom, "height": 2000});
+        page(&map(0), 3800, &mut fonts, Some(tile));
+        let scene = page(&map(1), 3800, &mut fonts, Some(tile));
+        let before = used();
+        let px = drawn(&scene, 3800, 2000, &mut fonts);
+        let took = used() - before;
+        // It takes about 400, and 3000 when only drawing counts as work.
+        assert!(took < 1800, "{took} ms for tile {i}");
+        if i == 0 {
+            // Pictures are drawn from the top, and here nothing is on top of the ground.
+            let plain = |y: usize| px[y * 7600 + 100..][..6000].iter().all(|p| *p == px[y * 7600 + 100]);
+            assert!((0..200).any(|y| !plain(y)) && (3000..3800).all(plain), "nothing is left for the end");
+        }
+    }
 }
 
 /// Four maps on top of each other are more than there is room for. Some stay plain, and those that

@@ -358,8 +358,8 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
 - Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
 - A map has at most 300 markers, and a view 4 maps. It's at most 4000 units wide and high, and of its picture only as
-  much is kept as fits on the screen, for all maps together at most twice that. Maps on top of
-  each other that don't fit in there are plain. If the shapes on a map are too much
+  much is kept as fits on the screen, for all maps together at most twice that. Maps that
+  don't fit in there, such as many on top of each other, are plain. If the shapes on a map are too much
   work to draw, they lose their fine corners, and then some are left out.
 - `assets/map/world.pbf` is the map that is built in. It's made from
   [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
