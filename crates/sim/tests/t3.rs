@@ -409,7 +409,7 @@ fn asks_that_make_no_sense() {
     // While nobody is there, it says so.
     w.cut();
     let (status, why) = w.ask(&put(&send, json!({"id": "send-1", "text": "x"})));
-    assert_eq!((status, why), (504, json!("laptop can't be reached: the cable is out")));
+    assert_eq!((status, why), (504, json!("laptop isn't connected: the cable is out")));
 }
 
 /// A server that sends nonsense can't break anything, or make an answer too large to handle.
@@ -819,6 +819,23 @@ fn watching() {
     assert!(rt.state().effects.len() == 1, "{said}");
     // None of this leaves less room for what the agent should know.
     assert!(!rt.state().recent.iter().any(|r| format!("{r:?}").contains("effect")), "{:?}", rt.state().recent);
+}
+
+/// After a power cut, what T3 Code does only once is sent again. What a website may do twice isn't.
+#[test]
+fn only_threads_are_told_again() {
+    let mut rt = runtime(5);
+    for url in ["t3://threads/a/send", "https://a.test/order"] {
+        let put = json!({"do": "web.request", "method": "PUT", "url": url, "body": "{}"});
+        rt.submit(NOW, Actor::User, serde_json::from_value(put).unwrap()).unwrap();
+    }
+    let ids: Vec<u64> = rt.pump(NOW).unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(ids.len(), 2);
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.pump(NOW + 1000).unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), ids[..1]);
 }
 
 /// It says how to pair, and goes on by itself once someone did.

@@ -300,7 +300,12 @@ will be familiar.
   With a fixed `height` it scrolls down too. One can't be inside another.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
-- An `input` can have several `lines`. Enter then starts a new one.
+- An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the
+  first button after it instead, and Shift+Enter starts a line.
+- **`markdown`** shows a text as agents write them: headings, lists, tables, quotes, links and code, with
+  changes in ```` ```diff ```` in colour. What isn't finished yet shows as far as it goes.
+- **A page that grows at its end**, such as a conversation, has `follow` on the box around everything, with
+  a name for what it shows. It begins at the end and stays there, unless someone scrolled up.
 - A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
@@ -392,6 +397,10 @@ const actions = {
   once. If an agent's request led to it, that request waits, and gets what `event` returns.
   A POST that was cut off by a power failure is the exception: as with any other,
   you or the agent decide first.
+- **`watch: true`** waits for news for as long as it takes. It's only for addresses that start with
+  `t3://`. A newer one with the same `tag` takes its place, a broken connection is made again without
+  the app hearing of it, and news comes at most 4 times a second.
+- **`os({do: "notice", text})`** tells you something above the pill, wherever you are.
 - **`sign_in: "google"`** uses your account. The log, the agent and the app only
   know that name. The part of the system that sends requests gets a token for each,
   shows it only to Google's own addresses, and takes it out of any answer.
@@ -479,6 +488,51 @@ Measured with Snake running all the time, on a PC:
 before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
+## Your threads in T3 Code
+
+**Threads** is an app for [T3 Code](https://t3.codes): the coding agents that work on your computers,
+with everything they say, ask and change. It isn't made by T3 Tools. The system signs in as a phone does,
+so T3 Code goes on running where it is.
+
+```sh
+t3 pair                                    # on the computer that runs T3 Code. It prints a link
+./os connect t3 '<the link>' [name]        # on the one that runs this system
+```
+
+A running system sees it at once: `/install Threads`, or ask for it. More computers can be added the
+same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` removes one.
+
+- What it does: read, search, send, queue, steer and stop, approve and answer, look at changes, start
+  threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
+  may do, plan first, and pin, settle, snooze, archive and rename.
+- When a thread needs you or is done while you're elsewhere, it says so above the pill. That can be turned off.
+- The system's own agent can do the same through the actions of the app: `what are my threads doing?`,
+  `tell the login thread to add a test`.
+- Everything you send has a name of its own, by which T3 Code knows it. So it can be sent again after a
+  power cut or a lost connection, and still happens once.
+- **Who can use this system can run anything on that computer**, and so can whatever fools its agent. The
+  command says so first. To take it back, remove the device in T3 Code's settings too.
+- The sign-in is in `~/.config/frde-os/t3.json` on the computer that runs the system, readable only by you,
+  and is bound to a key that is in there too. The system never sees either.
+- The link has to be `https://`, or lead to this computer itself or over Tailscale. Anything else could be
+  read on its way.
+- What it shows is in the log, on a disk that isn't encrypted. The app keeps the list and the end of one
+  conversation, and gets the rest when you ask for it.
+- It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
+  says so, and skips what it doesn't know.
+- Not there: pictures and other attachments, the terminal, the browser preview, voice, and adding projects.
+  What asks for one of those says to answer it in T3 Code itself.
+- It isn't on the website, because a web page can't keep that sign-in safe.
+
+For other apps, the addresses are:
+
+| | |
+|---|---|
+| `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
+| `GET t3://threads/ID/before/ITEM`, `…/items/ITEM?from=N`, `…/changes` | What came before, all of one item, and the files that changed. |
+| `GET t3://search?q=`, `t3://agents?on=`, `t3://branches?project=` | Searching, and what a new thread can be started with. |
+| `PUT t3://threads`, `t3://threads/ID/VERB` | Start one, or do something with one: `send`, `stop`, `answer`, `settle` and so on. The body has an `id` of 6 to 80 letters, digits and hyphens. |
+
 ## Rules the tests enforce
 
 `rules.toml` names the most important of these, the code that sees to each and the
@@ -496,7 +550,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   moment before it is shown instead, never something that wasn't so.
 - The content of an erased file is gone from the disk once the system says so.
 - Messages and web requests that change something are never repeated by
-  themselves. If one is interrupted, the user or an agent decides.
+  themselves. If one is interrupted, the user or an agent decides. The exception is what goes to T3 Code,
+  which does each thing once, however often it's told.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
 - What proves who you are to a site never reaches the log, an app or the agent, and goes to no other site.
 - Work that needs the network waits for it, also across restarts.
@@ -515,8 +570,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   most 64 KiB, so longer pages are cut off.
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter.
-- **Other services.** Any that speaks HTTPS works, but only Google can be signed in
-  to. Nothing can reach the system from outside, so apps have to look for news.
+- **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
+  in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as
   Japanese, Arabic or emoji, is kept and sent as it is, but shows as an empty box. A browser
   shows it while it's being put together.

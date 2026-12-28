@@ -35,7 +35,7 @@ impl Published {
 /// The fields of a thread in the list that anything here reads.
 const FIELDS: [&str; 25] = [
     "id", "projectId", "title", "status", "modelSelection", "runtimeMode", "interactionMode", "branch", "worktreePath",
-    "lineage", "activeRunId", "pendingRuntimeRequest", "latestVisibleMessage", "latestUserMessageAt", "latestRunCompletedAt",
+    "lineage", "activeRunId", "pendingRuntimeRequest", "activityRunStartedAt", "latestUserMessageAt", "latestRunCompletedAt",
     "hasActionableProposedPlan", "createdAt", "archivedAt", "deletedAt", "settledOverride", "snoozedUntil", "pinnedAt",
     "lastVisitedAt", "lastError", "pendingBackgroundTasks",
 ];
@@ -45,8 +45,6 @@ pub fn merge(into: &mut Map<String, Value>, from: &Value) {
     for field in FIELDS {
         let Some(v) = from.get(field) else { continue };
         let v = match field {
-            // It can be long, and changes with every word that an agent says.
-            "latestVisibleMessage" => json!({"text": clip(text(&v["text"]).trim().lines().next().unwrap_or(""), 140)}),
             "pendingBackgroundTasks" => json!(v.as_array().map_or(0, Vec::len)),
             "modelSelection" => model(v),
             "title" | "branch" | "worktreePath" | "lastError" if v.is_string() => json!(clip(text(v), 400)),
@@ -63,6 +61,19 @@ pub fn model(v: &Value) -> Value {
         json!({"id": word(&o["id"]), "value": value})
     }).collect();
     json!({"instance": word(&v["instanceId"]), "model": word(&v["model"]), "options": options})
+}
+
+/// What people call the model of a thread, and how hard it thinks, from what its server offers.
+pub fn called(config: &Value, model: &Value) -> Value {
+    let all = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let agent = all(&config["agents"]).into_iter().find(|a| a["instance"] == model["instance"]).unwrap_or_default();
+    let found = all(&agent["models"]).into_iter().find(|m| m["model"] == model["model"]).unwrap_or_default();
+    let effort = all(&found["options"]).into_iter().find(|o| text(&o["id"]).to_ascii_lowercase().contains("effort"));
+    let effort = effort.and_then(|o| {
+        let chosen = all(&model["options"]).into_iter().find(|c| c["id"] == o["id"]).map_or(o["usual"].clone(), |c| c["value"].clone());
+        all(&o["choices"]).into_iter().find(|c| c["id"] == chosen).map(|c| c["label"].clone())
+    });
+    json!({"agent": agent["name"].as_str().or(model["instance"].as_str()), "model": found["name"].as_str().or(model["model"].as_str()), "effort": effort})
 }
 
 /// Milliseconds since 1970, from a time such as "2026-12-28T12:13:35.642Z".
@@ -86,7 +97,7 @@ pub fn busy(status: &str) -> bool {
 }
 
 /// A thread for the list, whether it's settled, and when something last happened. `None` if it doesn't belong there.
-pub fn thread(t: &Map<String, Value>, machine: &str) -> Option<(bool, u64, Value)> {
+pub fn thread(t: &Map<String, Value>, machine: &str, config: &Value) -> Option<(bool, u64, Value)> {
     let get = |name: &str| t.get(name).unwrap_or(&Value::Null);
     if !get("archivedAt").is_null() || !get("deletedAt").is_null() {
         return None;
@@ -109,7 +120,7 @@ pub fn thread(t: &Map<String, Value>, machine: &str) -> Option<(bool, u64, Value
     let settled = get("settledOverride") == "settled";
     let mut row = json!({
         "id": id_text(get("id"))?, "title": clip(text(get("title")), 160), "project": word(get("projectId")), "machine": machine,
-        "state": state, "at": at, "model": word(&get("modelSelection")["model"]),
+        "state": state, "at": at, "with": called(config, get("modelSelection"))["model"],
     });
     let mut also = |name: &str, v: Value| drop(row.as_object_mut().map(|o| o.insert(name.into(), v)));
     if !request.is_null() {
@@ -131,9 +142,8 @@ pub fn thread(t: &Map<String, Value>, machine: &str) -> Option<(bool, u64, Value
     if !settled && ended > time(get("lastVisitedAt")).unwrap_or(0) && matches!(status, "completed" | "failed") {
         also("unread", json!(true));
     }
-    let said = text(&get("latestVisibleMessage")["text"]);
-    if state != "works" && !said.is_empty() {
-        also("said", json!(said));
+    if let (true, Some(since)) = (busy(status), time(get("activityRunStartedAt"))) {
+        also("since", json!(since));
     }
     if state == "failed" && get("lastError").is_string() {
         also("error", json!(clip(text(get("lastError")), 300)));
@@ -154,6 +164,8 @@ pub fn short(id: &str) -> String {
     alloc::format!("{hash:x}")
 }
 
+pub const TURN: u64 = 1_000_000;
+
 /// Something in a conversation.
 pub struct Item {
     /// What we call it. T3 Code's own ids are longer than most of what they stand for.
@@ -165,6 +177,8 @@ pub struct Item {
     pub born: u64,
     pub ordinal: u64,
     pub run: Option<String>,
+    /// A message whose turn hasn't come yet. T3 Code has no item for it until then.
+    pub early: bool,
     fields: Published,
     text: String,
     /// The version in which its text last changed, other than by growing.
@@ -175,7 +189,11 @@ pub struct Item {
 
 impl Item {
     pub fn new(raw: &Value, version: u64) -> Option<Item> {
-        let (real, (fields, text)) = (id_text(&raw["id"])?, trim(raw)?);
+        let (real, (mut fields, text)) = (id_text(&raw["id"])?, trim(raw)?);
+        // T3 Code counts the items of each turn from a million times its number on.
+        if let Some(turn) = raw["ordinal"].as_u64().map(|o| o / TURN).filter(|t| *t > 0) {
+            fields["t"] = json!(turn);
+        }
         let mut item = Item {
             id: short(&real),
             real,
@@ -183,6 +201,7 @@ impl Item {
             born: version,
             ordinal: raw["ordinal"].as_u64().unwrap_or(0),
             run: id_text(&raw["runId"]),
+            early: false,
             fields: Published::default(),
             text: String::new(),
             set: version,
@@ -194,7 +213,7 @@ impl Item {
 
     /// Take over another state of the same item. True if anything changed.
     pub fn take(&mut self, other: Item, version: u64) -> bool {
-        (self.ordinal, self.run) = (other.ordinal, other.run);
+        (self.ordinal, self.run, self.early) = (other.ordinal, other.run, other.early);
         self.update(other.fields.value, other.text, version)
     }
 
@@ -387,11 +406,18 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
             }).collect();
             let mut v = json!({"k": "ask", "ask": "question", "questions": questions, "open": open});
             if let Some(answers) = raw["questionAnswer"]["answers"].as_object() {
-                let said = answers.values().map(|a| a.as_str().map_or_else(|| a.to_string(), String::from));
+                let one = |a: &Value| a.as_str().map_or_else(|| a.to_string(), String::from);
+                let said = answers.values().map(|a| a.as_array().map_or_else(|| one(a), |all| all.iter().map(one).collect::<Vec<_>>().join(", ")));
                 v["answers"] = json!(said.take(8).map(|s| clip(&s, 300)).collect::<Vec<_>>());
             }
             Some((v, String::new()))
         }
+        // T3 Code's own doing, and only worth a word while it takes time or when it failed.
+        "command_execution" if text(&raw["id"]).contains("workspace-preparation") => match state(raw) {
+            "done" => None,
+            "failed" => Some((json!({"k": "error"}), "Its folder couldn't be prepared.".into())),
+            _ => did("preparing", "its folder".into()),
+        },
         "command_execution" => {
             let input = text(&raw["input"]);
             let (mut v, t) = did("ran", line(raw["description"].as_str().filter(|s| !s.is_empty()).unwrap_or(input), 200))?;

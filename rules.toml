@@ -599,3 +599,40 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# Threads of T3 Code
+
+[[rule]]
+rule = "What T3 Code should do has a name, by which it's done once"
+file = "crates/t3/src/ask.rs"
+code = 'body["id"].as_str().filter(plain)'
+without = 'Some(body["id"].as_str().unwrap_or("nameless"))'
+test = "crates/sim/tests/t3.rs asks_that_make_no_sense"
+
+[[rule]]
+rule = "Only what T3 Code does once is sent again by itself"
+file = "crates/harness/src/types.rs"
+code = "self.url.starts_with(T3)"
+without = "(self.url.starts_with(T3) || true)"
+test = "crates/sim/tests/t3.rs only_threads_are_told_again"
+
+[[rule]]
+rule = "Only threads can be watched, because a website could hold on to us"
+file = "crates/harness/src/runtime.rs"
+code = '!w.watch || (w.tag.is_some() && w.method == "GET" && w.url.starts_with(T3))'
+without = "true"
+test = "crates/sim/tests/t3.rs watching"
+
+[[rule]]
+rule = "What isn't encrypted only goes to where nobody can read along"
+file = "xtask/src/t3.rs"
+code = "self.secure || ours(a.ip())"
+without = "self.secure || ours(a.ip()) || true"
+test = "xtask/src/main.rs t3::tests::links_that_pair"
+
+[[rule]]
+rule = "A sign-in to T3 Code is only good together with our key"
+file = "xtask/src/t3.rs"
+code = 'v["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop"))'
+without = "true"
+test = "xtask/src/main.rs t3::tests::servers_that_give_it_away"

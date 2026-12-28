@@ -137,6 +137,12 @@ impl Bridge {
         if request == self.machines[machine].about {
             if ok {
                 self.machines[machine].config = models(&exit["value"]);
+                // Models have names from now on.
+                self.stale = true;
+                self.version += 1;
+                for o in self.open.values_mut().filter(|o| o.machine == machine && o.synced) {
+                    o.make_head(&self.machines[machine].config, self.version);
+                }
             }
             return Ok(());
         }
@@ -224,7 +230,9 @@ impl Bridge {
                 let p = &v["projection"];
                 open.thread = p["thread"].clone();
                 open.runs.clear();
+                open.early.clear();
                 p["runs"].as_array().into_iter().flatten().for_each(|r| open.run(r));
+                p["messages"].as_array().into_iter().flatten().for_each(|m| open.message(m));
                 open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
                 let mut items: Vec<Item> = raw.filter_map(|i| Item::new(&i["item"], version)).collect();
@@ -252,6 +260,10 @@ impl Bridge {
                 let (kind, payload) = (text(&v["event"]["type"]), &v["event"]["payload"]);
                 match kind {
                     "turn-item.updated" => new = open.item(payload, version),
+                    "message.updated" => {
+                        open.message(payload);
+                        new = open.early.contains_key(text(&payload["id"]));
+                    }
                     "run.created" | "run.updated" => {
                         open.run(payload);
                         new = true;
@@ -282,7 +294,7 @@ impl Bridge {
         }
         if new {
             open.sort_waiting(version);
-            open.make_head(version);
+            open.make_head(&self.machines[open.machine].config, version);
             self.version = version;
         }
     }
@@ -295,8 +307,21 @@ impl Bridge {
 impl Open {
     fn run(&mut self, r: &Value) {
         let Some(id) = id_text(&r["id"]) else { return };
-        let kept = json!({"ordinal": r["ordinal"], "status": r["status"], "startedAt": r["startedAt"], "requestedAt": r["requestedAt"]});
+        let kept = json!({"ordinal": r["ordinal"], "status": r["status"], "startedAt": r["workStartedAt"].as_str().or(r["startedAt"].as_str()), "requestedAt": r["requestedAt"], "completedAt": r["completedAt"], "message": r["userMessageId"]});
         self.runs.insert(id, kept);
+    }
+
+    /// The run that this message waits for, if it does.
+    fn queued(&self, message: &str) -> Option<(&String, &Value)> {
+        self.runs.iter().find(|(_, r)| r["status"] == "queued" && r["message"] == *message)
+    }
+
+    fn message(&mut self, m: &Value) {
+        let Some(id) = id_text(&m["id"]).filter(|_| m["role"] == "user") else { return };
+        if self.queued(&id).is_none() {
+            return drop(self.early.remove(&id));
+        }
+        self.early.insert(id, json!({"text": m["text"], "createdBy": m["createdBy"], "attachments": m["attachments"]}));
     }
 
     /// An item came or changed. True if that is something to show.
@@ -319,8 +344,31 @@ impl Open {
         }
     }
 
-    /// Mark the messages whose turn hasn't come yet.
+    /// Show the messages whose turn hasn't come yet, and mark them.
     pub(crate) fn sort_waiting(&mut self, version: u64) {
+        let waiting: Vec<String> = self.early.keys().filter(|id| self.queued(id).is_some()).cloned().collect();
+        self.early.retain(|id, _| waiting.contains(id));
+        let mut raw = Vec::new();
+        for (id, m) in &self.early {
+            let Some((run, r)) = self.queued(id) else { continue };
+            // It's the same item that T3 Code makes of it later.
+            raw.push(json!({
+                "id": alloc::format!("turn-item:message:{id}"), "type": "user_message", "messageId": id, "runId": run, "text": m["text"], "createdBy": m["createdBy"],
+                "attachments": m["attachments"], "ordinal": r["ordinal"].as_u64().unwrap_or(0).saturating_mul(rows::TURN), "status": "completed",
+            }));
+        }
+        for r in &raw {
+            if self.items.iter().any(|i| !i.early && r["id"] == *i.real) {
+                continue;
+            }
+            self.item(r, version);
+            self.items.iter_mut().filter(|i| r["id"] == *i.real).for_each(|i| i.early = true);
+        }
+        // Someone took it back, so it never becomes one.
+        let over = |i: &Item| i.early && i.run.as_ref().and_then(|r| self.runs.get(r)).is_none_or(|r| !rows::busy(text(&r["status"])));
+        let over: Vec<String> = self.items.iter().filter(|i| over(i)).map(|i| i.id.clone()).collect();
+        self.items.retain(|i| !over.contains(&i.id));
+        self.gone.extend(over.into_iter().map(|id| (id, version)));
         for i in self.items.iter_mut().filter(|i| i.kind() == "user") {
             let queued = i.run.as_ref().and_then(|r| self.runs.get(r)).is_some_and(|r| r["status"] == "queued");
             i.waits(queued, version);
@@ -335,12 +383,22 @@ impl Open {
         self.runs.iter().filter(|(_, r)| working(r)).max_by_key(|(_, r)| r["ordinal"].as_u64())
     }
 
-    fn make_head(&mut self, version: u64) {
+    pub(crate) fn make_head(&mut self, config: &Value, version: u64) {
         let t = &self.thread;
         let last = self.runs.values().filter(|r| r["status"] != "queued").max_by_key(|r| r["ordinal"].as_u64());
         let turns = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(|r| r["ordinal"].as_u64()).max();
         let run = self.active().map(|(id, r)| json!({"id": id, "since": rows::time(&r["startedAt"]).or(rows::time(&r["requestedAt"]))}));
+        // How long each turn took, and how it ended.
+        let past = |r: &Value| {
+            let took = rows::time(&r["completedAt"])?.saturating_sub(rows::time(&r["startedAt"]).or(rows::time(&r["requestedAt"]))?);
+            Some((r["ordinal"].as_u64()?, json!([took, word(&r["status"])])))
+        };
+        let mut ended: Vec<(u64, Value)> = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(past).collect();
+        ended.sort_by_key(|(turn, _)| core::cmp::Reverse(*turn));
+        ended.truncate(MAX_TURNS);
+        let past: Map<String, Value> = ended.into_iter().map(|(turn, v)| (turn.to_string(), v)).collect();
         let head = json!({
+            "past": past, "with": rows::called(config, &rows::model(&t["modelSelection"])),
             "title": clip(text(&t["title"]), 200), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
             "access": word(&t["runtimeMode"]), "plan": t["interactionMode"] == "plan", "branch": t["branch"].as_str().map(|s| clip(s, 400)), "folder": t["worktreePath"].as_str().map(|s| clip(s, 400)),
             "settled": t["settledOverride"] == "settled", "pinned": !t["pinnedAt"].is_null(),
@@ -353,6 +411,9 @@ impl Open {
 fn project(p: &Value) -> Value {
     json!({"id": p["id"], "title": p["title"], "workspaceRoot": p["workspaceRoot"], "archivedAt": p["archivedAt"]})
 }
+
+/// Turns whose time is told.
+const MAX_TURNS: usize = 40;
 
 /// Why something failed, in the server's words.
 fn why(exit: &Value) -> String {

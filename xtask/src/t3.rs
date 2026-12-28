@@ -582,6 +582,11 @@ mod tests {
         ] {
             assert!(pairing(bad).is_err(), "{bad}");
         }
+        // A name that was private can lead somewhere else later.
+        for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.168.1.5", false), ("8.8.8.8", false)] {
+            let site = |secure| Site { secure, host: host.into(), port: 80 };
+            assert_eq!((site(false).places().is_ok(), site(true).places().is_ok()), (ok, true), "{host}");
+        }
     }
 
     fn unbase64(s: &str) -> Vec<u8> {
@@ -617,7 +622,7 @@ mod tests {
 
     /// How the server behaves.
     #[derive(Clone, Copy, PartialEq)]
-    enum Mood { Fine, Refuses, Nonsense }
+    enum Mood { Fine, Refuses, Nonsense, Loose }
 
     struct Server {
         t3: Fake,
@@ -703,6 +708,8 @@ mod tests {
             (_, "/.well-known/t3/environment") => (200, json!({"label": "work\u{7}bench"}).to_string()),
             (Mood::Refuses, _) => (401, format!("no: {body}")),
             (Mood::Nonsense, _) => (200, format!("<html>{text}")),
+            // A token that is good for whoever has it.
+            (Mood::Loose, "/oauth/token") => (200, json!({"access_token": "loose", "token_type": "Bearer"}).to_string()),
             (_, "/oauth/token") => {
                 let key = proven(&header("dpop").unwrap(), "POST", &at, None, &mut used);
                 let token = if body.contains("subject_token=CODE&") {
@@ -777,7 +784,7 @@ mod tests {
     fn servers_that_give_it_away() {
         let (port, server) = server();
         let (file, link) = (folder("bad"), format!("http://127.0.0.1:{port}/pair#token=CODE"));
-        for mood in [Mood::Refuses, Mood::Nonsense] {
+        for mood in [Mood::Refuses, Mood::Nonsense, Mood::Loose] {
             server.lock().unwrap().mood = mood;
             let why = pair(&file, &link, None).unwrap_err();
             assert!(!why.contains("CODE") && !why.contains("eyJ") && !file.exists(), "{why}");

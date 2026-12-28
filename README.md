@@ -93,6 +93,9 @@ app         the language of apps
 ui          components              log        the disk        net    the network
 ```
 
+One more, `t3`, runs next to the machine and not in it: it speaks with
+[T3 Code](docs/reference.md#your-threads-in-t3-code), whose sign-in has to stay outside.
+
 Each one starts with a contract, where an agent will read it before editing. This
 is the one of `net`:
 

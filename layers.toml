@@ -55,6 +55,15 @@ pure = true
 uses = ["fos-harness", "fos-net", "serde_json"]
 attacks = ["crates/sim/tests/effects.rs hostile_a"]
 
+# Runs next to the machine, in `xtask`, and in the simulator.
+[fos-t3]
+pure = true
+uses = ["serde_json"]
+attacks = [
+    "crates/sim/tests/t3.rs hostile_servers",
+    "crates/sim/tests/t3.rs asks_that_make_no_sense",
+]
+
 [fos-shell]
 pure = true
 uses = ["fos-app", "fos-harness", "fos-ui", "serde_json"]
@@ -77,9 +86,15 @@ attacks = ["crates/sim/tests/browser.rs a_hostile_page_changes_nothing"]
 [fos-sim]
 uses = [
     "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-log", "fos-net", "fos-shell", "fos-ui",
-    "fos-web", "rcgen", "rustls", "serde_json", "smoltcp",
+    "fos-t3", "fos-web", "rcgen", "rustls", "serde_json", "smoltcp",
 ]
 
 [xtask]
-uses = ["fos-app", "fos-harness", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
-attacks = ["xtask/src/main.rs web::junk_from_visitors_is_harmless"]
+uses = [
+    "fos-app", "fos-harness", "fos-log", "fos-sim", "fos-t3", "fos-ui", "lz4_flex", "ring", "rustls", "serde", "serde_json",
+    "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
+]
+attacks = [
+    "xtask/src/main.rs web::junk_from_visitors_is_harmless",
+    "xtask/src/main.rs t3::tests::servers_that_give_it_away",
+]

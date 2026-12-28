@@ -82,6 +82,8 @@ struct Open {
     wanted: u64,
     thread: Value,
     runs: BTreeMap<String, Value>,
+    /// Messages of the person whose turn hasn't come, by their id.
+    early: BTreeMap<String, Value>,
     items: Vec<Item>,
     /// Items that are no longer there, and since when.
     gone: Vec<(String, u64)>,
@@ -254,6 +256,7 @@ impl Bridge {
                 wanted: now,
                 thread: Value::Null,
                 runs: BTreeMap::new(),
+                early: BTreeMap::new(),
                 items: Vec::new(),
                 gone: Vec::new(),
                 head: Published::default(),
@@ -279,7 +282,7 @@ impl Bridge {
 
     fn missing(&self, machine: usize) -> String {
         let m = &self.machines[machine];
-        if m.connected { format!("{} took too long to answer", m.name) } else { format!("{} can't be reached: {}", m.name, m.why) }
+        if m.connected { format!("{} took too long to answer", m.name) } else { format!("{} isn't connected: {}", m.name, m.why) }
     }
 
     fn cursor(&self) -> String {
@@ -323,7 +326,7 @@ impl Bridge {
         }
         let mut all: Vec<(bool, u64, Value)> = Vec::new();
         for m in &self.machines {
-            all.extend(m.threads.values().filter_map(|t| rows::thread(t, &m.name)));
+            all.extend(m.threads.values().filter_map(|t| rows::thread(t, &m.name, &m.config)));
         }
         // What isn't settled comes first, and then what is newest.
         all.sort_by_key(|(settled, at, _)| (*settled, core::cmp::Reverse(*at)));

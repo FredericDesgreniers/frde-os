@@ -12,6 +12,8 @@ pub struct Thread {
     pub status: String,
     pub items: Vec<Value>,
     pub runs: Vec<Value>,
+    /// Messages of the person that wait for their turn. They become items only when it comes.
+    pub early: Vec<Value>,
     pub request: Value,
     pub settled: bool,
     pub visited: bool,
@@ -54,7 +56,7 @@ impl T3 {
     }
 
     pub fn add(&mut self, id: &str, title: &str) {
-        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], request: Value::Null, settled: false, visited: false, hidden: 0 };
+        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, hidden: 0 };
         self.threads.insert(id.into(), t);
         self.show(id);
     }
@@ -78,7 +80,7 @@ impl T3 {
             "modelSelection": {"instanceId": "claudeAgent", "model": "claude-test"}, "runtimeMode": "full-access", "interactionMode": "default",
             "branch": "main", "worktreePath": null, "lineage": {"parentThreadId": null, "relationshipToParent": null},
             "activeRunId": last.filter(|r| r["status"] == "running").map(|r| r["id"].clone()), "pendingRuntimeRequest": t.request,
-            "latestVisibleMessage": t.items.last().map(|i| json!({"text": i["text"]})), "latestUserMessageAt": last.map(|r| r["requestedAt"].clone()),
+            "latestVisibleMessage": null, "activityRunStartedAt": last.map(|r| r["startedAt"].clone()), "latestUserMessageAt": last.map(|r| r["requestedAt"].clone()),
             "latestRunCompletedAt": ended, "createdAt": "2026-12-27T09:00:00.000Z", "updatedAt": at(self.clock), "archivedAt": null, "deletedAt": null,
             "settledOverride": if t.settled { json!("settled") } else { Value::Null }, "lastVisitedAt": if t.visited { json!(at(self.clock)) } else { Value::Null },
             "hasActionableProposedPlan": false, "itemCount": t.items.len(), "pendingBackgroundTasks": [], "pinnedAt": null,
@@ -110,7 +112,7 @@ impl T3 {
         let items: Vec<Value> = t.items.iter().enumerate().skip(t.hidden).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i})).collect();
         json!({
             "kind": "snapshot", "snapshotSequence": 1, "hasMoreHistory": t.hidden > 0, "historyCursor": if t.hidden > 0 { json!("before") } else { Value::Null },
-            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": [], "messages": [], "visibleTurnItems": items},
+            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": [], "messages": t.early, "visibleTurnItems": items},
         })
     }
 
@@ -125,8 +127,8 @@ impl T3 {
     pub fn item(&mut self, id: &str, mut item: Value) -> String {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
-        let run = t.runs.last().map(|r| r["id"].clone());
-        let ordinal = t.runs.len() * 1_000_000 + t.items.len();
+        let run = t.runs.iter().rfind(|r| r["status"] != "queued").map(|r| r["id"].clone());
+        let ordinal = run.as_ref().map_or(0, |_| t.runs.iter().rposition(|r| r["status"] != "queued").map_or(1, |n| n + 1)) * 1_000_000 + t.items.len() + 1;
         if item["id"].is_null() {
             item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.items.len()));
         }
@@ -180,12 +182,22 @@ impl T3 {
         let run = run.clone();
         self.event(id, "run.updated", &run);
         self.show(id);
-        // What waited is next.
+        self.next(id);
+    }
+
+    /// What waited is next. First its message becomes an item, and then its run begins.
+    fn next(&mut self, id: &str) {
+        let now = self.time();
         let next = self.threads.get_mut(id).unwrap().runs.iter_mut().find(|r| r["status"] == "queued").map(|r| {
-            r["status"] = json!("running");
+            (r["status"], r["startedAt"]) = (json!("running"), json!(now));
             r.clone()
         });
         if let Some(run) = next {
+            let t = self.threads.get_mut(id).unwrap();
+            if let Some(at) = t.early.iter().position(|m| m["id"] == run["userMessageId"]) {
+                let m = t.early.remove(at);
+                self.item(id, json!({"id": format!("turn-item:message:{}", m["id"].as_str().unwrap()), "messageId": m["id"], "runId": run["id"], "ordinal": run["ordinal"].as_u64().unwrap() * 1_000_000 + 1, "type": "user_message", "createdBy": "user", "text": m["text"], "attachments": []}));
+            }
             self.threads.get_mut(id).unwrap().status = "running".into();
             self.event(id, "run.updated", &run);
             self.show(id);
@@ -286,7 +298,18 @@ impl T3 {
                     if queued || !busy {
                         self.begin(&id, if queued { "queued" } else { "running" });
                     }
+                    if queued {
+                        let t = self.threads.get_mut(&id).unwrap();
+                        let run = t.runs.last_mut().unwrap();
+                        run["userMessageId"] = p["messageId"].clone();
+                        let m = json!({"id": p["messageId"], "runId": run["id"], "role": "user", "createdBy": "user", "text": p["text"], "attachments": [], "streaming": false});
+                        t.early.push(m.clone());
+                        let run = run.clone();
+                        self.event(&id, "run.updated", &run);
+                        self.event(&id, "message.updated", &m);
+                    } else {
                     self.item(&id, json!({"id": format!("turn-item:message:{}", p["messageId"].as_str().unwrap()), "messageId": p["messageId"], "type": "user_message", "createdBy": "user", "text": p["text"], "attachments": []}));
+                    }
                     self.messages.push((id.clone(), p["text"].as_str().unwrap().into()));
                 }
                 "runtime-request.respond" => {
@@ -298,6 +321,14 @@ impl T3 {
                     self.answers.push(p.clone());
                     self.item(&id, i);
                     self.show(&id);
+                }
+                "queued-run.cancel" => {
+                    let t = self.threads.get_mut(&id).unwrap();
+                    let Some(run) = t.runs.iter_mut().find(|r| r["id"] == p["runId"] && r["status"] == "queued") else { return Err("That doesn't wait any more.") };
+                    run["status"] = json!("cancelled");
+                    let run = run.clone();
+                    t.early.retain(|m| m["id"] != run["userMessageId"]);
+                    self.event(&id, "run.updated", &run);
                 }
                 "run.interrupt" => self.end(&id, "interrupted"),
                 "thread.settle" => self.threads.get_mut(&id).unwrap().settled = true,
