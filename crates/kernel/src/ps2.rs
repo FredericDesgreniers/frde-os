@@ -198,7 +198,6 @@ impl Decoder {
                 0x51 => Key::PageDown,
                 0x1c => Key::Enter,
                 0x35 => Key::Char('/'),
-                0x5b | 0x5c => Key::Agent,
                 _ => return None,
             });
         }
@@ -214,6 +213,7 @@ impl Decoder {
             0x2e if self.ctrl => Key::Edit(Edit::Copy),
             0x2d if self.ctrl => Key::Edit(Edit::Cut),
             0x2f if self.ctrl => Key::Edit(Edit::Paste),
+            0x25 if self.ctrl => Key::Agent,
             _ if self.ctrl => return None,
             _ => {
                 let plain = *PLAIN.get(code as usize)?;
