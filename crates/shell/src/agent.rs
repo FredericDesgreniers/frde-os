@@ -4,7 +4,7 @@ use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State};
-use fos_ui::{breaks, span, stops, unfocus, wrap, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
+use fos_ui::{breaks, span, stops, unfocus, wrap, wrap_well, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
 const PILL_W: i32 = 440;
@@ -647,7 +647,7 @@ impl Agent {
         // While it fades, it keeps what it had.
         if shown {
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| wrap(fonts, body, &n, most - side));
+            let mut lines = text.map_or(Vec::new(), |n| if self.saying.is_some() { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
             if lines.len() > SAID {
                 if self.saying.is_some() {
                     // The newest words are the ones to read.
@@ -658,7 +658,7 @@ impl Agent {
                     lines[SAID - 1].push('…');
                 }
             }
-            self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap(fonts, body, h, most)) };
+            self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
             // Other words come in softly, but not each of an answer that is still coming.
             let kind = 1 + if self.saying.is_some() { 1 } else { color << 2 | hint.is_some() as u32 };
@@ -897,7 +897,10 @@ impl Agent {
         }
         let body = Style::BODY;
         let tell = |(item, did): &(&ChatItem, Option<&Did>)| {
-            let lines = wrap(fonts, body, &sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
+            let (text, w) = (sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
+            // Words that are still coming stay where they are.
+            let coming = item.at == 0 && item.turn.is_none();
+            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, body, &text, w, false) };
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
             Told { item: (*item).clone(), lines, w: widest, did }
@@ -972,7 +975,7 @@ impl Agent {
             y -= 14;
         }
         if self.told.is_empty() {
-            let lines = wrap(fonts, body, "Nothing yet. Ask for a screen, a game, or anything else.", self.told_w.max(100));
+            let lines = wrap_well(fonts, body, "Nothing yet. Ask for a screen, a game, or anything else.", self.told_w.max(100), false);
             y -= lines.len() as i32 * line_h + 14;
             if let Some(c) = &mut c {
                 for (i, l) in lines.iter().enumerate() {
@@ -1124,7 +1127,7 @@ fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts
         words.insert_str(0, "Undone: ");
     }
     let w = w - undo_width(fonts) - 28;
-    let lines = wrap(fonts, Style::CAPTION, &words, w);
+    let lines = wrap_well(fonts, Style::CAPTION, &words, w, false);
     let w = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
     Changes { did: did.clone(), undo, undone, lines, w }
 }

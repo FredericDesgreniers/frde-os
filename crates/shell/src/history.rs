@@ -159,7 +159,7 @@ impl History {
             width,
             height: BAR,
             background: "clear".into(),
-            shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), knob(KNOB, "accent"), knob(KNOB - 2, "white")],
+            shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), Shape { circle: Some([x, BAR / 2 + 1, KNOB + 1]), color: "black/10".into(), ..Default::default() }, knob(KNOB, "accent"), knob(KNOB - 2, "white")],
             wide: false, stretch: false,
             action: json!({"see": "line", "width": width}),
         };

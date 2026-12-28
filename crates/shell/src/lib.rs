@@ -1430,7 +1430,7 @@ impl Shell {
             c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
         }
         // What scrolls out at the top fades into the wallpaper, and so does what goes below the pill.
-        let top = Rect { h: scroll.clamp(0, 16), ..Rect::new(0, self.content.y, c.size.w, 0) };
+        let top = Rect { h: scroll.clamp(0, 24), ..Rect::new(0, self.content.y, c.size.w, 0) };
         let foot = c.size.h - covered - over;
         let foot = Rect::new(0, foot - FOOT, c.size.w, FOOT + covered + over).intersect(&r);
         let (above, below) = (c.read(top), c.read(foot));
@@ -1452,7 +1452,7 @@ impl Shell {
         }
         // Gone before the pill begins, or before the bubble above it.
         let end = c.size.h - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE;
-        c.melt(top, &above, (top.y + 16, top.y));
+        c.melt(top, &above, (top.y + 24, top.y));
         c.melt(foot, &below, (end - 40, end));
         if bar > 0 {
             self.draw_bar(c, scroll, covered, bar, t);
@@ -1536,7 +1536,9 @@ fn large(r: Rect) -> Rect {
 
 /// Where the agent's light falls into the room while it works.
 fn light(full: Rect) -> Rect {
-    let (w, h) = (full.w * 9 / 10, full.h * 9 / 10);
+    let h = full.h * 9 / 10;
+    // On a phone it's wider than the screen, or it would be a column.
+    let w = (full.w * 9 / 10).max(h);
     Rect::new((full.w - w) / 2, full.h - h / 2, w, h)
 }
 

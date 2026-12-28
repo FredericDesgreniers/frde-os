@@ -184,15 +184,16 @@ fn files(s: &State, roomy: bool) -> Vec<Node> {
         let mut name = Text { text: path.clone(), lines: 1, ..Default::default() };
         name.place = wide();
         let both = vec![Node::Text(Box::new(name)), small(amount(f.content.len()), Tone::Muted)];
-        let both = boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(Align::Baseline), place: wide(), children: both, ..Default::default() });
+        let both = boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: wide(), children: both, ..Default::default() });
         boxed(Frame {
             flow: Flow::Row,
-            gap: Gap(12, 12),
-            pad: Pad([11, row_pad(roomy), 11, row_pad(roomy)]),
+            gap: Gap(6, 6),
+            // The arrow has air of its own.
+            pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"show": path}),
-            children: vec![icon("file-text", 18, "muted"), both, icon("chevron-right", 16, "muted")],
+            children: vec![icon("file-text", 18, "muted"), both, icon("chevron-right", 16, "muted/60")],
             ..Default::default()
         })
     };
@@ -231,11 +232,12 @@ fn asks(light: bool, roomy: bool) -> Node {
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap(12, 12),
-            pad: Pad([11, row_pad(roomy), 11, row_pad(roomy)]),
+            // The arrow has air of its own.
+            pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"suggest": ask}),
-            children: vec![icon(sign, 18, "muted"), Node::Text(Box::new(words)), icon("chevron-right", 16, "muted")],
+            children: vec![icon(sign, 18, "muted"), Node::Text(Box::new(words)), icon("chevron-right", 16, "muted/60")],
             ..Default::default()
         })
     };

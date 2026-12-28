@@ -6,7 +6,7 @@
 //! box can stick out at the side, whatever a model writes.
 use crate::{
     canvas::CLEAR,
-    layout::{breaks_by, Ctx, Scroll, Within},
+    layout::{breaks_by, well_broken, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
     Font, Node, Op, Rect, Style, Target, Tone,
 };
@@ -164,6 +164,18 @@ fn part(of: i32, hundredths: i32) -> i32 {
 }
 
 impl Part<'_> {
+    /// A button beside something to type in is as high as that.
+    fn match_field(&mut self) {
+        let Kind::Frame(f, _) = &mut self.item.kind else { return };
+        let missing = CONTROL - self.h;
+        if f.action.is_null() || f.fill.0.is_empty() || self.item.place.height.is_some() || !(1..12).contains(&missing) {
+            return;
+        }
+        f.to_mut().pad.0[0] += missing / 2;
+        self.base += missing / 2;
+        (self.h, self.whole) = (CONTROL, self.whole + missing);
+    }
+
     pub fn height(&self) -> i32 {
         self.h
     }
@@ -452,6 +464,8 @@ impl<'a> Ctx<'a> {
                 let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
                 if t.lines > 0 {
                     lines.truncate(t.lines as usize);
+                } else {
+                    lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
                 }
                 // Where there is no room for a word, its start says more than a column of letters.
                 if w < NARROW {
@@ -486,7 +500,8 @@ impl<'a> Ctx<'a> {
                 base = h;
                 Kind::Canvas(n)
             }
-            Kind::Frame(f, mut items) => {
+            Kind::Frame(mut f, mut items) => {
+                let lone = matches!(&items[..], [Item { kind: Kind::Text(_) | Kind::Icon(_), .. }]);
                 let (left, right) = sides(&f, w);
                 let mut room = w - left - right;
                 if let Some(keep) = f.scroll {
@@ -498,8 +513,14 @@ impl<'a> Ctx<'a> {
                 }
                 (h, kids, how) = self.solve_frame(&f, items, room);
                 kids.iter_mut().for_each(|k| k.x += left);
-                base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
                 h += f.pad.0[0] + f.pad.0[2];
+                // As round as this can only be meant as a circle.
+                let missing = w - h;
+                if lone && place.width == Some(Size::Px(w)) && place.height.is_none() && f.ratio.is_none() && f.radius * 2 >= w && missing > 0 && missing * 4 <= w {
+                    f.to_mut().pad.0[0] += missing / 2;
+                    h = w;
+                }
+                base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
                 // Room for the bar that says where you are.
                 if inside.is_some_and(|i| i.0 > w) {
                     h += 10;
@@ -630,6 +651,9 @@ impl<'a> Ctx<'a> {
                         p.x = x;
                         x += w + gap + between;
                         kids.push(p);
+                    }
+                    if kids[line.clone()].iter().any(|k| matches!(k.item.kind, Kind::Input(_))) {
+                        kids[line.clone()].iter_mut().for_each(Part::match_field);
                     }
                     let line_kids = &kids[line.clone()];
                     let mut h = line_kids.iter().map(|k| k.h).max().unwrap_or(0);

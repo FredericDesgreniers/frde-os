@@ -428,6 +428,57 @@ pub fn breaks(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Ra
     breaks_by(text, width, |_, before, c| fonts.step(style, before, c))
 }
 
+/// The same as `wrap`, for a text that is finished: its lines are about as long as each other,
+/// or at least no word is left alone at the end.
+pub fn wrap_well(fonts: &mut Fonts, style: Style, text: &str, width: i32, even: bool) -> Vec<String> {
+    let mut advance = |_: usize, before, c| fonts.step(style, before, c);
+    let lines = breaks_by(text, width, &mut advance);
+    let lines = well_broken(text, width, lines, even, advance);
+    lines.into_iter().map(|r| text[r].trim_end().to_string()).collect()
+}
+
+/// Break the same text into as many lines, but better. Not for what is still being written, whose
+/// words would jump about.
+pub(crate) fn well_broken(text: &str, width: i32, mut lines: Vec<Range<usize>>, even: bool, mut advance: impl FnMut(usize, Option<char>, char) -> i32) -> Vec<Range<usize>> {
+    let whole = |lines: &[Range<usize>]| lines.iter().all(|l| l.end >= text.len() || text[..l.end].ends_with(char::is_whitespace) || text[l.end..].starts_with('\n'));
+    if lines.len() < 2 || !whole(&lines) {
+        return lines;
+    }
+    if even && lines.len() <= 5 {
+        // As narrow as it can be without another line.
+        let (mut low, mut high) = (width / 3, width);
+        while high - low > 4 {
+            let w = (low + high) / 2;
+            let other = breaks_by(text, w, &mut advance);
+            if other.len() == lines.len() && whole(&other) {
+                (high, lines) = (w, other);
+            } else {
+                low = w;
+            }
+        }
+        return lines;
+    }
+    let mut long = |r: Range<usize>| {
+        let mut before = None;
+        text[r.clone()].trim_end().char_indices().map(|(i, c)| advance(r.start + i, before.replace(c), c)).sum::<i32>() >> 6
+    };
+    for i in 1..lines.len() {
+        let (above, last) = (lines[i - 1].clone(), lines[i].clone());
+        let ends = last.end >= text.len() || text[last.end..].starts_with('\n');
+        let alone = !text[last.clone()].trim_end().contains(' ');
+        if !ends || !alone || above.end != last.start || long(last.clone()) * 4 > width {
+            continue;
+        }
+        // One more word comes down to it, unless too little would be left up there.
+        let Some(space) = text[above.clone()].trim_end().rfind(' ') else { continue };
+        let at = above.start + space + 1;
+        if long(above.start..at) * 5 >= width * 3 && long(at..last.end) <= width {
+            (lines[i - 1].end, lines[i].start) = (at, at);
+        }
+    }
+    lines
+}
+
 /// The same, when not all of it looks the same: `advance` gets where in the text a
 /// character is and which one it stands after, and says how wide it is, in 1/64 pixel.
 pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, Option<char>, char) -> i32) -> Vec<Range<usize>> {

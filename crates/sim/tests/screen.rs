@@ -2991,3 +2991,44 @@ fn a_press_on_the_bubble_waits() {
     d.shell.up(at.0, at.1, d.rt.state());
     assert_eq!(said(&mut d), None);
 }
+
+/// A finished text has no word alone on its last line, and lines of a title are about as long as
+/// each other. It takes no more lines than it has to, and nothing of it is lost.
+#[test]
+fn lines_break_well() {
+    let mut fonts = Fonts::new();
+    let mut rng = Rng::new(7);
+    let words = ["a", "of", "them", "remind", "conversation", "9:00.", "möglich", "\n", "unbelievablylongwords"];
+    let mut better = 0;
+    for n in 0..600 {
+        let text = (0..rng.below(24)).map(|_| *rng.pick(&words)).collect::<Vec<_>>().join(" ");
+        let (width, even) = (60 + rng.below(400) as i32, n % 2 == 0);
+        let plain = fos_ui::wrap(&mut fonts, Style::BODY, &text, width);
+        let well = fos_ui::wrap_well(&mut fonts, Style::BODY, &text, width, even);
+        let bare = |lines: &[String]| lines.concat().replace(' ', "");
+        assert_eq!((well.len(), bare(&well)), (plain.len(), bare(&plain)), "{text:?} at {width}");
+        assert!(well.iter().all(|l| fonts.width(Style::BODY, l) <= width + 1), "{well:?} at {width}");
+        better += (well != plain) as u32;
+    }
+    assert!(better > 50, "only {better}");
+    let said = "Added. I'll remind you on Friday at 9:00.";
+    assert_eq!(fos_ui::wrap(&mut fonts, Style::BODY, said, 250).last().unwrap(), "9:00.");
+    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
+    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
+}
+
+/// What is as round as can be and has only a width is a circle, and a button is as high as the
+/// field beside it, however a model wrote them.
+#[test]
+fn small_things_are_put_right() {
+    let mut fonts = Fonts::new();
+    let mut panels = |tree: serde_json::Value| -> Vec<Rect> {
+        let node: Node = serde_json::from_value(tree).unwrap();
+        let scene = layout(&node, 600, &mut fonts, &Theme::DARK, &Live(&State::default(), 0), &BTreeMap::new(), None);
+        scene.ops.into_iter().filter_map(|op| if let Op::Panel { rect, .. } = op { Some(rect) } else { None }).collect()
+    };
+    let round = panels(serde_json::json!({"type": "box", "flow": "row", "children": [{"type": "box", "width": 56, "radius": 999, "pad": 14, "fill": "#ff0000", "children": [{"type": "text", "text": "AM"}]}]}));
+    assert!(round.iter().any(|r| (r.w, r.h) == (56, 56)), "{round:?}");
+    let row = panels(serde_json::json!({"type": "box", "flow": "row", "children": [{"type": "input", "name": "card"}, {"type": "box", "pad": [8, 16], "radius": 12, "fill": "accent", "action": {"do": "undo"}, "children": [{"type": "text", "text": "Add"}]}]}));
+    assert!(row.len() == 2 && (row[0].y, row[0].h) == (row[1].y, row[1].h), "{row:?}");
+}
