@@ -575,6 +575,9 @@ pub enum Body {
         /// The turn that waits for it, if an app asked for it on behalf of an agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
+        /// Files that it may quote.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
     },
     /// Logged before the machine is told to act.
     EffectStarted { id: u64 },

@@ -246,6 +246,16 @@ pub struct Effect {
     /// The turn that it's part of, also when that is over.
     #[serde(default)]
     pub asker: Option<u64>,
+    /// Files that it may quote. When one is erased, nobody hears any more what it said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<String>,
+    #[serde(default)]
+    pub hidden: bool,
+}
+impl Effect {
+    fn of(&self, path: &str) -> bool {
+        self.of.iter().any(|p| p == path || p == ANY)
+    }
 }
 
 fn system() -> Actor {
@@ -589,9 +599,9 @@ impl State {
             Body::TimerCancelled { id } => {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
             }
-            Body::EffectRequested { effect, .. } => format!("asked to {}", wanted(effect)),
+            Body::EffectRequested { effect, of, .. } => format!("asked to {}", wanted(effect, of)),
             Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => {
-                format!("{}: {}", describe(body, Some(self)), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind)))
+                format!("{}: {}", describe(body, Some(self)), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind, &e.of)))
             }
             body => describe(body, Some(self)),
         }
@@ -819,7 +829,7 @@ impl State {
                     self.say(Chat::Error, reason.clone());
                 }
             }
-            Body::EffectRequested { id, effect, turn } => {
+            Body::EffectRequested { id, effect, turn, of } => {
                 used(*id);
                 if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
                     t.asked = t.asked.saturating_add(1);
@@ -830,7 +840,10 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, of: of.clone(), hidden: false };
+                // A script can read a file, erase it, and then use what it read.
+                e.hidden = self.erasing.keys().any(|p| e.of(p));
+                self.effects.insert(*id, e);
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -871,6 +884,7 @@ impl State {
                 for f in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
                     f.forget(path);
                 }
+                self.effects.values_mut().filter(|e| e.of(path)).for_each(|e| e.hidden = true);
             }
             Body::Erased { path } => {
                 self.erasing.remove(path);
@@ -1098,13 +1112,14 @@ impl State {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
             EffectKind::Send { to, .. } => format!("The message to {to}"),
+            EffectKind::Web(_) if e.hidden => "A request to the web".into(),
             EffectKind::Web(w) => w.describe(),
             _ => {
                 self.effects.remove(&id);
                 return;
             }
         };
-        let (by, kind) = (e.by.clone(), e.kind.clone());
+        let (by, kind, of) = (e.by.clone(), e.kind.clone(), e.of.clone());
         // The app hears of it, and decides what is worth showing.
         if *result != EffectResult::Unknown && self.listener(id).is_some() {
             self.effects.remove(&id);
@@ -1137,7 +1152,7 @@ impl State {
         match by {
             // The agent hears about its own requests and can speak for itself.
             Actor::Agent { turn } if self.turns.contains_key(&turn) => {
-                self.feed(turn, Feedback { text: full, ..Default::default() });
+                self.feed(turn, Feedback { text: full, of, ..Default::default() });
                 if sending || *result == EffectResult::Unknown {
                     self.say(from, short);
                 }
@@ -1180,8 +1195,10 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
 }
 
 /// What an effect is for.
-fn wanted(effect: &EffectKind) -> String {
+/// These lists stay when a file is erased, so they can't have what is made from one.
+fn wanted(effect: &EffectKind, of: &[String]) -> String {
     match effect {
+        EffectKind::Web(w) if !of.is_empty() => format!("{} something on the web", w.method),
         EffectKind::Model { .. } => "call the model".to_string(),
         EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
         EffectKind::Web(w) => clip(&w.describe()),
@@ -1234,11 +1251,11 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
-        Body::EffectRequested { id, effect, .. } => {
+        Body::EffectRequested { id, effect, of, .. } => {
             let kind = match effect {
                 EffectKind::Model { .. } => "model".to_string(),
                 EffectKind::Send { .. } => "send".to_string(),
-                EffectKind::Web(w) => clip(&w.describe()),
+                EffectKind::Web(_) => wanted(effect, of),
                 EffectKind::Power { .. } => "power".to_string(),
             };
             format!("effect {id} requested: {kind}")

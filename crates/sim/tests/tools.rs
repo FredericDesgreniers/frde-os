@@ -292,6 +292,49 @@ fn all_of_this_can_be_undone() {
     assert!(*s.files["long"].content == *long && &*s.files["b"].content == "mine" && s.views.is_empty());
 }
 
+/// Erasing a file takes nothing else along: the agent still has to know what it did.
+#[test]
+fn erasing_a_file_leaves_other_results() {
+    let mut d = Desk::new(&[("diary", "dear xyzzy"), ("b", "x"), ("c", "x"), ("d", "x")]);
+    let ways = json!([
+        {"do": "file.delete", "path": "b"}, {"do": "message.send", "to": "Bob", "body": "hi"}, {"do": "file.move", "path": "c", "to": "e"},
+        {"do": "file.write", "path": "new", "content": "1"}, {"do": "file.read", "path": "nothing"}, {"do": "file.find", "text": "x", "in": "d"},
+        {"do": "run", "code": "os({do: 'file.write', path: 'more', content: '1'}); os({do: 'file.delete', path: 'more'})"},
+        {"do": "app.try", "code": "os({do: 'file.write', path: 'most', content: '1'}); function view() { return ['x'] }"},
+        {"do": "file.erase", "path": "d"}, {"do": "web.request", "url": "https://a.b/?q=1"},
+    ]);
+    d.step(ways.clone());
+    let before = d.call.request["results"].as_array().unwrap().clone();
+    assert!(before.len() >= ways.as_array().unwrap().len());
+    d.step(json!([{"do": "file.erase", "path": "diary"}]));
+    let after = &d.call.request["results"].as_array().unwrap()[..before.len()];
+    // Only what was found in `d` went, with `d`.
+    let gone = |l: &[Value]| l.iter().filter(|r| r.to_string().contains("(erased)") || r.to_string().contains("(this quoted")).count();
+    assert_eq!((gone(&before), gone(after)), (1, 1), "{after:?}");
+    assert_eq!(before, after);
+}
+
+/// A script can make an address from a file. What comes back says which it was, until
+/// the file is erased, whether that is before or after.
+#[test]
+fn the_web_keeps_no_words_of_a_file() {
+    let ask = "os({do: 'web.request', url: 'https://a.b/?q=' + word})";
+    let read = "const word = read('diary').slice(5, 10);";
+    let erase = "os({do: 'file.erase', path: 'diary'})";
+    for (code, known) in [(format!("{read} {ask}"), true), (format!("{read} {ask}; {erase}"), false), (format!("{read} {erase}; {ask}"), false)] {
+        let mut d = Desk::new(&[("diary", "dear xyzzy")]);
+        d.step(json!([{"do": "run", "code": code}]));
+        let told = d.call.request["results"].to_string();
+        assert!(told.contains("didn't go through") && told.contains("?q=xyzzy") == known, "{told}");
+        if known {
+            d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        }
+        assert!(!d.call.request.to_string().contains("xyzzy"), "{code}: {}", d.call.request);
+        let left = serde_json::to_string(d.rt.state()).unwrap();
+        assert!(!left.contains("xyzzy"), "{code}: {left}");
+    }
+}
+
 /// An answer that can't be read may quote a file too, and be as long as it likes.
 #[test]
 fn a_wrong_reply_is_not_quoted() {
@@ -355,6 +398,12 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "run", "code": format!("const t = 'xyzzyb';{long} os({{do: 'file.delete', path: 'diary'}}); os({{do: 'file.edit', path: 'diary', old: t, new: ''}})")}],
         [{"do": "app.try", "code": format!("const t = 'xyzzyc';{long} os({{do: 'file.edit', path: 'diary', old: t}}); function view() {{ return ['x'] }}")}],
         [{"do": "app.try", "code": format!("const t = 'xyzzyd';{long} os({{do: 'file.edit', path: 'diary', old: t, new: ''}}); function view() {{ return ['x'] }}")}],
+        // Looking in it for its words finds nothing across lines, but says what they were.
+        [{"do": "run", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t.repeat(200)}})")}],
+        [{"do": "app.try", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t}}); function view() {{ return ['x'] }}")}],
+        // It was gone before it was erased.
+        [{"do": "file.delete", "path": "diary"}, {"do": "app.try", "code": format!("const t = 'xyzzye';{long} os({{do: 'file.edit', path: 'diary', old: t, new: ''}}); function view() {{ return ['x'] }}")}],
         // Code that failed was kept in a file, and that's the one to erase.
         [{"do": "view.save", "name": "Hi", "code": "throw 'xyzzy'"}],
     ]);

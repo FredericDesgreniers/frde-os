@@ -590,11 +590,6 @@ impl<D: BlockDevice> Runtime<D> {
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
             Err(reason) => {
-                // It may name a file where no name should be. Only the code of the script shows
-                // which, and that isn't kept.
-                if self.scripting {
-                    self.quoted.borrow_mut().insert(ANY.into());
-                }
                 let reason = format!("invalid command: {reason}");
                 // Keep the evidence, but don't let junk fill the log.
                 self.reject(actor, &fos_app::start(command, 400), reason)
@@ -691,11 +686,15 @@ impl<D: BlockDevice> Runtime<D> {
         self.scripting = true;
         for c in &commands {
             // Scripts read files by themselves, so a line is enough.
+            let brief = tools::brief(c, &self.host());
             text += &match self.run_raw(by, c) {
                 Outcome::Done(what) => format!("\n- {}", clip(&what)),
                 Outcome::Rejected(why) => {
                     rejected += 1;
-                    format!("\n- {}: rejected, {}", clip(&tools::brief(c, &self.host())), cut(&why, 300))
+                    // It may name a file where no name should be, or say why with words from one.
+                    // Only the code of the script shows which, and that isn't kept.
+                    self.quoted.borrow_mut().insert(ANY.into());
+                    format!("\n- {}: rejected, {}", clip(&brief), cut(&why, 300))
                 }
             };
         }
@@ -1394,7 +1393,10 @@ impl<D: BlockDevice> Runtime<D> {
         let id = self.state.next_id();
         // What an app asks for when the turn is over is its own.
         let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && self.state.turns.contains_key(t));
-        self.emit(by, Body::EffectRequested { id, effect, turn });
+        // Its address may be made from a file that was read, and what comes back is told with
+        // that. The file where the answer goes isn't one of those.
+        let of = if matches!(effect, EffectKind::Web(_)) { self.quotes(&BTreeSet::new()) } else { vec![] };
+        self.emit(by, Body::EffectRequested { id, effect, turn, of });
     }
 
     /// The machine finished an effect it was given. Late or repeated reports are harmless.
@@ -1495,16 +1497,20 @@ impl<D: BlockDevice> Runtime<D> {
         self.result(by, turn, String::new(), text, self.state.events);
     }
 
+    /// The files that what is being done may quote.
+    fn quotes(&self, named: &BTreeSet<String>) -> Vec<String> {
+        let quoted = self.quoted.borrow();
+        let of: BTreeSet<&String> = quoted.iter().chain(named).collect();
+        if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().cloned().collect() }
+    }
+
     /// Tell a turn what came of something that began after event `before`, and
     /// which files that may quote. This is the only way to do so, or it would have no
     /// limit, or stay when such a file is erased.
     fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, before: u64) {
-        let mut of = self.quoted.take();
-        of.append(&mut self.named);
-        let mut of: Vec<String> = of.into_iter().collect();
-        if of.len() > 100 {
-            of = vec![ANY.into()];
-        }
+        let of = self.quotes(&self.named);
+        self.quoted.take();
+        self.named.clear();
         // One result must not push out all the others.
         let mut text = cut(&text, MAX_FEEDBACK / 2);
         // A script can read a file and then erase it. Erasing only takes
@@ -1535,6 +1541,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.quoted.take();
                     self.named.clear();
                     let before = self.state.events;
+                    let did = tools::brief(c, &self.host());
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -1545,7 +1552,6 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    let did = tools::brief(c, &self.host());
                     self.result(&by, turn, did, text, before);
                 }
                 if reply.commands.len() > MAX_COMMANDS {

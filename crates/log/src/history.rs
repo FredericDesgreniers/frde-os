@@ -582,10 +582,14 @@ impl<D: BlockDevice> Log<D> {
     fn clear_gap(&mut self, tier: usize) -> Result<(), AppendError> {
         let (r, len) = (self.history.now.rings[tier], self.layout.tiers[tier]);
         let end = r.head - r.head % len.max(1);
-        let Some(gap) = (r.tail..end).rev().find_map(|pos| self.entry(tier, pos)).filter(|e| e.kind == Kind::Pad && e.blocks > 1) else { return Ok(()) };
-        let mut b = vec![0u8; gap.bytes() - BLOCK];
+        // The record after it knows the one before it. What else reads as a record in there
+        // may be from a write that was undone.
+        let Some(after) = self.entry(tier, end) else { return Ok(()) };
+        let start = if (r.tail..end).contains(&after.prev) { self.entry(tier, after.prev).map(|e| e.end()) } else { Some(r.tail) };
+        let Some(gap) = start.filter(|start| start + 1 < end) else { return Ok(()) };
+        let mut b = vec![0u8; (end - gap - 1) as usize * BLOCK];
         for m in 0..2 {
-            let place = self.place(tier, gap.pos) + 1 + m * self.layout.mirror;
+            let place = self.place(tier, gap) + 1 + m * self.layout.mirror;
             if self.dev.read(place, &mut b).is_err() || b.iter().any(|x| *x != 0) {
                 b.fill(0);
                 self.failed |= self.dev.write(place, &b).is_err();

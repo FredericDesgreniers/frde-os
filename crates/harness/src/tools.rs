@@ -205,14 +205,28 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
     }
 }
 
+/// The files that a command names, wherever it does so. Erasing one quotes nothing of it,
+/// and neither does saving an answer from the web there.
+/// A name that isn't a file's may be words from one, so it has to be one, or have been in
+/// some request.
+fn files_in<'a>(command: &'a Value, s: &'a State) -> impl Iterator<Item = &'a str> {
+    let does = |what: &str| command["do"] == what;
+    let keys: &[&str] = match () {
+        _ if does("file.erase") || does("web.request") => &[],
+        // Others have people there.
+        _ if does("file.move") => &["path", "to"],
+        _ => &["path", "file", "save", "in"],
+    };
+    let changed = |n: &str| s.turns.values().any(|t| t.did.changed.iter().any(|c| !c.view && c.name == n));
+    let names = keys.iter().filter_map(|k| command[*k].as_str()).map(|n| n.trim_matches('/'));
+    names.filter(move |n| s.files.contains_key(*n) || changed(n))
+}
+
 /// A command as it was given, without its long parts: those are in files. What it says
-/// may be from the files that it names, so this notes them. One that isn't there may have
-/// been until now, and its name may be words from another, so then it may be any.
+/// may be from the files that it names, so this notes them. That's before it's done,
+/// because then one can be gone.
 pub fn brief(command: &Value, host: &Noting) -> String {
-    for name in ["path", "to", "file", "save"].iter().filter_map(|k| command.get(k)).filter(|n| !n.is_null()) {
-        let known = name.as_str().filter(|n| host.live.0.files.contains_key(*n));
-        host.quoted.borrow_mut().insert(known.unwrap_or(ANY).into());
-    }
+    host.quoted.borrow_mut().extend(files_in(command, host.live.0).map(String::from));
     // Written as it goes, so that how large the rest is doesn't matter.
     fn short(v: &Value, out: &mut Start) -> core::fmt::Result {
         let text = |out: &mut Start, s: &str| match s.len() > 240 {

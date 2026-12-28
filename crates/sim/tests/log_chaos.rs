@@ -647,11 +647,33 @@ fn gaps_in_history_are_cleared_too() {
     log.commit_history().unwrap();
     near_end(&mut log);
     assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(2 * len));
+    cleared(&mut log, 2 * len);
+    // It may also be a record that never counted, and still looks like one.
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+    log.commit_history().unwrap();
+    log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap();
+    log.put_history(0, note, &Packed::of(b"secret")).unwrap().unwrap();
+    log.revert_history();
+    let before = log.history_from(0, 4).unwrap().pos;
+    log.drop_history(0, before);
+    log.commit_history().unwrap();
+    assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(len));
+    cleared(&mut log, len);
+}
+
+fn cleared(log: &mut Log<SimDisk>, last: u64) {
     let mut wipe = Wipe::default();
     assert!(log.device().holds("secret"));
     while !log.wipe_unused(&mut wipe).unwrap() {}
     assert!(!log.device().holds("secret"));
-    assert!(log.history_from(0, 0).is_some_and(|e| e.pos == 2 * len && log.content(&e).is_some()));
+    let mut at = 0;
+    while let Some(e) = log.history_from(0, at) {
+        assert!(log.content(&e).is_some(), "{e:?}");
+        at = e.end();
+        assert!(e.pos <= last);
+    }
+    assert!(at > last);
 }
 
 /// Until it works, as a page does.
