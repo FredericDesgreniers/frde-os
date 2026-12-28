@@ -588,7 +588,12 @@ pub enum Body {
         of: Vec<String>,
     },
     /// Logged before the machine is told to act.
-    EffectStarted { id: u64 },
+    EffectStarted {
+        id: u64,
+        /// For a call of the model: files that apps on the screen or their actions may quote to it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        saw: Vec<String>,
+    },
     EffectRetry { id: u64, not_before: u64, reason: String },
     EffectFinished {
         id: u64,

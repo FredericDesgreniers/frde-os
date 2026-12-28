@@ -237,10 +237,13 @@ fn tail(path: &str) -> &str {
     last.strip_suffix(".js").unwrap_or(last)
 }
 
-/// Whether what a command does comes from code. The names in that say which files it had
-/// in mind, but not always, so its result counts as about all that the agent has seen.
-pub fn has_code(command: &Value) -> bool {
-    matches!(command["do"].as_str(), Some("run" | "app.try" | "view.save" | "app.run" | "app.key" | "app.press" | "app.set" | "app.restart"))
+/// Whether what comes of a command can't have been said by code, neither the agent's nor
+/// that of an app. The names in code say which files it had in mind, but not always. So any
+/// other result counts as about all that the agent has seen.
+pub fn is_plain(command: &Value) -> bool {
+    let name = command["do"].as_str().unwrap_or("");
+    const PLAIN: [&str; 7] = ["message.send", "web.request", "timer.set", "timer.cancel", "theme.set", "plan", "result.read"];
+    name.starts_with("file.") || PLAIN.contains(&name)
 }
 
 /// What can be around a name in code.

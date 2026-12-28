@@ -146,6 +146,17 @@ impl Learned {
     }
 }
 
+/// What the model is told of apps.
+#[derive(Default)]
+struct Look {
+    /// Those on a screen, as someone would see them.
+    apps: BTreeMap<String, Value>,
+    /// What each app can be asked to do.
+    actions: Value,
+    /// The files that all this may quote.
+    saw: Vec<String>,
+}
+
 /// Bytes of the path to a variable of an app.
 const MAX_PLACE: usize = 1000;
 /// Bytes that the log keeps about why something failed. It may quote what an app made.
@@ -771,7 +782,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// These apps as the model sees them, and what each app can be asked to do. `None` if that
     /// is too much for now. If it can't wait any longer, it's as much as there is time for.
-    fn look<'a>(&mut self, open: impl Iterator<Item = &'a String>, now: bool) -> Option<(BTreeMap<String, Value>, Value)> {
+    fn look<'a>(&mut self, open: impl Iterator<Item = &'a String>, now: bool) -> Option<Look> {
+        self.quoted.take();
         let mut apps = BTreeMap::new();
         for name in open {
             if !apps.contains_key(name) {
@@ -784,7 +796,9 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         let actions = self.actions(now)?;
-        Some((apps, actions))
+        let saw = self.quotes(false);
+        self.quoted.take();
+        Some(Look { apps, actions, saw })
     }
 
     /// What each app can be asked to do, or `None` if finding out is too much for now.
@@ -807,6 +821,11 @@ impl<D: BlockDevice> Runtime<D> {
                 return None;
             };
             if !known.is_empty() {
+                // What an action is about can be from there.
+                match self.learned.get(&name).and_then(|l| l.read.as_ref()) {
+                    Some(read) => self.quoted.borrow_mut().extend(read.iter().cloned()),
+                    None => _ = self.quoted.borrow_mut().insert(ANY.into()),
+                }
                 let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
             }
@@ -869,7 +888,7 @@ impl<D: BlockDevice> Runtime<D> {
         };
         // Something the app did may have ended the turn.
         if let (Some(turn), Some(text)) = (turn.filter(|t| self.state.turns.contains_key(t)), text) {
-            self.result(&app, turn, String::new(), text);
+            self.result(&app, turn, String::new(), text, false);
         }
     }
 
@@ -1527,7 +1546,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn remark(&mut self, by: &Actor, turn: u64, text: String) {
         self.quoted.take();
         self.named.take();
-        self.result(by, turn, String::new(), text);
+        self.result(by, turn, String::new(), text, true);
     }
 
     /// The files that what is being done may quote.
@@ -1539,10 +1558,13 @@ impl<D: BlockDevice> Runtime<D> {
         if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().collect() }
     }
 
-    /// Tell a turn what came of something, and
-    /// which files that may quote. This is the only way to do so, or it would have no
-    /// limit, or stay when such a file is erased.
-    fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String) {
+    /// Tell a turn what came of something, and which files that may quote. This is the only
+    /// way to do so, or it would have no limit, or stay when such a file is erased. If it
+    /// isn't `plain`, code may have said it.
+    fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, plain: bool) {
+        if let Some(t) = self.state.turns.get(&turn).filter(|_| !plain) {
+            self.named.borrow_mut().extend(t.seen.iter().cloned());
+        }
         let of = self.quotes(true);
         self.quoted.take();
         self.named.take();
@@ -1577,9 +1599,6 @@ impl<D: BlockDevice> Runtime<D> {
                     self.quoted.take();
                     self.named.take();
                     let did = tools::brief(c, &self.host());
-                    if let Some(t) = self.state.turns.get(&turn).filter(|_| tools::has_code(c)) {
-                        self.named.borrow_mut().extend(t.seen.iter().cloned());
-                    }
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -1590,7 +1609,7 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    self.result(&by, turn, did, text);
+                    self.result(&by, turn, did, text, tools::is_plain(c));
                     // It stopped itself, so nobody hears of the rest, or knows what was erased.
                     if !self.state.turns.contains_key(&turn) {
                         return;
@@ -1705,9 +1724,10 @@ impl<D: BlockDevice> Runtime<D> {
             self.waited = (waited + 1) % 3;
             ready.retain(|id| !asking.contains_key(id));
         }
-        let (apps, actions) = seen.unwrap_or_default();
+        let Look { apps, actions, saw } = seen.unwrap_or_default();
         for id in &ready {
-            self.emit(&Actor::System, Body::EffectStarted { id: *id });
+            let saw = if asking.contains_key(id) { saw.clone() } else { vec![] };
+            self.emit(&Actor::System, Body::EffectStarted { id: *id, saw });
         }
         if self.urgent || self.now >= self.since + TICKS_WAIT_MS {
             self.commit()?;

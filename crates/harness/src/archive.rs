@@ -478,41 +478,41 @@ impl Erasing {
     }
 }
 
-/// The new form of a state in which some texts got shorter, with spaces after those, so that
-/// all else is where it was in the old one. `None` if there are other differences, as in a
-/// state that an older version wrote.
-fn in_place(old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
-    // How long the text in quotes is that starts here.
-    let quoted = |b: &[u8]| {
-        let mut at = 1;
-        while *b.get(at)? != b'"' {
-            at += if b[at] == b'\\' { 2 } else { 1 };
+/// Packed so that it fits there, if there's a way. Older records have no room to spare.
+fn pack_for(e: &Entry, raw: &[u8]) -> Option<Packed> {
+    let packed = Packed::of(raw);
+    if e.fits(&packed) { Some(packed) } else { Some(packed.tighter()).filter(|p| e.fits(p)) }
+}
+
+/// Cut a state into parts that fit there, at the same lengths as before if possible. What
+/// packed well may be gone, and other things take its place. Then a part gets as much as
+/// fits, and the next ones have to take the rest.
+fn cut_again(new: &[u8], parts: &[(Entry, usize)]) -> Option<Vec<Packed>> {
+    let mut out = vec![];
+    let (mut done, mut goal) = (0, 0);
+    for (i, (part, len)) in parts.iter().enumerate() {
+        goal = if i + 1 == parts.len() { new.len() } else { new.len().min(goal + len) };
+        let mut packed = pack_for(part, &new[done..goal]);
+        let mut end = goal;
+        if packed.is_none() {
+            // Every try packs it again, so this only gets close.
+            let (mut fits, mut too_far) = (done, goal);
+            packed = Some(Packed::default());
+            for _ in 0..7 {
+                let middle = (fits + too_far) / 2;
+                let p = Packed::of(&new[done..middle]);
+                if part.fits(&p) {
+                    (fits, packed) = (middle, Some(p));
+                } else {
+                    too_far = middle;
+                }
+            }
+            end = fits;
         }
-        Some(at + 1)
-    };
-    let mut out = Vec::with_capacity(old.len());
-    let (mut i, mut j) = (0, 0);
-    while i < old.len() {
-        match (old[i], new.get(j)) {
-            // From an earlier time.
-            (b' ', _) => {
-                out.push(b' ');
-                i += 1;
-            }
-            (b'"', Some(b'"')) => {
-                let (was, is) = (quoted(&old[i..])?, quoted(&new[j..])?);
-                out.extend_from_slice(&new[j..j + is]);
-                out.resize(out.len() + was.checked_sub(is)?, b' ');
-                (i, j) = (i + was, j + is);
-            }
-            (a, Some(b)) if a == *b => {
-                out.push(a);
-                (i, j) = (i + 1, j + 1);
-            }
-            _ => return None,
-        }
+        out.push(packed?);
+        done = end;
     }
-    (j == new.len()).then_some(out)
+    (done == new.len()).then_some(out)
 }
 
 /// Takes files out of the history that is already stored.
@@ -570,21 +570,15 @@ impl Erase {
             let Some(raw) = log.content(p) else { return Ok(Step::More) };
             raws.push(raw);
         }
-        let old = raws.concat();
-        let Some(mut state) = read_state(&old) else { return Ok(Step::More) };
+        let Some(mut state) = read_state(&raws.concat()) else { return Ok(Step::More) };
         if self.what.state(&mut state, e.last + 1) {
-            // All else stays where it was, or a part could get what doesn't pack as well as
-            // what was there, and not fit any more.
             let new = write_state(&state);
-            let new = in_place(&old, &new).unwrap_or(new);
-            let mut done = 0;
-            for (i, (part, raw)) in parts.iter().zip(&raws).enumerate() {
-                // What is left over goes in the last part, which can't need more than all did.
-                let end = if i + 1 == parts.len() { new.len() } else { new.len().min(done + raw.len()) };
-                if new[done..end] != raw[..] {
-                    self.rewrite(log, part, Packed::of(&new[done..end]))?;
-                }
-                done = end;
+            let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
+            let whole = cut_again(&new, &old);
+            for (n, part) in parts.iter().enumerate() {
+                // If nothing fits, it goes entirely: erasing was asked for, and comes first.
+                let content = whole.as_ref().map_or(Packed::default(), |w| w[n].clone());
+                log.rewrite_history(part, &content)?;
             }
         }
         Ok(Step::More)

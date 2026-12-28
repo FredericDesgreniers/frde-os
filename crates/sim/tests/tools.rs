@@ -512,6 +512,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"name": "diary", "text": "dear xyzzy"}}]),
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"diary": "dear xyzzy"}}]),
         json!([{"do": "nothing", "name": "diary", "text": "dear xyzzy"}]),
+        json!([{"do": "theme.set", "name": "diary", "text": "dear xyzzy"}]),
         // Most code is too long to be repeated, and that must not hide what it names.
         json!([{"do": "run", "code": format!("const t = 'xyzzy'; print(t);{long} if (t == 'x') read('diary')")}]),
         json!([{"do": "run", "code": format!("const t = 'xyzzy';{long} if (t) throw t; read(`diary`)")}]),
@@ -683,6 +684,42 @@ fn code_may_have_words_of_files_that_were_shown() {
         for l in [d.call.request["results"].to_string(), state["turns"].to_string()] {
             assert!(!l.contains("xyzzy"), "{command}: {l}");
         }
+    }
+}
+
+/// Apps show it words of files too, on the screen and in what they can be asked to do.
+#[test]
+fn code_may_have_words_that_apps_showed() {
+    let screen = json!([{"do": "view.save", "name": "A", "code": "function view() { return read('diary').split(' ').map(w => ({type: 'button', label: w, action: {do: 'theme.set', name: 'dark'}})) }"}, {"do": "view.open", "name": "A"}]);
+    let about = json!([{"do": "view.save", "name": "A", "code": "const actions = {a: {about: read('diary'), run() { return 1 }}}; function view() { return ['x'] }"}]);
+    for shows in [screen, about] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+        d.step(shows.clone());
+        // Another request hasn't seen the code, only what comes of it.
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "ok", "commands": []}).to_string())).unwrap();
+        d.rt.submit(1000, Actor::User, Command::Prompt { text: "go on".into() }).unwrap();
+        d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+        assert_eq!(d.rt.state().turns.len(), 1);
+        assert!(d.call.request.to_string().contains("xyzzy"), "{shows}");
+        assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
+        d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+        assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{shows}: {turns}");
+    }
+}
+
+/// What an app says comes from its code, however the agent gets to hear it.
+#[test]
+fn what_apps_say_may_have_words_of_files() {
+    let app = "const w = 'xyz' + 'zy'; const actions = {go: {about: 'go', run() { os({do: 'web.request', tag: 't', url: 'https://a.b'}) }}}; function view() { return [{type: 'button', label: w, action: {do: 'theme.set', name: 'dark'}}] } function event(e) { if (e.type == 'web') return w }";
+    for command in [json!({"do": "app.run", "name": "A", "action": "go"}), json!({"do": "view.read", "name": "A"}), json!({"do": "history.read", "ago": 0, "view": "A"})] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+        d.step(json!([{"do": "view.save", "name": "A", "code": app}, {"do": "file.read", "path": "diary", "from": 9}]));
+        d.step(json!([command]));
+        assert!(d.call.request["results"].to_string().contains("xyzzy"), "{command}: {}", d.call.request["results"]);
+        d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+        assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{command}: {turns}");
     }
 }
 

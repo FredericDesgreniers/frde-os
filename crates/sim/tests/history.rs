@@ -479,12 +479,18 @@ fn erasing_leaves_the_past_of_others() {
     let mut rng = Rng::new(1);
     let mut noise = |n: usize| (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/");
     let table = (0..12_000).map(|n| format!("2026-{:02}-{:02}, {}\n", n % 12, n % 28, n * 7)).collect::<String>();
-    for diary in ["a".repeat(200_000), table] {
+    // Three times nearly the same, so that each is packed by what it shares with the one before.
+    let text = noise(20_000);
+    let alike = [("a-before", format!("1{text}")), ("a-diary", format!("2{text}")), ("a-later", format!("3{text}"))];
+    let alone = |diary: String| vec![("a-diary", diary)];
+    for files in [alone("a".repeat(200_000)), alone(table), alike.to_vec()] {
         let mut rt = Runtime::open(Runtime::format(SimDisk::new(8192, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
         let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
             assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
         };
-        write(&mut rt, "a-diary", diary.clone());
+        for (name, content) in &files {
+            write(&mut rt, name, content.clone());
+        }
         for n in 0..8 {
             write(&mut rt, &format!("noise{n}"), noise(50_000));
         }
@@ -510,6 +516,7 @@ fn erasing_leaves_the_past_of_others() {
         }
         assert!(rt.state().erasing.is_empty());
         assert_eq!(count(&mut rt), before);
+        let diary = &files.iter().find(|f| f.0 == "a-diary").unwrap().1;
         assert!(!rt.device().holds(&diary[..60]));
     }
 }

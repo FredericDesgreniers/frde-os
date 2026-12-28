@@ -333,17 +333,31 @@ without = '''match &ev.body { Body::TurnEnded { error: Some(why), .. } => why.cl
 test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
 
 [[rule]]
+rule = "What apps show the model of files counts as seen too"
+file = "crates/harness/src/state.rs"
+code = 'saw.iter().for_each(|p| remember(&mut t.seen, p));'
+without = '_ = saw;'
+test = "crates/sim/tests/tools.rs code_may_have_words_that_apps_showed"
+
+[[rule]]
+rule = "Only results of plain commands can't have been said by code"
+file = "crates/harness/src/tools.rs"
+code = 'name.starts_with("file.") || PLAIN.contains(&name)'
+without = '{ let _ = PLAIN; !name.starts_with("app.") && name != "run" }'
+test = "crates/sim/tests/tools.rs what_apps_say_may_have_words_of_files"
+
+[[rule]]
 rule = "What the model was shown of files counts as seen"
 file = "crates/harness/src/state.rs"
 code = 'shown.iter().for_each(|p| remember(&mut t.seen, p));'
-without = '_ = (t, &shown);'
+without = '_ = (&t, &shown);'
 test = "crates/sim/tests/tools.rs code_may_have_words_of_files_that_were_shown"
 
 [[rule]]
-rule = "Erasing a file moves nothing else in a stored state, or that might not fit"
+rule = "What is left of a stored state is cut so that it fits, or the past of all others is lost"
 file = "crates/harness/src/archive.rs"
-code = 'in_place(&old, &new).unwrap_or(new)'
-without = '{ let _ = in_place; new }'
+code = 'part.fits(&p)'
+without = '{ let _ = &p; false }'
 test = "crates/sim/tests/history.rs erasing_leaves_the_past_of_others"
 
 [[rule]]
@@ -745,7 +759,7 @@ test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
 rule = "What was known of an app is good enough for a request that would have to wait"
 file = "crates/harness/src/runtime.rs"
 code = "self.learned.get(&name).map(|l| &l.actions)"
-without = "self.learned(&name).map(|l| &l.actions)"
+without = "self.learned.get(&name).filter(|l| !l.old).map(|l| &l.actions)"
 test = "crates/sim/tests/tools.rs changing_files_hold_nobody_up"
 
 [[rule]]

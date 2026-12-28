@@ -266,6 +266,10 @@ impl Entry {
     pub fn bytes(&self) -> usize {
         self.blocks as usize * BLOCK
     }
+    /// Whether this can take the place of what is inside.
+    pub fn fits(&self, content: &Packed) -> bool {
+        ENTRY + content.bytes.len() <= self.bytes()
+    }
 }
 
 /// What to look for: an event's number or a time.
@@ -515,10 +519,10 @@ impl<D: BlockDevice> Log<D> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        let (raw, content) = (content.raw, &content.bytes[..]);
-        if ENTRY + content.len() > e.bytes() {
+        if !e.fits(content) {
             return Ok(false);
         }
+        let (raw, content) = (content.raw, &content.bytes[..]);
         let new = Entry { raw, len: content.len() as u32, crc: crc32c(0, content), ..*e };
         let mut b = vec![0u8; e.bytes()];
         b[..ENTRY].copy_from_slice(&new.encode(self.salt));

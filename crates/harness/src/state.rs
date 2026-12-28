@@ -930,13 +930,14 @@ impl State {
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
             }
-            Body::EffectStarted { id } => {
+            Body::EffectStarted { id, saw } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
                     // It gets to see how these begin.
                     let turn = *turn;
                     let shown: Vec<String> = self.latest_files().into_iter().take(PREVIEWED).map(|(p, _)| p.clone()).collect();
                     if let Some(t) = self.turns.get_mut(&turn) {
                         shown.iter().for_each(|p| remember(&mut t.seen, p));
+                        saw.iter().for_each(|p| remember(&mut t.seen, p));
                     }
                 }
                 if let Some(e) = self.effects.get_mut(id) {
@@ -1375,7 +1376,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             };
             format!("effect {id} requested: {kind}")
         }
-        Body::EffectStarted { id } => format!("effect {id} started"),
+        Body::EffectStarted { id, .. } => format!("effect {id} started"),
         Body::EffectRetry { id, .. } => format!("effect {id} will retry"),
         Body::EffectFinished { id, result, of } => {
             let r = match result {
