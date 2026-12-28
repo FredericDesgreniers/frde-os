@@ -121,6 +121,9 @@ fn grid(columns: i32, children: Vec<Node>) -> Node {
 /// The least width of a screen on Home. What says more is twice as wide, so their edges line up.
 const APP: i32 = 150;
 
+/// Timers on Home. Of more, those that go off first.
+const TIMERS_LISTED: usize = 40;
+
 /// The timers as they count down.
 fn timers(live: &Live, columns: i32) -> Node {
     let one = |t: fos_ui::TimerRow| {
@@ -128,7 +131,14 @@ fn timers(live: &Live, columns: i32) -> Node {
         let label = Text { text: t.label, lines: 1, place: wide(), ..Default::default() };
         boxed(Frame { align: Some(Align::Center), ..panel(Flow::Row, 16, vec![icon("timer", 20, "muted"), Node::Text(Box::new(label)), Node::Text(Box::new(left))]) })
     };
-    grid(columns, live.timers().into_iter().map(one).collect())
+    let mut all = live.timers();
+    let more = all.len().saturating_sub(TIMERS_LISTED);
+    all.truncate(TIMERS_LISTED);
+    let mut shown: Vec<Node> = all.into_iter().map(one).collect();
+    if more > 0 {
+        shown.push(small(format!("And {more} that go off later. Ask for one by its name."), Tone::Muted));
+    }
+    grid(columns, shown)
 }
 
 /// Rows go almost to the edge of their card, so that what lights up has air around its words.
@@ -268,6 +278,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
             ("/install name", "Add an app that comes with the system"),
             ("/send person text", "Send a message"),
             ("/theme dark, /theme light", "Change the theme"),
+            ("/budget dollars", "Set what one request may cost"),
             ("/tour", "Be shown around again"),
             ("/reboot, /off", "Restart or shut down"),
         ], roomy),

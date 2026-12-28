@@ -5,13 +5,21 @@ use fos_json::{FromJson, Map, ToJson, Value};
 
 pub const MAX_PATH: usize = 120;
 pub const MAX_NOTICE: usize = 300;
-pub const MAX_TIMERS: usize = 64;
 /// Places to look at the machine, such as tabs of a browser.
 pub const MAX_SCREENS: usize = 16;
-pub const MAX_EFFECTS: usize = 64;
+/// Effects that go on at the same time, because each holds a connection and its answer. The rest wait.
+pub const EFFECTS_AT_ONCE: usize = 64;
+/// Of those that wait for news, which can take forever and would hold up the rest.
+pub const WATCHES_AT_ONCE: usize = 32;
+/// Requests that the agent works on at the same time, because each holds its results. The rest wait.
+pub const TURNS_AT_ONCE: usize = 8;
+/// Bytes of a text that stay in the conversation. Of a longer one that's the start, and all of it goes to a file.
 pub const MAX_PROMPT: usize = 8 * 1024;
-/// Model calls one prompt may make before the turn is stopped.
-pub const MAX_STEPS: u32 = 50;
+/// What one request may cost, until someone changes it. All of these are in millionths of a dollar.
+pub const BUDGET: u64 = 1_000_000;
+/// What a step counts for if nobody says what it cost, and at least. A model that costs nothing would never stop otherwise.
+pub const STEP_GUESS: u64 = 10_000;
+pub const STEP_LEAST: u64 = 500;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 /// Addresses of the person's threads in T3 Code. Our services know them, and no website is behind them.
@@ -144,6 +152,9 @@ pub enum Command {
     },
     #[json(rename = "timer.set")]
     TimerSet { secs: u64, label: String },
+    /// Search the labels of timers.
+    #[json(rename = "timer.find")]
+    TimerFind { text: String },
     #[json(rename = "timer.cancel")]
     TimerCancel { id: u64 },
     #[json(rename = "view.save")]
@@ -218,6 +229,9 @@ pub enum Command {
     /// Add an extension that this build offers, or put its own code back.
     #[json(rename = "app.install")]
     AppInstall { name: String },
+    /// What each request may cost, also those that are running.
+    #[json(rename = "budget.set")]
+    BudgetSet { dollars: f64 },
     #[json(rename = "theme.set")]
     ThemeSet { name: String },
     /// Show the person around, from the start, or stop that.
@@ -302,6 +316,7 @@ impl Command {
             Undo { turn: Some(t) } => format!("Undo what request {t} changed"),
             Undo { turn: None } => "Undo what the last request changed".into(),
             TimerSet { secs, label } => format!("Set a {secs} second timer: {label}"),
+            TimerFind { text } => format!("Search the timers for {text}"),
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
             ViewRead { name, .. } => format!("Read the view {name}"),
@@ -315,6 +330,7 @@ impl Command {
             ViewOpen { name, .. } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
             MapMove { name, center, .. } => format!("{name}: move the map to {}, {}", center.0, center.1),
+            BudgetSet { dollars } => format!("Let each request cost up to {}", crate::state::dollars(millionths(*dollars))),
             ThemeSet { name } => format!("Use the {name} theme"),
             Tour { on: true } => "Start the tour".into(),
             Tour { on: false } => "End the tour".into(),
@@ -327,6 +343,11 @@ impl Command {
             Resolve { id, again } => format!("{} effect {id}", if *again { "Repeat" } else { "Drop" }),
         }
     }
+}
+
+/// Dollars as they are counted. What isn't a sum is nothing.
+pub(crate) fn millionths(dollars: f64) -> u64 {
+    (dollars * 1e6) as u64
 }
 
 impl Web {
@@ -485,6 +506,10 @@ pub enum Body {
         home: Look,
     },
     ThemeChanged { name: String },
+    /// What each request may cost, in millionths of a dollar.
+    BudgetChanged { millionths: u64 },
+    /// What a step of a turn cost.
+    Spent { turn: u64, millionths: u64 },
     /// Someone new is shown around from the start, or that is over.
     Tour { on: bool },
     /// We got an address on the network, or lost it.
