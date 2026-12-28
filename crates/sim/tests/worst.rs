@@ -280,6 +280,25 @@ fn maps_on_top_of_each_other_share_the_room() {
     assert!(first == again && more < 500_000, "{more} bytes, and drawing one takes more than 1 MB");
 }
 
+/// Maps take turns to be large. What was large once doesn't keep the memory of that.
+#[test]
+fn a_map_that_gets_smaller_gives_back_its_room() {
+    let _alone = alone();
+    let mut fonts = Fonts::new();
+    let mut px = vec![0u32; 4 * 1000 * 800];
+    let mut empty = None;
+    for turn in 0..8 {
+        let maps: Vec<_> = (0..4).map(|i| json!({"type": "map", "name": i.to_string(), "center": [48, 8], "zoom": 14, "height": if i == turn % 4 { 800 } else { 260 }})).collect();
+        let scene = page(&json!({"type": "layers", "children": maps}), 1000, &mut fonts, None);
+        let empty = *empty.get_or_insert(MACHINE.live.load(Relaxed));
+        MACHINE.peak.store(0, Relaxed);
+        scene.draw(&mut Canvas::sharp(&mut px, 1000, 800, 2000, 2), &mut fonts, Rect::new(0, 0, 1000, 800), 0);
+        // Also halfway, when one has grown and another is still to be drawn.
+        let kept = [&MACHINE.live, &MACHINE.peak].map(|n| (n.load(Relaxed) - empty) as f64 / (4 * px.len()) as f64);
+        assert!(kept.iter().all(|k| (1.9..2.1).contains(k)), "{kept:?} screens after {turn} turns");
+    }
+}
+
 /// A page with a foot is drawn in two parts, and maps in both share the same room.
 #[test]
 fn maps_in_all_parts_of_a_picture_share_the_room() {

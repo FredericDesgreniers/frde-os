@@ -100,6 +100,7 @@ impl Maps {
             return;
         }
         self.pictured.clear();
+        let mut sizes = vec![];
         let mut room = 2 * screen.w as i64 * screen.h as i64;
         for (name, r) in maps {
             let part = in_sight(r, screen);
@@ -107,8 +108,11 @@ impl Maps {
             if takes <= room {
                 room -= takes;
                 self.pictured.push(name.into());
+                sizes.push((part.w, part.h));
             }
         }
+        // One that has another size now is drawn again anyway. Its old picture goes before any new one is made.
+        self.sheets.retain(|n, s| self.pictured.iter().position(|p| p == n).is_none_or(|i| sizes[i] == (s.w, s.h)));
         // What was in sight before stays while there is room, for when it comes back.
         let before = self.sheets.iter().filter(|(n, _)| !self.pictured.contains(n)).map(|(_, s)| s.px.len() as i64);
         if before.sum::<i64>() > room || self.sheets.len() > 8 {
@@ -345,8 +349,8 @@ struct Name {
 struct Sprite {
     w: i32,
     h: i32,
-    ink: Vec<u8>,
-    halo: Vec<u8>,
+    ink: Box<[u8]>,
+    halo: Box<[u8]>,
 }
 
 impl Sprite {
@@ -377,7 +381,7 @@ impl Sprite {
                 }
             }
         }
-        Sprite { w, h, ink, halo }
+        Sprite { w, h, ink: ink.into(), halo: halo.into() }
     }
 }
 
@@ -424,7 +428,8 @@ struct Sheet {
     zoom: f64,
     /// The colour of the land, by which the looks differ.
     land: u32,
-    px: Vec<u32>,
+    /// Exactly as many as it has, because their number is what counts as its room.
+    px: Box<[u32]>,
     /// Which tiles it was made from, and what there was for each.
     from: Vec<((TileId, i32), Option<TileId>)>,
     names: Vec<Name>,
@@ -443,8 +448,12 @@ impl Sheet {
         let all = Rect::new(0, 0, w, h);
         let mut stale = vec![];
         if (self.world, self.w, self.h, self.land) != (world, w, h, look.land) || self.at.0.abs_diff(at.0) >= w as u64 || self.at.1.abs_diff(at.1) >= h as u64 {
-            self.px.clear();
-            self.px.resize((w * h) as usize, look.land);
+            let long = (w * h) as usize;
+            if self.px.len() == long {
+                self.px.fill(look.land);
+            } else {
+                self.px = vec![look.land; long].into();
+            }
             stale.push(all);
         } else {
             let (dx, dy) = ((at.0 - self.at.0) as i32, (at.1 - self.at.1) as i32);
