@@ -42,7 +42,7 @@ among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
-and `cargo install --locked cargo-deny`.
+`bun`, and `cargo install --locked cargo-deny`.
 
 ## In a web page
 
@@ -120,13 +120,13 @@ publishes `main`, and needs the right to push to the website.
 - What is at the bottom glides along with that keyboard and ends close above it, and an input that
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
-- The page and `worker.js` have no automatic test. The rest is tested in
-  `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
+- The page and `worker.js` have no automatic test. `./os check` only finds names in them that
+  don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
 
 ## Test it
 
 ```sh
-./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 53 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
