@@ -407,7 +407,7 @@ impl Shell {
             from: ARRIVE,
             back: Rect::default(),
             sky: Rect::default(),
-            night: Ease::rest(night(state)),
+            night: Ease::default(),
             night_was: 0,
             settle: Rect::default(),
             to_end: Rect::default(),
@@ -1662,6 +1662,8 @@ impl Shell {
         self.sync(state);
         self.seen_now = now;
         let t = Theme::named(&state.theme);
+        // Nobody saw another theme before, so the sun or moon is just there.
+        let first = self.wall.0.is_empty();
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
             self.forget();
@@ -1675,6 +1677,9 @@ impl Shell {
         let (line, back, sky, settle) = status_line(state, now, status, above, c.size.w, fonts, &t);
         (self.back, self.settle) = (back, settle);
         self.night.aim(night(state));
+        if first {
+            self.night.arrive();
+        }
         if (&self.line, self.sky) != (&line, sky) {
             (self.line, self.sky) = (line, sky);
             self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));

@@ -1517,6 +1517,12 @@ fn the_sun_turns_into_the_moon() {
     }
     d.key(Key::Enter);
     assert_eq!(d.rt.state().theme, "dark");
+    // A screen that was made before it knew the machine, as in a second tab, begins with the moon.
+    d.shell = Shell::new(&State::default());
+    let at = find(&mut d, "Use the light theme");
+    let moon = sky(&mut d, at);
+    d.shell.glide(50);
+    assert!(sky(&mut d, at) == moon, "it turns, though nobody switched");
 }
 
 /// Typing goes to a game while it's in use, and to the prompt otherwise.
