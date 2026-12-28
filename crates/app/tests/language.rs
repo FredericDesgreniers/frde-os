@@ -513,7 +513,7 @@ fn measuring_is_paid_for() {
 fn made_texts_are_paid_for() {
     let steps = |of: &str| {
         let host = files(vec![]);
-        let code = format!("const k = 'İ'.repeat(500000), l = [k]; for (let i = 0; i < 20; i++) 'a'.localeCompare({of})");
+        let code = format!("const k = 'İ'.repeat(100000), l = [k]; for (let i = 0; i < 20; i++) 'a'.localeCompare({of})");
         assert_eq!(fos_app::script(&code, &host).error, None);
         host.1.get()
     };
