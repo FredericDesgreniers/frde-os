@@ -17,7 +17,7 @@ mod view;
 pub use atlas::{Atlas, AT_ONCE};
 pub use clip::{clip_area, clip_line, thin};
 pub use tile::{Area, Damaged, Label, Mark, Part, Street, Tile, Way, SIDE};
-pub use view::{long, project, slant, unproject, Spot, TileId, View, DEEPEST, MOST_LAT, MOST_ZOOM};
+pub use view::{apart, long, project, slant, unproject, Spot, TileId, View, DEEPEST, MOST_LAT, MOST_ZOOM};
 
 /// The whole world, which is there without a network: Natural Earth's land,
 /// lakes, borders and names, in the public domain.

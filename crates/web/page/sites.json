@@ -33,7 +33,7 @@
   },
   {
     "name": "Photon", "link": "https://photon.komoot.io", "credit": "Places by Photon, data from OpenStreetMap", "gap": 1000, "atOnce": 1,
-    "starts": ["https://photon.komoot.io/api/"]
+    "starts": ["https://photon.komoot.io/api/", "https://photon.komoot.io/reverse?"]
   },
   {
     "name": "OSRM", "link": "https://www.openstreetmap.org/fixthemap", "credit": "Routes by OSRM at FOSSGIS. Fix the map", "gap": 1000, "atOnce": 1,

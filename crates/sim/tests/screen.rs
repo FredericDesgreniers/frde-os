@@ -4432,6 +4432,40 @@ fn a_map_can_be_moved_by_command() {
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
 }
 
+/// Whoever asks what is on a map that was moved is told by an agent that knows how far everything is from there.
+#[test]
+fn an_agent_knows_how_far_the_markers_are() {
+    let mut rt = runtime();
+    let mut run = |what: fos_json::Value| {
+        let out = rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+        assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+        model_request(rt.state(), &[], 0)["open_view_maps"].clone()
+    };
+    let save = |tree: fos_json::Value| fos_json::json!({"do": "view.save", "name": "Montreal", "tree": tree});
+    let pins = fos_json::json!([{"at": [45.5032, -73.5711]}, {"at": [45.5075, -73.554], "label": "Old Port"}]);
+    run(save(fos_json::json!({"type": "map", "markers": pins})));
+    let seen = run(fos_json::json!({"do": "view.open", "name": "Montreal"}))["map"].clone();
+    assert_eq!(seen["markers_from_center"], fos_json::json!(["Old Port: 708 m", "45.5032, -73.5711: 708 m"]));
+    let seen = run(fos_json::json!({"do": "map.move", "name": "Montreal", "center": [45.462357, -73.470736], "zoom": 13}))["map"].clone();
+    assert_eq!(seen["markers_from_center"], fos_json::json!(["Old Port: 8.2 km", "45.5032, -73.5711: 9.0 km"]));
+
+    // However many there are, and whatever they are called, this stays short.
+    for pin in [fos_json::json!({"at": [1e-300, 1e-300]}), fos_json::json!({"at": [89.9, -1e-300], "label": "\u{1}".repeat(40)}), fos_json::json!({"at": [1, 1], "label": "x".repeat(200)})] {
+        let maps: Vec<_> = (0..4).map(|n| fos_json::json!({"type": "map", "name": format!("m{n}"), "center": [0, 0], "markers": vec![pin.clone(); 70]})).collect();
+        let seen = run(save(fos_json::json!({"type": "column", "children": maps}))).to_string();
+        assert!(seen.len() < 4 * 20 * 6 * 60 && seen.matches(" km").count() + seen.matches(" m\"").count() == 4 * 20, "{} bytes", seen.len());
+        assert_eq!(seen.matches("50 more, none of them closer: view.read shows them").count(), 4, "it says what it left out");
+    }
+    // And all of it can be read, in a view and in an app.
+    let name = "x".repeat(200);
+    let map = fos_json::json!({"type": "map", "center": [0, 0], "markers": (0..70).map(|n| fos_json::json!({"at": [0, n], "label": format!("{name}{n}")})).collect::<Vec<_>>()});
+    for what in [save(map.clone()), fos_json::json!({"do": "view.save", "name": "Montreal", "code": format!("function view() {{ return {map}; }}")})] {
+        let read = fos_json::json!({"do": "view.read", "name": "Montreal", "length": 100_000});
+        let [_, Outcome::Done(all)] = [what, read].map(|c| rt.submit(2000, Actor::User, fos_json::from_value(c).unwrap()).unwrap()) else { panic!("it can be read") };
+        assert!(all.contains(&format!("{name}69: 7672 km")) && !all.contains("markers_left_out"), "{all}");
+    }
+}
+
 /// The foot of a page is drawn after the rest of it, and maps show in both.
 #[test]
 fn maps_show_in_all_parts_of_a_page() {
