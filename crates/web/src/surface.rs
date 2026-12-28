@@ -2,7 +2,7 @@
 //! the machine is here or in another tab, because it only needs the state.
 use crate::{key, sites, Event};
 use fos_harness::State;
-use fos_shell::{Demo, Intent, Read, Shell, Status};
+use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{Canvas, Fonts, Rect};
 use fos_json::FromJson;
 
@@ -47,23 +47,25 @@ pub struct Surface {
     unread: bool,
     /// How many steps back it knows of.
     depth: usize,
-    can_connect: bool,
+    /// Whether the page can connect a Google account.
+    pub can_connect: bool,
+    asked: bool,
 }
 
-fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
+fn shell(screen: u64, state: &State) -> Shell {
     let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
-    Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits(), can_connect })
+    Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits() })
 }
 
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
-        let shell = shell(screen, state, false);
-        Surface { shell, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        let shell = shell(screen, state);
+        Surface { shell, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
     pub fn restart(&mut self, screen: u64, state: &State) {
-        self.shell = shell(screen, state, self.can_connect).instead_of(&self.shell);
+        self.shell = shell(screen, state).instead_of(&self.shell);
         self.dirty = true;
     }
 
@@ -78,9 +80,20 @@ impl Surface {
         self.dirty = true;
     }
 
+    /// Whether to ask for the Google account, because something waits for it. Without a network it couldn't be connected.
+    pub fn asks(&self, state: &State, connected: bool) -> bool {
+        self.can_connect && !connected && state.network.is_some() && state.wants(GOOGLE).next().is_some()
+    }
+
     /// Someone tried to connect Google. The page may say that it worked, but only proof counts.
     pub fn connected(&mut self, proven: bool) {
-        self.notify(if proven { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
+        if proven {
+            // What waited for it goes on, and says more than we could.
+            self.shell.quiet();
+            self.dirty = true;
+        } else {
+            self.notify("Not connected. Google has to allow both calendar and mail.".into());
+        }
     }
 
     /// Where the texts are that can be typed in, if that, the caret or where the page is changed.
@@ -146,10 +159,7 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.pan(x, y, dx, dy);
             }
-            Event::CanConnect => {
-                self.can_connect = true;
-                self.shell.can_connect();
-            }
+            Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             Event::Sharp(n) => self.sharp = n.clamp(1, 3),
             Event::Hover(x, y) => self.shell.hover((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
@@ -164,9 +174,9 @@ impl Surface {
     /// changes when apps may look different though the state is the same, and
     /// comes with whether the shell found something to show in the past.
     pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Option<Rect> {
-        self.dirty |= found || (state.events, beat) != self.seen || status.saying != self.said.as_deref();
+        self.dirty |= found || (state.events, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
-            (self.seen, self.said) = ((state.events, beat), status.saying.map(String::from));
+            (self.seen, self.said, self.asked) = ((state.events, beat), status.saying.map(String::from), status.asks);
         }
         // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
         self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));

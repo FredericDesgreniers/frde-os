@@ -262,12 +262,16 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(53) {
+    match rng.below(52) {
         49 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
         50 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
         51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
-        52 => json!({"do": "notice", "text": format!("Look at {path}")}),
-        48 => json!({"do": "tour", "on": rng.below(3) > 0}),
+        // These are rare, and with one draw for all of them the seeds still do nearly what they did.
+        48 => match rng.below(6) {
+            0 => json!({"do": "account.skip", "account": "google"}),
+            1 => json!({"do": "notice", "text": format!("Look at {path}")}),
+            n => json!({"do": "tour", "on": n % 3 > 0}),
+        },
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})

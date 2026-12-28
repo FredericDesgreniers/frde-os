@@ -833,6 +833,10 @@ mod tests {
         let t = T3::default();
         t.paired_in(file.clone());
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 500);
+        // Whoever watches would ask again at once, so that answer takes its time.
+        let since = Instant::now();
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), true).0, 500);
+        assert!(since.elapsed() >= DAMAGED);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

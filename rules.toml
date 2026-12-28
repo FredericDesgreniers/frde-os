@@ -294,6 +294,62 @@ without = "secret.map_or(body.to_string(), |_| body.to_string())"
 test = "crates/sim/tests/effects.rs signing_in"
 
 [[rule]]
+rule = "What needs an account doesn't start while someone is asked for it"
+file = "crates/harness/src/runtime.rs"
+code = "!held.contains(id)"
+without = "true"
+test = "crates/sim/tests/browser.rs chaos_while_the_account_is_asked_for"
+
+[[rule]]
+rule = "An app that works by itself never asks for an account"
+file = "crates/harness/src/state.rs"
+code = "wanted(e) && its(e)"
+without = "its(e)"
+test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
+
+[[rule]]
+rule = "What the agent asked for last is still wanted when it's done"
+file = "crates/harness/src/state.rs"
+code = "e.wanted = true"
+without = "()"
+test = "crates/sim/tests/browser.rs what_a_finished_turn_wanted_still_waits"
+
+[[rule]]
+rule = "What an app started by itself asks for no account when it's done"
+file = "crates/harness/src/state.rs"
+code = "t.wanted && error.is_none()"
+without = "error.is_none()"
+test = "crates/sim/tests/browser.rs only_a_person_makes_an_app_ask_for_the_account"
+
+[[rule]]
+rule = "An app that is gone asks for no account"
+file = "crates/harness/src/state.rs"
+code = "!self.views.contains_key(name)"
+without = "false"
+test = "crates/sim/tests/browser.rs whoever_wants_the_same_waits_for_it"
+
+[[rule]]
+rule = "An app that hears not now can't ask again by itself"
+file = "crates/harness/src/runtime.rs"
+code = "self.cause.replace(effect.cause)"
+without = "self.cause"
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
+rule = "Nor can it when a turn of the agent waits for it"
+file = "crates/harness/src/state.rs"
+code = "t.wanted = false;"
+without = ""
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
+rule = "Nor can it when the agent gives that answer"
+file = "crates/harness/src/state.rs"
+code = "self.pressed == e.cause"
+without = "false"
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/lib.rs"
 code = "Url::parse(&self.request.url).is_ok_and(|u| u.origin() == self.url.origin())"
@@ -344,7 +400,7 @@ rule = "A tab only joins a machine that it asked"
 file = "crates/web/src/tabs.rs"
 code = "tab == me && !self.joined && self.asked.is_some()"
 without = "tab == me"
-test = "crates/sim/tests/browser.rs a_hostile_page_changes_nothing"
+test = "crates/sim/tests/browser.rs a_tab_only_joins_a_machine_that_it_asked"
 
 [[rule]]
 rule = "A tab that missed something starts from the state again"
@@ -729,6 +785,13 @@ file = "crates/harness/src/runtime.rs"
 code = "t.asked < MAX_AWAITED"
 without = "true"
 test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever"
+
+[[rule]]
+rule = "All that a request of the agent waits for counts, also what was on its way already"
+file = "crates/harness/src/state.rs"
+code = "t.asked = t.asked.saturating_add(1)"
+without = "()"
+test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever_for_what_it_shares"
 
 # JSON
 

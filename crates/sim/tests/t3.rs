@@ -976,6 +976,22 @@ fn only_threads_are_told_again() {
     assert_eq!(rt.pump(NOW + 1000).unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), ids[..1]);
 }
 
+/// News can take hours to come, so a turn of the agent doesn't wait for it, also when an app is told to watch again.
+#[test]
+fn no_turn_waits_for_news() {
+    let mut d = Desk::with(1, true);
+    let code = "const watch = () => os({do: 'web.request', method: 'GET', url: 't3://threads', tag: 'w', watch: true}); watch(); const actions = {again: {about: 'watch', run() { watch() }}}; function view() { return [] }";
+    d.tell(json!({"do": "view.save", "name": "W", "code": code}));
+    d.pass(1000);
+    for _ in 0..2 {
+        d.steps = vec![json!([{"do": "app.run", "name": "W", "action": "again"}])];
+        d.tell(json!({"do": "prompt", "text": "go"}));
+        d.pass(3000);
+        assert!(d.steps.is_empty() && d.rt.state().turns.is_empty());
+        assert_eq!(d.w.waits.len(), 2, "each app watches once: {:?}", d.w.waits);
+    }
+}
+
 /// It says how to pair, and goes on by itself once someone did.
 #[test]
 fn before_and_after_pairing() {

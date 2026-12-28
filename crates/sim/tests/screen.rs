@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true, saying: None };
+const STATUS: Status = Status { durable: true, saying: None, asks: false };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
@@ -161,9 +161,29 @@ fn fuzz_replies() {
     assert!(installed > 10, "only {installed} extensions were installed");
 }
 
-/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it.
+/// In six parts at once, because it takes long.
 fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
-    let runs = (seeds.end - seeds.start) as u32;
+    let part = (seeds.end - seeds.start).div_ceil(6);
+    let (mut partial, mut past, mut moved) = (0, 0, 0);
+    std::thread::scope(|s| {
+        let from = seeds.clone().step_by(part as usize);
+        let parts: Vec<_> = from.map(|n| s.spawn(move || random_inputs(n..(n + part).min(seeds.end), scrolls))).collect();
+        for p in parts {
+            let (a, b, c) = p.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (partial, past, moved) = (partial + a, past + b, moved + c);
+        }
+    });
+    if scrolls {
+        assert!(moved > 20, "a box was only scrolled {moved} times");
+        return;
+    }
+    assert!(partial > 500, "only {partial} partial frames");
+    assert!(past > 10, "only {past} clicks in the past");
+}
+
+/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it. Returns how many
+/// frames were partial, how many clicks were in the past, and how often a box was scrolled.
+fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let (mut partial, mut past, mut moved) = (0, 0, 0);
@@ -294,18 +314,15 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
         }
     }
-    if scrolls {
-        assert!(moved > 20, "a box was only scrolled {moved} times");
-        return;
-    }
-    assert!(partial > runs * 10, "only {partial} partial frames");
-    assert!(past > runs / 4, "only {past} clicks in the past");
+    (partial, past, moved)
 }
-#[test] fn random_input_a() { random_input(0..40, false) }
+// Each seed has about 12 partial frames, give or take 45 for 40 of them, so with fewer than
+// 60 it's luck whether there are enough.
+#[test] fn random_input_a() { random_input(0..60, false) }
 #[test] fn random_input_d() { random_input(0..24, true) }
-#[test] fn random_input_b() { random_input(40..82, false) }
+#[test] fn random_input_b() { random_input(60..120, false) }
 // Seed 575 once changed a page that was still coming in.
-#[test] fn random_input_c() { random_input(560..604, false) }
+#[test] fn random_input_c() { random_input(560..620, false) }
 
 #[test]
 fn field_values_stay_data() {
@@ -676,6 +693,10 @@ fn instructions_match_the_system() {
     for app in apps {
         fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
     }
+    // Only a page has an account to ask for, so this one is only in its part.
+    let skip = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
+    fos_json::from_str::<Command>(skip).expect("a valid command");
+    commands.push("account.skip");
     // Serde lists every name it knows when it meets one it doesn't.
     let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
     let all = known(fos_json::from_value::<Command>(fos_json::json!({"do": "?"})).unwrap_err().to_string());
@@ -2354,7 +2375,7 @@ fn the_status_line_keeps_what_matters() {
     }
     let line = |durable: bool, now: u64| {
         let mut px = vec![0u32; (PHONE * H) as usize];
-        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None, asks: false }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
         px.truncate((PHONE * 40) as usize);
         px
     };

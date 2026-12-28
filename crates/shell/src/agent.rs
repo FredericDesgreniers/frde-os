@@ -165,6 +165,9 @@ pub enum Offer {
     Start,
     Link(&'static str, &'static str),
     About,
+    /// Let it read a Google account, or go on without.
+    Connect,
+    NotNow,
 }
 
 impl Offer {
@@ -175,11 +178,13 @@ impl Offer {
             Offer::Start => "Start",
             Offer::Link(label, _) => label,
             Offer::About => "About this demo",
+            Offer::Connect => "Connect Google",
+            Offer::NotNow => "Not now",
         }
     }
     /// The one that leads on stands out.
     fn stands_out(&self) -> bool {
-        matches!(self, Offer::Try(_) | Offer::Start)
+        matches!(self, Offer::Try(_) | Offer::Start | Offer::Connect)
     }
 }
 
@@ -297,6 +302,8 @@ pub struct Talk<'a> {
     pub foot: Option<i32>,
     /// What the tour says, and what can be pressed below that.
     pub hint: Option<(String, Vec<Offer>)>,
+    /// That is a question, and work waits for the answer.
+    pub asks: bool,
 }
 
 impl Agent {
@@ -611,7 +618,7 @@ impl Agent {
         let full = c.size;
         let (bottom, bottom_then) = (full.h - talk.covered.0, full.h - talk.covered.1);
         let waiting = !state.turns.is_empty() && state.network.is_none();
-        self.working = !state.turns.is_empty() && !waiting;
+        self.working = !state.turns.is_empty() && !waiting && !talk.asks;
         self.orbit.aim(if self.working { 256 } else { 0 });
         let nothing = talk.prompt.trim().is_empty();
         self.sends.aim(if nothing { 0 } else { 256 });
@@ -621,7 +628,7 @@ impl Agent {
         // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
         // The hint, unless there is something more important to say.
-        let hint = talk.hint.as_ref().filter(|_| !self.open && state.turns.is_empty() && talk.notice.is_none());
+        let hint = talk.hint.as_ref().filter(|_| !self.open && (talk.asks || state.turns.is_empty()) && talk.notice.is_none());
         let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
@@ -1088,6 +1095,7 @@ impl Agent {
                     _ if talk.playing => "Press Esc to ask for something",
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
+                    _ if talk.asks => "Waiting for you",
                     _ => "Ask for anything",
                 };
                 c.text(fonts, body, x, y, t.muted, hint);
