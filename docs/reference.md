@@ -117,8 +117,8 @@ publishes `main`, and needs the right to push to the website.
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
   Enter puts it away, and so does a tap anywhere else, such as on the button that sends.
-- What is at the bottom glides along with that keyboard, and an input that it would hide scrolls
-  into sight. A browser only says how high the keyboard is once it's there, so the page remembers
+- What is at the bottom glides along with that keyboard and ends close above it, and an input that
+  it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
@@ -191,6 +191,26 @@ What it doesn't do yet:
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
 - Nothing checks that the system itself wasn't changed before it starts.
 
+## JSON
+
+Everything on the disk, and everything that agents, apps and services say, is JSON. `crates/json`
+reads and writes it, and `json-derive` writes that code for a type:
+
+```rust
+#[derive(FromJson, ToJson)]
+#[json(tag = "event", rename_all = "snake_case")]
+enum Event { AppSet { name: String, #[json(default)] values: Map } }
+```
+
+- `#[json(...)]` can be `rename`, `rename_all` (`lowercase` or `snake_case`), `alias`, `default`, `skip`,
+  `skip_serializing`, `skip_serializing_if`, `deserialize_with`, `flatten`, `tag` and `deny_unknown_fields`, which
+  mean what they do in serde, and `first`, a function that gets the value before it's read. It's for structs
+  with named fields and for enums, without generics. Anything else is an error when it's compiled.
+- What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
+  of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.rs` holds that.
+- It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
+- A key that is there twice is an error in a type. In a `Value` the last one counts.
+
 ## Network stack
 
 It is ours except for encryption, which comes from rustls and RustCrypto. The
@@ -231,8 +251,8 @@ The page fills the screen, and the agent is a layer on top of it.
   If what had the focus is gone, Tab goes on from there.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
-  or Super opens the whole conversation, with every screen at its top. The button,
-  Super, Esc or a click beside it closes it, and so does asking for something.
+  or Ctrl+K (also Cmd+K in a web page) opens the whole conversation, with every screen at its top. The button,
+  Ctrl+K, Esc or a click beside it closes it, and so does asking for something.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
   select, double-click for a word. The caret blinks, and stays in sight while you type.
@@ -255,7 +275,7 @@ The page fills the screen, and the agent is a layer on top of it.
   something, use it by hand, let the agent go on from there, take that back, and open the
   conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
-- During a game the pill shrinks to its f. Esc or Super brings it back.
+- During a game the pill shrinks to its f. Esc or Ctrl+K brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
@@ -503,6 +523,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Downloads arrive exact or not at all, however bad the connection.
 - Traffic to a site that can do it is safe from a later quantum computer.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
+- JSON is written as it always was, and every number reads back as exactly itself.
+- Broken, deeply nested or huge JSON is refused or read in good time, also with keys chosen to be slow.
 - Any component tree from a model is either rejected or drawn inside its area.
 - Nothing sticks out at the sides of the screen, from 320 pixels up: no part of a page, of the pill or of what
   shows above it. The drawing code itself checks this in every test, because clipping would hide it.

@@ -84,7 +84,7 @@ fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
                     None => said.push(format!("{} = removed (was {})", inside(k), short(v))),
                 }
             }
-            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
+            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(k)) {
                 said.push(format!("{} = {}", inside(k), short(v)));
             }
         }

@@ -101,7 +101,7 @@ impl Machine<'_> {
             // One with links must stay, or it would lead to the wrong things.
             let fixed = *constant && seen.links == links;
             let wanted = match constants {
-                Some(c) => !fixed || c.get(&**name) != Some(&j),
+                Some(c) => !fixed || c.get(name) != Some(&j),
                 // Finding out what the constants are.
                 None => fixed,
             };
@@ -244,7 +244,7 @@ impl Machine<'_> {
         let vars = self.globals();
         let mut links = vec![];
         for (n, (name, ..)) in vars.iter().enumerate() {
-            if let Some(j) = saved.get(&**name) {
+            if let Some(j) = saved.get(name) {
                 let v = self.load_value(j, initial.get(n), &mut links, &|| Link::Var(n))?;
                 self.set_global(n, v);
             }
@@ -349,7 +349,7 @@ impl Machine<'_> {
                     self.props_mut(i)?.push((k, v));
                 }
                 for (k, v) in old {
-                    if matches!(v, Value::Function(_)) && !o.contains_key(&*k) {
+                    if matches!(v, Value::Function(_)) && !o.contains_key(&k) {
                         self.set_prop(i, k, v)?;
                     }
                 }
@@ -412,11 +412,11 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
     let size = match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
             // Changes can only add at the end, so the rest must be in order.
-            let kept = || a.keys().filter(|k| b.contains_key(*k));
+            let kept = || a.keys().filter(|k| b.contains_key(k));
             if !kept().eq(b.keys().take(kept().count())) {
                 0
             } else {
-                for k in a.keys().filter(|k| !b.contains_key(*k)) {
+                for k in a.keys().filter(|k| !b.contains_key(k)) {
                     let mut at = path.clone();
                     at.push(json!(k));
                     out.push(Change { at, to: Json::Null, gone: true });

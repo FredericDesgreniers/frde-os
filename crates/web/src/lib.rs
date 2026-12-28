@@ -103,7 +103,7 @@ fn key(name: &str) -> Option<Key> {
         "ArrowRight" => Key::Right,
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
-        "Meta" => Key::Agent,
+        "Agent" => Key::Agent,
         "All" => Key::Edit(Edit::All),
         "Copy" => Key::Edit(Edit::Copy),
         "Cut" => Key::Edit(Edit::Cut),

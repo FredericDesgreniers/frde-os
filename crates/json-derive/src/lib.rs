@@ -273,7 +273,7 @@ fn reading(all: &[Field], base: bool, strict: bool) -> Reading {
         write!(partial, "::core::option::Option<{ty}>,").unwrap();
         write!(start, "{NONE},").unwrap();
         let read = match &f.with {
-            Some(with) => format!("{{ p.{n} = {SOME}({with}({J}::Object::value(o))?); true }}"),
+            Some(with) => format!("{{ {J}::once(p.{n}.is_none(), {name:?})?; p.{n} = {SOME}({with}({J}::Object::value(o))?); true }}"),
             None => format!("{J}::set(&mut p.{n}, {name:?}, {J}::Object::value(o))?"),
         };
         write!(take, "{} => {read},", pattern(name, &f.aliases)).unwrap();
@@ -348,21 +348,24 @@ fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
         "#[allow(clippy::large_enum_variant, private_interfaces, reason = \"it is gone as soon as all fields are there\")]
         pub enum Partial {{ {partial} }}
         impl {J}::FromFields for {name} {{
-            type Partial = Partial;
+            /// Whether the tag was passed, and the rest.
+            type Partial = (bool, Partial);
             {START} {{
                 let {SOME}(tag) = {J}::Source::tag(from, {tag:?})? else {{
                     return {ERR}({J}::Error::new({:?}));
                 }};
-                {OK}(match &*tag {{ {start} other => return {ERR}({J}::unknown_variant(other, {names})) }})
+                {OK}((false, match &*tag {{ {start} other => return {ERR}({J}::unknown_variant(other, {names})) }}))
             }}
             {TAKE} {{
                 if key == {tag:?} {{
+                    {J}::once(!p.0, key)?;
+                    p.0 = true;
                     {J}::Source::skip({J}::Object::value(o))?;
                     return {OK}(true);
                 }}
-                {OK}(match p {{ {take} }})
+                {OK}(match &mut p.1 {{ {take} }})
             }}
-            {DONE} {{ {OK}(match p {{ {done} }}) }}
+            {DONE} {{ {OK}(match p.1 {{ {done} }}) }}
         }}",
         format!("missing field `{tag}`"), name = t.ident, names = names(all)
     ))

@@ -85,11 +85,14 @@ pub fn read_fields<T: FromFields, S: Source>(from: S, wanted: &str) -> Result<T>
     T::done(p)
 }
 
+/// An error if this isn't the first time that a field is there.
+pub fn once(first: bool, name: &str) -> Result<()> {
+    if first { Ok(()) } else { Err(Error::new(format!("duplicate field `{name}`"))) }
+}
+
 /// Read a field that can only be there once.
 pub fn set<T: FromJson, S: Source>(field: &mut Option<T>, name: &str, from: S) -> Result<bool> {
-    if field.is_some() {
-        return Err(Error::new(format!("duplicate field `{name}`")));
-    }
+    once(field.is_none(), name)?;
     *field = Some(T::read(from)?);
     Ok(true)
 }

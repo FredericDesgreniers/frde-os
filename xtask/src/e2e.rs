@@ -591,6 +591,14 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     m.keys(&["ctrl", "right"]);
     wrote(m, "ef");
 
+    // Tab takes the keys away from the prompt, and Ctrl+K brings them back without losing what was typed.
+    let from = m.seen.len();
+    m.type_text("/write back x");
+    m.keys(&["tab"]);
+    m.keys(&["ctrl", "k"]);
+    m.keys(&["ret"]);
+    m.expect_after(from, "wrote back ");
+
     // From the end of the text to before its start.
     m.type_text("gone");
     m.move_mouse(100, 350);

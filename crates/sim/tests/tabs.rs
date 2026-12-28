@@ -201,7 +201,7 @@ impl Browser {
     fn ask(&mut self, name: &str, text: &str) {
         // An app on screen would get the letters, but not with the conversation open.
         if self.tabs[name].0.state().is_some() && self.shown(name).is_some() {
-            self.keys(name, &["Escape", "Meta"]);
+            self.keys(name, &["Escape", "Agent"]);
         }
         text.chars().for_each(|c| self.event(name, Event::Key(c.into())));
         self.event(name, Event::Key("Enter".into()));
@@ -215,7 +215,7 @@ impl Browser {
         }
         let host = self.state(self.host.as_ref().unwrap());
         for name in self.tabs.keys() {
-            let [mine, theirs] = [self.state(name), host].map(|s| fos_json::to_value(s));
+            let [mine, theirs] = [self.state(name), host].map(fos_json::to_value);
             for (k, v) in mine.as_object().unwrap() {
                 assert_eq!(*v, theirs[k], "{k} in {name}, with the machine in {:?}", self.host);
             }
@@ -971,7 +971,7 @@ fn the_tour_ends_once() {
         }
         assert_eq!(b.state("b").tour, Some(Tour::Look));
         b.said.clear();
-        b.keys("b", &["Meta"]);
+        b.keys("b", &["Agent"]);
         for _ in 0..5 {
             b.up += 16;
             b.step("b");
@@ -982,7 +982,7 @@ fn the_tour_ends_once() {
         b.move_to("a");
         b.run(20);
         assert_eq!(b.state("b").tour, None);
-        b.keys("b", &["Meta"]);
+        b.keys("b", &["Agent"]);
         b.command("b", fos_json::json!({"do": "view.delete", "name": "Groceries"}));
     }
 }

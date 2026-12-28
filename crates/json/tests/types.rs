@@ -119,6 +119,9 @@ fn fields_can_be_among_others() {
     assert_eq!(error::<What>(r#"{"kind":"some_thing"}"#), "missing field `n`");
     assert_eq!(error::<What>(r#"{"kind":"other"}"#), "unknown variant `other`, expected one of `nothing`, `some_thing`, `a.look`");
     assert_eq!(error::<What>(r#"{"kind":1}"#), "invalid type: integer `1`, expected a string");
+    for twice in [r#"{"kind":"nothing","kind":"nothing""#, r#"{"kind":"look","wide":1,"wide":1"#] {
+        assert!(from_str::<What>(twice).unwrap_err().to_string().starts_with("duplicate field"), "{twice}");
+    }
     assert_eq!(error::<What>("\"nothing\""), "invalid type: string \"nothing\", expected a map");
 }
 
