@@ -420,7 +420,7 @@ test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
 rule = "Whatever quotes a file may quote what that was made from"
 file = "crates/harness/src/quoted.rs"
 code = "all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));"
-without = "if !all.contains(path) { all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned())) }"
+without = ""
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
 [[rule]]

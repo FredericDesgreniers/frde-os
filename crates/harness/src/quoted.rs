@@ -14,11 +14,8 @@ impl Quoted {
     /// A file, or what may become one, and what it was made from.
     pub fn file(&self, s: &State, path: &str) {
         let mut all = self.0.borrow_mut();
-        // Its name can be there already, without these.
         all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
-        if !all.contains(path) {
-            all.insert(path.into());
-        }
+        all.insert(path.into());
     }
 
     /// A name where there's no file now. Only a mark of it stays, because it may be words from one.
