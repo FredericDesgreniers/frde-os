@@ -60,6 +60,7 @@ list();
 function here() { return now() - seen < 45000 }
 
 function open(id) {
+  if (state.on && state.on.id !== id) edited(state.on);
   if (!state.on || state.on.id !== id) state.on = {id, cursor: "", items: [], head: null, earlier: false, error: "", nth: ++opened};
   page = "thread"; extra = null; unfolded = {}; menu = ""; picked = {}; seen = now();
   follow();
@@ -244,6 +245,7 @@ function send(how) {
 }
 function back() {
   const o = state.on;
+  if (o) edited(o);
   page = "list"; extra = null; state.on = null; hears = ""; menu = "";
   if (o && o.from === "found") search(o.found);
 }
@@ -270,7 +272,7 @@ const muted = (s, o) => text(s, {size: 13, color: "muted", ...o});
 const col = (children, o) => ({type: "box", gap: 12, ...o, children});
 const row = (children, o) => ({type: "box", flow: "row", gap: 10, align: "center", ...o, children});
 const icon = (name, color, size) => ({type: "icon", name, size: size || 16, color: color || "muted"});
-const button = (label, f, primary) => ({type: "button", label, primary: !!primary, action: act(f)});
+const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || topic()}`, action: act(f)});
 // What a thing to press is about, so that a press counts also if the page grows meanwhile.
 const topic = () => page === "new" ? state.project : state.on ? state.on.id : "";
 // What is chosen has a colour, an edge and a mark, so that nobody needs to see the colour.
@@ -322,10 +324,10 @@ function under(t) {
 }
 function project(id) { return state.projects.find(p => p.id === id) }
 // Whoever comes from what was found goes back to it, and sees where the words are.
-function lookIn(id) {
+function lookIn(id, by) {
   const words = page === "found" && extra ? extra.words : "";
   open(id);
-  if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words }
+  if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words; state.on.by = by }
 }
 function threadRow(t, named) {
   const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), says = under(t);
@@ -352,7 +354,7 @@ function failed() {
   // What went wrong with something that has no place of its own to say it.
   return Object.keys(state.sent).filter(id => state.sent[id].error && !["send", "start"].includes(state.sent[id].what)).slice(-3).map(id => row([
     icon("triangle-alert", "warn"), text(state.sent[id].error, {width: "fill"}),
-    button("Try again", () => carry(id)), button("Leave it", () => { delete state.sent[id] })
+    button("Try again", () => carry(id), false, id), button("Leave it", () => { delete state.sent[id] }, false, id)
   ], {pad: 12, radius: 12, border: "warn"}));
 }
 
@@ -396,7 +398,7 @@ function listPage() {
     ...failed(),
     row([{type: "input", name: "words", placeholder: "Search all conversations", width: "fill"}, button("Search", f => { if (f.words.trim()) search(f.words.trim()) })]),
     section("For you", needs, null, true), section("Working", works, null, true), section("Pinned", pins, null, true),
-    ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id)))),
+    ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id), false, g.id))),
     state.cursor !== "" && active.length === 0 && muted("No open threads. Start one, and an agent gets to work."),
     state.cursor !== "" && row([done.length > 0 && button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled }), button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true)
@@ -428,7 +430,7 @@ function foundPage() {
     return row([icon(f.by === "user" ? "user" : "message-circle", "muted", 18), col([
       row([text(f.title || "Untitled", {lines: 1, width: "fill"}), p && muted(p.title, {lines: 1}), f.at && muted(ago(f.at))]),
       {type: "text", size: 13, color: "muted", lines: 2, spans: [{text: f.by === "user" ? "You: " : f.by === "assistant" ? "The agent: " : ""}, ...marked(line, low)].filter(s => s.text)}
-    ], {gap: 2, width: "fill"})], {pad: [10, 12], radius: 10, align: "start", key: `open ${f.id}`, action: act(() => lookIn(f.id))});
+    ], {gap: 2, width: "fill"})], {pad: [10, 12], radius: 10, align: "start", key: `open ${f.id}`, action: act(() => lookIn(f.id, f.by))});
   };
   return [
     head("Found", `"${x.words}"`, button("Back", () => { page = "list"; extra = null })),
@@ -465,7 +467,8 @@ function grouped(items, past) {
   for (const i of items) {
     if (i.k === "did" && CHANGES.includes(i.what)) {
       const all = own[i.t] = own[i.t] || {}, path = within(i.name), was = all[path] || {plus: 0, minus: 0};
-      if (path) all[path] = {plus: was.plus + (i.plus || 0), minus: was.minus + (i.minus || 0)};
+      // Not every agent says how much of a file it wrote, and then nobody knows it.
+      if (path) all[path] = i.plus === undefined || was.plus === undefined ? {} : {plus: was.plus + i.plus, minus: was.minus + i.minus};
     }
     if (i.k === "did" && i.what === "ran" && !busy(i) && !cut(i)) ran[i.t] = true;
     if (past && past[i.t] && inside(i) && !(i.k === "ask" && i.open)) folds[i.t] = true;
@@ -478,9 +481,10 @@ function grouped(items, past) {
     if (i.k === "ask" && i.ask === "question" && then && then.k === "user" && then.t === i.t) continue;
     // T3 Code compares the whole folder, also with what others did there meanwhile.
     if (i.k === "changed" && i.t !== half) {
-      const files = Object.keys(own[i.t] || {}), sum = name => files.reduce((n, f) => n + own[i.t][f][name], 0);
+      const files = Object.keys(own[i.t] || {}), told = files.every(f => own[i.t][f].plus !== undefined), sum = name => told ? files.reduce((n, f) => n + own[i.t][f][name], 0) : undefined;
       // A command can change any file, and nobody notes which ones. So can someone else meanwhile.
       if (!files.length && !ran[i.t]) continue;
+      if (!files.length && items.some(x => x.k === "plan" && x.t === i.t)) continue;
       if (!files.length) { out.push({id: i.id, item: {...i, unsure: true}}); continue }
       i = {...i, files, ...(files.length === i.count ? {} : {count: files.length, plus: sum("plus"), minus: sum("minus")})};
     }
@@ -528,7 +532,7 @@ function output(i) {
   const kind = ["edited", "created", "deleted"].includes(i.what) ? `diff ${ending(i.name)}` : "";
   return col([
     g.text ? code(g.text, kind) : muted("It said nothing."),
-    g.next !== undefined && button("Go on reading", () => { const {item, path, got} = extra; const to = path.split("?")[0]; more("item", `${to}?from=${got.next}`, {item, got}) })
+    g.next !== undefined && button("Go on reading", () => { const {item, path, got} = extra; const to = path.split("?")[0]; more("item", `${to}?from=${got.next}`, {item, got}) }, false, i.id)
   ], {gap: 8});
 }
 // What a file is written in, for its colours.
@@ -612,7 +616,7 @@ function ask(i) {
       row([icon("shield", "warn", 18), text(`It wants to ${ABOUT[i.about] || "do something that needs your approval"}`, {bold: true, width: "fill"})]),
       i.why && text(i.why), i.text && code(i.text.slice(0, 1500), ""),
       ...may.filter(o => o.warning).map(o => muted(`${o.label}: ${o.warning}`)),
-      chips(may.map(o => ({...button(o.label, () => answer(i, {decision: o.decision}), o.decision === "accept"), key: `${o.decision} ${i.id}`}))),
+      chips(may.map(o => button(o.label, () => answer(i, {decision: o.decision}), o.decision === "accept", i.id))),
       row([{type: "input", name: "instead", lines: 4, send: true, width: "fill", placeholder: "Or say what it should do instead"}, round(icon("arrow-up", "text", 18), "Refuse, and say this", f => instead(i, (f.instead || "").trim()))], {gap: 8, align: "end"})
     ];
   }
@@ -638,18 +642,18 @@ function ask(i) {
     q.options.length > 0 && col(q.options.map(o => {
       const on = chosen(n).includes(o.value);
       return row([icon(q.many ? on ? "square-check" : "square" : on ? "circle-check" : "circle", on ? "accent" : "muted", 18), col([text(o.label), o.about && muted(o.about)], {gap: 1, width: "fill"})],
-        {pad: [7, 12], radius: 10, fill: on ? "accent/12" : "clear", border: on ? "accent" : "edge", action: act(form => { keep(form); const all = chosen(n); picked[key] = all.includes(o.value) ? all.filter(x => x !== o.value) : q.many ? [...all, o.value] : [o.value]; picked.missing = false })});
+        {pad: [7, 12], radius: 10, fill: on ? "accent/12" : "clear", border: on ? "accent" : "edge", key: `option ${key} ${o.label}`, action: act(form => { keep(form); const all = chosen(n); picked[key] = all.includes(o.value) ? all.filter(x => x !== o.value) : q.many ? [...all, o.value] : [o.value]; picked.missing = false })});
     }), {gap: 6}),
     (q.own || !q.options.length) && {type: "input", name: "own", value: picked[`own ${key}`] || "", placeholder: q.options.length ? "Or in your own words" : "Your answer", lines: 4, send: true},
     picked.missing && text("Choose or write an answer first.", {size: 13, color: "warn"}),
-    row([button(n + 1 < i.questions.length ? "Next" : "Answer", next, true), n > 0 && button("Back", go(n - 1))])
+    row([button(n + 1 < i.questions.length ? "Next" : "Answer", next, true, key), n > 0 && button("Back", go(n - 1), false, key)])
   ];
 }
 
 function quiet(name, label, i, f) { return row([icon(name, "muted", 14), i.end === "last" && muted(label)], {gap: 5, pad: [5, 8], radius: 999, width: "fit", label: `${label} to this answer`.replace("Fork to", "Fork from"), key: `${label} ${i.id}`, action: act(f)}) }
 // The beginning of an answer, to say something about it.
 function quote(i) {
-  const said = (i.text || "").trim().split("\n").filter(l => l.trim()).slice(0, 3).join("\n").slice(0, 400);
+  const said = (i.text || "").trim().split("\n```")[0].split("\n").filter(l => l.trim()).slice(0, 3).join("\n").slice(0, 400);
   state.drafts[state.on.id] = `${said.split("\n").map(l => `> ${l}`).join("\n")}\n\n${state.drafts[state.on.id] || ""}`;
 }
 // Go back to before this message, if nothing goes on now.
@@ -664,7 +668,7 @@ function shown(i) {
   ], i.waits ? {fill: "clear", border: "edge"} : {}, undoes(i));
   if (i.k === "says") return col([
     {type: "markdown", text: i.text || "", mark: i.mark},
-    i.more && !i.live && (output(i) || row([button("Show all of it", () => look(i))])),
+    i.more && !i.live && (output(i) || row([button("Show all of it", () => look(i), false, i.id)])),
     // Without words on all but the last, because every answer has these.
     i.end && row([quiet("reply", "Reply", i, () => quote(i)), quiet("git-branch", "Fork", i, () => tell(state.on.id, "fork", {item: i.id})), i.at && muted(ago(i.at))], {gap: 4})
   ], {gap: 6});
@@ -673,7 +677,7 @@ function shown(i) {
     const [first, ...rest] = (i.text || "").trim().split("\n"), named = first.startsWith("# ");
     return card([
     row([icon("list", "blue", 18), text(named ? first.slice(2).replaceAll("`", "").replaceAll("**", "") : "The plan", {size: named ? 18 : 15, bold: true, width: "fill"})]), {type: "markdown", text: named ? rest.join("\n") : i.text || "", mark: i.mark},
-    i.more && (output(i) || row([button("Show all of it", () => look(i))]))
+    i.more && (output(i) || row([button("Show all of it", () => look(i), false, i.id)]))
     ]);
   }
   // In a turn that is over, nothing goes on any more.
@@ -684,7 +688,7 @@ function shown(i) {
   if (i.k === "ask") return asked(i);
   if (i.unsure) return row([icon("file-text", "muted", 14), muted("The folder changed meanwhile"), icon("chevron-right", "muted", 14)], {gap: 8, pad: [6, 8], radius: 8, key: `changed ${i.id}`, action: act(() => changes(i.id))});
   if (i.k === "changed") return row([
-    icon("file-text", "muted", 16), text(`Changed ${plural(i.count, "file")}`, {size: 13}), text(`+${i.plus}`, {size: 13, color: "good"}), text(`-${i.minus}`, {size: 13, color: "bad"}),
+    icon("file-text", "muted", 16), text(`Changed ${plural(i.count, "file")}`, {size: 13}), i.plus !== undefined && text(`+${i.plus}`, {size: 13, color: "good"}), i.plus !== undefined && text(`-${i.minus}`, {size: 13, color: "bad"}),
     muted(i.files.map(f => f.split("/").pop()).join(", "), {lines: 1, width: "fill"}), icon("chevron-right", "muted", 14)
   ], {pad: [8, 12], radius: 10, border: "edge", key: `changed ${i.id}`, action: act(() => changes(i.id))});
   if (i.k === "error") return row([icon("circle-alert", "bad"), text(i.text || "Something went wrong.", {color: "bad", width: "fill"})], {align: "start"});
@@ -699,13 +703,14 @@ function outgoing(id) {
     const s = state.sent[k], lost = s.error || !s.done && now() - s.at > 2 * MINUTE;
     return bubble([
       ...wrote(s.body.text, lost ? null : {color: "muted"}),
-      lost ? col([text(s.error || "There was no answer to this.", {size: 13, color: "bad"}), row([button("Try again", () => carry(k)), button("Take it back", () => { state.drafts[id] = s.body.text; delete state.sent[k] })])], {gap: 6}) : muted("Sending")
+      lost ? col([text(s.error || "There was no answer to this.", {size: 13, color: "bad"}), row([button("Try again", () => carry(k), false, k), button("Take it back", () => { state.drafts[id] = s.body.text; delete state.sent[k] }, false, k)])], {gap: 6}) : muted("Sending")
     ]);
   });
 }
 
 // What was being written before a waiting message was changed is there again.
 function edited(o) {
+  if (!o.edits) return;
   if (o.had) state.drafts[o.id] = o.had; else delete state.drafts[o.id];
   delete o.edits; delete o.had;
 }
@@ -715,7 +720,7 @@ function threadPage() {
   const groups = grouped(o.items, h && h.past), title = (h && h.title) || t.title || "Thread";
   const p = project((h && h.project) || t.project);
   // The last place that has the words that someone searched for.
-  const hit = o.words && groups.findLast(g => g.item && (g.item.text || "").toLowerCase().includes(o.words)), sought = hit && hit.id;
+  const hit = o.words && groups.findLast(g => g.item && (!o.by || (o.by === "user") === (g.item.k === "user")) && (g.item.text || "").toLowerCase().includes(o.words)), sought = hit && hit.id;
   const inside = [p && p.title, h && h.branch].filter(x => x).join(", ");
   return {type: "box", follow: `${o.id} ${o.nth}`, max: 860, gap: 16, children: [
     col([text(title, {size: 24}), inside && muted(inside)], {gap: 2, pad: [0, 0, 8, 0]}),
@@ -809,7 +814,7 @@ function pastPage() {
     x.got && x.got.earlier && items.length > 0 && row([button("Further back", () => more("past", `threads/${encodeURIComponent(id)}/before/${items[0].id}`, {}))], {justify: "center"}),
     !x.got && muted(x.error || "Getting it."),
     // Only looking: what is folded out takes the one place that this page has.
-    ...grouped(items, null).map(g => g.work ? muted(summary(g.work), {pad: [0, 8]}) : shown(g.item.k === "changed" && !g.item.unsure ? {k: "note", text: `Changed ${plural(g.item.count, "file")}, +${g.item.plus} -${g.item.minus}`} : {...g.item, more: false}))
+    ...grouped(items, null).map(g => g.work ? muted(summary(g.work), {pad: [0, 8]}) : shown(g.item.k === "changed" && !g.item.unsure ? {k: "note", text: `Changed ${plural(g.item.count, "file")}${g.item.plus === undefined ? "" : `, +${g.item.plus} -${g.item.minus}`}`} : {...g.item, more: false}))
   ]};
 }
 
@@ -836,7 +841,7 @@ function changesPage() {
         const key = `${c.title} ${f.path}`, open = f.diff !== undefined && (unfolded[key] === undefined ? few : unfolded[key]);
         return card([
           row([icon(open ? "chevron-down" : "chevron-right", "muted", 14), text(f.path, {size: 13, mono: true, width: "fill"}), f.how && muted(f.how), text(`+${f.plus}`, {size: 13, color: "good"}), text(`-${f.minus}`, {size: 13, color: "bad"})],
-            {gap: 8, action: act(() => { if (f.diff === undefined) { unfolded[key] = true; only(f.path) } else unfolded[key] = !open })}),
+            {gap: 8, key: `file ${key}`, action: act(() => { if (f.diff === undefined) { unfolded[key] = true; only(f.path) } else unfolded[key] = !open })}),
           open && f.diff && code(f.diff, `diff ${ending(f.path)}`), open && !f.diff && muted("Nothing in it to show."), open && f.cut && muted("The rest of this file is too long for here.")
         ], {pad: 12, gap: 8});
       })

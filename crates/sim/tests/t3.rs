@@ -973,6 +973,12 @@ fn after_a_stop() {
     d.press("Queue", json!({"text": "And then this"}));
     d.pass(500);
     d.press("Change it", json!({"text": "half a thought"}));
+    // Whoever leaves meanwhile changes nothing.
+    d.press("All threads", json!({"text": "And then thi"}));
+    d.press("Fix the login page", json!({}));
+    d.pass(500);
+    assert!(d.shows().contains("\"value\":\"half a thought\"") && !d.shows().contains("Changing a message"), "{}", d.shows());
+    d.press("Change it", json!({"text": "half a thought"}));
     assert!(d.shows().contains("Changing a message that waits") && d.shows().contains("\"value\":\"And then this\""), "{}", d.shows());
     d.press("Send", json!({"text": "And then that"}));
     d.pass(500);
@@ -1096,6 +1102,10 @@ fn only_its_own_changes() {
     d.w.t3.item(THREAD, edit("c.ts"));
     d.pass(500);
     assert!(d.shows().contains("Changed 2 files") && d.shows().contains("+90"), "{}", d.shows());
+    // Of a new file nobody says how long it is, so neither do we.
+    d.w.t3.item(THREAD, json!({"type": "file_change", "operation": "create", "fileName": "d.ts"}));
+    d.pass(500);
+    assert!(d.shows().contains("Changed 3 files") && !d.shows().contains("\"+"), "{}", d.shows());
 }
 
 /// The model is chosen right above what someone writes, and that stays.
@@ -1108,6 +1118,39 @@ fn another_model() {
     assert!(d.shows().contains("half a thought") && d.shows().contains("The next message goes to this one."), "{}", d.shows());
     let done = d.w.t3.done.last().unwrap().to_string();
     assert!(done.contains("model") && d.shows().contains("Claude Small"), "{done}");
+}
+
+/// The page changes all the time, and a press still counts for the button that it began on.
+#[test]
+fn everything_to_press_has_a_name() {
+    fn all(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) => {
+                if o.get("action").is_some_and(|a| a["do"] == "app.call") {
+                    out.push(o["action"]["key"].as_str().unwrap_or_else(|| panic!("no name: {v}")).into());
+                }
+                o.values().for_each(|v| all(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| all(v, out)),
+            _ => {}
+        }
+    }
+    let mut d = Desk::new();
+    let look = |d: &Desk| {
+        let mut names = vec![];
+        all(&fos_json::from_str(&d.shows()).unwrap(), &mut names);
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "two have the same name: {names:?}");
+        assert!(count > 1, "{names:?}");
+    };
+    look(&d);
+    for step in ["New thread", "Claude Test, High", "Cancel", "Fix the login page", "More", "Delete", "What changed", "Back", "All threads"] {
+        d.press(step, json!({"text": ""}));
+        d.pass(200);
+        look(&d);
+    }
 }
 
 /// What a search finds says where it is and who said it.
