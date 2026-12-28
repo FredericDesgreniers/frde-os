@@ -20,7 +20,7 @@ use std::{
     process::exit,
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -431,25 +431,28 @@ impl Shared {
 }
 
 /// What the machine asks. It connects when the first question comes, and again when the pairing changed.
+#[derive(Default)]
 pub struct T3 {
-    file: PathBuf,
+    /// Where the pairing is kept. Without one, as in tests, there is none.
+    file: OnceLock<PathBuf>,
     open: Mutex<(Option<SystemTime>, Option<Arc<Shared>>)>,
 }
 
 impl T3 {
-    pub fn at(file: PathBuf) -> T3 {
-        T3 { file, open: Mutex::new((None, None)) }
+    pub fn paired_in(&self, file: PathBuf) {
+        let _ = self.file.set(file);
     }
 
     fn shared(&self) -> Result<Option<Arc<Shared>>, String> {
-        let stamp = fs::metadata(&self.file).and_then(|m| m.modified()).ok();
+        let Some(file) = self.file.get() else { return Ok(None) };
+        let stamp = fs::metadata(file).and_then(|m| m.modified()).ok();
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if open.0 != stamp {
             if let Some(old) = open.1.take() {
                 old.over.store(true, SeqCst);
                 old.news.notify_all();
             }
-            let accounts = accounts(&kept(&self.file)?)?;
+            let accounts = accounts(&kept(file)?)?;
             open.1 = if accounts.is_empty() { None } else { Some(Shared::open(accounts)?) };
             open.0 = stamp;
         }
@@ -734,7 +737,9 @@ mod tests {
     fn pairing_and_talking() {
         let (port, server) = server();
         let file = folder("talk");
-        let t = T3::at(file.clone());
+        let t = T3::default();
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 424, "it doesn't know of any pairing");
+        t.paired_in(file.clone());
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 424);
         assert_eq!(pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), None).unwrap(), "workbench");
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
@@ -778,7 +783,8 @@ mod tests {
         pair(&file, &link, None).unwrap();
         for mood in [Mood::Refuses, Mood::Nonsense] {
             server.lock().unwrap().mood = mood;
-            let t = T3::at(file.clone());
+            let t = T3::default();
+            t.paired_in(file.clone());
             let since = Instant::now();
             // It takes a moment until the first try has failed.
             let why = loop {
@@ -793,7 +799,9 @@ mod tests {
         }
         // A damaged file is never a way in.
         fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://10.0.0.1", "token": "first-secret", "key": []}]}"#).unwrap();
-        assert_eq!(ask(&T3::at(file.clone()), "GET", "t3://threads", json!(null), false).0, 500);
+        let t = T3::default();
+        t.paired_in(file.clone());
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 500);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

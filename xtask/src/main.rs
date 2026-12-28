@@ -132,7 +132,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, scre
         println!("Google: signed in, for reading the calendar and mail");
         let _ = m.outside.google.set(google);
     }
-    let _ = m.outside.t3.set(t3::T3::at(t3::file()));
+    m.outside.t3.paired_in(t3::file());
     m.share_memory = port.is_some();
     m.start();
     if let Some(port) = port {

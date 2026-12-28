@@ -438,6 +438,10 @@ fn what_is_not_encrypted_stays_private() {
     ] {
         let ip = ip.parse().unwrap();
         assert_eq!((trust::may_reach(false, ip), trust::may_reach(true, ip)), (private, true), "{ip}");
+        assert_eq!(trust::may_name(false, &ip.to_string()), private, "{ip}");
+    }
+    for (name, private) in [("localhost", true), ("laptop.tail1.ts.net", true), ("evilts.net", false), ("ts.net.box.example", false), ("localhost.box.example", false), ("box.example", false), ("", false)] {
+        assert_eq!((trust::may_name(false, name), trust::may_name(true, name)), (private, true), "{name}");
     }
 }
 
