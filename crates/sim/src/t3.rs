@@ -37,6 +37,17 @@ pub struct T3 {
     pub answers: Vec<Value>,
     /// Every other command, by what it does.
     pub done: Vec<Value>,
+    /// Projects that were added: the id, the title and the folder.
+    pub projects: Vec<(String, String, String)>,
+    /// By thread and name: what each terminal showed so far, and whether its shell runs.
+    pub terminals: BTreeMap<(String, String), (String, bool)>,
+    /// Every line that a shell was told to run.
+    pub ran: Vec<String>,
+    /// What programs were told about the terminal itself.
+    pub replies: Vec<String>,
+    /// Who sees which terminal, and who hears which there are.
+    viewers: BTreeMap<String, (String, String)>,
+    watched: Option<String>,
     list: Option<String>,
     subscribed: BTreeMap<String, String>,
     out: Vec<Value>,
@@ -45,7 +56,7 @@ pub struct T3 {
 
 impl Default for T3 {
     fn default() -> Self {
-        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], answers: vec![], done: vec![], list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
+        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], answers: vec![], done: vec![], projects: vec![], terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
         t.add("a1f00000-0000-4000-8000-000000000001", "Fix the login page");
         t
     }
@@ -71,6 +82,8 @@ impl T3 {
     pub fn connect(&mut self) {
         self.list = None;
         self.subscribed.clear();
+        self.viewers.clear();
+        self.watched = None;
         self.out.clear();
     }
 
@@ -253,26 +266,57 @@ impl T3 {
         let v: Value = fos_json::from_str(frame).unwrap();
         if v["_tag"] == "Interrupt" {
             self.subscribed.remove(v["requestId"].as_str().unwrap());
+            self.viewers.remove(v["requestId"].as_str().unwrap());
         }
         if v["_tag"] != "Request" {
             return;
         }
         let (request, p) = (v["id"].as_str().unwrap().to_string(), &v["payload"]);
         let id = p["threadId"].as_str().unwrap_or("").to_string();
-        let project = json!({"id": PROJECT, "title": "shop", "workspaceRoot": "/home/sam/shop", "archivedAt": null});
+        let project = |(id, title, folder): (&str, &str, &str)| json!({"id": id, "title": title, "workspaceRoot": folder, "archivedAt": null});
+        let mut projects = vec![project((PROJECT, "shop", "/home/sam/shop"))];
+        projects.extend(self.projects.iter().map(|(id, title, folder)| project((id, title, folder))));
+        let shell = (id.clone(), p["terminalId"].as_str().unwrap_or("").to_string());
         let result = match v["tag"].as_str().unwrap() {
             "orchestration.subscribeShell" => {
                 self.list = Some(request.clone());
                 let threads: Vec<Value> = self.threads.values().map(|t| self.row(t)).collect();
-                self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": threads, "projects": [project], "archivedThreads": []}}));
+                self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": threads, "projects": projects, "archivedThreads": []}}));
                 // The real one sends this as well, a moment later.
-                return self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": [], "projects": [project]}, "resolvedRepositoryIdentityRoots": ["/home/sam/shop"]}));
+                return self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": [], "projects": projects}, "resolvedRepositoryIdentityRoots": ["/home/sam/shop"]}));
             }
             "orchestration.subscribeThread" if self.threads.contains_key(&id) => {
                 self.subscribed.insert(request.clone(), id.clone());
                 let s = self.snapshot(&id);
                 self.chunk(&request, s);
                 return self.chunk(&request, json!({"kind": "synchronized"}));
+            }
+            "projects.mutate" => self.add_project(p),
+            "filesystem.browse" => {
+                let path = p["partialPath"].as_str().unwrap();
+                let (parent, start) = path.rsplit_once('/').unwrap();
+                let parent = parent.replace('~', "/home/sam");
+                let all: Vec<Value> = ["shop", "site", "notes"].iter().filter(|n| parent == "/home/sam" && n.starts_with(start)).map(|n| json!({"name": n, "fullPath": format!("{parent}/{n}")})).collect();
+                let many = (0..250).map(|n| json!({"name": format!("{n}"), "fullPath": format!("{parent}/{n}")}));
+                Ok(json!({"parentPath": parent, "entries": if parent == "/home/sam/many" { many.collect() } else { all }}))
+            }
+            "subscribeTerminalMetadata" => {
+                self.watched = Some(request.clone());
+                let all: Vec<Value> = self.terminals.keys().map(|k| self.terminal(k)).collect();
+                return self.chunk(&request, json!({"type": "snapshot", "terminals": all}));
+            }
+            "terminal.attach" => match self.attach(&request, &shell, p) {
+                Ok(()) => return,
+                Err(tag) => return self.out.push(json!({"_tag": "Exit", "requestId": request, "exit": {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": {"_tag": tag, "threadId": id, "terminalId": shell.1}}]}})),
+            },
+            "terminal.write" => self.typed(&shell, p),
+            "terminal.close" => {
+                self.terminals.remove(&shell);
+                self.shell_says(&shell, json!({"type": "closed"}));
+                if let Some(w) = self.watched.clone() {
+                    self.chunk(&w, json!({"type": "remove", "threadId": shell.0, "terminalId": shell.1}));
+                }
+                Ok(Value::Null)
             }
             "server.getConfig" => Ok(json!({"settings": {"defaultRuntimeMode": "full-access", "defaultModelSelection": null}, "providers": [
                 {"instanceId": "claudeAgent", "displayName": "Claude", "enabled": true, "status": "ready", "models": [
@@ -300,6 +344,94 @@ impl T3 {
             Err(why) => json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": {"message": why}}]}),
         };
         self.out.push(json!({"_tag": "Exit", "requestId": request, "exit": exit}));
+    }
+
+    fn add_project(&mut self, p: &Value) -> Result<Value, &'static str> {
+        let command = p["commandId"].as_str().unwrap().to_string();
+        if let Some(r) = self.seen.get(&command) {
+            return Ok(r.clone());
+        }
+        let own = |name: &str| p[name].as_str().unwrap().to_string();
+        if self.projects.iter().any(|x| x.2 == own("workspaceRoot")) {
+            return Err("There's a project in that folder already.");
+        }
+        let v = json!({"id": p["projectId"], "title": p["title"], "workspaceRoot": p["workspaceRoot"], "archivedAt": null});
+        self.projects.push((own("projectId"), own("title"), own("workspaceRoot")));
+        self.seen.insert(command, v.clone());
+        if let Some(list) = self.list.clone() {
+            self.chunk(&list, json!({"kind": "project.updated", "sequence": 1, "project": v}));
+        }
+        Ok(v)
+    }
+
+    fn terminal(&self, key: &(String, String)) -> Value {
+        json!({"threadId": key.0, "terminalId": key.1, "cwd": "/home/sam/shop", "worktreePath": null, "status": if self.terminals[key].1 { "running" } else { "exited" }, "pid": 7, "exitCode": null, "exitSignal": null, "hasRunningSubprocess": false, "label": "bash", "updatedAt": at(self.clock)})
+    }
+
+    fn attach(&mut self, request: &str, key: &(String, String), p: &Value) -> Result<(), &'static str> {
+        if p["cwd"].is_string() && p["resume"] != true && (p["restartIfNotRunning"] == true || !self.terminals.contains_key(key)) && self.terminals.get(key).is_none_or(|t| !t.1) {
+            self.terminals.insert(key.clone(), ("$ ".into(), true));
+            if let Some(w) = self.watched.clone() {
+                let t = self.terminal(key);
+                self.chunk(&w, json!({"type": "upsert", "terminal": t}));
+            }
+        }
+        let history = self.terminals.get(key).ok_or("TerminalSessionLookupError")?.0.clone();
+        // As the real one: only the end, and without a word about it.
+        let most = p["maxHistoryBytes"].as_u64().unwrap() as usize;
+        let history = &history[history.ceil_char_boundary(history.len().saturating_sub(most))..];
+        self.viewers.insert(request.into(), key.clone());
+        let mut s = self.terminal(key);
+        for (k, v) in [("history", json!(history)), ("cols", json!(80)), ("rows", json!(10))] {
+            s[k] = v;
+        }
+        self.chunk(request, json!({"type": "snapshot", "snapshot": s}));
+        Ok(())
+    }
+
+    fn shell_says(&mut self, key: &(String, String), mut v: Value) {
+        (v["threadId"], v["terminalId"]) = (json!(key.0), json!(key.1));
+        let to: Vec<String> = self.viewers.iter().filter(|(_, k)| *k == key).map(|(r, _)| r.clone()).collect();
+        to.iter().for_each(|r| self.chunk(r, v.clone()));
+    }
+
+    /// A program in this terminal writes something.
+    pub fn prints(&mut self, thread: &str, name: &str, data: &str) {
+        let key = (thread.to_string(), name.to_string());
+        if let Some(t) = self.terminals.get_mut(&key) {
+            t.0 += data;
+            self.shell_says(&key, json!({"type": "output", "data": data}));
+        }
+    }
+
+    /// Its shell ends.
+    pub fn exits(&mut self, thread: &str, name: &str, code: i32) {
+        let key = (thread.to_string(), name.to_string());
+        if let Some(t) = self.terminals.get_mut(&key) {
+            t.1 = false;
+            self.shell_says(&key, json!({"type": "exited", "exitCode": code, "exitSignal": null}));
+        }
+    }
+
+    fn typed(&mut self, key: &(String, String), p: &Value) -> Result<Value, &'static str> {
+        if !self.terminals.get(key).is_some_and(|t| t.1) {
+            return Err("Terminal is not running");
+        }
+        let data = p["data"].as_str().unwrap();
+        if p["reply"] == true {
+            self.replies.push(data.into());
+            return Ok(Value::Null);
+        }
+        let mut out = String::new();
+        for line in data.split_inclusive('\r') {
+            out += line.trim_end();
+            if let Some(line) = line.strip_suffix('\r') {
+                self.ran.push(line.into());
+                out += &format!("\r\n\x1b[32mran\x1b[0m {line}\r\n$ ");
+            }
+        }
+        self.prints(&key.0, &key.1, &out);
+        Ok(Value::Null)
     }
 
     fn obey(&mut self, p: &Value) -> Result<Value, &'static str> {

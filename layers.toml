@@ -79,6 +79,7 @@ uses = ["fos-json"]
 attacks = [
     "crates/sim/tests/t3.rs hostile_servers",
     "crates/sim/tests/t3.rs hostile_answers",
+    "crates/sim/tests/t3.rs hostile_terminals",
     "crates/sim/tests/t3.rs asks_that_make_no_sense",
     "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private",
     "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused",
@@ -128,4 +129,7 @@ attacks = [
     "xtask/src/main.rs relay::browsers_only_get_and_say_their_own",
     "xtask/src/main.rs t3::tests::servers_that_give_it_away",
     "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
+    "xtask/src/main.rs t3::tests::a_link_pasted_on_the_page",
+    "xtask/src/main.rs viewer::links_only_from_where_nobody_reads_along",
+    "xtask/src/main.rs viewer::links_are_noticed",
 ]

@@ -831,11 +831,32 @@ without = "(self.url.starts_with(T3) || true)"
 test = "crates/sim/tests/t3.rs only_threads_are_told_again"
 
 [[rule]]
+rule = "What is typed in a terminal is never sent twice"
+file = "crates/t3/src/shells.rs"
+code = 'what == "write" && self.typed.contains_key(id)'
+without = 'what == "write" && false'
+test = "crates/sim/tests/t3.rs typed_once"
+
+[[rule]]
+rule = "Nobody types in a terminal with what they knew before it was connected again"
+file = "crates/t3/src/shells.rs"
+code = "since.is_some_and(|since| seen >= since)"
+without = "{ let _ = since; seen < u64::MAX }"
+test = "crates/sim/tests/t3.rs a_terminal"
+
+[[rule]]
 rule = "Only threads can be watched, because a website could hold on to us"
 file = "crates/harness/src/runtime.rs"
 code = 'w.method == "GET" && w.url.starts_with(T3)'
 without = 'w.method == "GET"'
 test = "crates/sim/tests/t3.rs watching"
+
+[[rule]]
+rule = "A program that never stops printing doesn't push everything else out of history"
+file = "crates/t3/src/lib.rs"
+code = "news && self.told > now + NEWS_BURST_MS"
+without = "false"
+test = "crates/sim/tests/t3.rs a_terminal_that_never_stops"
 
 [[rule]]
 rule = "What isn't encrypted only goes to where nobody can read along"

@@ -590,18 +590,34 @@ next to it as `disk-before-history.img`.
 with everything they say, ask and change. It isn't made by T3 Tools. The system signs in as a phone does,
 so T3 Code goes on running where it is.
 
+`/install Threads`, open it, and press **Connect a computer**. In T3 Code, on your phone or a computer, open
+Settings, then Sharing & access, make a pairing link and copy it. Paste it in the box that came up, and your
+threads appear. If the computer isn't in your tailnet, choose its T3 Connect address for the link. More
+computers are added the same way, one link each, and **Computers** below the list also removes them.
+
+That box (`xtask/src/pairing.html`) belongs to the pages that show the machine in a browser, and not to the system: the link is a key,
+and never gets into the system or its log. For the same reason, a pairing link that you paste anywhere
+else on that page opens the box. The page itself is plain HTTP, so it only takes a link on the computer that
+runs the system, or over Tailscale. What passes a page with `--port` on to others has to be private too.
+Without a browser, or by hand:
+
 ```sh
 t3 pair                                    # on the computer that runs T3 Code. It prints a link
 ./os connect t3 '<the link>' [name]        # on the one that runs this system
 ```
 
-A running system sees it at once: `/install Threads`, or ask for it. More computers can be added the
-same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` removes one.
+`./os connect t3` lists the computers, and `./os connect t3 forget <name>` removes one.
 
 - What it does: read, search, send, queue, steer, stop and go on, approve, refuse with what to do instead, answer, look at changes,
   reply to an answer or fork from it, go back to before a message, also with the files if the thread has a copy of its own, start
   threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
-  may do, plan first, and pin, settle, snooze, archive, rename and delete.
+  may do, plan first, and pin, settle, snooze, archive, rename and delete. Also add a folder of the computer
+  as a project, find words within one thread, and use its terminals.
+- A terminal keeps the last 300 lines. One that never stops printing is shown at 8 KB a second, because
+  all that shows also goes into history. What you type goes there once: if the connection breaks just then, it
+  says so and gives your text back, instead of typing it again.
+- It can't sign in with a T3 Connect account and find all computers by itself. T3 Connect lets only
+  T3's own apps connect that way, so each computer needs a link once.
 - After a stop, messages that wait stay where they are until you press Go on.
 - When a thread needs you or is done while you're elsewhere, it says so above the pill. That can be turned off.
 - The system's own agent can do the same through the actions of the app: `what are my threads doing?`,
@@ -609,7 +625,7 @@ same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` remo
 - Everything you send has a name of its own, by which T3 Code knows it. So it can be sent again after a
   power cut or a lost connection, and still happens once.
 - **Who can use this system can run anything on that computer**, and so can whatever fools its agent. The
-  command says so first. To take it back, remove the device in T3 Code's settings too.
+  box and the command say so first. To take it back, remove the device in T3 Code's settings too.
 - The sign-in is in `~/.config/frde-os/t3.json` on the computer that runs the system, readable only by you,
   and is bound to a key that is in there too. The system never sees either.
 - The link has to be `https://`, or lead to this computer itself or over Tailscale. Anything else could be
@@ -618,9 +634,8 @@ same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` remo
   conversation, and gets the rest when you ask for it.
 - It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
   says so, and skips what it doesn't know.
-- Not there: pictures and other attachments, the terminal, the browser preview, voice, adding projects,
-  suggestions for a next message, moving a thread to another project, and finding words within one thread
-  other than by searching all.
+- Not there: pictures and other attachments, the browser preview, voice, suggestions for a next message,
+  and moving a thread to another project.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.
 
@@ -629,6 +644,11 @@ For other apps, the addresses are:
 | | |
 |---|---|
 | `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
+| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer. |
+| `GET t3://threads/ID/terminal/NAME` | What a terminal shows, with `?after=<cursor>` as above, or `?words=1` for plain text. |
+| `PUT t3://threads/ID/terminal/NAME/open`, `…/write`, `…/close` | `write` needs an `id`, and as `seen` the cursor of what you saw. |
+| `PUT t3://projects` | Add a `folder` as a project. |
+| `PUT t3://pairing` | Ask the person for a pairing link. The answer only says that they were asked. |
 | `GET t3://threads/ID/before/ITEM`, `…/items/ITEM?from=N`, `…/changes` | What came before, all of one item, and the files that changed. |
 | `GET t3://search?q=`, `t3://agents?on=`, `t3://branches?project=` | Searching, and what a new thread can be started with. |
 | `PUT t3://threads`, `t3://threads/ID/VERB` | Start one, or do something with one: `send`, `stop`, `answer`, `settle` and so on. The body has an `id` of 6 to 80 letters, digits and hyphens. |

@@ -9,15 +9,17 @@ use crate::{
     picture::Encoder,
     relay::Relay,
     site::Page,
+    t3::T3,
     vm::{Machine, Picture, Qmp},
     web,
 };
 use fos_json::{json, Value};
+use fos_t3::trust;
 use std::{
     collections::VecDeque,
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, TcpListener, TcpStream, UdpSocket},
     os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
     sync::{
@@ -29,6 +31,9 @@ use std::{
 };
 
 const SCREEN: &str = include_str!("viewer.html");
+/// Asks for a link to connect a computer, in every page that shows the machine. It's drawn there
+/// because the link is a key, which the machine never sees.
+const PAIRING: &str = include_str!("pairing.html");
 const PORT: u16 = 8008;
 /// Frames on their way at once, and bytes. Distant browsers need several frames
 /// to stay smooth, while more bytes would only add delay on a slow connection.
@@ -46,6 +51,8 @@ struct Viewer {
     picture: Arc<Mutex<Option<Picture>>>,
     /// Where we last put the pointer.
     mouse: Mutex<Option<(i32, i32)>>,
+    /// To ask for a pairing link in the page, where the machine can't see it.
+    t3: Arc<T3>,
 }
 
 /// Start serving, and return the address to open. With a `port`, that address
@@ -65,11 +72,13 @@ pub fn start(m: &Machine, page: Page, port: Option<u16>) -> std::io::Result<Stri
         memory: m.memory.clone().expect("memory is shared"),
         picture: m.picture.clone(),
         mouse: Mutex::new(None),
+        t3: m.outside.t3.clone(),
     });
     thread::spawn(move || {
         for s in listener.incoming().flatten() {
             let v = v.clone();
-            thread::spawn(move || v.serve(s));
+            let Ok(from) = s.peer_addr() else { continue };
+            thread::spawn(move || v.serve(s, from.ip()));
         }
     });
     Ok(address)
@@ -108,8 +117,12 @@ fn host() -> String {
     }
 }
 
+fn with_pairing(page: &str) -> String {
+    page.replace("</html>", &format!("{PAIRING}</html>"))
+}
+
 impl Viewer {
-    fn serve(&self, s: TcpStream) {
+    fn serve(&self, s: TcpStream, from: IpAddr) {
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let Some(r) = web::read(&s) else { return };
@@ -118,7 +131,7 @@ impl Viewer {
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
         match (rest, &r.websocket) {
-            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", self.page.html.as_bytes()),
+            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_pairing(&self.page.html).as_bytes()),
             ("/worker.js", _) => web::answer(&s, "200 OK", "text/javascript", self.page.worker.as_bytes()),
             // Its address changes with it, so browsers can keep it.
             ("/os.bin", _) => web::answer_with(&s, "200 OK", "application/wasm", "Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable", &self.page.program),
@@ -134,7 +147,14 @@ impl Viewer {
                     let _ = (&s).write_all(&web::text("old"));
                 }
             }
-            ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", SCREEN.as_bytes()),
+            ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_pairing(SCREEN).as_bytes()),
+            ("/pairing", Some(key)) => {
+                let _ = s.set_read_timeout(None);
+                if web::accept_socket(&s, key).is_ok() {
+                    // A pairing link is a key, and this page isn't encrypted. So it may only be asked for where nobody can read along.
+                    self.pairing(&s, trust::may_reach(false, from));
+                }
+            }
             ("/live", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 if web::accept_socket(&s, key).is_ok() {
@@ -143,6 +163,44 @@ impl Viewer {
             }
             _ => web::answer(&s, "404 Not Found", "text/plain", b""),
         }
+    }
+
+    /// What a page tells and asks about computers with T3 Code.
+    fn pairing(&self, s: &TcpStream, private: bool) {
+        let news: Mutex<Vec<Value>> = Mutex::new(vec![json!({"private": private})]);
+        let closed = AtomicBool::new(false);
+        let computers = || self.t3.computers().unwrap_or_default();
+        thread::scope(|t| {
+            t.spawn(|| {
+                let mut to = s;
+                let mut page = private.then(|| self.t3.page());
+                while !closed.load(SeqCst) {
+                    let mut tell = std::mem::take(&mut *news.lock().unwrap());
+                    if page.as_mut().is_some_and(|p| p.wanted()) {
+                        tell.push(json!({"ask": true, "computers": computers()}));
+                    }
+                    if tell.iter().any(|v| to.write_all(&web::text(&v.to_string())).is_err()) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            });
+            let mut from = std::io::BufReader::new(s);
+            while let Some(m) = web::read_message(&mut from, 1 << 16) {
+                let Some(v) = fos_json::from_slice::<Value>(&m).ok().filter(|v| private && v.is_object()) else { continue };
+                // It asks another computer, which can take a while.
+                let (news, computers) = (&news, &computers);
+                t.spawn(move || {
+                    if v["link"].is_null() && v["forget"].is_null() {
+                        return news.lock().unwrap().push(json!({"ask": true, "computers": computers()}));
+                    }
+                    let (said, bad) = match self.t3.change(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
+                    news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
+                });
+            }
+            closed.store(true, SeqCst);
+        });
     }
 
     /// One browser: frames go out on one thread while input comes in on this one.
@@ -277,6 +335,94 @@ impl Viewer {
             shift(to.0 - from.0, to.1 - from.1);
         }
         *at = Some(to);
+    }
+}
+
+/// What decides in the page whether a text holds a pairing link, run by our own interpreter.
+#[cfg(test)]
+#[test]
+fn links_are_noticed() {
+    struct Nothing;
+    impl fos_app::Host for Nothing {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, _: &str) -> Option<String> { None }
+        fn files(&self) -> Vec<String> { vec![] }
+    }
+    let code = PAIRING.split("// <links>").nth(1).unwrap();
+    let find = |text: &str| {
+        let code = format!("{code}\nlet found = findLink({}); function view() {{ return [] }}", json!(text));
+        let (app, _) = fos_app::App::start(&code, &json!({}), &Nothing).unwrap();
+        app.vars["found"].as_str().unwrap().to_string()
+    };
+    let links = [
+        "http://127.0.0.1:3773/pair#token=ABC", "https://box.example/pair?token=A%20B", "https://box.example/#token=X", "HTTPS://BOX.EXAMPLE/pair#token=X",
+        "https://app.t3.codes/pair?host=https%3A%2F%2Fbox.example%2F#token=X", "t3code://pair?pairingUrl=http%3A%2F%2F100.64.3.4%3A3773%2Fpair%23token%3DX",
+    ];
+    for link in links {
+        for (before, after) in [("", ""), ("Pairing URL: ", ""), ("one\ntwo ", "\nthree"), (" ", " \n"), ("(", "")] {
+            assert!(find(&format!("{before}{link}{after}")).ends_with(link), "{before}{link}{after}");
+        }
+    }
+    for text in ["", "hello", "https://frde.me/os", "a pair of tokens", "token=5", "https://box.example/pair", "https://box.example/list?page=2#top"] {
+        assert_eq!(find(text), "", "{text}");
+    }
+}
+
+/// The page over a real socket: who could be overheard is never asked for a link, and one from there isn't used.
+#[cfg(test)]
+#[test]
+fn links_only_from_where_nobody_reads_along() {
+    let file = std::env::temp_dir().join(format!("fos-viewer-link-{}", std::process::id()));
+    let memory = std::env::temp_dir().join(format!("fos-viewer-memory-{}", std::process::id()));
+    let t3 = Arc::new(T3::default());
+    t3.paired_in(file.clone());
+    let v = Arc::new(Viewer {
+        qmp: Qmp::nobody(),
+        key: "key".into(),
+        memory: Arc::new(fs::File::create(&memory).unwrap()),
+        picture: Arc::default(),
+        mouse: Mutex::new(None),
+        t3: t3.clone(),
+        page: Page { html: "<html></html>".into(), worker: String::new(), program: vec![], version: String::new() },
+        relay: Relay::start(std::os::unix::net::UnixStream::pair().unwrap().0).unwrap(),
+    });
+    for (from, private) in [("192.168.1.5", false), ("8.8.8.8", false), ("100.64.0.1", true), ("127.0.0.1", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let (v, s) = (v.clone(), listener.accept().unwrap().0);
+        thread::spawn(move || v.serve(s, from.parse().unwrap()));
+        let (mut page, _) = tungstenite::client("ws://localhost/key/pairing", tcp).unwrap();
+        let mut hear = || page.read().ok().map(|m| fos_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        assert_eq!(hear(), Some(json!({"private": private})));
+        let (status, _) = t3.answer(&json!({"method": "PUT", "url": "t3://pairing", "body": "{}"}));
+        assert_eq!(status, if private { 200 } else { 409 });
+        assert_eq!(hear(), private.then(|| json!({"ask": true, "computers": []})));
+        page.send(tungstenite::Message::text(json!({"link": "https://CODE"}).to_string())).unwrap();
+        let said = page.read().ok().map(|m| m.to_string());
+        assert_eq!(said.is_some(), private);
+        assert!(!said.unwrap_or_default().contains("CODE"));
+        // Nonsense does no harm either.
+        for junk in ["{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
+            page.send(tungstenite::Message::text(junk)).unwrap();
+        }
+        page.send(tungstenite::Message::text("{}")).unwrap();
+        let mut last = None;
+        while let Ok(m) = page.read() {
+            last = Some(m.to_string());
+        }
+        assert_eq!(last.is_some(), private, "{last:?}");
+    }
+    fs::remove_file(&memory).unwrap();
+}
+
+/// A pasted link would end up in the machine if one page went without.
+#[cfg(test)]
+#[test]
+fn every_page_asks_for_links_by_itself() {
+    let index = include_str!("../../crates/web/page/index.html");
+    for page in [SCREEN, index] {
+        assert_eq!(with_pairing(page).matches("<dialog id=\"pairing\"").count(), 1);
     }
 }
 
