@@ -164,6 +164,10 @@ pub fn short(id: &str) -> String {
     alloc::format!("{hash:x}")
 }
 
+/// What T3 Code says about an item somewhere else than in it: that it's a message that waits for its
+/// turn, and what someone decided about what it asks.
+const MARKS: [&str; 2] = ["waits", "decided"];
+
 pub const TURN: u64 = 1_000_000;
 
 /// Something in a conversation.
@@ -222,9 +226,10 @@ impl Item {
         if self.text.len() > self.most(&fields) {
             fields["more"] = json!(true);
         }
-        // Whether it waits for its turn is set by `waits`.
-        if let Some(waits) = self.fields.value.get("waits") {
-            fields["waits"] = waits.clone();
+        for name in MARKS {
+            if let Some(v) = self.fields.value.get(name) {
+                fields[name] = v.clone();
+            }
         }
         self.fields.set(fields, version) | new
     }
@@ -267,11 +272,14 @@ impl Item {
         true
     }
 
-    /// Note whether it's a message that waits for its turn.
-    pub fn waits(&mut self, waits: bool, version: u64) -> bool {
+    /// Note one of `MARKS`, or that it isn't so any more.
+    pub fn mark(&mut self, name: &str, value: Option<Value>, version: u64) -> bool {
         let mut fields = self.fields.value.clone();
         let Some(o) = fields.as_object_mut() else { return false };
-        if waits { drop(o.insert("waits".into(), json!(true))) } else { drop(o.shift_remove("waits")) }
+        match value {
+            Some(v) => drop(o.insert(name.into(), v)),
+            None => drop(o.shift_remove(name)),
+        }
         self.fields.set(fields, version)
     }
 
@@ -349,6 +357,49 @@ fn given(input: &Value) -> String {
     found.map_or_else(String::new, |s| line(s, 200))
 }
 
+/// What a shell was started for. Some agents start one for each command: `/bin/bash -lc 'npm test'`. If
+/// it isn't certain where that ends, it stays as it is.
+fn script(command: &str) -> String {
+    let known = || {
+        let (shell, rest) = command.trim().split_once(' ')?;
+        let rest = rest.trim_start();
+        let script = ["-lc ", "-c "].iter().find_map(|o| rest.strip_prefix(o))?.trim();
+        if !matches!(shell.rsplit('/').next()?, "bash" | "sh" | "zsh" | "dash") {
+            return None;
+        }
+        if let Some(inside) = script.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            let parts = inside.replace("'\\''", "\0");
+            return (!parts.contains('\'')).then(|| parts.replace('\0', "'"));
+        }
+        if let Some(inside) = script.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            let (mut out, mut rest) = (String::new(), inside.chars());
+            while let Some(c) = rest.next() {
+                match c {
+                    '"' => return None,
+                    '\\' => match rest.next()? {
+                        c @ ('"' | '\\' | '$' | '`') => out.push(c),
+                        c => out.extend(['\\', c]),
+                    },
+                    c => out.push(c),
+                }
+            }
+            return Some(out);
+        }
+        (!script.contains([' ', '\'', '"', '\\'])).then(|| script.into())
+    };
+    known().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| command.into())
+}
+
+#[test]
+fn shells_are_left_out() {
+    for (command, shows) in [
+        ("/bin/bash -lc 'npm test'", "npm test"), ("bash -lc \"echo \\\"a\\\" \\n\"", "echo \"a\" \\n"), ("sh -c ls", "ls"), ("zsh -lc 'it'\\''s'", "it's"),
+        ("bash -lc 'a' 'b'", "bash -lc 'a' 'b'"), ("bash -lc \"a\" \"b\"", "bash -lc \"a\" \"b\""), ("bash x.sh", "bash x.sh"), ("bash -lc ''", "bash -lc ''"), ("rg -c x", "rg -c x"),
+    ] {
+        assert_eq!(script(command), shows);
+    }
+}
+
 fn note(text: String) -> Option<(Value, String)> {
     (!text.is_empty()).then(|| (json!({"k": "note"}), text))
 }
@@ -419,7 +470,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
             _ => did("preparing", "its folder".into()),
         },
         "command_execution" => {
-            let input = text(&raw["input"]);
+            let input = &script(text(&raw["input"]));
             let (mut v, t) = did("ran", line(raw["description"].as_str().filter(|s| !s.is_empty()).unwrap_or(input), 200))?;
             v["detail"] = json!(clip(input.trim(), 300));
             Some((v, t))
@@ -476,7 +527,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
 pub fn detail(raw: &Value) -> String {
     let pretty = |v: &Value| v.as_str().map_or_else(|| serde_json::to_string_pretty(v).unwrap_or_default(), ToString::to_string);
     let parts: Vec<String> = match text(&raw["type"]) {
-        "command_execution" => alloc::vec![alloc::format!("$ {}", text(&raw["input"]).trim()), text(&raw["output"]).into()],
+        "command_execution" => alloc::vec![alloc::format!("$ {}", script(text(&raw["input"])).trim()), text(&raw["output"]).into()],
         "file_change" if raw["diffStr"].is_string() => alloc::vec![text(&raw["diffStr"]).into()],
         "file_change" => {
             let side = |name: &str, sign: &str| text(&raw[name]).lines().map(|l| alloc::format!("{sign}{l}")).collect::<Vec<_>>().join("\n");

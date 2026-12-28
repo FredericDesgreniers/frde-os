@@ -367,7 +367,7 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
                 let id = text(&m["threadId"]);
                 if !found.iter().any(|f| f["id"] == id) {
                     let kept = m["title"].as_str().map(String::from).or_else(|| title(id));
-                    found.push(json!({"id": word(&m["threadId"]), "project": word(&m["projectId"]), "title": kept.map(|t| clip(&t, 200)), "text": clip(text(&m["snippet"]), 240), "at": rows::time(&m["messageCreatedAt"])}));
+                    found.push(json!({"id": word(&m["threadId"]), "project": word(&m["projectId"]), "title": kept.map(|t| clip(&t, 200)), "by": word(&m["source"]), "text": clip(text(&m["snippet"]), 240), "at": rows::time(&m["messageCreatedAt"])}));
                 }
             }
             json!({"found": found})

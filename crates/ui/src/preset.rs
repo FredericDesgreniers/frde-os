@@ -7,7 +7,7 @@ use crate::{
     prim::{Align, Cell, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
-use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use serde_json::Value;
 
 const MIN_BUTTON: i32 = 44;
@@ -48,6 +48,12 @@ pub fn roomy(width: i32) -> bool {
 /// What a card looks like, for one that isn't laid out like the others.
 pub fn card(roomy: bool) -> Frame {
     Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), ..Default::default() }
+}
+/// A round button this large, which leads to the end of a conversation.
+pub fn to_end(size: i32) -> Node {
+    let icon = Node::Icon(crate::Icon { name: "arrow-down".into(), color: "text".into(), size: 18, ..Default::default() });
+    let place = Place { height: Some(Size::Px(size)), ..Default::default() };
+    Node::Frame(Box::new(Frame { fill: Fill(vec!["raised".into()]), border: "edge".into(), radius: size, justify: Some(Align::Center), align: Some(Align::Center), place, children: vec![icon], ..Default::default() }))
 }
 fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
     Item { card: true, ..frame(Frame { gap: Gap(gap, gap), ..card(roomy) }, kids) }
@@ -170,20 +176,21 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
 /// What was added and removed: each line with its number, on a little of the colour that says which.
 fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
     // Above the first there is nothing left out that anyone should know of.
-    if lines.first().is_some_and(|l| l.mark == '@' && l.text.is_empty()) {
+    if lines.first().is_some_and(|l| l.mark == '@' && l.text.iter().all(|s| s.text.is_empty())) {
         lines.remove(0);
     }
     let numbered = lines.iter().any(|l| l.line.is_some());
     let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
     let kids = lines.into_iter().map(|l| {
         let fill = match l.mark {
-            '+' => "good/14",
-            '-' => "bad/14",
+            '+' => "good/8",
+            '-' => "bad/8",
             _ => "",
         };
         let mut parts = vec![];
         if l.mark == '@' {
-            parts.push(wide(code(if l.text.is_empty() { "…".into() } else { format!("… {}", l.text) }, "muted")));
+            let about: String = l.text.iter().map(|s| s.text.as_str()).collect();
+            parts.push(wide(code(format!("… {about}"), "muted")));
         } else {
             if numbered {
                 let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.line.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
@@ -193,7 +200,7 @@ fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
             let mut mark = code(l.mark.to_string(), match l.mark { '+' => "good", '-' => "bad", _ => "" });
             mark.place.width = Some(Size::Px(8));
             parts.push(mark);
-            parts.push(wide(code(l.text, "")));
+            parts.push(wide(spans(l.text, Text { mono: true, ..Default::default() })));
         }
         let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![fill.into()]) };
         let above = if l.mark == '@' { 6 } else { 1 };

@@ -1,10 +1,9 @@
 //! Threads of T3 Code, from its server to whoever looks at them: with
 //! connections that break, power cuts, and servers that send nonsense.
 use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
-use fos_sim::{disk::SimDisk, photo::snap, t3::T3, Rng, EXTENSIONS};
+use fos_sim::{disk::SimDisk, t3::T3, Rng, EXTENSIONS};
 use fos_t3::{Ask, Bridge};
-use fos_shell::Shell;
-use fos_ui::{Fonts, Node};
+use fos_ui::Node;
 use serde_json::{json, Value};
 
 const THREAD: &str = "a1f00000-0000-4000-8000-000000000001";
@@ -678,7 +677,7 @@ fn a_day_of_work() {
     let (says, asked) = (|d: &Desk, s: &str| d.shows().contains(s), "and test it");
     assert!(says(&d, "Worked for") && says(&d, asked) && says(&d, "Done with **that**.") && !says(&d, "part 0") && !says(&d, "Ran 1"), "{}", d.shows());
     d.press("Worked for", json!({}));
-    assert!(says(&d, "part 0") && says(&d, "Ran 1 command") && says(&d, "You answered: Blue"), "{}", d.shows());
+    assert!(says(&d, "part 0") && says(&d, "Ran 1 command") && says(&d, "You answered: Blue") && says(&d, "Allowed for this session to run a command: rm -rf build"), "{}", d.shows());
     d.press("Worked for", json!({}));
     d.press("Send", json!({"text": "One more thing"}));
     d.tell(json!({"do": "view.close"}));
@@ -946,128 +945,53 @@ fn messages_that_wait() {
     assert!(d.shows().contains("And the second") && !d.shows().contains("Waits for its turn"), "{}", d.shows());
 }
 
-/// The files that T3 Code compares are those of everyone in that folder.
+/// The files that T3 Code compares are those of everyone in that folder, and an agent also
+/// writes in others. What it's said to have changed is only what it did change, here.
 #[test]
 fn only_its_own_changes() {
     let mut d = Desk::new();
-    let changed = json!({"type": "checkpoint", "files": [{"path": "a/b.ts", "additions": 3, "deletions": 1}]});
+    let edit = |file: &str| json!({"type": "file_change", "operation": "edit", "fileName": file, "additions": 3, "deletions": 1});
     d.w.t3.begin(THREAD, "running");
     d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "Why?"}));
-    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "cat a/b.ts", "exitCode": 0}));
-    d.w.t3.item(THREAD, changed.clone());
+    d.w.t3.item(THREAD, edit("/home/sam/.notes/plan.md"));
+    d.w.t3.item(THREAD, edit("/home/sam/shop-old/x.ts"));
+    // The server only says how many, and that counts the work of others.
+    d.w.t3.item(THREAD, json!({"type": "checkpoint", "files": [], "filesTotal": {"count": 2, "additions": 90, "deletions": 7}}));
     d.press("Fix the login page", json!({}));
-    assert!(!d.shows().contains("Changed 1 file"), "{}", d.shows());
-    d.w.t3.item(THREAD, json!({"type": "file_change", "operation": "edit", "fileName": "/home/sam/shop/a/b.ts", "additions": 3, "deletions": 1}));
+    assert!(!d.shows().contains("Changed "), "{}", d.shows());
+    d.w.t3.item(THREAD, edit("/home/sam/shop/a/b.ts"));
+    d.w.t3.item(THREAD, edit("a/b.ts"));
     d.pass(500);
-    assert!(d.shows().contains("Changed 1 file"), "{}", d.shows());
+    let shows = d.shows();
+    assert!(shows.contains("Changed 1 file") && shows.contains("\"b.ts\"") && shows.contains("+6") && !shows.contains("+90"), "{shows}");
+    d.w.t3.item(THREAD, edit("c.ts"));
+    d.pass(500);
+    assert!(d.shows().contains("Changed 2 files") && d.shows().contains("+90"), "{}", d.shows());
 }
 
-/// Pictures of it, to judge how it looks: PICTURES=folder cargo test -p fos-sim --test t3 pictures -- --ignored
+/// The model is chosen right above what someone writes, and that stays.
 #[test]
-#[ignore = "only makes pictures"]
-fn pictures() {
-    let folder = std::env::var("PICTURES").expect("PICTURES says where to");
-    let mut fonts = Fonts::new();
+fn another_model() {
     let mut d = Desk::new();
-    let mut save = |d: &Desk, name: &str| {
-        for (end, size) in [("", (1280, 800, 1)), ("-phone", (390, 844, 2))] {
-            let mut shell = Shell::new(d.rt.state());
-            let photo = snap(&mut shell, d.rt.state(), size, None, &mut fonts);
-            std::fs::write(format!("{folder}/{name}{end}.png"), photo.png()).unwrap();
-        }
-    };
-    for (n, (title, how)) in [("Speed up the checkout page", "completed"), ("Why do the nightly tests fail?", "failed"), ("Move the shop to the new API", "running"), ("Write release notes", "idle"), ("Dark theme for the basket", "idle")].iter().enumerate() {
-        let id = format!("b2f00000-0000-4000-8000-00000000000{n}");
-        d.w.t3.add(&id, title);
-        if *how != "idle" {
-            d.w.t3.begin(&id, "running");
-            d.w.t3.item(&id, json!({"type": "assistant_message", "text": "The images were 4 MB each, and now they are 90 KB."}));
-        }
-        if !["idle", "running"].contains(how) {
-            d.w.t3.end(&id, how);
-        }
-    }
-    d.w.t3.begin(THREAD, "running");
-    d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "The login page forgets who I am after a reload. Find out why and fix it, with a test."}));
-    d.w.t3.item(THREAD, json!({"type": "reasoning", "text": "The session cookie may be missing its path."}));
-    for (what, input) in [("command_execution", "rg cookie src"), ("command_execution", "sed -n 1,80p src/session.ts"), ("file_search", "setCookie")] {
-        d.w.t3.item(THREAD, json!({"type": what, "input": input, "pattern": input, "output": "src/session.ts:12: res.cookie('s', id)", "exitCode": 0}));
-    }
-    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "I found it. The cookie is set **without a path**, so the browser only sends it back to `/login`.\n\n## What I'll change\n\n1. Give the cookie `path: \"/\"` in `src/session.ts`\n2. Add a test that reloads the page\n   - once right away\n   - once after an hour\n\n```ts\nres.cookie(\"session\", id, {\n  path: \"/\",\n  httpOnly: true,\n});\n```\n\n| Browser | Before | After |\n|---|---|---|\n| Firefox | signed out | signed in |\n| Safari | signed out | signed in |\n\n> The old cookie stays until it ends by itself.\n"}));
-    d.w.t3.item(THREAD, json!({"type": "todo_list", "steps": [{"text": "Give the cookie a path", "status": "completed"}, {"text": "Write the test", "status": "running"}, {"text": "Run all tests", "status": "pending"}]}));
-    d.w.t3.item(THREAD, json!({"type": "file_change", "operation": "edit", "fileName": "src/session.ts", "additions": 4, "deletions": 1}));
-    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "npm test", "status": "running"}));
-    d.pass(500);
-    save(&d, "list");
     d.press("Fix the login page", json!({}));
-    d.pass(500);
-    save(&d, "thread");
-    d.press("More", json!({}));
-    save(&d, "more");
-    d.press("More", json!({}));
-    d.press("Ran 2 commands", json!({}));
-    d.w.t3.asks(THREAD, false);
-    d.pass(500);
-    save(&d, "approval");
-    d.press("Allow once", json!({}));
-    d.w.t3.asks(THREAD, true);
-    d.pass(500);
-    save(&d, "question");
-    for b in ["Red", "Next", "Large", "Answer"] {
-        d.press(b, json!({}));
-    }
-    d.press("Queue", json!({"text": "Then write down in `docs/login.md` how long someone stays signed in."}));
-    d.pass(500);
-    save(&d, "queue");
-    d.press("Don't send", json!({}));
-    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "The login page remembers you now. The cookie was set without a path, so the browser only sent it back to `/login`.\n\n- `src/session.ts` gives it `path: \"/\"`\n- `src/session.test.ts` reloads the page, once right away and once after an hour\n\n| # | Step | Outcome |\n|---|---|---|\n| 1 | Ran `npm test` before the change | The new test failed, as it should |\n| 2 | Gave the cookie a path | Done |\n| 3 | Ran `npm test` again | All 48 pass |\n"}));
-    d.w.t3.item(THREAD, json!({"type": "checkpoint", "files": [{"path": "src/session.ts", "additions": 4, "deletions": 1}, {"path": "src/session.test.ts", "additions": 21, "deletions": 0}]}));
-    d.w.t3.end(THREAD, "completed");
-    d.pass(500);
-    save(&d, "finished");
-    d.press("What changed", json!({}));
-    save(&d, "changes");
-    d.press("Back", json!({}));
+    d.press("Claude Test, High", json!({"text": "half a thought"}));
+    d.press("Claude Small", json!({"text": "half a thought"}));
+    assert!(d.shows().contains("half a thought") && d.shows().contains("The next message goes to this one."), "{}", d.shows());
+    let done = d.w.t3.done.last().unwrap().to_string();
+    assert!(done.contains("model") && d.shows().contains("Claude Small"), "{done}");
+}
+
+/// What a search finds says where it is and who said it.
+#[test]
+fn search() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.press("Send", json!({"text": "The Basket is empty"}));
     d.press("All threads", json!({}));
-    d.press("New thread", json!({}));
-    save(&d, "new");
-    d.press("Claude Test", json!({}));
-    save(&d, "model");
-}
-
-/// How long a long conversation takes while words come in, and what that costs on the disk:
-/// cargo test --release -p fos-sim --test t3 how_fast -- --ignored --nocapture
-#[test]
-#[ignore = "only measures"]
-fn how_fast() {
-    let mut d = Desk::new();
-    for n in 0..70 {
-        d.w.t3.add(&format!("c3f00000-0000-4000-8000-0000000000{n:02}"), &format!("Something to do about the shop, number {n}"));
-    }
-    d.w.t3.begin(THREAD, "running");
-    for n in 0..60 {
-        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("## Part {n}\n\n{}\n\n- `one` thing\n- **another** thing\n\n```rs\nlet a = {n};\n```\n", "Some words about what was done here. ".repeat(12))}));
-        d.w.t3.item(THREAD, json!({"type": "command_execution", "input": format!("cargo test {n}"), "exitCode": 0}));
-    }
-    d.press("Fix the login page", json!({}));
+    d.press("Search", json!({"words": "Basket"}));
     d.pass(500);
-    let mut fonts = Fonts::new();
-    let mut shell = Shell::new(d.rt.state());
-    let mut px = vec![0; 1280 * 800];
-    let item = d.w.t3.says(THREAD, None, "Now ");
-    let (mut ran, mut drawn, mut most) = (0.0, 0.0, 0.0f64);
-    let before = d.rt.state().events;
-    let vars = |d: &Desk| d.rt.state().views["Threads"].vars.to_string().len();
-    for n in 0..60 {
-        d.w.t3.says(THREAD, Some(&item), &format!("and word number {n} of this answer, "));
-        let t = std::time::Instant::now();
-        d.pass(300);
-        let r = t.elapsed().as_secs_f64() * 1000.0;
-        let t = std::time::Instant::now();
-        let mut c = fos_ui::Canvas::new(&mut px, 1280, 800, 1280);
-        shell.draw(d.rt.state(), d.w.now, fos_shell::Status { durable: true, saying: None }, &mut c, &mut fonts);
-        let p = t.elapsed().as_secs_f64() * 1000.0;
-        (ran, drawn, most) = (ran + r / 60.0, drawn + p / 60.0, most.max(r + p));
-    }
-    println!("an update takes {ran:.1} ms and the picture of it {drawn:.1} ms, at worst {most:.1} together, with {} KB kept and {} events for 60", vars(&d) / 1024, d.rt.state().events - before);
+    let shows = d.shows();
+    assert!(shows.contains("You: ") && shows.contains("\"shop\"") && shows.contains("{\"text\":\"Basket\",\"bold\":true"), "{shows}");
+    d.press("Fix the login page", json!({}));
+    assert!(d.shows().contains("The Basket is empty"));
 }

@@ -84,6 +84,8 @@ struct Open {
     runs: BTreeMap<String, Value>,
     /// Messages of the person whose turn hasn't come, by their id.
     early: BTreeMap<String, Value>,
+    /// What was decided about what the agent asked, by the id of the request.
+    decided: BTreeMap<String, Value>,
     items: Vec<Item>,
     /// Items that are no longer there, and since when.
     gone: Vec<(String, u64)>,
@@ -257,6 +259,7 @@ impl Bridge {
                 thread: Value::Null,
                 runs: BTreeMap::new(),
                 early: BTreeMap::new(),
+                decided: BTreeMap::new(),
                 items: Vec::new(),
                 gone: Vec::new(),
                 head: Published::default(),

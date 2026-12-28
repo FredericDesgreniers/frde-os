@@ -257,7 +257,7 @@ impl T3 {
             "orchestration.getTurnDiff" => Ok(json!({"diff": "diff --git a/login.ts b/login.ts\n--- a/login.ts\n+++ b/login.ts\n@@ -1 +1 @@\n-old\n+new\n"})),
             "review.getDiffPreview" => Ok(json!({"cwd": p["cwd"], "sources": [{"kind": "working-tree", "diff": "diff --git a/login.ts b/login.ts\n--- a/login.ts\n+++ b/login.ts\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n@@ -40,2 +40,3 @@ export function login\n   return true;\n+  // stays\n", "truncated": false}, {"kind": "branch-range", "diff": ""}]})),
             "orchestration.searchThreads" => {
-                let found: Vec<Value> = self.messages.iter().filter(|(_, m)| m.contains(p["query"].as_str().unwrap())).map(|(t, m)| json!({"threadId": t, "projectId": PROJECT, "snippet": m, "messageCreatedAt": at(self.clock)})).collect();
+                let found: Vec<Value> = self.messages.iter().filter(|(_, m)| m.contains(p["query"].as_str().unwrap())).map(|(t, m)| json!({"threadId": t, "projectId": PROJECT, "source": "user", "snippet": m, "messageCreatedAt": at(self.clock)})).collect();
                 Ok(json!({"matches": found}))
             }
             "vcs.listRefs" => Ok(json!({"isRepo": true, "refs": [{"name": "main", "isRemote": false, "current": true}, {"name": "next", "isRemote": false, "current": false}]})),
@@ -319,6 +319,7 @@ impl T3 {
                     i["status"] = json!("completed");
                     i["questionAnswer"] = json!({"answers": p["answers"]});
                     t.request = Value::Null;
+                    self.event(&id, "runtime-request.updated", &json!({"id": p["requestId"], "status": "resolved", "decision": p["decision"]}));
                     self.answers.push(p.clone());
                     self.item(&id, i);
                     self.show(&id);

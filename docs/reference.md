@@ -302,13 +302,15 @@ will be familiar.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
 - An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the
   first button after it instead, Shift+Enter starts a line, and it grows from one line (or its `height`) up to `lines`.
+  With `focus`, it's ready to type in when it comes because someone pressed something, and never by itself.
 - **`markdown`** shows a text as agents write them: headings, lists, tables, quotes, links and code, with
   colours for code whose language is named, and line numbers for ```` ```diff ````. What isn't finished yet
   shows as far as it goes.
 - **A page that grows at its end**, such as a conversation, has `follow` on the box around everything, with
   a name for what it shows. It begins at the end and stays there, unless someone scrolled up.
 - **The last child of that box can be its `foot`**, with `"foot": true`. It stays in sight at the bottom while
-  the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end.
+  the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end, and so does a round button
+  above it that comes when someone reads further up. What the agent says shows above it too, so nothing moves.
 - A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.

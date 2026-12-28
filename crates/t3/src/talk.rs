@@ -233,6 +233,8 @@ impl Bridge {
                 open.early.clear();
                 p["runs"].as_array().into_iter().flatten().for_each(|r| open.run(r));
                 p["messages"].as_array().into_iter().flatten().for_each(|m| open.message(m));
+                open.decided.clear();
+                p["runtimeRequests"].as_array().into_iter().flatten().for_each(|r| open.decide(r));
                 open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
                 let mut items: Vec<Item> = raw.filter_map(|i| Item::new(&i["item"], version)).collect();
@@ -267,6 +269,10 @@ impl Bridge {
                     "run.created" | "run.updated" => {
                         open.run(payload);
                         new = true;
+                    }
+                    "runtime-request.updated" => {
+                        open.decide(payload);
+                        new = open.decided.contains_key(text(&payload["id"]));
                     }
                     "thread.deleted" => open.refused = Some("that thread was deleted".into()),
                     k if k.starts_with("thread.") && payload["id"] == *id => {
@@ -324,6 +330,12 @@ impl Open {
         self.early.insert(id, json!({"text": m["text"], "createdBy": m["createdBy"], "attachments": m["attachments"]}));
     }
 
+    fn decide(&mut self, r: &Value) {
+        if let Some(id) = id_text(&r["id"]).filter(|_| r["decision"].is_string() && self.decided.len() < 1000) {
+            self.decided.insert(id, word(&r["decision"]));
+        }
+    }
+
     /// An item came or changed. True if that is something to show.
     fn item(&mut self, raw: &Value, version: u64) -> bool {
         let at = self.items.iter().position(|i| raw["id"] == *i.real);
@@ -371,7 +383,12 @@ impl Open {
         self.gone.extend(over.into_iter().map(|id| (id, version)));
         for i in self.items.iter_mut().filter(|i| i.kind() == "user") {
             let queued = i.run.as_ref().and_then(|r| self.runs.get(r)).is_some_and(|r| r["status"] == "queued");
-            i.waits(queued, version);
+            i.mark("waits", queued.then(|| json!(true)), version);
+        }
+        for i in &mut self.items {
+            if let Some(d) = i.request.as_ref().and_then(|r| self.decided.get(r)).cloned() {
+                i.mark("decided", Some(d), version);
+            }
         }
         while self.gone.len() > 500 {
             self.since = self.gone.remove(0).1;

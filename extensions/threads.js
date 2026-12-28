@@ -18,7 +18,7 @@ let state = {
   usual: {}, project: "", count: 0
 };
 let every = 5000;
-// What shows: "list", "thread", "new", "model", "changes", "past" or "found".
+// What shows: "list", "thread", "new", "changes", "past" or "found".
 let page = "list";
 // One more thing that was asked for, which goes when something else is.
 let extra = null;
@@ -238,7 +238,7 @@ function act(f) {
     f(form || {});
   };
 }
-function more(tag, path, what) { extra = {tag: `${tag} ${state.count++}`, path, ...what}; get(path, extra.tag) }
+function more(tag, path, what) { if (tag !== "agents") menu = ""; extra = {tag: `${tag} ${state.count++}`, path, ...what}; get(path, extra.tag) }
 
 // ---- Looks
 
@@ -251,8 +251,10 @@ const button = (label, f, primary) => ({type: "button", label, primary: !!primar
 // What is chosen has a colour, an edge and a mark, so that nobody needs to see the colour.
 const chip = (label, on, f, sign, plain) => row([(on || sign) && icon(on ? "check" : sign, on ? "accent" : "muted", 14), text(label, {size: 13, lines: 1})], {gap: 6, pad: [6, 12], radius: 999, width: "fit", fill: on ? "accent/18" : plain ? "clear" : "control", border: on ? "accent" : "clear", action: act(f)});
 // One that opens the choices for what it says, right there.
-const opens = (label, name, sign) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 6, pad: [6, 10], radius: 999, width: "fit", fill: menu === name ? "control" : "clear", action: act(() => { menu = menu === name ? "" : name })});
+const opens = (label, name, sign, first) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 5, pad: [6, 8], radius: 999, width: "fit", fill: menu === name ? "control" : "clear", action: act(() => { menu = menu === name ? "" : name; if (menu && first) first() })});
 const sign = (name, label, f) => row([icon(name, "text", 16)], {pad: 8, radius: 999, width: "fit", label, action: act(f)});
+// The two that someone's hand goes to all the time, beside what they write.
+const round = (name, label, f, main) => row([icon(name, "text", 18)], {pad: 11, radius: 999, width: "fit", label, fill: main ? "accent" : "control", action: act(f)});
 // A button as low as a chip, for the row under what someone writes.
 const small = (label, f, primary) => text(label, {size: 13, bold: true, lines: 1, pad: [7, 14], radius: 999, width: "fit", fill: primary ? "accent" : "control", action: act(f)});
 const chips = all => ({type: "box", flow: "wrap", gap: 8, children: all});
@@ -290,7 +292,7 @@ function under(t) {
   if (t.state === "works") return `Working${t.since ? minutes(t.since) : ""}`;
   if (t.state === "failed") return t.error || "Ran into a problem";
   if (t.state === "plan") return "Has a plan for you";
-  return "";
+  return t.unread ? "Done" : "";
 }
 function project(id) { return state.projects.find(p => p.id === id) }
 function threadRow(t, named) {
@@ -301,7 +303,7 @@ function threadRow(t, named) {
     col([
       text(t.title || "Untitled", {bold: !!t.unread || asks, lines: 1}),
       row([
-        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" || t.state === "plan" ? "blue" : "muted"}),
+        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" || t.state === "plan" ? "blue" : t.unread ? "good" : "muted"}),
         about && muted(about, {lines: 1, width: "fill"})
       ], {gap: 10})
     ], {gap: 1, width: "fill"}),
@@ -364,20 +366,42 @@ function listPage() {
     section("For you", needs, null, true), section("Working", works, null, true), section("Pinned", pins, null, true),
     ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id)))),
     state.cursor !== "" && active.length === 0 && muted("No open threads. Start one, and an agent gets to work."),
-    done.length > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled }), button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet })], {pad: [12, 0, 0, 0]}),
+    state.cursor !== "" && row([done.length > 0 && button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled }), button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true)
   ];
 }
 
 function search(words) { page = "found"; more("search", `search?q=${encodeURIComponent(words)}`, {words}) }
+// Every place where a word stands out that was looked for.
+function marked(s, words) {
+  const low = s.toLowerCase(), out = [];
+  let at = 0;
+  // Some letters get longer in lower case, and then the places aren't the same.
+  while (words && low.length === s.length && out.length < 20) {
+    const next = low.indexOf(words, at);
+    if (next < 0) break;
+    if (next > at) out.push({text: s.slice(at, next)});
+    out.push({text: s.slice(next, next + words.length), bold: true, color: "text"});
+    at = next + words.length;
+  }
+  if (at < s.length) out.push({text: s.slice(at)});
+  return out;
+}
 function foundPage() {
   const x = extra || {}, low = (x.words || "").toLowerCase();
-  const titled = Object.values(state.threads).filter(t => t.title.toLowerCase().includes(low));
+  const titled = Object.values(state.threads).filter(t => t.title.toLowerCase().includes(low)).sort((a, b) => b.at - a.at).slice(0, 20);
   const others = ((x.got && x.got.found) || []).filter(f => !titled.some(t => t.id === f.id));
+  const found = f => {
+    const p = project(f.project), line = f.text.split("\n").join(" ");
+    return row([icon(f.by === "user" ? "user" : "message-circle", "muted", 18), col([
+      row([text(f.title || "Untitled", {lines: 1, width: "fill"}), p && muted(p.title, {lines: 1}), f.at && muted(ago(f.at))]),
+      {type: "text", size: 13, color: "muted", lines: 2, spans: [{text: f.by === "user" ? "You: " : f.by === "assistant" ? "The agent: " : ""}, ...marked(line, low)].filter(s => s.text)}
+    ], {gap: 2, width: "fill"})], {pad: [10, 12], radius: 10, align: "start", action: act(() => open(f.id))});
+  };
   return [
     head("Found", `"${x.words}"`, button("Back", () => { page = "list"; extra = null })),
     titled.length > 0 && rows(titled, true),
-    ...others.map(f => row([icon("message-circle"), col([text(f.title || "Untitled", {lines: 1}), muted(f.text, {lines: 2})], {gap: 2, width: "fill"}), f.at && muted(ago(f.at))], {pad: 14, radius: 14, fill: "card", border: "edge", action: act(() => open(f.id))})),
+    others.length > 0 && col(others.map(found), {gap: 0, pad: 4, radius: 16, fill: "card", border: "edge"}),
     x.error ? text(x.error, {color: "bad"}) : !x.got ? muted("Searching.") : titled.length + others.length === 0 && muted("Nothing found.")
   ];
 }
@@ -388,38 +412,55 @@ const VERBS = {
   ran: ["Ran", "command", "terminal", "Running"], edited: ["Edited", "file", "pencil", "Editing"], created: ["Created", "file", "plus", "Creating"], deleted: ["Deleted", "file", "trash-2", "Deleting"],
   moved: ["Moved", "file", "folder", "Moving"], searched: ["Searched", "time", "search", "Searching for"], "looked up": ["Looked up", "page", "globe", "Looking up"], preparing: ["Prepared", "folder", "folder", "Preparing"], used: ["Used", "tool", "wrench", "Using"], delegated: ["Delegated", "task", "users", "Delegating"]
 };
+// Of what it thought, the beginning says what about.
+function firstLine(i) { return i ? (i.text || "").trim().split("\n")[0].replaceAll("**", "").replaceAll("`", "").slice(0, 300) || "Thought about it" : "" }
 const busy = i => i.state === "runs" || i.state === "waits";
 function summary(all) {
   const count = {};
   for (const i of all) if (i.k === "did" && !busy(i)) count[i.what] = (count[i.what] || 0) + 1;
   const parts = Object.keys(count).map((w, n) => { const [verb, thing] = VERBS[w] || VERBS.used; return `${n ? verb.toLowerCase() : verb} ${plural(count[w], thing)}` });
-  return parts.join(", ") || (all.some(i => i.k === "thought") ? "Thought about it" : "");
+  return parts.join(", ") || firstLine(all.find(i => i.k === "thought"));
 }
 // What an agent did between two messages is one line, until someone wants to see it. Of a
 // turn that is over, only what it was for shows: what was asked, and the last that was said.
 const CHANGES = ["edited", "created", "deleted", "moved"];
 function grouped(items, past) {
-  const out = [], last = {}, changed = {};
+  const out = [], last = {}, own = {}, folds = {};
+  for (const i of items) if (i.k === "says") last[i.t] = i.id;
+  const inside = i => ["did", "thought", "todo", "ask", "note"].includes(i.k) || i.k === "says" && last[i.t] !== i.id;
   for (const i of items) {
-    if (i.k === "says") last[i.t] = i.id;
-    if (i.k === "did" && CHANGES.includes(i.what)) changed[i.t] = true;
+    if (i.k === "did" && CHANGES.includes(i.what)) {
+      const all = own[i.t] = own[i.t] || {}, path = within(i.name), was = all[path] || {plus: 0, minus: 0};
+      if (path) all[path] = {plus: was.plus + (i.plus || 0), minus: was.minus + (i.minus || 0)};
+    }
+    if (past && past[i.t] && inside(i) && !(i.k === "ask" && i.open)) folds[i.t] = true;
   }
   const cut = items.length && items[0].k !== "user" ? items[0].t : -1;
-  for (const i of items) {
+  for (let i of items) {
     // T3 Code compares the whole folder, also with what others did there meanwhile.
-    if (i.k === "changed" && !changed[i.t] && i.t !== cut) continue;
-    if (i.k === "ask" && i.open) continue;
-    const over = past && past[i.t], inside = i.k === "did" || i.k === "thought" || i.k === "todo" || i.k === "ask" || i.k === "note" || i.k === "says" && last[i.t] !== i.id;
-    if (over && inside) {
-      const id = `turn ${i.t}`;
-      if (!out.some(g => g.id === id)) out.push({id, over});
-      if (!unfolded[id]) continue;
+    if (i.k === "changed" && i.t !== cut) {
+      const files = Object.keys(own[i.t] || {}), sum = name => files.reduce((n, f) => n + own[i.t][f][name], 0);
+      if (!files.length) continue;
+      i = {...i, files, ...(files.length === i.count ? {} : {count: files.length, plus: sum("plus"), minus: sum("minus")})};
     }
+    if (i.k === "ask" && i.open) continue;
+    const over = past && past[i.t], id = `turn ${i.t}`;
+    if (over && i.k !== "user" && folds[i.t]) {
+      folds[i.t] = false;
+      out.push({id, over});
+    }
+    if (over && inside(i) && !unfolded[id]) continue;
     const work = i.k === "did" || i.k === "thought", before = out[out.length - 1];
     if (work && before && before.work) before.work.push(i);
-    else out.push(work ? {id: i.id, work: [i]} : {id: i.id, item: i});
+    else out.push(work ? {id: i.id, work: [i]} : {id: i.id, item: over && i.k === "todo" ? {...i, over: true} : i});
   }
   return out;
+}
+// Where a file is in the folder of the thread, or nothing if it's somewhere else, as an agent's own notes are.
+function within(path) {
+  const h = (state.on && state.on.head) || {}, folder = h.folder || (project(h.project) || {folder: ""}).folder;
+  if (!path.startsWith("/") && path[1] !== ":") return path;
+  return folder && path.startsWith(folder) && "/\\".includes(path[folder.length]) ? path.slice(folder.length + 1) : "";
 }
 function span(ms) { const s = Math.max(1, Math.round(ms / 1000)); return s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` }
 function turn(g) {
@@ -432,12 +473,14 @@ function output(i) {
   if (!extra || extra.item !== i.id) return false;
   const g = extra.got;
   if (!g) return muted(extra.error || "Getting it.");
-  const kind = ["edited", "created", "deleted"].includes(i.what) ? "diff" : "";
+  const kind = ["edited", "created", "deleted"].includes(i.what) ? `diff ${ending(i.name)}` : "";
   return col([
     g.text ? code(g.text, kind) : muted("It said nothing."),
     g.next !== undefined && button("Go on reading", () => { const {item, path, got} = extra; const to = path.split("?")[0]; more("item", `${to}?from=${got.next}`, {item, got}) })
   ], {gap: 8});
 }
+// What a file is written in, for its colours.
+function ending(path) { const parts = path.split("/").pop().split("."); return parts.length > 1 ? parts.pop() : "" }
 // Marks in what is shown can't end the block that it's in.
 function code(s, kind) {
   return {type: "markdown", text: `\`\`\`${kind}\n${s.replaceAll("```", "'''").slice(0, 26000)}\n\`\`\``};
@@ -448,20 +491,20 @@ function look(i) {
   more("item", `threads/${encodeURIComponent(id)}/items/${i.id}`, {item: i.id});
 }
 function did(i) {
-  if (i.k === "thought") return muted((i.text || "").trim(), {pad: [4, 8]});
+  if (i.k === "thought") return row([icon("lightbulb", "muted", 14), {type: "markdown", text: (i.text || "").trim()}], {gap: 8, pad: [6, 8], align: "start"});
   const [past, , sign, going] = VERBS[i.what] || VERBS.used, runs = busy(i);
   const color = i.state === "failed" ? "bad" : i.state === "runs" ? "blue" : "muted";
   // Of a file its name says most, and where it is comes after that.
   const file = CHANGES.includes(i.what), name = file ? i.name.split("/").pop() : i.name;
-  const about = file ? i.name.slice(0, -name.length - 1).split("/").slice(-3).join("/") : i.detail && i.detail !== i.name && i.what !== "ran" ? i.detail : "";
+  const about = file ? (within(i.name) || i.name).slice(0, -name.length - 1).split("/").slice(-3).join("/") : i.detail && i.detail !== i.name && i.what !== "ran" ? i.detail : "";
   return col([
     row([
       icon(i.state === "failed" ? "circle-alert" : sign, color, 14),
       // Some agents say what a command is for.
-      text(i.what === "ran" && i.detail && !i.detail.startsWith(i.name) ? name : `${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(about ? {} : {width: "fill"})}),
+      text(i.what === "ran" && i.detail && !i.detail.startsWith(i.name) ? `${runs ? "Running: " : ""}${name}` : `${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(about ? {} : {width: "fill"})}),
       about && muted(about, {lines: 1, width: "fill"}),
       i.plus !== undefined && text(`+${i.plus}`, {size: 13, color: "good"}), i.minus !== undefined && text(`-${i.minus}`, {size: 13, color: "bad"}),
-      i.state === "waits" && muted("waiting", {color: "warn"}), i.state === "stopped" && muted("stopped"),
+      i.state === "waits" && muted("waiting", {color: "warn"}), i.state === "stopped" && muted("stopped"), i.state === "failed" && muted("failed", {color: "bad"}),
       i.thread && icon("chevron-right", "muted", 14)
     ], {pad: [6, 8], radius: 8, gap: 8, action: act(() => i.thread ? open(i.thread) : look(i))}),
     output(i)
@@ -470,7 +513,7 @@ function did(i) {
 function work(g, last, going) {
   const open = unfolded[g.id], live = last && going ? g.work.slice(-1) : g.work.filter(busy), says = summary(g.work);
   return col([
-    (says || open) && row([icon(open ? "chevron-down" : "chevron-right", "muted", 14), muted(says || "What it's doing", {lines: 2}), g.work.some(i => i.state === "failed") && icon("circle-alert", "muted", 14)],
+    (says || open) && row([icon(open ? "chevron-down" : "chevron-right", "muted", 14), muted(says || "What it's doing", {lines: g.work.every(i => i.k === "thought") ? 1 : 2}), g.work.some(i => i.state === "failed") && icon("circle-alert", "muted", 14)],
       {pad: [6, 8], radius: 8, gap: 8, action: act(() => { if (open) delete unfolded[g.id]; else unfolded[g.id] = true })}),
     ...(open ? g.work.slice(-80) : live).map(did)
   ], {gap: 0});
@@ -490,10 +533,11 @@ function asked(i) {
   const said = (i.answers || []).join(", ");
   return row([
     icon(i.ask === "approval" ? "shield" : "circle-help", "muted", 14),
-    muted(i.ask === "approval" ? `Asked to ${ABOUT[i.about] || "go on"}${i.text ? `: ${i.text.split("\n")[0]}` : ""}` : `${i.questions.map(q => q.question).join(" ")}${said ? ` You answered: ${said}` : ""}`, {width: "fill", lines: 3})
+    muted(i.ask === "approval" ? `${DECIDED[i.decided] || "Asked to"} ${ABOUT[i.about] || "go on"}${i.text ? `: ${i.text.split("\n")[0]}` : ""}` : `${i.questions.map(q => q.question).join(" ")}${said ? ` You answered: ${said}` : ""}`, {width: "fill", lines: 3})
   ], {gap: 8, pad: [0, 8], align: "start"});
 }
 const ABOUT = {command: "run a command", "file-change": "change files", "file-read": "read a file", file_change: "change files", file_read: "read a file"};
+const DECIDED = {accept: "Allowed to", acceptForSession: "Allowed for this session to", acceptAlways: "Always allowed to", decline: "Not allowed to", cancel: "Not allowed to"};
 const MAY = [{decision: "accept", label: "Allow once"}, {decision: "acceptForSession", label: "Allow for this session"}, {decision: "decline", label: "Refuse"}];
 // What it waits for, where one otherwise writes.
 function ask(i) {
@@ -540,7 +584,7 @@ function ask(i) {
 function shown(i) {
   if (i.k === "user") return bubble([
     i.by === "agent" && muted("From another agent"),
-    ...wrote(i.text || "", i.waits && {color: "muted"}), i.more && muted("And more, in T3 Code."),
+    ...wrote(i.text || ""), i.more && muted("And more, in T3 Code."),
     i.files && muted(`With ${i.files.join(", ")}`),
     i.waits && row([icon("clock", "muted", 14), muted("Waits for its turn", {width: "fill"}), small("Now", () => tell(state.on.id, "hurry", {item: i.id})), small("Don't send", () => tell(state.on.id, "unqueue", {item: i.id}))], {gap: 8})
   ], i.waits ? {fill: "clear", border: "edge"} : {});
@@ -552,8 +596,9 @@ function shown(i) {
     row([icon("list", "blue", 18), text("The plan", {bold: true, width: "fill"})]), {type: "markdown", text: i.text || ""},
     i.more && (output(i) || row([button("Show all of it", () => look(i))]))
   ]);
+  // In a turn that is over, nothing goes on any more.
   if (i.k === "todo") return card(i.steps.map(s => row([
-    icon(s.state === "done" ? "circle-check" : s.state === "runs" ? "refresh-cw" : "square", s.state === "done" ? "good" : s.state === "runs" ? "blue" : "muted", 14),
+    icon(s.state === "done" ? "circle-check" : s.state === "runs" && !i.over ? "refresh-cw" : "square", s.state === "done" ? "good" : s.state === "runs" && !i.over ? "blue" : "muted", 14),
     text(s.text, {size: 13, width: "fill", ...(s.state === "done" ? {color: "muted"} : {})})
   ], {gap: 8, align: "start"})), {gap: 6});
   if (i.k === "ask") return asked(i);
@@ -589,6 +634,7 @@ function threadPage() {
     !h && !o.error && muted("Getting the conversation."),
     ...groups.map((g, n) => g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item)),
     ...outgoing(o.id),
+    going && !o.items.some(i => i.k === "ask" && i.open) && row([icon("refresh-cw", "blue", 14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
     h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
@@ -596,25 +642,33 @@ function threadPage() {
 }
 function composer(o, h, title, inside, going) {
   const id = o.id, asks = o.items.find(i => i.k === "ask" && i.open), w = h.with || {};
+  const raised = (children, gap) => card(children, {gap: gap || 12, fill: "raised"});
   return col([
     menu === "more" && moreCard(id, h, title, inside),
-    menu === "access" && card([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], {gap: 10, fill: "raised"}),
+    menu === "access" && raised([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], 10),
+    menu === "model" && raised([
+      ...(extra && extra.got && extra.got.agents ? picker(extra.got, h.model || {}, m => { tell(id, "model", {model: m}); h.model = m; h.with = {model: calls(extra.got, m)} }) : [muted((extra && extra.error) || "Asking which there are.")]),
+      muted("The next message goes to this one.")
+    ]),
     // Its title is far up by now.
     row([
-      sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
-      going && icon(asks ? "circle-help" : "refresh-cw", asks ? "warn" : "blue", 14), going && muted(asks ? "Waits for you" : `Working${minutes(h.run.since)}`, {lines: 1}),
-      going && small("Stop", () => tell(id, "stop", {})),
+      sign("chevron-left", "All threads", back),
+      going && row([icon(asks ? "circle-help" : "refresh-cw", asks ? "warn" : "blue", 14)], {width: "fit", label: asks ? "Waits for you" : "Working"}),
+      text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
+      asks && going && small("Stop", () => tell(id, "stop", {})),
       sign("file-text", "What changed", () => changes("")), sign("ellipsis", "More", () => { menu = menu === "more" ? "" : "more" })
     ], {gap: 6}),
     ...(asks ? [card(ask(asks), {border: "warn", fill: "surface", gap: 10})] : [
-      {type: "input", name: "text", lines: 8, send: true, width: "fill", value: state.drafts[id] || "", placeholder: going ? "Say something while it works" : "What should it do next?"},
       row([
-        row([
-          row([icon("cpu", "muted", 14), text([w.model || "Model", w.effort].filter(x => x).join(", "), {size: 13, lines: 1})], {gap: 6, pad: [6, 10], radius: 999, width: "fit", action: act(() => { page = "model"; models() })}),
-          opens(access(h.access), "access", "shield"), h.plan && chip("Plans first", true, () => plan(id, h))
-        ], {gap: 2, width: "fill"}),
-        going && small("Queue", () => send("queue")), small("Send", () => send("auto"), true)
-      ], {gap: 8, justify: "end"})
+        {type: "input", name: "text", lines: 8, send: true, focus: true, width: "fill", value: state.drafts[id] || "", placeholder: going ? "Say something while it works" : "What should it do next?"},
+        going && round("square", "Stop", () => tell(id, "stop", {})), round("arrow-up", "Send", () => send("auto"), true)
+      ], {gap: 8, align: "end"}),
+      // In columns, a long name is cut on a narrow screen, and nothing goes on below.
+      {type: "box", flow: "grid", gap: 0, align: "center", columns: ["fit", "fit", ...(h.plan ? ["fit"] : []), "fill", ...(going ? ["fit"] : [])], children: [
+        opens([w.model || "Model", w.effort].filter(x => x).join(", "), "model", "cpu", models), opens(access(h.access), "access", "shield"),
+        h.plan && chip("Plans first", true, () => plan(id, h)), {type: "box"},
+        going && small("Queue", () => send("queue"))
+      ]}
     ])
   ], {foot: true, gap: 8, pad: [4, 0, 0, 0]});
 }
@@ -631,7 +685,7 @@ function moreCard(id, h, title, inside) {
       later("Snooze an hour", 1), later("A day", 24), later("A week", 168),
       chip("Plan first", h.plan, () => plan(id, h), "list")
     ]),
-    row([{type: "input", name: "title", placeholder: title, width: "fill"}, button("Rename", f => { if (f.title.trim()) { tell(id, "rename", {title: f.title.trim()}); menu = "" } })])
+    row([{type: "input", name: "title", value: title, width: "fill"}, button("Rename", f => { if (f.title.trim() && f.title.trim() !== title) { tell(id, "rename", {title: f.title.trim()}); menu = "" } })])
   ], {gap: 12, fill: "raised"});
 }
 
@@ -671,7 +725,7 @@ function changesPage() {
         return card([
           row([icon(open ? "chevron-down" : "chevron-right", "muted", 14), text(f.path, {size: 13, mono: true, width: "fill"}), f.how && muted(f.how), text(`+${f.plus}`, {size: 13, color: "good"}), text(`-${f.minus}`, {size: 13, color: "bad"})],
             {gap: 8, action: act(() => { if (f.diff === undefined) { unfolded[key] = true; only(f.path) } else unfolded[key] = !open })}),
-          open && f.diff && code(f.diff, "diff"), open && !f.diff && muted("Nothing in it to show."), open && f.cut && muted("The rest of this file is too long for here.")
+          open && f.diff && code(f.diff, `diff ${ending(f.path)}`), open && !f.diff && muted("Nothing in it to show."), open && f.cut && muted("The rest of this file is too long for here.")
         ], {pad: 12, gap: 8});
       })
     ], {gap: 10}))
@@ -682,7 +736,7 @@ function changesPage() {
 
 // The computer that a project is on.
 function machine(id) { const p = project(id); return p ? p.machine : (state.machines[0] || {name: ""}).name }
-function models() { more("agents", `agents?on=${encodeURIComponent(machine(page === "model" ? state.on.head.project : state.project))}`, {}) }
+function models() { more("agents", `agents?on=${encodeURIComponent(machine(state.on ? state.on.head.project : state.project))}`, {}) }
 function compose(id) {
   state.project = id || (project(state.project) ? state.project : (state.projects[0] || {id: ""}).id);
   page = "new"; state.on = null; hears = ""; menu = "";
@@ -707,16 +761,11 @@ function picker(got, now, choose) {
   const value = o => { const v = (now.options || []).find(x => x.id === o.id); return v ? v.value : o.usual };
   return [
     col([muted("Agent"), chips(got.agents.map(a => chip(a.name, a === agent, () => { const m = a.models.find(m => m.usual) || a.models[0]; if (m) choose({instance: a.instance, model: m.model, options: []}) })))], {gap: 6}),
-    col([muted("Model"), chips(agent.models.map(m => chip(m.name, m === model, () => choose({instance: agent.instance, model: m.model, options: []}))))], {gap: 6}),
+    col([muted("Model"), chips([
+      ...agent.models.filter((m, n) => n < 6 || m === model || unfolded.models).map(m => chip(m.name, m === model, () => choose({instance: agent.instance, model: m.model, options: []}))),
+      agent.models.length > 6 && !unfolded.models && chip("More models", false, () => { unfolded.models = true }, "ellipsis", true)
+    ])], {gap: 6}),
     ...((model && model.options) || []).filter(o => o.choices.length > 1).map(o => col([muted(o.label), chips(o.choices.map(c => chip(c.label, c.id === value(o), () => choose({...now, options: [...(now.options || []).filter(x => x.id !== o.id), {id: o.id, value: c.id}]}))))], {gap: 6}))
-  ];
-}
-function modelPage() {
-  const h = state.on.head;
-  return [
-    head("Model", h.title, button("Done", () => { page = "thread"; extra = null })),
-    extra && extra.got ? card(picker(extra.got, h.model || {}, m => { tell(state.on.id, "model", {model: m}); h.model = m })) : muted((extra && extra.error) || "Asking which there are."),
-    ...failed(), muted("The next message goes to this one.")
   ];
 }
 function start() {
@@ -752,7 +801,7 @@ function newPage() {
     state.projects.length === 0 && muted("T3 Code has no projects yet. Add one there first."),
     s && s.error && row([icon("circle-alert", "bad"), text(s.error, {color: "bad", width: "fill"}), button("Try again", () => carry(going)), button("Change it", () => { delete state.sent[going] })]),
     s && !s.error ? muted("Starting it.") : col([
-      {type: "input", name: "text", lines: 16, height: 106, send: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
+      {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
       row([
         {type: "box", flow: "wrap", gap: 2, width: "fill", children: [
           many && opens(p ? p.title : "Project", "project", "folder"),
@@ -776,12 +825,11 @@ function calls(got, now) {
 }
 
 function view() {
-  if (page === "list" || (!state.on && ["thread", "past", "changes", "model"].includes(page))) return listPage();
+  if (page === "list" || (!state.on && ["thread", "past", "changes"].includes(page))) return listPage();
   if (page === "new") return newPage();
   if (page === "found") return foundPage();
   if (page === "past") return pastPage();
   if (page === "changes") return changesPage();
-  if (page === "model" && state.on.head) return modelPage();
   return threadPage();
 }
 

@@ -4100,7 +4100,7 @@ fn the_foot_of_a_page_stays() {
     let mut d = Desk::new("Talk", code);
     let find = |d: &mut Desk, color: u32| {
         d.draw();
-        while d.shell.glide(100) {}
+        let mut n = 0; while d.shell.glide(100) { d.draw(); n += 1; assert!(n < 300, "it never stands still") }
         let px = d.draw();
         // At the left, where nothing is on it.
         let there = |y: &i32| (0..W).filter(|x| px[(y * W + x) as usize] == color).count() > 15;
@@ -4141,8 +4141,39 @@ fn the_foot_of_a_page_stays() {
     assert!(d.shell.ends().1);
     // A keyboard on the screen moves it up.
     d.shell.cover(200);
-    assert_eq!(find(&mut d, 0x0000ff), (Some(top - 200), Some(bottom - 200)));
+    let (up, low) = find(&mut d, 0x0000ff);
+    assert!((150..=200).contains(&(top - up.unwrap())) && low.unwrap() - up.unwrap() == 119, "{up:?} {low:?}");
     d.shell.cover(0);
+    // What the agent says comes above it. Nothing moves away from under a hand that is about to press it.
+    let end = find(&mut d, 0x00ff00).1.unwrap();
+    d.shell.notify("Something to know".into());
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    let said = d.shell.read().into_iter().find(|r| r.text.contains("Something to know")).unwrap().rect;
+    assert!(said.y + said.h <= top && said.y + said.h > top - 40, "{said:?} stands on {top}");
+    let before = find(&mut d, 0x00ff00).1.unwrap();
+    assert!(before < said.y, "two texts would be read through each other: {before}, {said:?}, {top}");
+    let sent = d.data("Talk")["got"].as_array().unwrap().len();
+    let send = d.shell.read().into_iter().find(|r| r.text == "Send").unwrap().rect;
+    let press = d.shell.click(send.x + 5, send.y + 5, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["got"].as_array().unwrap().len(), sent + 1);
+    // Once it's read, it's gone.
+    for _ in 0..80 {
+        d.shell.glide(100);
+    }
+    assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
+    // The end of the page can come out from under words that stay.
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.key(Key::Esc);
+    d.key(Key::Char('x'));
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    d.shell.wheel(99999);
+    let below = find(&mut d, 0x00ff00).1.unwrap();
+    let last = d.shell.read().into_iter().rfind(|r| r.text.starts_with("Row ")).unwrap().rect;
+    assert!(below < end - 40 && last.y + last.h <= below + 25, "{last:?} is seen down to {below}");
+    d.key(Key::Backspace);
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+    find(&mut d, 0x0000ff);
     // It's as low when there is little above it, and in between nothing can be pressed.
     set(&mut d, serde_json::json!({"state.n": 2, "state.got": []}));
     assert_eq!(find(&mut d, 0x0000ff), foot);
@@ -4154,6 +4185,73 @@ fn the_foot_of_a_page_stays() {
     assert!(find(&mut d, 0x0000ff).0.is_some());
     d.shell.wheel(-99999);
     assert_eq!(find(&mut d, 0x0000ff), (None, None));
+}
+
+/// Whoever reads further up in a conversation is one press away from its end, with a mouse and with keys.
+#[test]
+fn the_end_of_a_conversation_is_one_press_away() {
+    let code = "let state = {n: 40, got: 0}; function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => { state.got += 1 }})),
+        {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let still = |d: &mut Desk| { d.draw(); while d.shell.glide(100) { d.draw(); } };
+    let way = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "To the end").map(|r| r.rect);
+    still(&mut d);
+    assert_eq!(way(&d), None, "it's there already");
+    d.shell.wheel(-100);
+    still(&mut d);
+    assert_eq!(way(&d), None, "only a glance away");
+    d.shell.wheel(-500);
+    still(&mut d);
+    let r = way(&d).unwrap();
+    let before = d.draw();
+    assert!((r.y..r.y + r.h).any(|y| before[(y * W + W / 2) as usize] != before[(y * W + W / 2 - 40) as usize]), "it can be seen");
+    // It's in front of what is on the page there.
+    let press = d.shell.click(r.x + 10, r.y + 10, d.rt.state());
+    d.carry_out(press);
+    still(&mut d);
+    assert!(d.shell.ends().1 && way(&d).is_none());
+    assert_eq!(d.data("Talk")["got"], 0);
+    d.shell.wheel(-900);
+    still(&mut d);
+    let n = d.shell.read().iter().position(|r| r.text == "To the end").unwrap();
+    let key = d.shell.read()[n].key.clone();
+    let press = d.shell.choose(n, &key, d.rt.state());
+    d.carry_out(press);
+    still(&mut d);
+    assert!(d.shell.ends().1);
+}
+
+/// Who presses "New" can type at once. Who is typing somewhere else isn't interrupted.
+#[test]
+fn an_input_can_ask_for_the_focus() {
+    let code = "let state = {on: false, text: ''}; function view() { return [{type: 'button', label: 'New', action: f => { state.on = !state.on; state.text = f.text }}, ...(state.on ? [{type: 'input', name: 'text', value: 'so ', focus: true}] : [])] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    let set = |d: &mut Desk, on: bool| {
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: serde_json::from_value(serde_json::json!({"state.on": on})).unwrap() }).unwrap();
+        d.draw();
+    };
+    // By itself, an app gets nothing.
+    set(&mut d, true);
+    d.key(Key::Char('a'));
+    set(&mut d, false);
+    let press = |d: &mut Desk| {
+        let r = d.shell.read().into_iter().find(|r| r.text == "New").unwrap().rect;
+        let press = d.shell.click(r.x + 5, r.y + 5, d.rt.state());
+        d.carry_out(press);
+    };
+    press(&mut d);
+    d.draw();
+    "far".chars().for_each(|c| d.key(Key::Char(c)));
+    press(&mut d);
+    assert_eq!(d.data("Post")["text"], "so far");
+    // It took a while to come, and by then they went on with something else.
+    d.draw();
+    d.key(Key::Char('b'));
+    set(&mut d, true);
+    d.key(Key::Char('c'));
+    press(&mut d);
+    assert_eq!(d.data("Post")["text"], "so ");
 }
 
 /// In a message, Enter sends and Shift+Enter starts a line, and it has room for much.

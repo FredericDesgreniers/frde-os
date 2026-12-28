@@ -8,7 +8,7 @@ use crate::{
     canvas::CLEAR,
     layout::{breaks_by, joins, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
-    Font, Node, Op, Rect, Style, Target, Tone, What,
+    Font, Fonts, Node, Op, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
@@ -226,8 +226,18 @@ fn side(a: Option<Align>, otherwise: Pos) -> Pos {
     }
 }
 
-/// How the parts of a text look: from which byte on, how, and in which colour.
-type Runs = Vec<(usize, Style, String)>;
+/// Part of a text that looks the same.
+struct Run {
+    /// Which bytes of the text it is.
+    part: Range<usize>,
+    style: Style,
+    color: String,
+    /// A name of something in code, between other words. It has a panel behind it.
+    code: bool,
+}
+type Runs = Vec<Run>;
+/// The room at both sides of a name in code, inside of its panel.
+const AIR: i32 = 4;
 
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
@@ -250,16 +260,28 @@ fn runs(t: &Text, style: Style) -> Runs {
             Some(false) => Font::Regular,
             None => style.font,
         };
-        out.push((at, Style { font, ..style }, s.color.clone()));
+        let code = s.mono && !t.mono;
+        // Its letters are wider and look larger than others of the same size.
+        let size = if code { SIZES.into_iter().rev().find(|n| *n < style.size).unwrap_or(style.size) } else { style.size };
+        out.push(Run { part: at..at + s.text.len(), style: Style { font, size, ..style }, color: s.color.clone(), code });
         at += s.text.len();
     }
     if out.is_empty() {
-        out.push((0, style, String::new()));
+        out.push(Run { part: 0..t.text.len(), style, color: String::new(), code: false });
     }
     out
 }
 fn run_at(runs: &Runs, at: usize) -> usize {
-    runs.partition_point(|r| r.0 <= at).max(1) - 1
+    runs.partition_point(|r| r.part.start <= at).max(1) - 1
+}
+
+/// How far the character at this byte of a text moves the pen, in 1/64 pixel.
+fn step(fonts: &mut Fonts, runs: &Runs, at: usize, before: Option<char>, c: char) -> i32 {
+    let run = &runs[run_at(runs, at)];
+    // Two that look different don't belong closer together.
+    let starts = at == run.part.start;
+    let air = if run.code { (starts as i32 + (at + c.len_utf8() == run.part.end) as i32) * (AIR << 6) } else { 0 };
+    fonts.step(run.style, before.filter(|_| !starts), c) + air
 }
 
 /// The pads of a frame this wide. They never take more than half of it from `content`, which is
@@ -340,8 +362,8 @@ impl<'a> Ctx<'a> {
     fn longest(&mut self, text: &str, runs: &Runs, breaks: fn(char) -> bool) -> i32 {
         let (mut most, mut now, mut before) = (0, 0, None);
         for (i, c) in text.char_indices() {
-            let step = self.fonts.step(runs[run_at(runs, i)].1, before.replace(c), c);
-            now = if breaks(c) { 0 } else { step.saturating_add(now) };
+            let wide = step(self.fonts, runs, i, before.replace(c), c);
+            now = if breaks(c) { 0 } else { wide.saturating_add(now) };
             most = most.max(now);
         }
         most.saturating_add(63) >> 6
@@ -448,11 +470,11 @@ impl<'a> Ctx<'a> {
         }
         let runs = runs(t, style);
         let fonts = &mut *self.fonts;
-        let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+        let mut lines = breaks_by(&text, w, |i, before, c| step(fonts, &runs, i, before, c));
         if t.lines > 0 {
             lines.truncate(t.lines as usize);
         } else {
-            lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+            lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| step(fonts, &runs, i, before, c));
         }
         // Where there is no room for a word, its start says more than a column of letters.
         if w < NARROW {
@@ -480,7 +502,7 @@ impl<'a> Ctx<'a> {
             let runs = runs(t, style);
             for l in lines {
                 let mut before = None;
-                let long: i32 = text[l.clone()].trim_end().char_indices().map(|(i, c)| self.fonts.step(runs[run_at(&runs, l.start + i)].1, before.replace(c), c)).sum();
+                let long: i32 = text[l.clone()].trim_end().char_indices().map(|(i, c)| step(self.fonts, &runs, l.start + i, before.replace(c), c)).sum();
                 widest = widest.max((long + 63) >> 6);
             }
         }
@@ -1020,7 +1042,7 @@ impl<'a> Ctx<'a> {
                 for (n, line) in lines.iter().take(shown).enumerate() {
                     // The last line says so if there is more.
                     let more = n + 1 == shown && !plain[line.end..].trim().is_empty();
-                    self.text_line(&plain, line.clone(), &runs, more, Rect::new(r.x, r.y + n as i32 * high, r.w, high), text, (bg, color));
+                    self.text_line(&plain, line.clone(), &runs, more, Rect::new(r.x, r.y + n as i32 * high, r.w, high), text, (*style, bg, color));
                 }
             }
             Kind::Icon(i) => {
@@ -1038,11 +1060,11 @@ impl<'a> Ctx<'a> {
     }
 
     #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
-    fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (bg, color): (u32, u32)) {
+    fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (style, bg, color): (Style, u32, u32)) {
         let mut text = plain[line.clone()].trim_end().to_string();
         let mut wide = |s: &str| {
             let mut before = None;
-            s.char_indices().map(|(i, c)| self.fonts.step(runs[run_at(runs, line.start + i)].1, before.replace(c), c)).sum::<i32>()
+            s.char_indices().map(|(i, c)| step(self.fonts, runs, line.start + i, before.replace(c), c)).sum::<i32>()
         };
         let mut width = wide(&text);
         if more {
@@ -1061,27 +1083,31 @@ impl<'a> Ctx<'a> {
         }
         let width = (width + 63) >> 6;
         let from = r.x + offset(side(t.align, Pos::Start), r.w, width);
+        let stands = style.baseline();
         let mut pen = 0;
         let mut at = 0;
         while at < text.len() {
-            let run = run_at(runs, line.start + at);
+            let run = &runs[run_at(runs, line.start + at)];
             // To where the next part begins. The dots belong to the last one.
-            let end = runs.get(run + 1).map_or(text.len(), |n| (n.0 - line.start).min(text.len()));
+            let last = run.part.end >= runs.last().map_or(0, |r| r.part.end);
+            let end = if last { text.len() } else { (run.part.end - line.start).min(text.len()) };
             let end = text.floor_char_boundary(end).max(at + 1).min(text.len());
             let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
-            let (_, style, own) = &runs[run];
-            let color = if own.is_empty() { color } else { self.color(own, bg, None) };
-            // A name of something in code, between other words.
-            if style.font == Font::Mono && !t.mono {
-                let x = from + (pen >> 6);
-                let (left, right) = ((x - 2).max(r.x), (x + self.fonts.width(*style, &text[at..end]) + 2).min(r.x + r.w));
-                let fill = self.theme.control;
-                self.scene.ops.push(Op::Panel { rect: Rect::new(left, r.y + 1, right - left, r.h - 2), radius: 4, border: fill, fill });
+            let color = if run.color.is_empty() { color } else { self.color(&run.color, bg, None) };
+            let (x, words) = (from + (pen >> 6), &text[at..end]);
+            let mut air = (0, 0);
+            if run.code {
+                air = (if line.start + at == run.part.start { AIR } else { 0 }, if line.start + end == run.part.end { AIR } else { 0 });
+                let long = (air.0 + self.fonts.width(run.style, words) + air.1).min(r.x + r.w - x);
+                let (rect, fill) = (Rect::new(x, r.y + 1, long, r.h - 2), self.theme.control);
+                self.scene.ops.push(Op::Panel { rect, radius: 5, border: fill, fill });
             }
             // What there is no room for is still said.
-            let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { &text[at..end] };
-            self.cut_line(from + (pen >> 6), r.y, *style, color, &text[at..end], all);
-            pen += self.fonts.long(*style, &text[at..end]);
+            let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { words };
+            // Letters of two sizes stand on the same line.
+            let down = stands - run.style.baseline();
+            self.cut_line(x + air.0, r.y + down, run.style, color, words, all);
+            pen += self.fonts.long(run.style, words) + ((air.0 + air.1) << 6);
             at = end;
         }
         if t.strike && width > 0 {

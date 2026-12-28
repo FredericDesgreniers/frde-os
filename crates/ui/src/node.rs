@@ -142,6 +142,9 @@ pub enum Node {
         /// Enter is for when it's done, also with more lines. Shift+Enter starts a new one.
         #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         send: bool,
+        /// Whoever comes to it by pressing something can type at once.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        focus: bool,
         #[serde(flatten)]
         place: Box<Place>,
         #[serde(flatten, skip_serializing)]

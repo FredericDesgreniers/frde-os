@@ -26,7 +26,7 @@ pub(crate) struct Change {
     pub mark: char,
     /// Its number, in the new text if it's there, and else in the old one.
     pub line: Option<u32>,
-    pub text: String,
+    pub text: Vec<Span>,
 }
 
 /// Quotes in quotes go no deeper than this.
@@ -99,12 +99,15 @@ fn read(lines: &[&str], deep: u32) -> Vec<Block> {
         } else if let Some(f) = fence(s) {
             let code = more(&mut at, &|l| !l.trim_start().starts_with(f));
             at += 1;
-            let language = s[f.len()..].trim_matches(['`', '~', ' ']).split([' ', ',', '{']).next().unwrap_or("").to_lowercase();
-            out.push(match language.as_str() {
-                "diff" | "patch" => Block::Diff(diff(code)),
+            let about = s[f.len()..].trim_matches(['`', '~', ' ']).to_lowercase();
+            let mut about = about.split([' ', ',', '{']);
+            let language = about.next().unwrap_or("");
+            out.push(match language {
+                // What follows can be the language of the file that changed.
+                "diff" | "patch" => Block::Diff(diff(code, about.next().unwrap_or(""))),
                 _ => {
                     let code = code.join("\n").replace('\t', "    ");
-                    Block::Code(language.clone(), painted(&language, &code))
+                    Block::Code(language.into(), painted(language, &code))
                 }
             });
         } else if let Some((deep, words)) = heading(s) {
@@ -156,7 +159,9 @@ fn mono(text: &str) -> Span {
 }
 
 /// What was added and removed. What Git says about the file itself is left out.
-fn diff(lines: &[&str]) -> Vec<Change> {
+fn diff(lines: &[&str], language: &str) -> Vec<Change> {
+    let mut language = language.to_string();
+    let mut room = PAINTED;
     let mut out = Vec::new();
     // The number of the next line, before and after. Without a place there are none.
     let mut next: Option<(u32, u32)> = None;
@@ -165,6 +170,9 @@ fn diff(lines: &[&str]) -> Vec<Change> {
     for l in lines {
         if l.starts_with("diff --git") {
             next = None;
+        }
+        if let Some((_, end)) = l.strip_prefix("+++ ").filter(|_| next.is_none()).and_then(|name| name.rsplit_once('.')) {
+            language = end.trim().to_lowercase();
         }
         if parts && next.is_none() && (l.is_empty() || about.iter().any(|a| l.starts_with(a))) {
             continue;
@@ -183,7 +191,10 @@ fn diff(lines: &[&str]) -> Vec<Change> {
             *new = new.saturating_add((mark != '-') as u32);
             n
         });
-        out.push(Change { mark, line, text: rest.replace('\t', "    ") });
+        // Where the code goes on isn't code itself.
+        room = room.saturating_sub(rest.len());
+        let text = if mark == '@' || room == 0 { Vec::from([mono(rest)]) } else { painted(&language, &rest.replace('\t', "    ")) };
+        out.push(Change { mark, line, text });
     }
     out
 }
@@ -209,10 +220,11 @@ fn painted(language: &str, code: &str) -> Vec<Span> {
         "sql" | "lua" | "haskell" | "hs" => &["--"],
         "json" => &[],
         "html" | "xml" | "svg" => &["<!--"],
-        "css" => &["/*"],
+        "css" | "scss" | "less" => &["/*"],
         _ => &["//", "/*"],
     };
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let style = matches!(language, "css" | "scss" | "less");
+    let word = |c: char| c.is_alphanumeric() || c == '_' || style && c == '-';
     let mut out = Vec::new();
     let mut rest = code;
     while let Some(c) = rest.chars().next() {
@@ -232,6 +244,16 @@ fn painted(language: &str, code: &str) -> Vec<Span> {
                     ends
                 });
                 (end.map_or(rest.len(), |(i, x)| i + (x == c) as usize), "green")
+            }
+            // A colour in a style sheet, and what begins with `@` there.
+            '#' if style && rest[1..].chars().take_while(char::is_ascii_hexdigit).count() >= 3 => (rest[1..].find(|c| !word(c)).map_or(rest.len(), |e| e + 1), "orange"),
+            '@' if style => (rest[1..].find(|c| !word(c)).map_or(rest.len(), |e| e + 1), "purple"),
+            c if style && word(c) => {
+                let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+                // What is set has a value up to the end of its line, and not a block, as `a:hover {` has.
+                let sets = rest[end..].starts_with(':') && !matches!(rest[end..].find(['{', ';', '}', '\n']).map(|i| &rest[end + i..][..1]), Some("{"));
+                let number = c.is_ascii_digit() || c == '-' && rest[1..].starts_with(|c: char| c.is_ascii_digit());
+                (end, if number { "orange" } else if sets { "blue" } else { "" })
             }
             c if word(c) => {
                 let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
@@ -369,10 +391,16 @@ mod tests {
         // Still being written.
         assert_eq!(blocks("```\nlet a"), vec![Block::Code(String::new(), vec![mono("let a")])]);
         let Block::Diff(d) = blocks("```diff\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +5,2 @@ fn a()\n a\n-b\n-c\n+d\n--- e\n```").remove(0) else { panic!() };
-        let d: Vec<_> = d.iter().map(|c| (c.mark, c.line, c.text.as_str())).collect();
-        assert_eq!(d, [('@', None, "fn a()"), (' ', Some(5), "a"), ('-', Some(4), "b"), ('-', Some(5), "c"), ('+', Some(6), "d"), ('-', Some(6), "-- e")]);
+        let plain = |s: &[Span]| s.iter().map(|s| s.text.clone()).collect::<String>();
+        let d: Vec<_> = d.iter().map(|c| (c.mark, c.line, plain(&c.text))).collect();
+        assert_eq!(d, [('@', None, "fn a()"), (' ', Some(5), "a"), ('-', Some(4), "b"), ('-', Some(5), "c"), ('+', Some(6), "d"), ('-', Some(6), "-- e")].map(|(m, l, t)| (m, l, t.to_string())));
         let Block::Diff(d) = blocks("```diff\n+a\nb\n--- c\n```").remove(0) else { panic!() };
-        assert_eq!(d.iter().map(|c| (c.mark, c.line, c.text.as_str())).collect::<Vec<_>>(), [('+', None, "a"), (' ', None, "b"), ('-', None, "-- c")]);
+        assert_eq!(d.iter().map(|c| (c.mark, c.line, plain(&c.text))).collect::<Vec<_>>(), [('+', None, "a"), (' ', None, "b"), ('-', None, "-- c")].map(|(m, l, t)| (m, l, t.to_string())));
+        // It's coloured as what it is, which its name or whoever shows it says.
+        for text in ["```diff\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n+let a\n```", "```diff rs\n+let a\n```"] {
+            let Block::Diff(d) = blocks(text).remove(0) else { panic!() };
+            assert_eq!(d.last().unwrap().text[0].color, "purple", "{text}");
+        }
     }
 
     #[test]
@@ -383,6 +411,7 @@ mod tests {
         assert_eq!(shown("sql", "SELECT a FROM b -- c"), "p<SELECT> a p<FROM> b m<-- c>");
         assert_eq!(shown("ts", "/* a\nb */ letter"), "m</* a\nb */> letter");
         assert_eq!(shown("", "let a"), "let a");
+        assert_eq!(shown("css", "a:not(.b) { color: #1f2a37; top:-2px } @media x"), "a:not(.b) { b<color>: o<#1f2a37>; b<top>:o<-2px> } p<@media> x");
         assert_eq!(shown("js", "/* never"), "m</* never>");
     }
 
@@ -409,7 +438,7 @@ mod tests {
             }
             let language = ["rust", "js", "python", "sql", "html", "json", "css"][i % 7];
             assert_eq!(painted(language, &text).iter().map(|s| s.text.as_str()).collect::<String>(), text, "{language}");
-            diff(&text.lines().collect::<Vec<_>>());
+            diff(&text.lines().collect::<Vec<_>>(), language);
         }
         assert_eq!(blocks(&">".repeat(9000)).len(), 1);
     }

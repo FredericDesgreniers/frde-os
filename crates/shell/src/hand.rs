@@ -59,6 +59,7 @@ pub(crate) enum Aim {
     /// To this page.
     Back(Page),
     Settle,
+    End,
     Agent(Touch),
 }
 
@@ -122,6 +123,9 @@ impl Shell {
         }
         if self.settle.contains(x, y) {
             return Some((Aim::Settle, lit(On::Line, self.settle_shape(), 16)));
+        }
+        if self.to_end.contains(x, y) {
+            return Some((Aim::End, lit(On::Line, self.to_end, crate::END_W / 2)));
         }
         if !self.content.contains(x, y) {
             return None;
