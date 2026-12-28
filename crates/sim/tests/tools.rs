@@ -540,6 +540,70 @@ fn asking_is_paid_for() {
     }
 }
 
+/// However much apps have to do, the model is asked, what apps wait for ends, and each
+/// app gets its turn.
+#[test]
+fn busy_apps_hold_nobody_up() {
+    let code = "let state = {n: 0, t: 0}; function burn() { for (let i = 0; i < 150000; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
+    let mut d = Desk::new(&[("a.js", code)]);
+    while d.rt.state().views.len() < MAX_VIEWS {
+        let n = d.rt.state().views.len();
+        d.step(json!((n..MAX_VIEWS.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+    }
+    let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
+    d.rt.effect_done(1000, d.call.id, ended()).unwrap();
+    let mut now = 200_000;
+    let vars = |d: &Desk, k: &str| d.rt.state().views.values().map(|v| v.vars["state"][k].as_u64().unwrap()).collect::<Vec<_>>();
+    let before = (vars(&d, "n"), vars(&d, "t"));
+    let (mut waits, mut busy, mut asked) = (vec![], 0, None);
+    for n in 0..30 {
+        now += 12_000;
+        // Always something new to hear.
+        d.timed(|rt| rt.submit(now, Actor::User, Command::FileWrite { path: "x".into(), content: n.to_string() }).unwrap());
+        if n % 10 == 5 {
+            d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+            asked = Some(n);
+        }
+        let starts = d.timed(|rt| rt.pump(now).unwrap());
+        busy += (d.rt.worked() > MAX_WORK) as u32;
+        for s in starts {
+            if let Some(n0) = asked.take() {
+                waits.push(n - n0);
+            }
+            d.rt.effect_done(now, s.id, ended()).unwrap();
+        }
+    }
+    println!("{waits:?}, {busy} busy");
+    assert!(busy > 20, "only {busy} were busy");
+    assert!(waits.len() == 3 && waits.iter().all(|w| *w < 5), "{waits:?}");
+    for (what, before) in [("n", before.0), ("t", before.1)] {
+        let now = vars(&d, what);
+        println!("{what}: {now:?}");
+        assert!(now.iter().zip(&before).all(|(now, before)| now > before), "{what}: {now:?} {before:?}");
+    }
+}
+
+/// An app may read a file as it starts, so what it can do changes with the file.
+#[test]
+fn files_change_what_apps_can_do() {
+    let code = "const w = read('w').split(' '); let state = {n: 0}; const actions = {look: {about: 'has ' + w[0], run() { return w[0] }}}; function event() { state.n++ } function view() { return ['x'] }";
+    let mut d = Desk::new(&[("w", "one two")]);
+    d.step(json!([{"do": "view.save", "name": "R", "code": code}]));
+    assert_eq!(d.call.request["actions"]["R"]["look"], "has one");
+    d.step(json!([{"do": "file.write", "path": "w", "content": "three"}]));
+    assert_eq!(d.call.request["actions"]["R"]["look"], "has three");
+    d.step(json!([{"do": "file.delete", "path": "w"}]));
+    assert!(d.call.request["actions"]["R"].is_null());
+    // It wasn't there when the machine started, and then it was.
+    let mut rt = d.restart();
+    rt.pump(2000).unwrap();
+    let heard = |rt: &Runtime<SimDisk>| rt.state().views["R"].vars["state"]["n"].as_u64().unwrap();
+    let before = heard(&rt);
+    rt.submit(2000, Actor::User, Command::FileWrite { path: "w".into(), content: "four".into() }).unwrap();
+    rt.pump(2000).unwrap();
+    assert!(heard(&rt) > before);
+}
+
 /// What an app says of itself is asked for again after words were erased.
 #[test]
 fn erased_words_leave_what_apps_can_do() {

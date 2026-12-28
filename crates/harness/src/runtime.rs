@@ -71,6 +71,10 @@ pub struct Runtime<D> {
     rhythm: BTreeMap<String, u64>,
     /// What each app is for. Unlike its code, this always stays.
     learned: BTreeMap<String, Learned>,
+    /// Which kind of work of apps goes first: hearing, slow ticks, or fast ones.
+    first: usize,
+    /// Whether something had to wait because apps did so much.
+    waited: bool,
     /// The apps on a screen, and when each last ticked.
     ticking: BTreeMap<String, u64>,
     /// The turn on whose behalf commands are running.
@@ -175,7 +179,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), first: 0, waited: false, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -255,6 +259,13 @@ impl<D: BlockDevice> Runtime<D> {
         if matches!(ev.body, Body::EraseStarted { .. }) {
             self.learned.clear();
             self.programs.clear();
+        }
+        // And it may read one before anything else, which may also be why it failed.
+        if matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. }) {
+            let views = &self.state.views;
+            let reads = |name: &String| views.get(name).is_some_and(|v| v.code.contains("read") || v.code.contains("files"));
+            self.learned.retain(|name, _| !reads(name));
+            self.programs.retain(|name, _| !reads(name));
         }
         if self.batch.is_empty() {
             self.since = self.now;
@@ -913,10 +924,26 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Let apps hear what happened, and tick: slow ones always, fast ones on a screen.
     fn run_apps(&mut self) {
+        for n in 0..3 {
+            match (self.first + n) % 3 {
+                0 => self.run_hearing(),
+                1 => self.run_slow(),
+                _ => self.run_open(),
+            }
+        }
+        // Next time another kind goes first, or it might never be its turn.
+        if self.busy() {
+            self.first = (self.first + 1) % 3;
+        }
+    }
+
+    fn run_hearing(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
-        let names: Vec<String> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, _)| n.clone()).collect();
-        for name in names {
+        let mut names: Vec<(u64, String)> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, v)| (v.heard, n.clone())).collect();
+        // Whoever has waited longest goes first.
+        names.sort();
+        for (_, name) in names {
             let Some(known) = self.learned(&name) else { return };
             if !known.hears {
                 continue;
@@ -931,10 +958,13 @@ impl<D: BlockDevice> Runtime<D> {
                 }
             }
         }
+    }
 
+    fn run_slow(&mut self) {
         let runs = |v: &crate::View| v.is_app() && v.error.is_none();
-        let slow: Vec<String> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + BACKGROUND_MS).map(|(n, _)| n.clone()).collect();
-        for name in slow {
+        let mut slow: Vec<(u64, String)> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + BACKGROUND_MS).map(|(n, v)| (v.ticked, n.clone())).collect();
+        slow.sort();
+        for (_, name) in slow {
             if self.busy() {
                 return;
             }
@@ -946,6 +976,10 @@ impl<D: BlockDevice> Runtime<D> {
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
             }
         }
+    }
+
+    fn run_open(&mut self) {
+        let runs = |v: &crate::View| v.is_app() && v.error.is_none();
         let open: BTreeSet<String> = self.state.screens.values().filter_map(|s| s.open.clone()).collect();
         self.ticking.retain(|n, _| open.contains(n));
         for name in open {
@@ -1500,7 +1534,10 @@ impl<D: BlockDevice> Runtime<D> {
         for id in due {
             self.emit(&Actor::System, Body::TimerFired { id });
         }
-        self.run_apps();
+        // What was too much last time goes before apps now. They could always have more to do.
+        if !core::mem::take(&mut self.waited) {
+            self.run_apps();
+        }
         self.screen = 0;
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
@@ -1512,6 +1549,7 @@ impl<D: BlockDevice> Runtime<D> {
         for id in overdue {
             // An app may do much with each.
             if self.busy() {
+                self.waited = true;
                 break;
             }
             self.finish(id, EffectResult::Unknown);
@@ -1539,10 +1577,10 @@ impl<D: BlockDevice> Runtime<D> {
         let mut apps = BTreeMap::new();
         for id in &ready {
             let Some(EffectKind::Model { turn }) = self.state.effects.get(id).map(|e| e.kind.clone()) else { continue };
-            if self.busy() {
+            let Some(actions) = (if self.busy() { None } else { self.actions() }) else {
+                self.waited = true;
                 break;
-            }
-            let Some(actions) = self.actions() else { break };
+            };
             let here = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));
             let open = self.state.open_on(here).filter(|v| self.state.views.get(*v).is_some_and(|v| v.is_app()));
             let app = open.map(|name| crate::apps::describe(&self.state, name, &self.host(), MAX_TREE));

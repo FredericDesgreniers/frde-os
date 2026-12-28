@@ -525,6 +525,27 @@ without = ""
 test = "crates/app/tests/language.rs made_texts_are_paid_for"
 
 [[rule]]
+rule = "What had to wait for apps goes before them the next time"
+file = "crates/harness/src/runtime.rs"
+code = "!core::mem::take(&mut self.waited)"
+without = "true"
+test = "crates/sim/tests/tools.rs busy_apps_hold_nobody_up"
+
+[[rule]]
+rule = "Each kind of work of apps gets its turn"
+file = "crates/harness/src/runtime.rs"
+code = "self.first = (self.first + 1) % 3;"
+without = ""
+test = "crates/sim/tests/tools.rs busy_apps_hold_nobody_up"
+
+[[rule]]
+rule = "What an app can do is found out again when files changed"
+file = "crates/harness/src/runtime.rs"
+code = "matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. })"
+without = "false"
+test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"
