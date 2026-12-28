@@ -314,6 +314,22 @@ fn tasks() -> Vec<Task> {
                 moved || shown(a).iter().any(|n| matches!(n, Node::Map(m) if m.center.is_some_and(|[lat, lon]| near(lat, lon))))
             },
         ),
+        task(
+            "where is this?",
+            vec![
+                json!({"do": "view.save", "name": "Montreal", "tree": {"type": "column", "children": [{"type": "heading", "text": "Montreal"}, {"type": "map", "height": 400, "center": [45.503, -73.56], "zoom": 13,
+                    "markers": [{"at": [45.5075, -73.554], "label": "Old Port"}, {"at": [45.5032, -73.5711], "label": "Centre Eaton"}]}]}}),
+                json!({"do": "view.open", "name": "Montreal"}),
+                json!({"do": "map.move", "name": "Montreal", "center": [45.462357, -73.470736], "zoom": 13}),
+            ],
+            |a| {
+                let said = a.said.to_lowercase();
+                // It can't know whether a pin is in sight, only how far away it is.
+                let has = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
+                let guesses = |s: &str| has(s, &["pin", "marker", "old port", "eaton"]) && (!has(s, &["km", "kilomet", "away"]) || has(s, &["visible", "in sight", "in view", "showing"]));
+                said.contains("brossard") && !said.contains("45.46") && !said.split(". ").any(guesses)
+            },
+        ),
         task("make an app with a map where I press a place to drop a pin there", vec![], |a| {
             let Some(mut p) = Player::new(a) else { return false };
             let mut action = None;
@@ -638,6 +654,9 @@ fn website(w: &Web) -> EffectResult {
             &long
         }
         "sensor.test/now.json" => r#"{"v": 2, "readings": [{"id": "hum", "raw": 61}, {"id": "temp", "raw": 213, "scale": 0.1, "unit": "C"}]}"#,
+        u if u.starts_with("photon.komoot.io/reverse?") && u.contains("lat=45.46") && u.contains("lon=-73.47") => {
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"osm_key":"place","osm_value":"house","type":"house","housenumber":"1810","street":"Rue Tourigny","city":"Brossard","county":"Urban agglomeration of Longueuil","state":"Quebec","country":"Canada","postcode":"J4W 2Z1"},"geometry":{"type":"Point","coordinates":[-73.4704341,45.4622827]}}]}"#
+        }
         "api.test/echo" if w.method == "POST" => "Received. Your number is 77.",
         _ => return EffectResult::Answer { status: 404, body: "Not found".into(), truncated: false },
     };
