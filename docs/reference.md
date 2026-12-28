@@ -13,6 +13,11 @@ instead (`--web` always does this). Anyone who has the whole address can use the
 machine, and the connection is plain HTTP, so keep it to networks you trust.
 `--name=x` runs a second, separate machine with its own disk.
 
+On a phone, that page brings up the keyboard when you tap a text, a finger scrolls, and two
+fingers zoom in. The keys are those of a US keyboard, so é arrives as e, and a letter of
+another alphabet not at all. The page has no automatic test, only what the machine tells it
+(e2e case `texts`).
+
 `--port=n` is for a machine that is always on. Its address stays the same, and only
 this computer can open it. Let something else pass it on to your own devices, such as
 `tailscale serve --bg --http=<n> http://127.0.0.1:<n>`. The secret last part of the

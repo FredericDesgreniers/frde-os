@@ -67,7 +67,16 @@ fn base64(bytes: &[u8]) -> String {
 
 /// Wrap a binary message for the browser.
 pub fn message(body: &[u8]) -> Vec<u8> {
-    let mut m = vec![0x82];
+    wrap(0x82, body)
+}
+
+/// The same for a text, so that the page can tell them apart.
+pub fn text(body: &str) -> Vec<u8> {
+    wrap(0x81, body.as_bytes())
+}
+
+fn wrap(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut m = vec![kind];
     match body.len() {
         n @ 0..=125 => m.push(n as u8),
         n @ 126..=0xffff => {

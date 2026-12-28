@@ -146,7 +146,9 @@ impl Viewer {
     fn send_frames(&self, mut s: &TcpStream, closed: &AtomicBool, waiting: &Mutex<VecDeque<usize>>) {
         let mut encoder = Encoder::default();
         let mut last = None;
+        let mut shown = vec![];
         let mut frame = vec![];
+        let mut texts = vec![];
         while !closed.load(SeqCst) {
             let picture = *self.picture.lock().unwrap();
             let state = picture.map(|p| (p, self.count(&p)));
@@ -155,8 +157,14 @@ impl Viewer {
                 w.len() < 2 || w.len() < IN_FLIGHT && w.iter().sum::<usize>() < BYTES_IN_FLIGHT
             };
             if let (true, Some((p, count))) = (ready, state) {
-                if self.read_frame(&p, count, &mut frame) {
+                if self.read_frame(&p, count, &mut frame, &mut texts) {
                     last = state;
+                    if texts != shown {
+                        shown.clone_from(&texts);
+                        if s.write_all(&web::text(&json!(texts).to_string())).is_err() {
+                            return;
+                        }
+                    }
                     if let Some(m) = encoder.encode(p.width, p.height, &frame) {
                         waiting.lock().unwrap().push_back(m.len());
                         if s.write_all(&web::message(&m)).is_err() {
@@ -176,9 +184,11 @@ impl Viewer {
         u64::from_le_bytes(b)
     }
 
-    /// Copy a finished frame. False if the machine was drawing in the meantime.
-    fn read_frame(&self, p: &Picture, count: u64, frame: &mut Vec<u8>) -> bool {
+    /// Copy a finished frame, and where it has texts to type in. False if the machine was
+    /// drawing in the meantime.
+    fn read_frame(&self, p: &Picture, count: u64, frame: &mut Vec<u8>, texts: &mut Vec<[u16; 4]>) -> bool {
         frame.resize(p.width * p.height * 4, 0);
+        *texts = p.read_texts(&self.memory);
         count % 2 == 0 && self.memory.read_exact_at(frame, p.pixels).is_ok() && self.count(p) == count
     }
 
