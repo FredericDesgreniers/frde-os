@@ -73,8 +73,8 @@ pub struct Runtime<D> {
     learned: BTreeMap<String, Learned>,
     /// Which kind of work of apps goes first: hearing, slow ticks, or fast ones.
     first: usize,
-    /// Whether something had to wait because apps did so much.
-    waited: bool,
+    /// How often in a row something had to wait because apps did so much.
+    waited: u8,
     /// The apps on a screen, and when each last ticked.
     ticking: BTreeMap<String, u64>,
     /// The turn on whose behalf commands are running.
@@ -190,7 +190,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), first: 0, waited: false, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -269,7 +269,13 @@ impl<D: BlockDevice> Runtime<D> {
         // An app may read a file before anything else, so what it can do may change with it.
         // One command can change thousands of files, so this only looks up a path.
         if let Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } = &ev.body {
-            self.learned.values_mut().filter(|l| !l.old).for_each(|l| l.old = l.has_read(path));
+            for (app, l) in self.learned.iter_mut().filter(|(_, l)| !l.old) {
+                l.old = l.has_read(path);
+                // Its constants may be from the file too.
+                if l.old {
+                    self.programs.remove(app);
+                }
+            }
         }
         // What it says of itself may be words of a file. These don't stay for anybody.
         if let Body::EraseStarted { path } = &ev.body {
@@ -774,7 +780,8 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// What each app can be asked to do, or `None` if finding out is too much for now.
-    fn actions(&mut self) -> Option<Value> {
+    /// If this can't wait any longer, it's as much as there is time for.
+    fn actions(&mut self, now: bool) -> Option<Value> {
         let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions"));
         let mut names: Vec<(u64, String)> = apps.map(|(n, _)| (self.learned.get(n).map_or(0, |l| l.at), n.clone())).collect();
         // First those of which nothing is known, so that this ends however often files change.
@@ -783,7 +790,14 @@ impl<D: BlockDevice> Runtime<D> {
         for (_, name) in names {
             // If there's no time to look again, something old is better than to wait.
             self.learned(&name);
-            let known = &self.learned.get(&name)?.actions;
+            let known = self.learned.get(&name).map(|l| &l.actions);
+            let Some(known) = known else {
+                if now {
+                    out.insert(name, "not known yet, because apps are doing so much".into());
+                    continue;
+                }
+                return None;
+            };
             if !known.is_empty() {
                 let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -1564,8 +1578,11 @@ impl<D: BlockDevice> Runtime<D> {
         for id in due {
             self.emit(&Actor::System, Body::TimerFired { id });
         }
-        // What was too much last time goes before apps now. They could always have more to do.
-        if !core::mem::take(&mut self.waited) {
+        // Apps could always have more to do. So if something has to wait for them, it goes
+        // before them the next time. If the model still has to wait then, it's asked before
+        // anything else the time after, with what is known by then. Then it's their turn again.
+        let waited = core::mem::take(&mut self.waited);
+        if waited == 0 {
             self.run_apps();
         }
         self.screen = 0;
@@ -1578,8 +1595,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         for id in overdue {
             // An app may do much with each.
-            if self.busy() {
-                self.waited = true;
+            if self.busy() || waited == 2 {
+                self.waited = (waited + 1) % 3;
                 break;
             }
             self.finish(id, EffectResult::Unknown);
@@ -1607,8 +1624,8 @@ impl<D: BlockDevice> Runtime<D> {
         let mut apps = BTreeMap::new();
         for id in &ready {
             let Some(EffectKind::Model { turn }) = self.state.effects.get(id).map(|e| e.kind.clone()) else { continue };
-            let Some(actions) = (if self.busy() { None } else { self.actions() }) else {
-                self.waited = true;
+            let Some(actions) = (if self.busy() { None } else { self.actions(waited == 2) }) else {
+                self.waited = (waited + 1) % 3;
                 break;
             };
             let here = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));

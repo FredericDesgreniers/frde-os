@@ -616,6 +616,23 @@ fn slow_to_start(rest: &str) -> String {
     format!("const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); {rest}//{}", "x".repeat(200_000))
 }
 
+/// What an app reads before anything else is the same everywhere in it, also if it runs
+/// in the step in which the file changes.
+#[test]
+fn constants_follow_a_file() {
+    let code = "const w = read('w'); const k = {v: read('w')}; let state = {n: 0}; const actions = {look: {about: 'looks', run() { state.n++; return w + ' ' + k.v }}}; function view() { return ['x'] }";
+    let mut d = Desk::new(&[("w", "one")]);
+    d.step(json!([{"do": "view.save", "name": "R", "code": code}]));
+    let look = |d: &mut Desk, w: &str| {
+        let write = json!({"do": "file.write", "path": "w", "content": w});
+        d.step(json!([write, {"do": "app.run", "name": "R", "action": "look"}]))[1]["result"].to_string()
+    };
+    for w in ["two", "three"] {
+        let got = look(&mut d, w);
+        assert!(got.contains(&format!("{w} {w}")), "{got}");
+    }
+}
+
 /// What an app says of itself is asked for again after words were erased, also when
 /// there are too many apps to ask all of them before the model has to know.
 #[test]
@@ -656,7 +673,9 @@ fn changing_files_hold_nobody_up() {
             let starts = d.timed(|rt| rt.pump(2000).unwrap());
             busy += (d.rt.worked() > MAX_WORK) as u32;
             if let Some(s) = starts.first() {
-                assert_eq!(s.request["actions"].as_object().unwrap().len(), 28);
+                // What it says may be old, but it isn't missing.
+                let actions = s.request["actions"].as_object().unwrap();
+                assert!(actions.len() == 28 && actions.values().all(|a| a["a"] == "does it"), "{actions:?}");
                 d.rt.effect_done(2000, s.id, ended()).unwrap();
                 asked += 1;
                 break;
@@ -666,6 +685,65 @@ fn changing_files_hold_nobody_up() {
     println!("asked {asked} times in {calls} calls, {busy} of them busy, z heard {}", heard(&d) - before);
     assert!(asked == 4 && busy >= 4, "asked {asked} times, busy {busy} times");
     assert!(heard(&d) >= before + 2, "{} {before}", heard(&d));
+}
+
+/// A box without a label is called by the text in it. That can be megabytes, for each box.
+#[test]
+fn large_boxes_have_short_names() {
+    let code = "const t = 'x'.repeat(3900); function view() { let all = []; for (let i = 0; i < 900; i++) all.push(t); let box = {type: 'box', children: all}; for (let i = 0; i < 10; i++) box = {type: 'box', action: () => 1, children: [box]}; return box }";
+    let mut d = Desk::new(&[]);
+    let saved = d.step(json!([{"do": "view.save", "name": "R", "code": code}, {"do": "view.open", "name": "R"}]));
+    let app = &d.call.request["open_app"];
+    assert_eq!(app["buttons"].as_array().map(Vec::len), Some(10), "{saved:?}");
+    assert!(app.to_string().len() < 10_000, "{} bytes", app.to_string().len());
+    println!("{:?}", d.cost);
+    assert!(d.cost.1 < 60, "{:?}", d.cost);
+}
+
+/// Whatever happens to apps between two calls, so that nothing is known of them any more,
+/// the model is asked, and the app on the screen ticks.
+#[test]
+fn apps_that_come_back_hold_nobody_up() {
+    let code = slow_to_start("let state = {n: 0}; const actions = {a: {about: 'does it', run() { state.n++ }}}; function view() { return ['x'] }");
+    let mut d = Desk::with(&[("a.js", &code)], 131_072);
+    d.step(json!([
+        {"do": "view.save", "name": "z", "code": "let state = {n: 0}; let every = 1000; function tick() { state.n++ } function view() { return ['x'] }"},
+        {"do": "view.open", "name": "z"},
+    ]));
+    let without = d.rt.state().events;
+    for n in (0..28).step_by(4) {
+        d.step(json!((n..n + 4).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+    }
+    let with = d.rt.state().events;
+    let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
+    d.rt.effect_done(1000, d.call.id, ended()).unwrap();
+    let ticks = |d: &Desk| d.rt.state().views["z"].vars["state"]["n"].as_u64().unwrap();
+    let (mut now, mut waits, mut unknown, mut ticked) = (10_000, vec![], 0, 0);
+    for _ in 0..2 {
+        d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        for n in 0..9 {
+            now += 2000;
+            for event in [without, with] {
+                let done = d.timed(|rt| rt.submit(now, Actor::User, serde_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());
+                assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+            }
+            assert!(d.rt.state().views.len() > 28);
+            // Going back undoes its ticks too.
+            let before = ticks(&d);
+            let starts = d.timed(|rt| rt.pump(now).unwrap());
+            ticked += (ticks(&d) > before) as u32;
+            for s in starts {
+                let actions = s.request["actions"].as_object().unwrap();
+                assert_eq!(actions.len(), 28);
+                unknown += actions.values().filter(|a| a.is_string()).count();
+                waits.push(n);
+                d.rt.effect_done(now, s.id, ended()).unwrap();
+            }
+        }
+    }
+    println!("waits {waits:?}, {unknown} not known, ticked {ticked} times");
+    assert!(waits.len() == 2 && waits.iter().all(|w| *w <= 2), "{waits:?}");
+    assert!(unknown > 0 && ticked > 2, "{unknown} not known, ticked {ticked} times");
 }
 
 /// One command can change thousands of files. Next to large apps that takes no longer.

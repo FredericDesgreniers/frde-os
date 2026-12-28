@@ -7,6 +7,8 @@ use serde_json::Value;
 pub const MAX_NODES: usize = 1200;
 pub const MAX_DEPTH: usize = 14;
 pub const MAX_TEXT: usize = 4000;
+/// The most of the text in a box that is its name, if it has no label.
+const MAX_NAME: usize = 200;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
@@ -259,11 +261,12 @@ impl Node {
         }
     }
 
-    /// The text in it, or without any, its first icon.
+    /// The text in it as far as a name goes, or without any, its first icon.
     fn says(&self) -> String {
         let (mut out, mut icon) = (String::new(), "");
         self.walk(&mut |n| match n {
-            Node::Text(t) => {
+            // There can be thousands of texts in it.
+            Node::Text(t) if out.len() < MAX_NAME => {
                 let plain = t.plain();
                 if !plain.is_empty() {
                     out.push_str(if out.is_empty() { "" } else { " " });
@@ -273,6 +276,10 @@ impl Node {
             Node::Icon(i) if icon.is_empty() => icon = &i.name,
             _ => {}
         });
+        if out.len() > MAX_NAME {
+            out.truncate(out.floor_char_boundary(MAX_NAME));
+            out.push('…');
+        }
         if out.is_empty() { icon.to_string() } else { out }
     }
 

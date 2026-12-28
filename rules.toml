@@ -527,7 +527,7 @@ test = "crates/app/tests/language.rs made_texts_are_paid_for"
 [[rule]]
 rule = "What had to wait for apps goes before them the next time"
 file = "crates/harness/src/runtime.rs"
-code = "!core::mem::take(&mut self.waited)"
+code = "waited == 0"
 without = "true"
 test = "crates/sim/tests/tools.rs busy_apps_hold_nobody_up"
 
@@ -548,9 +548,30 @@ test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
 [[rule]]
 rule = "What was known of an app is good enough for a request that would have to wait"
 file = "crates/harness/src/runtime.rs"
-code = "&self.learned.get(&name)?.actions"
-without = "&self.learned(&name)?.actions"
+code = "self.learned.get(&name).map(|l| &l.actions)"
+without = "self.learned(&name).map(|l| &l.actions)"
 test = "crates/sim/tests/tools.rs changing_files_hold_nobody_up"
+
+[[rule]]
+rule = "A request waits for apps twice at most, whatever happens to them"
+file = "crates/harness/src/runtime.rs"
+code = "self.actions(waited == 2)"
+without = "self.actions(false)"
+test = "crates/sim/tests/tools.rs apps_that_come_back_hold_nobody_up"
+
+[[rule]]
+rule = "What an app read from a file at its start is read again when that changed"
+file = "crates/harness/src/runtime.rs"
+code = "self.programs.remove(app);"
+without = ""
+test = "crates/sim/tests/tools.rs constants_follow_a_file"
+
+[[rule]]
+rule = "The name of a box is short, however much text is in it"
+file = "crates/ui/src/node.rs"
+code = "out.len() > MAX_NAME"
+without = "false"
+test = "crates/sim/tests/tools.rs large_boxes_have_short_names"
 
 [[rule]]
 rule = "What is too long isn't written out to find that out"
