@@ -27,6 +27,13 @@ pub struct Answer {
     pub cost: f64,
 }
 
+impl Answer {
+    /// As the machine gets it: the answer, and a last line that says what it cost.
+    pub fn told(&self) -> String {
+        format!("{}\ncost {}", self.text, self.cost)
+    }
+}
+
 impl Model {
     /// The model the user asked for. None means the simulated one, which is
     /// also what runs when there is no key.

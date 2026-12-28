@@ -1014,6 +1014,7 @@ impl Shell {
             "install" if !rest.is_empty() => Some(Command::AppInstall { name: rest.into() }),
             "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into(), screen: None }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
+            "budget" => rest.trim_start_matches('$').parse().ok().map(|dollars| Command::BudgetSet { dollars }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
             "reboot" => Some(Command::Power { reboot: true }),
             "off" => Some(Command::Power { reboot: false }),

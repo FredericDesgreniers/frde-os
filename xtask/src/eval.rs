@@ -619,7 +619,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     Ok(a) => {
                         story += &format!("    > {}\n", a.text.replace('\n', " "));
                         calls.push(a);
-                        EffectResult::Ok(calls.last().unwrap().text.clone())
+                        EffectResult::Ok(calls.last().unwrap().told())
                     }
                     Err(why) => {
                         story += &format!("    ! {why}\n");

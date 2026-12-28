@@ -268,6 +268,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
             ("/install name", "Add an app that comes with the system"),
             ("/send person text", "Send a message"),
             ("/theme dark, /theme light", "Change the theme"),
+            ("/budget dollars", "Set what one request may cost"),
             ("/tour", "Be shown around again"),
             ("/reboot, /off", "Restart or shut down"),
         ], roomy),

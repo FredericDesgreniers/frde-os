@@ -1,5 +1,5 @@
 use crate::{
-    state::{cut, EffectState, State},
+    state::{cut, dollars, EffectState, State},
     types::*,
 };
 use crate::library::Extension;
@@ -9,8 +9,10 @@ use fos_json::{json, FromJson, Value};
 const PREVIEW: usize = 400;
 /// Memory that reading a reply may take. Far more than a model can write in one.
 const MAX_REPLY: usize = 64 << 20;
-/// Files to show the model. Of more, those that changed last.
+/// Files to show the model. Of more, those that changed last. And timers, those that go off first.
 const MAX_LISTED: usize = 60;
+/// Of the conversation, this many of the last lines.
+const MAX_CHAT: usize = 12;
 /// Largest view tree to show the model in full.
 const MAX_TREE: usize = 16 * 1024;
 
@@ -41,6 +43,9 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
         files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
         files.truncate(MAX_LISTED);
     }
+    let mut timers: Vec<_> = state.timers.iter().collect();
+    timers.sort_by_key(|(_, t)| t.due);
+    timers.truncate(MAX_LISTED);
     let ago = |at: u64| state.now.saturating_sub(at) / 1000;
     let here = state.place(turn.map_or(0, |t| t.screen));
     let open_view = state.open_on(here);
@@ -54,10 +59,12 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
     let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
+        // At the end of it, the request stops.
+        "budget": {"spent": dollars(turn.map_or(0, |t| t.spent)), "of": dollars(state.budget)},
         "prompt": turn.map_or("", |t| &t.prompt),
         "results": results,
-        "chat": state.chat.iter().rev().take(12).rev()
-            .map(|c| json!({"from": c.from, "text": preview(&c.text), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
+        "chat": state.chat.iter().rev().take(MAX_CHAT).rev()
+            .map(|c| json!({"from": c.from, "text": cut(&c.text, PREVIEW), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
@@ -65,8 +72,10 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
             .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
         // More than are shown: `file.find` searches them all.
         "files_in_total": state.files.len(),
-        "timers": state.timers.iter()
-            .map(|(id, t)| json!({"id": id, "label": t.label, "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
+        "timers": timers.iter()
+            .map(|(id, t)| json!({"id": id, "label": cut(&t.label, PREVIEW), "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
+        // `timer.find` searches them all.
+        "timers_in_total": state.timers.len(),
         "views": state.views.keys().collect::<Vec<_>>(),
         "actions": crate::apps::actions(state),
         "can_install": library.iter().filter(|a| !state.views.contains_key(a.name))
@@ -118,6 +127,14 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         return Err("the reply had too much in it at once: give the rest in a next one".into());
     }
     fos_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+}
+
+/// What a step cost, in millionths of a dollar. Whoever asks the model for us says so in a last line,
+/// as in `cost 0.0012`. A model that writes one itself changes nothing, because theirs comes after it.
+pub(crate) fn cost(text: &str) -> u64 {
+    let said = text.lines().next_back().and_then(|l| l.strip_prefix("cost "));
+    let dollars = said.and_then(|c| c.trim().parse().ok()).filter(|d: &f64| d.is_finite() && *d >= 0.0);
+    dollars.map_or(STEP_GUESS, |d| millionths(d).max(STEP_LEAST))
 }
 
 /// What an answer says, as far as it has come. Only if that is the first thing

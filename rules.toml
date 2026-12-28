@@ -914,6 +914,34 @@ code = "t.asked = t.asked.saturating_add(1)"
 without = "()"
 test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever_for_what_it_shares"
 
+[[rule]]
+rule = "A request stops when it has cost what it may"
+file = "crates/harness/src/runtime.rs"
+code = "spent >= self.state.budget"
+without = "false"
+test = "crates/sim/tests/extensions.rs a_request_stops_at_its_budget"
+
+[[rule]]
+rule = "A step always costs something, or a free model would never stop"
+file = "crates/harness/src/model.rs"
+code = "millionths(d).max(STEP_LEAST)"
+without = "millionths(d)"
+test = "crates/sim/tests/extensions.rs a_request_stops_at_its_budget"
+
+[[rule]]
+rule = "What is too much at once waits"
+file = "crates/harness/src/runtime.rs"
+code = "free > 0"
+without = "true"
+test = "crates/sim/tests/extensions.rs what_is_too_much_at_once_waits"
+
+[[rule]]
+rule = "Requests that wait count for what they take"
+file = "crates/harness/src/state.rs"
+code = "self.turns.len() < TURNS_AT_ONCE"
+without = "true"
+test = "crates/sim/tests/extensions.rs what_waits_fits_in_a_snapshot"
+
 # JSON
 
 [[rule]]

@@ -127,6 +127,10 @@ const ERASING: usize = 160;
 /// This much of each request and this many files to erase are always possible, also when storage is full.
 const SMALL_REQUEST: usize = 4096;
 const FEW_TO_ERASE: usize = 100;
+/// The same for a request to the agent that waits for others, with a prompt of nothing but quotes.
+const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
+/// The same for each timer.
+const AROUND_TIMER: usize = 80;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -144,9 +148,17 @@ pub(crate) fn view_size(code: &str, data: usize) -> usize {
 pub(crate) fn map_size(name: &str) -> usize {
     AROUND_MAP + written(name)
 }
+pub(crate) fn timer_size(label: &str) -> usize {
+    AROUND_TIMER + written(label)
+}
 /// The same for something that is on its way, as far as it's more than a small request.
 pub(crate) fn request_size(kind: &EffectKind) -> usize {
     fos_json::to_string(kind).len().saturating_sub(SMALL_REQUEST)
+}
+/// A sum for people and models, of millionths.
+pub fn dollars(millionths: u64) -> String {
+    let cents = millionths.saturating_add(9999) / 10_000;
+    format!("${}.{:02}", cents / 100, cents % 100)
 }
 /// What is kept of a text that an app or a site can say anything in.
 pub(crate) fn kept(text: &str, most: usize) -> String {
@@ -208,6 +220,9 @@ pub struct Turn {
     /// Requests that apps made for it in this step.
     #[json(default)]
     pub asked: u32,
+    /// What its steps cost so far, in millionths of a dollar.
+    #[json(default)]
+    pub spent: u64,
     /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
     #[json(default = "yes")]
     pub wanted: bool,
@@ -302,6 +317,10 @@ fn yes() -> bool {
     true
 }
 
+fn budget() -> u64 {
+    BUDGET
+}
+
 fn system() -> Actor {
     Actor::System
 }
@@ -385,6 +404,9 @@ pub struct State {
     #[json(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
     pub theme: String,
+    /// What each request may cost, in millionths of a dollar.
+    #[json(default = "budget")]
+    pub budget: u64,
     /// While someone new is shown around: what comes next.
     pub tour: Option<Tour>,
     /// Our address, while there is a network.
@@ -420,7 +442,10 @@ pub struct State {
     /// Bytes of files and views.
     #[json(skip)]
     bytes: usize,
-    /// Of those, what can make way.
+    /// The same for timers.
+    #[json(skip)]
+    pub(crate) timer_bytes: usize,
+    /// Of the first, what can make way.
     #[json(skip)]
     fetched_bytes: usize,
 }
@@ -440,6 +465,7 @@ impl Default for State {
             pressed: 0,
             open_view: None,
             theme: "dark".into(),
+            budget: BUDGET,
             tour: None,
             network: None,
             turns: BTreeMap::new(),
@@ -455,6 +481,7 @@ impl Default for State {
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
+            timer_bytes: 0,
             fetched_bytes: 0,
         }
     }
@@ -467,8 +494,17 @@ impl State {
 
     /// Bytes of all that can grow, for enforcing the storage budget.
     pub fn stored_bytes(&self) -> usize {
-        let moving: usize = self.effects.values().map(|e| e.size).sum();
-        self.bytes + moving + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+        let moving = self.effects.values().map(|e| e.size).sum::<usize>() + self.effects.len().saturating_sub(EFFECTS_AT_ONCE) * SMALL_REQUEST;
+        let turns = self.turns.len().saturating_sub(TURNS_AT_ONCE) * WAITING_TURN;
+        self.bytes + self.timer_bytes + moving + turns + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+    }
+
+    /// What one more effect adds to that, and one more request to the agent.
+    pub(crate) fn effect_size(&self, kind: &EffectKind) -> usize {
+        request_size(kind) + if self.effects.len() < EFFECTS_AT_ONCE { 0 } else { SMALL_REQUEST }
+    }
+    pub(crate) fn turn_size(&self) -> usize {
+        if self.turns.len() < TURNS_AT_ONCE { 0 } else { WAITING_TURN }
     }
 
     /// What one more file to erase adds to that.
@@ -510,6 +546,17 @@ impl State {
         self.fetched_bytes -= old.as_ref().map_or(0, can_go);
     }
 
+    /// Gives back the one that was there.
+    fn set_timer(&mut self, id: u64, timer: Option<Timer>) -> Option<Timer> {
+        self.timer_bytes += timer.as_ref().map_or(0, |t| timer_size(&t.label));
+        let old = match timer {
+            Some(t) => self.timers.insert(id, t),
+            None => self.timers.remove(&id),
+        };
+        self.timer_bytes -= old.as_ref().map_or(0, |t| timer_size(&t.label));
+        old
+    }
+
     fn set_view(&mut self, name: &str, view: Option<View>) {
         view.iter().for_each(|v| counted(&(name, v), v.size));
         self.bytes += view.as_ref().map_or(0, |v| v.size);
@@ -543,6 +590,7 @@ impl State {
             v.measure();
         }
         self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind));
+        self.timer_bytes = self.timers.values().map(|t| timer_size(&t.label)).sum();
         let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len());
         self.fetched_bytes = self.fetched().map(size).sum();
         self.bytes = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
@@ -772,7 +820,7 @@ impl State {
                 // One that a turn starts is wanted as much as that turn is.
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
                 let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0, wanted };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0, spent: 0, wanted };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -822,15 +870,15 @@ impl State {
             }
             Body::TimerSet { id, due, label } => {
                 used(*id);
-                self.timers.insert(*id, Timer { due: *due, label: label.clone() });
+                self.set_timer(*id, Some(Timer { due: *due, label: label.clone() }));
             }
             Body::TimerCancelled { id } => {
-                self.timers.remove(id);
+                self.set_timer(*id, None);
             }
             Body::TimerFired { id } => {
-                if let Some(t) = self.timers.remove(id) {
+                if let Some(t) = self.set_timer(*id, None) {
                     self.signal(json!({"type": "timer", "label": t.label}));
-                    self.say(Chat::System, format!("Timer finished: {}", t.label));
+                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, 300)));
                 }
             }
             Body::ViewSaved { name, tree, code, vars, data } => {
@@ -945,6 +993,12 @@ impl State {
             Body::ThemeChanged { name } => {
                 self.theme = name.clone();
                 self.signal(json!({"type": "theme", "name": name}));
+            }
+            Body::BudgetChanged { millionths } => self.budget = *millionths,
+            Body::Spent { turn, millionths } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.spent = t.spent.saturating_add(*millionths);
+                }
             }
             Body::Tour { on } => {
                 let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
@@ -1460,6 +1514,8 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),
+        Body::BudgetChanged { millionths } => format!("each request may cost {}", dollars(*millionths)),
+        Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
