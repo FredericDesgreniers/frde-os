@@ -497,6 +497,11 @@ pub(crate) fn well_broken(text: &str, width: i32, mut lines: Vec<Range<usize>>, 
     lines
 }
 
+/// What holds the parts of an address, a path or a long name together.
+pub(crate) fn joins(c: char) -> bool {
+    matches!(c, '/' | '-' | '_' | '\\')
+}
+
 /// The same, when not all of it looks the same: `advance` gets where in the text a
 /// character is and which one it stands after, and says how wide it is, in 1/64 pixel.
 pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, Option<char>, char) -> i32) -> Vec<Range<usize>> {
@@ -514,15 +519,27 @@ pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, O
                 used = 0;
             }
             let mut before = None;
+            // The last place in it where it can break well, and what the line had up to there.
+            let mut good = None;
             for c in word.chars() {
                 let mut a = advance(at, before.replace(c), c);
                 if used > 0 && used + a > limit && c != ' ' {
-                    lines.push(start..at);
-                    start = at;
-                    (used, a) = (0, advance(at, None, c));
+                    let (to, had) = good.take().unwrap_or((at, used));
+                    lines.push(start..to);
+                    (start, used) = (to, used - had);
+                    if used == 0 || used + a > limit {
+                        if start < at {
+                            lines.push(start..at);
+                            start = at;
+                        }
+                        (used, a) = (0, advance(at, None, c));
+                    }
                 }
                 at += c.len_utf8();
                 used += a;
+                if joins(c) {
+                    good = Some((at, used));
+                }
             }
         }
         lines.push(start..at);
@@ -724,12 +741,23 @@ impl Ctx<'_> {
 
     pub(crate) fn input_height(&mut self, n: &Node, w: i32) -> i32 {
         match n {
-            Node::Input { label, lines, .. } if !label.is_empty() => {
-                field(*lines) + 4 + breaks(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
+            Node::Input { label, .. } if !label.is_empty() => {
+                field(self.input_lines(n, w)) + 4 + breaks(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
             }
-            Node::Input { lines, .. } => field(*lines),
+            Node::Input { .. } => field(self.input_lines(n, w)),
             _ => CONTROL,
         }
+    }
+
+    /// How many lines it shows. A message to send grows as it's written, from its `height` up to `lines`.
+    fn input_lines(&mut self, n: &Node, w: i32) -> i32 {
+        let Node::Input { name, value, lines, send, place, .. } = n else { return 1 };
+        if !*send || *lines <= 1 {
+            return *lines;
+        }
+        let least = if let Some(crate::prim::Size::Px(h)) = place.height { 1 + (h - CONTROL).max(0) / Style::BODY.line_height() } else { 1 };
+        let typed = self.fields.get(name).unwrap_or(value).clone();
+        (self.rows(&typed, w - 24, *lines, None).len() as i32).max(least).min(*lines)
     }
 
     pub(crate) fn input(&mut self, n: &Node, x: i32, y: i32, w: i32) {
@@ -744,7 +772,7 @@ impl Ctx<'_> {
         if !label.is_empty() {
             h += self.para(x, y, w, Style::CAPTION, t.muted, label) + 4;
         }
-        let rect = Rect::new(x, y + h, w, field(*lines));
+        let rect = Rect::new(x, y + h, w, field(self.input_lines(n, w)));
         let typed = self.fields.get(name).unwrap_or(value).clone();
         let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.within(&typed));
         let room = w - 24;

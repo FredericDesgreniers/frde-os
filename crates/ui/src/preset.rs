@@ -3,8 +3,8 @@
 use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
-    markdown::{blocks, Block},
-    prim::{Align, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Span, Text, Tracks},
+    markdown::{blocks, Block, Change},
+    prim::{Align, Cell, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
@@ -104,6 +104,9 @@ fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
     Item::new(Kind::Text(Cow::Owned(Text { spans, ..look })), Place::default())
 }
 
+/// Columns of a table that say no more than this, in letters, are as wide as that.
+const SHORT: usize = 18;
+
 /// What a language model wrote.
 fn written<'a>(all: Vec<Block>) -> Item<'a> {
     let size = |size| Text { size, bold: Some(true), ..Default::default() };
@@ -132,15 +135,28 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
                 let both = Frame { flow: Flow::Row, gap: Gap(12, 12), color: "muted".into(), ..Default::default() };
                 frame(both, vec![frame(bar, vec![]), wide(written(all))])
             }
-            Block::Code(s) => {
-                let look = Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([10, 12, 10, 12]), ..Default::default() };
-                frame(look, vec![spans(s, Text { mono: true, ..Default::default() })])
+            Block::Code(language, s) => {
+                let look = Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([10, 12, 10, 12]), gap: Gap(4, 4), ..Default::default() };
+                let name = (!language.is_empty()).then(|| short(language, Tone::Muted));
+                frame(look, name.into_iter().chain([spans(s, Text { mono: true, ..Default::default() })]).collect())
             }
+            Block::Diff(lines) => changes(lines),
             Block::Table(rows) => {
-                let columns = rows.first().map_or(1, Vec::len);
-                let cells = rows.into_iter().enumerate().flat_map(|(i, row)| row.into_iter().map(move |s| spans(s, Text { size: 13, bold: (i == 0).then_some(true), ..Default::default() })));
-                let look = Frame { columns: Some(Tracks::Same(columns as i32, Size::Fill(1))), gap: Gap(8, 12), pad: Pad([10, 12, 10, 12]), border: "edge".into(), radius: 10, ..Default::default() };
-                frame(look, cells.collect())
+                let count = rows.first().map_or(1, Vec::len);
+                // A column of numbers or names is as wide as they are, and those that say more share the rest.
+                let long = |i: usize| rows.iter().filter_map(|r| r.get(i)).map(|s| s.iter().map(|s| s.text.chars().count()).sum::<usize>()).max().unwrap_or(0);
+                let mut columns: Vec<Size> = (0..count).map(|i| if long(i) <= SHORT { Size::Fit } else { Size::Fill((long(i) / SHORT).min(3) as i32) }).collect();
+                if columns.iter().all(|c| *c == Size::Fit) {
+                    columns[count - 1] = Size::Fill(1);
+                }
+                let mut cells = vec![];
+                for (i, row) in rows.into_iter().enumerate() {
+                    cells.extend(row.into_iter().map(|s| spans(s, Text { bold: (i == 0).then_some(true), ..Default::default() })));
+                    let mut below = line();
+                    below.place.col = Some(Cell(1, count as i32));
+                    cells.push(below);
+                }
+                frame(Frame { columns: Some(Tracks::Each(columns)), gap: Gap(8, 20), ..Default::default() }, cells)
             }
             Block::Line => line(),
         });
@@ -149,6 +165,37 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
         parts.push(stack(6, points));
     }
     stack(10, parts)
+}
+
+/// What was added and removed: each line with its number, on a little of the colour that says which.
+fn changes<'a>(lines: Vec<Change>) -> Item<'a> {
+    let numbered = lines.iter().any(|l| l.line.is_some());
+    let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
+    let kids = lines.into_iter().map(|l| {
+        let fill = match l.mark {
+            '+' => "good/14",
+            '-' => "bad/14",
+            _ => "",
+        };
+        let mut parts = vec![];
+        if l.mark == '@' {
+            parts.push(wide(code(if l.text.is_empty() { "⋯".into() } else { format!("⋯ {}", l.text) }, "muted")));
+        } else {
+            if numbered {
+                let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.line.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
+                n.place.width = Some(Size::Px(32));
+                parts.push(n);
+            }
+            let mut mark = code(l.mark.to_string(), match l.mark { '+' => "good", '-' => "bad", _ => "" });
+            mark.place.width = Some(Size::Px(8));
+            parts.push(mark);
+            parts.push(wide(code(l.text, "")));
+        }
+        let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![fill.into()]) };
+        let above = if l.mark == '@' { 6 } else { 1 };
+        frame(Frame { flow: Flow::Row, gap: Gap(8, 8), align: Some(Align::Start), pad: Pad([above, 12, above, 12]), fill, ..Default::default() }, parts)
+    });
+    frame(Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([6, 0, 6, 0]), ..Default::default() }, kids.collect())
 }
 
 /// How much a file holds, as people say it.

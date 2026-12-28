@@ -11,10 +11,22 @@ pub(crate) enum Block {
     /// How far in, what stands before it, and what it says.
     Point(i32, String, Vec<Span>),
     Quote(Vec<Block>),
-    Code(Vec<Span>),
+    /// What language it's in, if that was said.
+    Code(String, Vec<Span>),
+    Diff(Vec<Change>),
     /// Rows of cells, all equally many. The first are the names of the columns.
     Table(Vec<Vec<Vec<Span>>>),
     Line,
+}
+
+/// A line of what changed.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Change {
+    /// `+`, `-`, a space for one that stayed, or `@` where lines are left out.
+    pub mark: char,
+    /// Its number, in the new text if it's there, and else in the old one.
+    pub line: Option<u32>,
+    pub text: String,
 }
 
 /// Quotes in quotes go no deeper than this.
@@ -87,7 +99,14 @@ fn read(lines: &[&str], deep: u32) -> Vec<Block> {
         } else if let Some(f) = fence(s) {
             let code = more(&mut at, &|l| !l.trim_start().starts_with(f));
             at += 1;
-            out.push(Block::Code(if s[f.len()..].trim() == "diff" { diff(code) } else { Vec::from([mono(&code.join("\n"))]) }));
+            let language = s[f.len()..].trim_matches(['`', '~', ' ']).split([' ', ',', '{']).next().unwrap_or("").to_lowercase();
+            out.push(match language.as_str() {
+                "diff" | "patch" => Block::Diff(diff(code)),
+                _ => {
+                    let code = code.join("\n").replace('\t', "    ");
+                    Block::Code(language.clone(), painted(&language, &code))
+                }
+            });
         } else if let Some((deep, words)) = heading(s) {
             out.push(Block::Heading(deep, spans(words)));
         } else if rule(s) {
@@ -136,21 +155,94 @@ fn mono(text: &str) -> Span {
     Span { text: text.replace('\t', "    "), mono: true, ..Default::default() }
 }
 
-/// What was added and removed, in colours. Lines of a kind that follow each other are one part.
-fn diff(lines: &[&str]) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        let color = match l.as_bytes().first() {
-            Some(b'+') => "good",
-            Some(b'-') => "bad",
-            Some(b'@') => "muted",
-            _ => "",
-        };
-        let mut s = Span { color: color.into(), ..mono(l) };
-        if i + 1 < lines.len() {
-            s.text.push('\n');
+/// What was added and removed. What Git says about the file itself is left out.
+fn diff(lines: &[&str]) -> Vec<Change> {
+    let mut out = Vec::new();
+    // The number of the next line, before and after. Without a place there are none.
+    let mut next: Option<(u32, u32)> = None;
+    let parts = lines.iter().any(|l| l.starts_with("@@"));
+    let about = ["diff --git", "index ", "--- ", "+++ ", "new file", "deleted file", "old mode", "new mode", "similarity", "rename "];
+    for l in lines {
+        if l.starts_with("diff --git") {
+            next = None;
         }
-        add(&mut out, s);
+        if parts && next.is_none() && (l.is_empty() || about.iter().any(|a| l.starts_with(a))) {
+            continue;
+        }
+        let (mark, rest) = match l.chars().next() {
+            Some(m @ ('+' | '-' | ' ')) => (m, &l[1..]),
+            Some('@') => {
+                next = place(l).or(Some((1, 1)));
+                ('@', l.split("@@").nth(2).unwrap_or("").trim())
+            }
+            _ => (' ', *l),
+        };
+        let line = next.as_mut().filter(|_| mark != '@' && !l.starts_with('\\')).map(|(old, new)| {
+            let n = if mark == '-' { *old } else { *new };
+            *old = old.saturating_add((mark != '+') as u32);
+            *new = new.saturating_add((mark != '-') as u32);
+            n
+        });
+        out.push(Change { mark, line, text: rest.replace('\t', "    ") });
+    }
+    out
+}
+
+/// Where a part of a change begins, before and after it: `@@ -12,3 +14,5 @@`.
+fn place(l: &str) -> Option<(u32, u32)> {
+    let mut at = l.split(' ').skip(1).map(|p| p.get(1..)?.split(',').next()?.parse().ok());
+    Some((at.next()??, at.next()??))
+}
+
+/// Longer code isn't coloured, because each colour is a part to lay out.
+const PAINTED: usize = 12 << 10;
+/// Words that mean something in most languages that people let agents write.
+const KEYWORDS: &str = " abstract and as async await break case catch class const continue crate def default del do dyn elif else end enum except export extends extern false finally fn for from func function if impl import in interface is lambda let loop match mod move mut new nil none not null or package pass private protected pub public raise ref return select self static struct super switch then this throw trait true try type typeof union unsafe use var void where while with yield ";
+
+/// Code in colours, as far as that can be done without knowing the language well.
+fn painted(language: &str, code: &str) -> Vec<Span> {
+    if matches!(language, "" | "text" | "txt" | "plain" | "md" | "markdown" | "console" | "log" | "output") || code.len() > PAINTED {
+        return Vec::from([mono(code)]);
+    }
+    let comment: &[&str] = match language {
+        "py" | "python" | "sh" | "bash" | "zsh" | "shell" | "fish" | "toml" | "yaml" | "yml" | "rb" | "ruby" | "r" | "perl" | "make" | "makefile" | "dockerfile" | "nix" | "elixir" => &["#"],
+        "sql" | "lua" | "haskell" | "hs" => &["--"],
+        "json" => &[],
+        "html" | "xml" | "svg" => &["<!--"],
+        "css" => &["/*"],
+        _ => &["//", "/*"],
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut rest = code;
+    while let Some(c) = rest.chars().next() {
+        let until = |end: &str| rest.find(end).unwrap_or(rest.len());
+        let (takes, color) = match c {
+            _ if comment.iter().any(|m| rest.starts_with(m)) => {
+                let end = if rest.starts_with("/*") { until("*/") + 2 } else if c == '<' { until("-->") + 3 } else { until("\n") };
+                (end.min(rest.len()), "muted")
+            }
+            // In Rust this is also how a lifetime begins.
+            '\'' if matches!(language, "rust" | "rs") && !rest.chars().skip(1).take(3).skip(1).any(|c| c == '\'') => (1, ""),
+            '"' | '\'' | '`' => {
+                let mut escaped = true;
+                let end = rest.char_indices().find(|(_, x)| {
+                    let ends = !escaped && *x == c || *x == '\n' && c != '`';
+                    escaped = !escaped && *x == '\\';
+                    ends
+                });
+                (end.map_or(rest.len(), |(i, x)| i + (x == c) as usize), "green")
+            }
+            c if word(c) => {
+                let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+                let known = end < 12 && KEYWORDS.split(' ').any(|k| k.eq_ignore_ascii_case(&rest[..end]) && (language == "sql" || k == &rest[..end] || k == "true" || k == "false" || k == "none"));
+                (end, if c.is_ascii_digit() { "orange" } else if known { "purple" } else { "" })
+            }
+            // All up to where something else could begin.
+            _ => (c.len_utf8(), ""),
+        };
+        add(&mut out, Span { color: color.into(), ..mono(&rest[..takes]) });
+        rest = &rest[takes..];
     }
     out
 }
@@ -271,13 +363,27 @@ mod tests {
             Block::Quote(vec![Block::Words(w("said so"))]),
             Block::Table(vec![vec![w("a"), w("b")], vec![w("1"), w("2")], vec![w("4"), w("")]]),
             Block::Line,
-            Block::Code(vec![mono("let a = [1];\n\n# no title")]),
+            Block::Code("rust".into(), painted("rust", "let a = [1];\n\n# no title")),
             Block::Words(w("End")),
         ]);
         // Still being written.
-        assert_eq!(blocks("```\nlet a"), vec![Block::Code(vec![mono("let a")])]);
-        let Block::Code(d) = blocks("```diff\n@@ 1 @@\n a\n-b\n-c\n+d\n```").remove(0) else { panic!() };
-        assert_eq!(d.iter().map(|s| (s.color.as_str(), s.text.as_str())).collect::<Vec<_>>(), [("muted", "@@ 1 @@\n"), ("", " a\n"), ("bad", "-b\n-c\n"), ("good", "+d")]);
+        assert_eq!(blocks("```\nlet a"), vec![Block::Code(String::new(), vec![mono("let a")])]);
+        let Block::Diff(d) = blocks("```diff\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +5,2 @@ fn a()\n a\n-b\n-c\n+d\n--- e\n```").remove(0) else { panic!() };
+        let d: Vec<_> = d.iter().map(|c| (c.mark, c.line, c.text.as_str())).collect();
+        assert_eq!(d, [('@', None, "fn a()"), (' ', Some(5), "a"), ('-', Some(4), "b"), ('-', Some(5), "c"), ('+', Some(6), "d"), ('-', Some(6), "-- e")]);
+        let Block::Diff(d) = blocks("```diff\n+a\nb\n--- c\n```").remove(0) else { panic!() };
+        assert_eq!(d.iter().map(|c| (c.mark, c.line, c.text.as_str())).collect::<Vec<_>>(), [('+', None, "a"), (' ', None, "b"), ('-', None, "-- c")]);
+    }
+
+    #[test]
+    fn code_has_colours() {
+        let shown = |language: &str, code: &str| painted(language, code).iter().map(|s| if s.color.is_empty() { s.text.clone() } else { format!("{}<{}>", &s.color[..1], s.text) }).collect::<String>();
+        assert_eq!(shown("rust", "let a: &'a str = \"x\\\"y\"; // it's\n'c' 12"), "p<let> a: &'a str = g<\"x\\\"y\">; m<// it's>\ng<'c'> o<12>");
+        assert_eq!(shown("python", "if None: # no\n  print('never closed\nx"), "p<if> p<None>: m<# no>\n  print(g<'never closed>\nx");
+        assert_eq!(shown("sql", "SELECT a FROM b -- c"), "p<SELECT> a p<FROM> b m<-- c>");
+        assert_eq!(shown("ts", "/* a\nb */ letter"), "m</* a\nb */> letter");
+        assert_eq!(shown("", "let a"), "let a");
+        assert_eq!(shown("js", "/* never"), "m</* never>");
     }
 
     /// Nothing that a server or a model writes can stop the screen, and no letter gets lost.
@@ -293,6 +399,17 @@ mod tests {
             }
             let all = format!("{:?}", blocks(&text));
             assert!(all.matches('𝄞').count() <= text.matches('𝄞').count(), "{text:?}");
+        }
+        let parts = ["'", "\"", "`", "\\", "/*", "*/", "//", "#", "--", "<!--", "-->", "\n", " ", "let", "é", "1", "𝄞", "@@ -", "+", "-"];
+        for i in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..14 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text += parts[(seed >> 33) as usize % parts.len()];
+            }
+            let language = ["rust", "js", "python", "sql", "html", "json", "css"][i % 7];
+            assert_eq!(painted(language, &text).iter().map(|s| s.text.as_str()).collect::<String>(), text, "{language}");
+            diff(&text.lines().collect::<Vec<_>>());
         }
         assert_eq!(blocks(&">".repeat(9000)).len(), 1);
     }

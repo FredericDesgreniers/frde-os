@@ -6,7 +6,7 @@
 //! box can stick out at the side, whatever a model writes.
 use crate::{
     canvas::CLEAR,
-    layout::{breaks_by, well_broken, Called, Ctx, Scroll, Within, CONTROL},
+    layout::{breaks_by, joins, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
     Font, Node, Op, Rect, Style, Target, Tone, What,
 };
@@ -442,8 +442,8 @@ impl<'a> Ctx<'a> {
     fn broken(&mut self, t: &Text, w: i32) -> (String, Style, Vec<Range<usize>>) {
         let text = t.plain();
         let mut style = style_of(t);
-        // Rather a smaller text than a broken word.
-        while style.size > SIZES[0] && self.longest(&text, &runs(t, style), char::is_whitespace) > w {
+        // Rather a smaller text than a broken word. An address or a path has better places to break.
+        while style.size > SIZES[0] && self.longest(&text, &runs(t, style), |c| c.is_whitespace() || joins(c)) > w {
             style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
         }
         let runs = runs(t, style);
@@ -1071,6 +1071,13 @@ impl<'a> Ctx<'a> {
             let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
             let (_, style, own) = &runs[run];
             let color = if own.is_empty() { color } else { self.color(own, bg, None) };
+            // A name of something in code, between other words.
+            if style.font == Font::Mono && !t.mono {
+                let x = from + (pen >> 6);
+                let (left, right) = ((x - 3).max(r.x), (x + self.fonts.width(*style, &text[at..end]) + 3).min(r.x + r.w));
+                let fill = self.theme.control;
+                self.scene.ops.push(Op::Panel { rect: Rect::new(left, r.y + 1, right - left, r.h - 2), radius: 4, border: fill, fill });
+            }
             // What there is no room for is still said.
             let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { &text[at..end] };
             self.cut_line(from + (pen >> 6), r.y, *style, color, &text[at..end], all);
