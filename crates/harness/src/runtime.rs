@@ -326,10 +326,7 @@ impl<D: BlockDevice> Runtime<D> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
-        let size = |s: &State| {
-            let of_files: usize = files.iter().map(|p| s.kept_file(p)).sum();
-            of_files + views.iter().filter_map(|n| Some(s.views.get(n)?.size)).sum::<usize>()
-        };
+        let size = |s: &State| files.iter().map(|p| s.kept_file(p)).sum::<usize>() + views.iter().map(|n| s.kept_view(n)).sum::<usize>();
         self.room(size(&self.state), size(then)).map_err(|_| "storage is too full for that")?;
         let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
         let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();

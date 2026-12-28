@@ -76,9 +76,9 @@ pub struct View {
     /// When it last ticked.
     #[json(default)]
     pub ticked: u64,
-    /// Bytes it takes to keep.
+    /// Bytes it takes to keep. Only `kept_view` says how many of them make way for something else.
     #[json(default)]
-    pub size: usize,
+    size: usize,
     /// Where its maps were moved to, and where each looked by itself.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub maps: BTreeMap<String, (Look, Look)>,

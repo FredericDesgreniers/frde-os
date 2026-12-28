@@ -1,5 +1,6 @@
 //! The screen: hostile component trees, random input, and the agent on top.
 use fos_harness::*;
+use fos_json::json;
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, model, Rng};
 use fos_ui::*;
@@ -2058,6 +2059,30 @@ fn going_back_stops_when_storage_is_full() {
         assert!(if n == 0 { done(back) } else { matches!(&back, Outcome::Rejected(why) if why.contains("full")) }, "file {n}");
         assert!(rt.state().stored_bytes() <= most);
     }
+
+    // Where someone moved the maps of a view stays when it goes back, so that makes no room.
+    let mut rt = runtime();
+    let budget = fos_log::Log::open(runtime().into_device()).ok().unwrap().log.capacity_bytes() as usize / 4;
+    let run = |rt: &mut Runtime<SimDisk>, what: fos_json::Value| rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+    let long = json!({"type": "text", "text": "x".repeat(2000)});
+    let fits = (0..1000).take_while(|n| done(run(&mut rt, json!({"do": "view.save", "name": format!("v{n:03}"), "tree": long})))).count();
+    let then = rt.state().events;
+    let maps: Vec<_> = (0..4).map(|m| json!({"type": "map", "name": format!("m{m}"), "center": [48, 2]})).collect();
+    for n in 0..fits {
+        let name = format!("v{n:03}");
+        assert!(done(run(&mut rt, json!({"do": "view.save", "name": name, "tree": {"type": "column", "children": maps}}))));
+        for m in 0..4 {
+            assert!(done(run(&mut rt, json!({"do": "map.move", "name": name, "map": format!("m{m}"), "center": [50, 2]}))));
+        }
+    }
+    let all = run(&mut rt, json!({"do": "rewind", "event": then}));
+    assert!(matches!(&all, Outcome::Rejected(why) if why.contains("full")), "{} of {budget}", rt.state().stored_bytes());
+    let mut back = 0;
+    while done(run(&mut rt, json!({"do": "rewind", "event": then, "view": format!("v{back:03}")}))) {
+        assert!(rt.state().stored_bytes() <= budget);
+        back += 1;
+    }
+    assert!(back > 0 && back < fits, "{back} of {fits}");
 }
 
 /// The pill opens into the conversation, which leads to every page.
