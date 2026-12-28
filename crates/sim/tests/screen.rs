@@ -2695,7 +2695,7 @@ fn the_round_button_stops_the_agent() {
 #[test]
 fn enter_never_presses_another_one() {
     let kept: u32 = std::thread::scope(|all| {
-        let some = (0..4).map(|n| all.spawn(move || (n..900).step_by(4).map(enter_after_changes).sum::<u32>())).collect::<Vec<_>>();
+        let some = (0..4).map(|n| all.spawn(move || (n..1200).step_by(4).map(enter_after_changes).sum::<u32>())).collect::<Vec<_>>();
         some.into_iter().map(|one| one.join().unwrap()).sum()
     });
     assert!(kept > 100, "the focus stayed only {kept} times");
@@ -2704,11 +2704,11 @@ fn enter_never_presses_another_one() {
 /// Whether the focus stayed.
 fn enter_after_changes(seed: u64) -> u32 {
     let mut rng = Rng::new(seed);
-    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box"]);
+    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box", "icons"]);
     let mut next = 4;
     let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
     let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
-    let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
+    let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'], icons = ['sun', 'moon', 'star', 'x', 'plus', 'minus', 'square', 'circle'];
         const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
         function view() {{
             const row = ([id, s]) => {{
@@ -2726,6 +2726,7 @@ fn enter_after_changes(seed: u64) -> u32 {
             // All names come first, and then all buttons.
             if (state.look === 'above') return [{{type: 'row', children: state.rows.map(([id]) => ({{type: 'text', text: names[id]}}))}},
                 {{type: 'row', children: state.rows.map(([id]) => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}))}}, {{type: 'text', text: 'All of them'}}];
+            if (state.look === 'icons') return state.rows.map(([id]) => ({{type: 'row', children: [{{type: 'icon', name: icons[id]}}, {{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}]}}));
             const all = state.rows.map(row);
             if (state.look === 'box') return {{type: 'box', scroll: true, height: 90, children: all}};
             return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
@@ -3478,10 +3479,12 @@ fn the_focus_follows_what_it_is_on() {
     };
     assert_eq!(on(&mut d), None);
     assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
-    // Something comes above it.
+    // Something comes above it. As one of several with this name it could be any of them now, so
+    // nothing has the focus, and Tab goes on where it was.
     d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
     d.pass(50);
-    assert_eq!(on(&mut d).as_deref(), Some("b"));
+    assert_eq!(on(&mut d), None);
+    assert_eq!(tab(&mut d).as_deref(), Some("b"));
     // It goes away itself.
     d.key(Key::Enter);
     assert_eq!(d.data("Rows")["rows"], serde_json::json!(["new", "a", "c"]));
@@ -3500,7 +3503,8 @@ fn the_focus_follows_what_it_is_on() {
     assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
     d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
     d.pass(50);
-    assert_eq!(on(&mut d).as_deref(), Some("b"));
+    assert_eq!(on(&mut d), None);
+    assert_eq!(tab(&mut d).as_deref(), Some("b"));
 
     // Another one is in its place, of the same name, whether the others stayed or not.
     for rows in ["['a', 'c', 'z']", "['a', 'e', 'c']"] {
@@ -3524,12 +3528,29 @@ fn the_focus_follows_what_it_is_on() {
         function view() { return state.all.map(t => ({type: 'row', children: [{type: 'text', text: t.replace('!', '')}, ...(t.includes('!') ? [] : [{type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}])]})) }";
     let icons = "let state = {all: ['a', 'b', 'c'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
         function view() { return state.all.map(t => ({type: 'box', pad: 12, children: [{type: 'icon', name: 'x'}], action: () => { state.gone.push(t) }})) }";
+    let beside = "let state = {all: ['sun', 'moon'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'row', children: [{type: 'icon', name: t}, {type: 'button', label: 'Choose', action: () => { state.gone.push(t) }}]})) }";
+    // A day that is taken has an empty place.
+    let week = "let state = {all: ['Mon', 'Wed'], gone: []}; const days = ['Mon', 'Tue', 'Wed'], actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200], children: [...days.map(t => ({type: 'text', text: t})),
+            ...days.map(t => state.all.includes(t) ? {type: 'button', label: 'Book', action: () => { state.gone.push(t) }} : {type: 'box', height: 40})]} }";
+    // Only names move to other places, above buttons that stay.
+    let names = "let state = {all: ['Tea', 'Milk', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200], children: [...state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+            ...state.all.map(t => ({type: 'button', label: 'Go', action: () => { state.gone.push(t) }}))]} }";
     for (code, tabs, then, pressed) in [
+        (names, 1, vec!["", "Tea", "Milk"], None),
+        (names, 2, vec!["Tea", "Milk", ""], Some("Milk")),
         (some, 1, vec!["Tea!", "Eggs", "Milk"], None),
-        (some, 1, vec!["Tea", "Milk", "Eggs"], Some("Tea")),
+        (some, 1, vec!["Tea", "Milk"], Some("Tea")),
         (icons, 2, vec!["c"], None),
+        (beside, 2, vec!["sun", "star"], None),
+        (beside, 1, vec!["moon", "sun"], None),
+        (beside, 2, vec!["sun", "moon"], Some("moon")),
+        (week, 1, vec!["Tue", "Wed"], None),
+        (week, 2, vec!["Mon", "Wed"], Some("Wed")),
         (groups, 2, vec!["Tea", "Eggs", "Milk"], None),
-        (groups, 2, vec!["Eggs", "Tea", "Milk"], Some("TeaTuesday")),
+        (groups, 2, vec!["Eggs", "Tea", "Milk"], None),
         (groups, 2, vec!["Milk"], None),
         (days, 3, vec!["Tue", "Wed", "Thu"], None),
         (days, 3, vec!["Mon", "Tue", "Wed"], Some("Wed")),
@@ -3691,11 +3712,14 @@ fn a_press_is_for_the_button_that_was_there() {
             {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }},
             {type: 'button', label: 'Swap', action: () => { state.rows = [...state.rows].reverse() }},
             {type: 'button', label: 'Tick', action: () => { state.secs++ }}] }";
+    // Rows that only differ in an icon.
+    let icons = code.replace("'a', 'b', 'c', 'd', 'e', 'f'", "'sun', 'moon', 'star', 'plus', 'minus', 'circle'").replace("'new'", "'square'").replace("{type: 'text', text: r + ' ' + state.secs, width: 90}", "{type: 'icon', name: r}, {type: 'text', text: 'At ' + state.secs}");
+    assert!(icons.contains("name: r"));
     // Cards that only differ in a number, and whose button is on a line of its own.
     let cards = code.replace("'a', 'b', 'c', 'd', 'e', 'f'", "'1', '2', '3', '4', '5', '6'").replace("'new'", "'0'").replace("{type: 'row', children", "{type: 'card', children").replace("', width: 90}", "'}");
     assert_ne!(cards, code);
     let columns = cards.replace("{type: 'card', children", "{type: 'column', children");
-    for (code, (between, gone)) in [code, &cards, &columns].into_iter().flat_map(|c| [("Tick", 1), ("New", 0), ("Swap", 0)].map(|b| (c, b))) {
+    for (code, (between, gone)) in [code, &cards, &columns, &icons].into_iter().flat_map(|c| [("Tick", 1), ("New", 0), ("Swap", 0)].map(|b| (c, b))) {
         let find = |d: &mut Desk| {
             d.draw();
             while d.shell.glide(100) {}
@@ -3745,7 +3769,7 @@ fn a_press_is_for_the_button_that_was_there() {
         change(&mut d);
         d.key(Key::Enter);
         let gone = d.data("Rows")["gone"].clone();
-        let was = if code.contains("'a'") { "b" } else { "2" };
+        let was = if code.contains("'a'") { "b" } else if code.contains("'sun'") { "moon" } else { "2" };
         assert!(gone == serde_json::json!([]) || gone == serde_json::json!([was]), "{between}, with the keyboard: {gone}");
         assert!(between != "Tick" || gone != serde_json::json!([]), "a clock took the focus away");
     }

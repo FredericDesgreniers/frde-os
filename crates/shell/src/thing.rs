@@ -11,8 +11,10 @@ pub(crate) struct Thing {
     /// The words on it, or else its icon.
     name: String,
     sign: &'static str,
-    /// All that its page says, line by line.
+    /// All that its page says, line by line, with the names of its icons.
     page: Rc<str>,
+    /// Where each of those is.
+    places: Rc<[(i32, i32)]>,
     at: (i32, i32),
     /// How many there were on the page.
     of: usize,
@@ -40,14 +42,12 @@ fn known(page: &str) -> u64 {
     page.lines().flat_map(|l| by(l).into_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// On which side of a button its words are. No text has this in it.
-const GAP: &str = "\n";
-
 /// What a scene says, to know its things by.
 pub(crate) struct Things<'a> {
     scene: &'a Scene,
     words: Vec<String>,
     page: Rc<str>,
+    places: Rc<[(i32, i32)]>,
     known: OnceCell<u64>,
     all: OnceCell<Vec<Thing>>,
 }
@@ -56,11 +56,13 @@ impl<'a> Things<'a> {
     pub fn of(scene: &'a Scene) -> Things<'a> {
         let words: Vec<_> = scene.words().into_iter().map(|(_, _, text)| text).collect();
         let mut page = String::new();
-        for text in &words {
-            page += text;
+        let mut places = Vec::new();
+        for (at, said) in scene.says() {
+            places.push(at);
+            page += said;
             page.push('\n');
         }
-        Things { scene, words, page: page.into(), known: OnceCell::new(), all: OnceCell::new() }
+        Things { scene, words, page: page.into(), places: places.into(), known: OnceCell::new(), all: OnceCell::new() }
     }
 
     pub fn get(&self, i: usize) -> Option<Thing> {
@@ -75,7 +77,7 @@ impl<'a> Things<'a> {
         let name = if words.is_empty() { sign.into() } else { words.join(" ") };
         // In a box, however far that is scrolled.
         let at = hit.inside.map_or((hit.rect.x, hit.rect.y), |(_, r)| (r.x, r.y));
-        Some(Thing { does, name, sign, page: self.page.clone(), at, of: self.scene.hits.len() })
+        Some(Thing { does, name, sign, page: self.page.clone(), places: self.places.clone(), at, of: self.scene.hits.len() })
     }
 
     /// All that tells it from others, as one text. For what an app calls, that is another one as
@@ -115,23 +117,11 @@ impl<'a> Things<'a> {
             }
         }
         // The only one of its name stays the same, whatever the page around it says, such as "Next"
-        // under a question. Of several, it's the one whose part of the page is the same.
+        // under a question. Of several, no guess at which one it was is always right.
         let named = |all: &[Thing]| (0..all.len()).filter(|i| all[*i].named() == was.named()).collect::<Vec<_>>();
-        let (then_named, now_named) = (named(then), named(now));
-        if let ([_], [one]) = (&then_named[..], &now_named[..]) {
+        let then_named = named(then);
+        if let ([_], [one]) = (&then_named[..], &named(now)[..]) {
             return Some(*one);
-        }
-        let (parts, new_parts) = (self.parts(&then_named), new.parts(&now_named));
-        let part = &parts[then_named.iter().position(|j| *j == i)?];
-        if parts.iter().filter(|p| *p == part).count() == 1 {
-            // Two groups can both have such a part, so all else has to be around it as well, and
-            // there may be only one like that.
-            let mut fits = (0..now_named.len()).filter(|n| self.is_around(i, new, now_named[*n]));
-            if let (Some(n), None) = (fits.next(), fits.next()) {
-                if new_parts[n] == *part {
-                    return Some(now_named[n]);
-                }
-            }
         }
         // One that stayed where it is can say something else now, such as a switch. But not if
         // others do too, or if it was one of several and its page isn't the same without it.
@@ -141,49 +131,26 @@ impl<'a> Things<'a> {
         }
         let there = &now[i];
         let rest = was.page.lines().count() == there.page.lines().count()
-            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name && b.trim() == there.name);
+            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name && b.trim() == there.name || a == was.sign && b == there.sign);
         (there.named() != was.named() && (rest || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1)).then_some(i)
     }
 
     /// Where to go on if what was at `i` is gone: after the nearest one before it that is still
     /// there, which only has to look like it.
     pub fn after(&self, i: usize, new: &Things) -> usize {
-        let before = |things: &Things, i: usize| {
-            let name = things.all()[i].named();
-            let these: Vec<usize> = (0..=i).filter(|j| things.all()[*j].named() == name).collect();
-            let part = things.parts(&these).pop().unwrap_or_default();
-            (name.0, String::from(name.1), part.into_iter().take_while(|l| *l != GAP).collect::<Vec<_>>().join("\n"))
-        };
+        // What comes before it, and its name. That name is enough if no other has it.
         let only = |things: &Things, name| things.all().iter().filter(|t| t.named() == name).count() == 1;
+        let like = |things: &Things, i: usize| {
+            let hits = &things.scene.hits;
+            let from = i.checked_sub(1).map_or(0, |i| hits[i].words.end).min(hits[i].words.start);
+            things.words[from..hits[i].words.end].join("\n")
+        };
         let there = |j: usize| {
-            let name = self.all()[j].named();
+            let (name, was) = (self.all()[j].named(), like(self, j));
             let alone = only(self, name) && only(new, name);
-            (0..new.all().len()).find(|n| new.all()[*n].named() == name && (alone || before(new, *n) == before(self, j)))
+            (0..new.all().len()).find(|n| new.all()[*n].named() == name && (alone || like(new, *n) == was))
         };
         (0..i).rev().take(8).find_map(there).map_or(i.saturating_sub(8), |n| n + 1)
-    }
-
-    /// Whether all that the page said before and after the one at `i` is still before and after this
-    /// one, in the same order. More may have come in between.
-    fn is_around(&self, i: usize, new: &Things, now: usize) -> bool {
-        let (was, is) = (&self.scene.hits[i].words, &new.scene.hits[now].words);
-        let all_in = |old: &[String], new: &[String]| {
-            let mut new = new.iter();
-            old.iter().all(|w| new.any(|n| n == w))
-        };
-        all_in(&self.words[..was.start], &new.words[..is.start]) && all_in(&self.words[was.end..], &new.words[is.end..])
-    }
-
-    /// For each of these, which all have the same name: what the page says between the one before
-    /// it and the one after it.
-    fn parts(&self, these: &[usize]) -> Vec<Vec<&str>> {
-        let places: Vec<_> = these.iter().map(|&i| self.scene.hits[i].words.clone()).collect();
-        (0..places.len()).map(|n| {
-            let before = n.checked_sub(1).map_or(0, |n| places[n].end);
-            let after = places.get(n + 1).map_or(self.words.len(), |p| p.start);
-            let (first, last) = (places[n].start, places[n].end);
-            (before..first).map(|w| self.words[w].as_str()).chain([GAP]).chain((last..after).map(|w| self.words[w].as_str())).collect()
-        }).collect()
     }
 }
 
@@ -202,6 +169,8 @@ impl Thing {
         let moved = |b: &str| self.page.lines().zip(now.page.lines()).any(|(l, m)| l == b && m != b);
         let went_on = |a: &str, b: &str| a == b || wordy(a) == wordy(b) && !moved(b);
         self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign
+            // Another number can be wider, and move what is beside it.
+            && (self.page != now.page || self.places == now.places)
             && self.page.lines().count() == now.page.lines().count()
             && self.page.lines().zip(now.page.lines()).all(|(a, b)| went_on(a, b))
     }

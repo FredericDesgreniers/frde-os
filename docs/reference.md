@@ -215,19 +215,18 @@ The page fills the screen, and the agent is a layer on top of it.
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
 - What you press lights up at once, and it counts when you let go on the same thing. Let go
-  elsewhere to change your mind. In an app it also doesn't count if the page changed by more
-  than a number in the meantime, which may be a clock, since the button may be for something else by then. A finger on a page that still moves only stops it.
-- Space and Enter press what has the focus. It stays on the same thing when others come or
-  go, and nothing has it once nobody can tell which one that is. The only button of its name, such as
-  "Next", counts as the same one whatever the page around it says. A
-  number that goes on in its place is taken for a clock here too. One of several
-  with the same name only keeps it while all that was on the page is still around it in the same
-  order, so it's also lost if something else on the page says something new. If buttons are the items
-  themselves and only one of them says something else, that's taken for a switch. Enter for a
+  elsewhere to change your mind. In an app it also doesn't count if a word or an icon on the
+  page changed in the meantime, since the button may be for something else by then. A number may be
+  a clock, and drawings and colours move all the time in some apps, so those don't count. A finger on a page that still moves only stops it.
+- Space and Enter press what has the focus. The only button of its name, such as "Next", keeps it
+  whatever the page around it says. One of several with the same name keeps it only while all else that
+  is written on the page stays the same, as for a press. Otherwise nothing has it, and Tab goes on from
+  there. If buttons are the items themselves and only one of them says something else, that's taken for
+  a switch. Enter for a
   button that is gone, also with its page, does nothing, even if there is something in the prompt. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
-  The focus stays on its button when others come or go. If that is gone, Tab goes on from there.
+  If what had the focus is gone, Tab goes on from there.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,

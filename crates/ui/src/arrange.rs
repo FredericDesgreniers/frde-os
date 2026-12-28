@@ -1266,6 +1266,26 @@ mod tests {
         }
     }
 
+    /// Each knows its own words, also with another one in it or out of sight, and next to a drawing.
+    #[test]
+    fn words_belong_to_what_they_are_on() {
+        let go = |of: serde_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let s = show(json!({"type": "box", "children": [
+            text("before"),
+            go(json!([text("a"), go(json!([{"type": "icon", "name": "x"}, text("b")])), text("c")])),
+            {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
+            {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
+            text("after"),
+        ]}), 300);
+        let words = s.words();
+        let on: Vec<String> = s.hits.iter().map(|h| words[h.words.clone()].iter().map(|w| w.2.as_str()).collect()).collect();
+        assert_eq!(on, ["abc", "b", "d", "e", "f"]);
+        assert_eq!(s.hits.iter().map(|h| h.sign).collect::<Vec<_>>(), [None, Some("x"), None, None, None]);
+        assert!(s.hits[4].rect.is_empty());
+        assert_eq!(s.says().iter().map(|s| s.1).collect::<String>(), "beforeaxbcdefafter");
+    }
+
     /// Pads that leave enough room for what is inside stay as they were asked for.
     #[test]
     fn one_letter_stands_in_the_middle() {

@@ -216,6 +216,23 @@ impl Scene {
         self.cards.push(r);
     }
 
+    /// All that says something here and where, in the order it was drawn: texts, and icons by name.
+    pub fn says(&self) -> Vec<((i32, i32), &str)> {
+        fn all<'a>(ops: &'a [Op], (x, y): (i32, i32), out: &mut Vec<((i32, i32), &'a str)>) {
+            for op in ops {
+                match op {
+                    Op::Text { rect, text, .. } => out.push(((rect.x + x, rect.y + y), text)),
+                    Op::Icon { rect, name, .. } => out.push(((rect.x + x, rect.y + y), name)),
+                    Op::Group { rect, ops, .. } => all(ops, (rect.x + x, rect.y + y), out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        all(&self.ops, (0, 0), &mut out);
+        out
+    }
+
     /// It went into a group, together with everything from this op on.
     pub(crate) fn forget_caret(&mut self, first: usize) {
         self.caret = self.caret.filter(|c| *c < first);
