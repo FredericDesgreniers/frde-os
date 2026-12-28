@@ -804,7 +804,11 @@ impl Agent {
                 c.put(on, covers, &self.glass.px);
             }
             // The words are there only while the glass is wide enough for them, with their 20 at each side.
-            let room = (panel.w - (open_w - 40)) * 256 / 40;
+            let mut room = (panel.w - (open_w - 40)) * 256 / 40;
+            if opened < 256 {
+                // And high enough, with 16 above the names.
+                room = room.min((panel.h - (head + chat_h + RULE + foot - 16)) * 256 / 16);
+            }
             let seen = ((opened - 96) * 256 / 160).min(room).clamp(0, 256) as u32;
             let words = if seen < 256 && talking { Rect { h: (panel.h - foot).max(0), ..panel }.intersect(&on) } else { Rect::default() };
             let empty = c.read(words);

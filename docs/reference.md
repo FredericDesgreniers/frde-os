@@ -215,7 +215,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
 - What you press lights up at once, and it counts when you let go on the same thing. Let go
-  elsewhere to change your mind.
+  elsewhere to change your mind. A finger on a page that still moves only stops it.
+- Space and Enter press what has the focus. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
 - Click the pill to type in it. The button at its end, a click on what it just said,

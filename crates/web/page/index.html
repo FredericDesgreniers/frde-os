@@ -455,6 +455,8 @@ screen.addEventListener("pointermove", (e) => {
   touch = { x: e.clientX, y: e.clientY, moved: true, across, at, trail };
   if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
+// After a tap, the browser would take the focus from what we just gave it to.
+screen.addEventListener("mousedown", (e) => off.hidden && e.preventDefault());
 // An iPhone only shows its keyboard for a click.
 screen.addEventListener("click", (e) => MAC && touch && !touch.moved && off.hidden && typeAt(place(e)));
 function typeAt([x, y]) {
