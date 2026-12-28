@@ -5,13 +5,13 @@ use alloc::string::String;
 use core::fmt::NumBuffer;
 
 /// The powers of ten that any `f64` needs.
-const FROM: i32 = -292;
+const FROM: i32 = -293;
 const TO: i32 = 324;
 
 /// The first 128 bits of each, rounded up.
 static POWERS: [u128; (TO - FROM + 1) as usize] = powers();
 
-/// Enough words for 10^324, and for 1 / 10^292 with 128 bits to spare.
+/// Enough words for 10^324, and for 1 / 10^293 with 128 bits to spare.
 const WORDS: usize = 19;
 
 const fn powers() -> [u128; (TO - FROM + 1) as usize] {
@@ -75,7 +75,32 @@ const fn powers() -> [u128; (TO - FROM + 1) as usize] {
     out
 }
 
-/// The digits of a positive number, and the power of ten that they are times.
+/// The digits of a positive number, and the power of ten that they are times. This is
+/// `shortest` for the usual numbers, with one multiplication instead of three, as found
+/// by Xiang JunBo and used in Zmij by Victor Zverovich: what is after the point of one
+/// digit less says at once whether that one is enough, and if not, which digit is last.
+fn usual(n: f64) -> (u64, i32) {
+    let bits = n.to_bits();
+    let (part, e) = (bits & ((1 << 52) - 1), (bits >> 52 & 0x7ff) as i32);
+    if part == 0 || e == 0 {
+        return shortest(n);
+    }
+    let (c, q) = (part | 1 << 52, e - 1075);
+    let k = (q * 315_653) >> 20;
+    // Six bits more, so that this is never less than nothing.
+    let h = q + (((-k - 1) * 1_741_647) >> 19) + 7;
+    let g = POWERS[(-k - 1 - FROM) as usize];
+    let c1 = u128::from(c << h);
+    let all = (g >> 64) * c1 + (((g & u128::from(u64::MAX)) * c1) >> 64);
+    let (whole, rest) = ((all >> 70) as u64, (all >> 6) as u64);
+    // How far from `n` it can be and still read back as `n`.
+    let half = ((g >> 64) as u64 >> (7 - h)) + (1 - (c & 1));
+    let (up, down) = (rest.checked_add(half).is_none(), half > rest);
+    let last = if rest == 1 << 62 { 2 } else { ((u128::from(rest) * 10 + (1 << 63) + 6) >> 64) as u64 };
+    ((whole + u64::from(up)) * 10 + last * u64::from(!(up | down)), k)
+}
+
+/// The same for every number.
 fn shortest(n: f64) -> (u64, i32) {
     let bits = n.to_bits();
     let (part, e) = (bits & ((1 << 52) - 1), (bits >> 52 & 0x7ff) as i32);
@@ -130,7 +155,7 @@ pub(crate) fn write(n: f64, out: &mut String) {
         out.push_str(whole.format_into(&mut NumBuffer::new()));
         return out.push_str(".0");
     }
-    let (digits, e) = few(n).unwrap_or_else(|| shortest(n));
+    let (digits, e) = few(n).unwrap_or_else(|| usual(n));
     let mut room = NumBuffer::new();
     let digits = digits.format_into(&mut room);
     // Where the point goes, from the first digit.
