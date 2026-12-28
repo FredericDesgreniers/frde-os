@@ -244,6 +244,29 @@ function view() { return {type: "box", width: third, pad: [third, 8.6], radius: 
     assert_eq!(app.view(&Nothing).unwrap(), serde_json::from_value::<Node>(plain).unwrap());
 }
 
+/// An app from before there were primitives may hold what did nothing then, and would be a mistake now.
+#[test]
+fn an_old_app_still_opens() {
+    let code = r##"
+let state = {n: 0};
+function view() { return [
+  {type: "row", gap: "large", style: {margin: 4}, children: [{type: "text", text: "Hello", size: "large", color: "blurple", weight: 700}]},
+  {type: "input", name: "who", required: true, width: "wide"},
+  {type: "canvas", width: 100, height: 50, stretch: "yes please", id: 7, shapes: [{rect: [0, 0, 5, 5], path: "none"}]},
+  {type: "button", label: "Add", action: () => { state.n++ }}] }
+"##;
+    let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
+    assert_eq!(children[0], serde_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
+    press(&mut app, "Add", json!({}));
+    assert_eq!(app.vars["state"]["n"], 1);
+    // Who writes one now hears about it.
+    let why = try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err();
+    assert!(why.contains("isn't a gap"), "{why}");
+    let blank = "function view() { return {type: 'canvas', width: 9, height: 9, shapes: []} }";
+    assert!(try_out(blank, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err().contains("nothing on it"));
+}
+
 #[test]
 fn trying_out_finds_what_would_break_later() {
     let ok = |_: &Value| Ok(());

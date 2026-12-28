@@ -130,6 +130,8 @@ pub struct Program {
     pub hears: bool,
     /// What others can ask of it, and what each is about.
     pub actions: Vec<(String, String)>,
+    /// Whether every mistake in what it shows counts, as when it's tried out.
+    strict: bool,
 }
 
 /// The host while the code runs from the top.
@@ -153,7 +155,7 @@ impl Program {
         }
         let mut names = parse::Names::default();
         let code = parse::parse(code, &mut names).map_err(|(line, why)| format!("line {line}: {why}"))?;
-        let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false, actions: vec![] };
+        let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
@@ -239,7 +241,7 @@ impl Program {
             }
             Input::Press(p) => {
                 let mut actions = vec![];
-                let tree = show(&mut m, &mut actions).map_err(Fault::Broke)?;
+                let tree = show(&mut m, &mut actions, self.strict).map_err(Fault::Broke)?;
                 m.looked();
                 m.refill(STEPS);
                 let (action, arg) = find(&tree, p).map_err(Fault::Refused)?;
@@ -288,7 +290,7 @@ impl Program {
     pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
         let birth = AtBirth(host, self.born);
         let (mut m, _) = self.wake(vars, host, &birth)?;
-        show(&mut m, &mut vec![])
+        show(&mut m, &mut vec![], self.strict)
     }
 }
 
@@ -328,7 +330,7 @@ fn fitting(vars: &Json) -> Result<(), String> {
     Ok(())
 }
 
-fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
+fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, String> {
     m.looking = true;
     let shown = match m.global("view") {
         Some(f) => m.call(&f, vec![], None).and_then(|v| m.json_of(&v, 0, Some(actions))),
@@ -341,9 +343,18 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
         Some(v) => v,
         None => return Err("view() returned nothing".into()),
     };
-    let node: Node = serde_json::from_value(tree).map_err(|e| format!("view() returned a component that isn't right: {e}"))?;
-    node.validate(&mut |_| Ok(())).map_err(|e| format!("view() returned a component that isn't right: {}", e.0))?;
-    Ok(node)
+    let read = |tree: &Json| {
+        let node = Node::deserialize(tree).map_err(|e| e.to_string())?;
+        node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
+        Ok(node)
+    };
+    // One that is being tried out hears of every mistake. One that is in use may be
+    // from before some of them were mistakes.
+    let node = match read(&tree) {
+        Err(why) if !strict => read(&Node::as_before(&tree)).map_err(|_: String| why),
+        node => node,
+    };
+    node.map_err(|e| format!("view() returned a component that isn't right: {e}"))
 }
 
 /// What there is to see of an app that has no view().
@@ -557,8 +568,10 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
         Ok(cost < TRIAL_STEPS)
     };
     let (mut app, did) = App::start(code, saved, host)?;
+    app.program.strict = true;
     check(did, &app)?;
     let first = app.view(host)?;
+    first.slip().map_err(|e| e.0)?;
     let begun = app.vars.clone();
     for round in 0..3 {
         for _ in 0..if app.program.ticks { 20 } else { 0 } {

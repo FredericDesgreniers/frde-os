@@ -445,3 +445,24 @@ file = "crates/ui/src/arrange.rs"
 code = "width + dots > r.w << 6 && text.pop().is_some()"
 without = "false"
 test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"
+
+[[rule]]
+rule = "A view can't ask for more points than there is memory to draw"
+file = "crates/ui/src/node.rs"
+code = "count.points > MAX_POINTS"
+without = "false"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+[[rule]]
+rule = "What is out of sight in a box that scrolls can still be reached with the keyboard"
+file = "crates/ui/src/layout.rs"
+code = "rect.is_empty() && inside.is_none()"
+without = "rect.is_empty()"
+test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything"
+
+[[rule]]
+rule = "An app from before there were primitives still opens"
+file = "crates/app/src/lib.rs"
+code = "read(&Node::as_before(&tree)).map_err(|_: String| why)"
+without = "Err(why)"
+test = "crates/app/tests/language.rs an_old_app_still_opens"

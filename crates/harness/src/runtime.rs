@@ -825,7 +825,7 @@ impl<D: BlockDevice> Runtime<D> {
                 };
                 let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
                 need(size <= MAX_FILE, "that view is too large")?;
-                tree.validate(&mut |a| parse_command(a).map(|_| ())).map_err(|e| e.0)
+                tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
                 let app = s.views.get(name).filter(|v| v.is_app());

@@ -499,6 +499,10 @@ impl<'a> Ctx<'a> {
                 kids.iter_mut().for_each(|k| k.x += left);
                 base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
                 h += f.pad.0[0] + f.pad.0[2];
+                // Room for the bar that says where you are.
+                if inside.is_some_and(|i| i.0 > w) {
+                    h += 10;
+                }
                 if let Some([a, b]) = f.ratio {
                     h = h.max((w as i64 * b.clamp(1, 1000) as i64 / a.clamp(1, 1000) as i64) as i32);
                 }
@@ -1112,7 +1116,7 @@ mod tests {
         // Never further than the end.
         assert_eq!(days(9999)[2..], [(0, 100), (100, 100), (200, 100)]);
         // A row keeps the width of everything in it, and a height makes it go down.
-        let row = json!({"type": "row", "scroll": true, "gap": 10, "children": [a(json!({"width": 200, "height": 5})), a(json!({"width": 200, "height": 5}))]});
+        let row = json!({"type": "row", "scroll": true, "gap": 10, "align": "start", "children": [a(json!({"width": 200, "height": 5})), a(json!({"width": 200, "height": 5}))]});
         assert_eq!(red(&show(row, 300)), [Rect::new(0, 0, 200, 5), Rect::new(210, 0, 200, 5)]);
         let list = show(json!({"type": "box", "scroll": true, "height": 100, "children": (0..5).map(|_| press("One")).collect::<Vec<_>>()}), 300);
         assert_eq!((list.height, list.scrolls[0].most), (100, (0, 100)));
@@ -1136,7 +1140,7 @@ mod tests {
 
     #[test]
     fn a_word_without_room_is_cut_once() {
-        let s = |w: i32| texts(&show(json!({"type": "text", "text": "Accessibility audit", "size": 11, "width": w}), 300));
+        let s = |w: i32| texts(&show(json!({"type": "box", "children": [{"type": "text", "text": "Accessibility audit", "size": 11, "width": w}]}), 300));
         assert_eq!(s(200), ["Accessibility audit"]);
         assert_eq!(s(80), ["Accessibility", "audit"]);
         let cut = s(40);
@@ -1164,7 +1168,7 @@ mod tests {
         assert!(matches!(node(json!({"type": "row", "children": []})), Node::Row { .. }));
         // What is saved can be read again.
         let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
-            {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill"}]});
+            {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
         let n = node(all);
         assert_eq!(node(serde_json::to_value(&n).unwrap()), n);
     }

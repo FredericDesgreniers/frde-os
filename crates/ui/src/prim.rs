@@ -235,7 +235,7 @@ impl Fill {
         match v {
             Value::String(s) if s.is_empty() => Some(Fill::default()),
             Value::String(s) => Some(Fill(vec![s.clone()])),
-            Value::Array(a) if a.len() == 2 => a.iter().map(|c| c.as_str().map(String::from)).collect::<Option<_>>().map(Fill),
+            Value::Array(a) if a.len() >= 2 => [&a[0], &a[a.len() - 1]].iter().map(|c| c.as_str().map(String::from)).collect::<Option<_>>().map(Fill),
             _ => None,
         }
     }
@@ -452,6 +452,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
         "background" => " Use `fill`.",
         "padding" => " Use `pad`.",
         "tone" => " Use `color`.",
+        "alignSelf" => " Use `x` or `y`.",
         "overflow" => " Use `scroll`.",
         "shadow" | "opacity" | "style" | "class" => " There is no such thing here.",
         "children" => " Put it in a box.",

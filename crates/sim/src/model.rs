@@ -367,13 +367,18 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
         3 => match rng.below(3) {
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
             1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
-            _ => json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": [
-                {"text": w(rng), "at": [rng.below(900), 9]}, {"text": w(rng), "at": [rng.below(900), 9]},
-                {"path": [[0, 0], [rng.below(900), 50], [i32::MAX, i32::MIN]], "width": rng.below(9), "color": "blue/50"},
-                {"arc": [50, 50, rng.below(5000), rng.next() as i32, rng.next() as i32], "width": rng.below(30)},
+            _ => {
+                let mut shapes = vec![
+                    json!({"text": w(rng), "at": [rng.below(900), 9]}), json!({"text": w(rng), "at": [rng.below(900), 9]}),
+                    json!({"path": [[0, 0], [rng.below(900), 50], [i32::MAX, i32::MIN]], "width": rng.below(9), "color": "blue/50"}),
+                    json!({"arc": [50, 50, rng.below(5000), rng.next() as i32, rng.next() as i32], "width": rng.below(30)}),
+                ];
                 // Sometimes far too many.
-                vec![json!({"arc": [400, 400, 4000, 0, 360], "width": 400}); if rng.below(4) == 0 { rng.below(3000) as usize } else { 0 }]
-            ]}),
+                if rng.below(4) == 0 {
+                    shapes.resize(rng.below(3000) as usize, json!({"arc": [400, 400, 4000, 0, 360], "width": 400}));
+                }
+                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": shapes})
+            }
         },
         _ => {
             let children: Vec<_> = (0..rng.below(6)).map(|_| tree(rng, depth + 1)).collect();

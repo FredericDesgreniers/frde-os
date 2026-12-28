@@ -133,7 +133,7 @@ pub enum Node {
         #[serde(default)]
         value: String,
         /// How many lines of it show. With more than one, Enter starts a new line.
-        #[serde(default, skip_serializing_if = "few")]
+        #[serde(default, skip_serializing_if = "none")]
         lines: i32,
         #[serde(flatten)]
         place: Box<Place>,
@@ -171,8 +171,8 @@ pub enum Node {
     File { path: String },
 }
 
-fn few(lines: &i32) -> bool {
-    *lines <= 1
+fn none(lines: &i32) -> bool {
+    *lines == 0
 }
 
 impl Serialize for Node {
@@ -280,6 +280,40 @@ impl Node {
     pub fn validate(&self, action_ok: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), TreeError> {
         let mut count = Count::default();
         self.check(1, &mut count, action_ok)
+    }
+
+    /// Something that is allowed, but that nobody means when they write it.
+    pub fn slip(&self) -> Result<(), TreeError> {
+        let mut blank = false;
+        self.walk(&mut |n| blank |= matches!(n, Node::Canvas { shapes, action, background, .. } if shapes.is_empty() && action.is_null() && matches!(background.as_str(), "" | "clear")));
+        if blank {
+            return Err(TreeError("a canvas has nothing on it: draw something with `shapes`, or leave it out and say in a text that there's nothing yet".into()));
+        }
+        Ok(())
+    }
+
+    /// A component as it was understood before there were primitives. What it had
+    /// besides that did nothing, so an app from then may still say anything there.
+    pub fn as_before(v: &Value) -> Value {
+        let Some(o) = v.as_object() else { return v.clone() };
+        let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
+        let has: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => &["text", "tone", "mono"],
+            "row" | "column" => &["children"],
+            "input" => &["name", "label", "placeholder", "value"],
+            "canvas" => &["width", "height", "background", "shapes", "action"],
+            "card" => &["title", "children"],
+            _ => return v.clone(),
+        };
+        let only = |o: &serde_json::Map<String, Value>, has: &[&str]| o.iter().filter(|(k, _)| *k == "type" || has.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>();
+        let mut out = only(o, has);
+        if let Some(Value::Array(all)) = out.get_mut("children") {
+            all.iter_mut().for_each(|c| *c = Node::as_before(c));
+        }
+        if let Some(Value::Array(all)) = out.get_mut("shapes") {
+            all.iter_mut().filter_map(|s| s.as_object_mut()).for_each(|s| *s = only(s, &shape));
+        }
+        Value::Object(out)
     }
 
     /// Visit everything that can be pressed: its action, what its inputs would
