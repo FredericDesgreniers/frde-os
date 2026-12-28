@@ -546,78 +546,87 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         let text = v.to_string().replace("'diary'", "'NAME'").replace("diary", name);
         text.replace("NAME", &name.replace('\'', "\\\\'"))
     };
-    for ((commands, answer), name) in ways.iter().flat_map(|w| names.map(|n| (w, n))) {
-        if name != "diary" && commands.to_string().contains("'dia'") {
-            continue;
-        }
-        // Nobody has to write the ending, or where the folder is.
-        let whole = name.trim_matches('/').trim_end_matches(".js");
-        let quoted = |n: &str| n.replace('\'', "\\\\'");
-        let given = rename(commands, name).replace("SHORT", &quoted(whole.rsplit('/').next().unwrap())).replace("WHOLE", &quoted(whole));
-        for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
-            // A name is found or not, whenever it was erased.
-            if name != "diary" && !matches!(when, LongBeforeTheModel | After) {
-                continue;
-            }
-            // What was saved or kept before is a copy, and stays.
-            if when == After && (*commands == keeps || *commands == save) {
-                continue;
-            }
-            let what = format!("{given}, {answer:?}, {name} erased {when:?}");
-            let mut d = Desk::new(&[(name, "dear xyzzy")]);
-            d.give(json!({"do": "file.read", "path": name}));
-            let turn = d.rt.state().turns.keys().next().unwrap().to_string();
-            let mut now = 1000;
-            let mut answered = false;
-            let mut asked = vec![];
-            let mut erased = false;
-            let mut erase = |d: &mut Desk, asked: &mut Vec<Start>, long: bool| {
-                // Only once, because another would clean what the first one missed.
-                if !std::mem::replace(&mut erased, true) {
-                    _ = d.rt.submit(now, Actor::User, Command::FileErase { path: name.into() }).unwrap();
+    // Each on a machine of its own, so they can go at the same time.
+    let cases: Vec<_> = ways.iter().flat_map(|w| names.map(|n| (w, n))).collect();
+    std::thread::scope(|threads| {
+        for part in 0..4 {
+            let (cases, rename, keeps, save, send) = (&cases, &rename, &keeps, &save, &send);
+            threads.spawn(move || {
+                for &((commands, answer), name) in cases.iter().skip(part).step_by(4) {
+                    if name != "diary" && commands.to_string().contains("'dia'") {
+                        continue;
+                    }
+                    // Nobody has to write the ending, or where the folder is.
+                    let whole = name.trim_matches('/').trim_end_matches(".js");
+                    let quoted = |n: &str| n.replace('\'', "\\\\'");
+                    let given = rename(commands, name).replace("SHORT", &quoted(whole.rsplit('/').next().unwrap())).replace("WHOLE", &quoted(whole));
+                    for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
+                        // A name is found or not, whenever it was erased.
+                        if name != "diary" && !matches!(when, LongBeforeTheModel | After) {
+                            continue;
+                        }
+                        // What was saved or kept before is a copy, and stays.
+                        if when == After && (commands == keeps || commands == save) {
+                            continue;
+                        }
+                        let what = format!("{given}, {answer:?}, {name} erased {when:?}");
+                        let mut d = Desk::new(&[(name, "dear xyzzy")]);
+                        d.give(json!({"do": "file.read", "path": name}));
+                        let turn = d.rt.state().turns.keys().next().unwrap().to_string();
+                        let mut now = 1000;
+                        let mut answered = false;
+                        let mut asked = vec![];
+                        let mut erased = false;
+                        let mut erase = |d: &mut Desk, asked: &mut Vec<Start>, long: bool| {
+                            // Only once, because another would clean what the first one missed.
+                            if !std::mem::replace(&mut erased, true) {
+                                _ = d.rt.submit(now, Actor::User, Command::FileErase { path: name.into() }).unwrap();
+                            }
+                            while long && !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                                now += 1;
+                                assert!(now < 20_000, "erasing never ends");
+                                asked.extend(d.rt.pump(now).unwrap());
+                            }
+                            assert!(!long || d.rt.state().erasing.is_empty());
+                        };
+                        if matches!(when, BeforeTheModel | LongBeforeTheModel) {
+                            erase(&mut d, &mut asked, when == LongBeforeTheModel);
+                        }
+                        d.rt.effect_done(6000, d.call.id, EffectResult::Ok(format!("{{\"commands\":{}}}", given.replace("TURN", &turn)))).unwrap();
+                        asked.extend(d.rt.pump(6000).unwrap());
+                        if matches!(when, BeforeTheAnswer | LongBeforeTheAnswer) {
+                            erase(&mut d, &mut asked, when == LongBeforeTheAnswer);
+                        }
+                        while let Some(other) = asked.iter().position(|s| !matches!(s.kind, EffectKind::Model { .. })) {
+                            d.rt.effect_done(6000, asked.remove(other).id, answer.clone().unwrap()).unwrap();
+                            asked.extend(d.rt.pump(6000).unwrap());
+                            answered = true;
+                        }
+                        assert!(answered || answer.is_none() || matches!(when, BeforeTheModel | LongBeforeTheModel), "{what}: nothing was asked");
+                        if when == After {
+                            erase(&mut d, &mut asked, false);
+                        }
+                        // The model hears of it once more.
+                        // If it was stopped, nobody asks it any more.
+                        d.call.request = json!(null);
+                        if let Some(call) = asked.pop() {
+                            d.call = call;
+                            d.give(json!({"do": "file.list"}));
+                        }
+                        // Now it only has to end.
+                        erase(&mut d, &mut asked, true);
+                        // The chat is kept, with why a message didn't get there.
+                        let chat = matches!((answer, commands == send), (Some(EffectResult::Failed(_)), true));
+                        let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), serde_json::to_value(d.rt.state()).unwrap()];
+                        left[0][0]["chat"].take();
+                        left[1]["chat"].take();
+                        assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
+                        assert!(chat || !d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+                    }
                 }
-                while long && !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
-                    now += 1;
-                    assert!(now < 20_000, "erasing never ends");
-                    asked.extend(d.rt.pump(now).unwrap());
-                }
-                assert!(!long || d.rt.state().erasing.is_empty());
-            };
-            if matches!(when, BeforeTheModel | LongBeforeTheModel) {
-                erase(&mut d, &mut asked, when == LongBeforeTheModel);
-            }
-            d.rt.effect_done(6000, d.call.id, EffectResult::Ok(format!("{{\"commands\":{}}}", given.replace("TURN", &turn)))).unwrap();
-            asked.extend(d.rt.pump(6000).unwrap());
-            if matches!(when, BeforeTheAnswer | LongBeforeTheAnswer) {
-                erase(&mut d, &mut asked, when == LongBeforeTheAnswer);
-            }
-            while let Some(other) = asked.iter().position(|s| !matches!(s.kind, EffectKind::Model { .. })) {
-                d.rt.effect_done(6000, asked.remove(other).id, answer.clone().unwrap()).unwrap();
-                asked.extend(d.rt.pump(6000).unwrap());
-                answered = true;
-            }
-            assert!(answered || answer.is_none() || matches!(when, BeforeTheModel | LongBeforeTheModel), "{what}: nothing was asked");
-            if when == After {
-                erase(&mut d, &mut asked, false);
-            }
-            // The model hears of it once more.
-            // If it was stopped, nobody asks it any more.
-            d.call.request = json!(null);
-            if let Some(call) = asked.pop() {
-                d.call = call;
-                d.give(json!({"do": "file.list"}));
-            }
-            // Now it only has to end.
-            erase(&mut d, &mut asked, true);
-            // The chat is kept, with why a message didn't get there.
-            let chat = matches!((answer, *commands == send), (Some(EffectResult::Failed(_)), true));
-            let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), serde_json::to_value(d.rt.state()).unwrap()];
-            left[0][0]["chat"].take();
-            left[1]["chat"].take();
-            assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
-            assert!(chat || !d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+            });
         }
-    }
+    });
 }
 
 /// A name in code counts if there is such a file, or was. The start of each is in what the
