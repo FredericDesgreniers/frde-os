@@ -456,8 +456,8 @@ test = "crates/sim/tests/screen.rs fuzz_trees_a"
 [[rule]]
 rule = "What is out of sight in a box that scrolls can still be reached with the keyboard"
 file = "crates/ui/src/layout.rs"
-code = "!rect.is_empty() || inside.is_some()"
-without = "rect.is_empty()"
+code = "inside.is_some()"
+without = "false"
 test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything"
 
 [[rule]]
