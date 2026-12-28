@@ -475,8 +475,15 @@ without = "{ self.scroll_box(*n, (0, dy)); true }"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
 
 [[rule]]
-rule = "What is behind the agent's layer doesn't scroll"
+rule = "Nothing scrolls behind an open conversation"
 file = "crates/shell/src/lib.rs"
-code = "self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y)"
+code = "self.content.contains(x, y) && !self.agent.is_open()"
 without = "self.content.contains(x, y)"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "Nothing scrolls behind the pill or the bubble"
+file = "crates/shell/src/lib.rs"
+code = "!self.agent.covers(x, y)"
+without = "true"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"

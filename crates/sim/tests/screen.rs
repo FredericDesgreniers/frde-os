@@ -752,7 +752,7 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
 #[test]
 fn a_box_and_its_page_take_turns() {
     let code = "let state = {last: 0}; function view() { return {type: 'box', gap: 0, children: [
-        {type: 'box', scroll: true, height: 600, gap: 0, children: Array.from({length: 10}, (_, i) =>
+        {type: 'box', scroll: true, height: 730, gap: 0, children: Array.from({length: 10}, (_, i) =>
             ({type: 'box', height: 100, fill: i ? 'card' : '#ff0000', label: 'Row ' + i, action: () => { state.last = i }}))},
         {type: 'box', height: 100, fill: '#0000ff'}, {type: 'box', height: 2000}]} }";
     let mut d = Desk::new("Rows", code);
@@ -777,14 +777,32 @@ fn a_box_and_its_page_take_turns() {
     d.shell.pan(200, 300, 0, -9000);
     assert_eq!(seen(&mut d), (all, Some(below)));
     // Next to the box it's the page.
-    d.shell.pan(200, below + 20, 0, 50);
+    d.shell.pan(200, below + 9, 0, 50);
     assert_eq!(seen(&mut d).1, Some(below - 50));
-    d.shell.pan(200, below + 20, 0, -50);
+    d.shell.pan(200, below + 9, 0, -50);
+    // A finger takes it along up and down too.
+    d.shell.click(200, 300, d.rt.state());
+    d.shell.drag(200, 260);
+    assert_eq!(seen(&mut d), (60, Some(below)));
+    d.shell.drag(200, 300);
+    assert_eq!(seen(&mut d), (all, Some(below)));
 
-    // The pill is above the box, and so is everything once the conversation is open.
-    d.shell.pan(W / 2, H - 47, 0, 40);
+    // The pill is in front of the box, and leaves the wheel to the page.
+    let (pill, bubble) = (H - 47, H - 100);
+    assert!(pill < below);
+    d.shell.pan(W / 2, pill, 0, 40);
     assert_eq!(seen(&mut d).1, Some(below - 40));
-    d.shell.pan(W / 2, H - 47, 0, -40);
+    d.shell.pan(W / 2, pill, 0, -40);
+    // So does what the agent says.
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "hi".into() }).unwrap();
+    let id = d.rt.pump(d.now).unwrap()[0].id;
+    let reply = serde_json::json!({"say": "word ".repeat(30), "done": true}).to_string();
+    d.rt.effect_done(d.now, id, EffectResult::Ok(reply)).unwrap();
+    seen(&mut d);
+    d.shell.pan(W / 2, bubble, 0, 40);
+    assert_eq!(seen(&mut d).1, Some(below - 40));
+    d.shell.pan(W / 2, bubble, 0, -40);
+    // Everything is behind the conversation.
     d.key(Key::Agent);
     d.shell.pan(200, 300, 0, 40);
     d.key(Key::Agent);

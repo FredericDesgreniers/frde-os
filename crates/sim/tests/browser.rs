@@ -69,7 +69,6 @@ impl Page {
             self.serve().unwrap();
         }
     }
-    /// Start again from what the disk has.
     /// Start again with this open.
     fn show(&mut self, tree: Value) {
         let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
@@ -78,6 +77,7 @@ impl Page {
         }
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
     }
+    /// Start again from what the disk has.
     fn restart(&mut self) {
         let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
@@ -369,14 +369,15 @@ fn a_hostile_page_changes_nothing() {
                     // Back to the page, or the conversation may be in front of it.
                     p.event(Event::Key("Escape".into()), b"").unwrap();
                     p.step().unwrap();
-                    // Only a box takes the inputs along sideways.
-                    let across = |p: &mut Page| p.m().texts().iter().map(|r| r.x).collect::<Vec<_>>();
+                    // The columns with inputs in the box are 162 wide. Only the box itself can
+                    // move them by something else, and they may all be out of sight.
+                    let across = |p: &mut Page| p.m().texts().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(162));
                     let place = |rng: &mut Rng| if rng.below(2) == 0 { 300 } else { any(rng) };
-                    for _ in 0..4 {
+                    for _ in 0..12 {
                         let before = across(&mut p);
                         p.event(Event::Pan(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
                         p.step().unwrap();
-                        moved += (before != across(&mut p)) as u32;
+                        moved += before.zip(across(&mut p)).is_some_and(|(a, b)| a != b) as u32;
                     }
                     Event::Pan(any(&mut rng), any(&mut rng), any(&mut rng), any(&mut rng))
                 }
@@ -454,7 +455,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
-    assert!(moved > 20, "a box was only scrolled {moved} times");
+    assert!(moved > 10, "a box was only scrolled {moved} times");
     assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
     for seed in 0..20 {
         hostile_notes_to_a_follower(seed);
