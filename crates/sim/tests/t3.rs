@@ -1493,6 +1493,39 @@ fn the_first_project() {
     assert_eq!((&sent["runtimeMode"], &sent["interactionMode"], &sent["workspaceStrategy"]), (&json!("approval-required"), &json!("plan"), &json!({"type": "worktree", "baseRef": "main"})));
 }
 
+/// What someone chose for a thread stays when they add or choose another project. The rest is what is usual there.
+#[test]
+fn choices_go_along_to_another_project() {
+    let mut d = Desk::new();
+    let sent = |d: &Desk| { let s = d.w.t3.done.last().unwrap(); (s["runtimeMode"].as_str().unwrap().to_string(), s["interactionMode"].as_str().unwrap().to_string()) };
+    let words = json!({"text": "Tidy up"});
+    d.press("New thread", json!({}));
+    for b in ["Full access", "Ask first", "Plan first", "shop", "Add a project"] {
+        d.press(b, words.clone());
+    }
+    d.press("Add it", json!({"folder": "/home/sam/site"}));
+    d.pass(1500);
+    d.press("Start", words.clone());
+    assert_eq!(sent(&d), ("approval-required".into(), "plan".into()));
+    // Usual is one thing in shop, and another in site.
+    for b in ["All threads", "New thread", "site", "shop", "Ask first", "Full access", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("full-access".into(), "default".into()));
+    for b in ["All threads", "New thread", "shop", "site", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("approval-required".into(), "default".into()), "nobody chose more for site");
+    // An app from before this was kept has no such choices yet.
+    d.press("All threads", json!({}));
+    d.press("New thread", json!({}));
+    d.tell(json!({"do": "app.set", "name": "Threads", "values": {"fresh": {"access": "", "plan": false, "where": "folder", "branch": "", "model": null}}}));
+    for b in ["Plan first", "site", "shop", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("full-access".into(), "plan".into()));
+}
+
 /// The project that was chosen isn't always in the list, as when it was only just added. Nobody else's gets the work.
 #[test]
 fn a_chosen_project_stays() {

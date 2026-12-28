@@ -38,7 +38,7 @@ let drives = {};
 let byHand = "";
 // The terminal is being asked for its news.
 let asking = false;
-let fresh = {access: "", plan: false, where: "folder", branch: "", model: null};
+let fresh = {access: "", plan: false, where: "folder", branch: "", model: null, mine: {}};
 
 function get(path, tag, watch) {
   os({do: "web.request", url: `t3://${path}`, tag, ...(watch ? {watch: true} : {})});
@@ -151,12 +151,8 @@ function heardList(status, a, why) {
   }
   for (const id of a.gone) delete state.threads[id];
   if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects }
-  // The first project can come while someone is writing what to do in it. All they chose stays.
-  if (page === "new" && !state.project && state.projects.length) {
-    state.project = state.projects[0].id;
-    models();
-    if (fresh.where === "worktree") branches();
-  }
+  // The first project can come while someone is writing what to do in it.
+  if (page === "new" && !state.project && state.projects.length) { const was = menu; compose(state.projects[0].id, true); menu = was }
   state.cursor = a.cursor;
   state.problem = "";
   // What is on the screen speaks for itself.
@@ -243,7 +239,7 @@ function heardPut(id, status, a, why) {
   }
   if (s.what === "add") {
     if (s.asked) return {project: a.project};
-    if (page === "add") { state.folder = ""; compose(a.project) }
+    if (page === "add") { state.folder = ""; compose(a.project, true) }
     return;
   }
   if (s.then) tell(s.thread, s.then[0], s.then[1]);
@@ -1062,14 +1058,20 @@ function changesPage() {
 // The computer that a project is on.
 function machine(id) { const p = project(id); return p ? p.machine : (state.machines[0] || {name: ""}).name }
 function models() { more("agents", `agents?on=${encodeURIComponent(machine(state.on ? state.on.head.project : state.project))}`, {}) }
-function compose(id) {
+// With `on`, the thread that is being written goes to another project. What someone chose for it
+// themselves stays, above all what it may do. The rest is what is usual there.
+function compose(id, on) {
+  const mine = on && fresh.mine || {}, before = machine(state.project);
   state.project = id || (project(state.project) ? state.project : (state.projects[0] || {id: ""}).id);
   page = "new"; state.on = null; hears = ""; menu = "";
   const u = state.usual[state.project] || state.usual.any || {};
-  fresh = {access: u.access || "", plan: false, where: u.where || "folder", branch: "", model: u.model || null, branches: null};
+  // Another computer may not have that model.
+  if (machine(state.project) !== before) delete mine.model;
+  fresh = {access: u.access || "", plan: false, where: u.where || "folder", model: u.model || null, ...mine, mine, branch: "", branches: null};
   models();
   if (fresh.where === "worktree") branches();
 }
+function choose(what) { fresh = {...fresh, ...what, mine: {...(fresh.mine || {}), ...what}} }
 function branches() { get(`branches?project=${encodeURIComponent(state.project)}`, `branches ${state.project}`) }
 function usualModel(got) {
   const all = got.agents.filter(a => a.models.length);
@@ -1110,14 +1112,14 @@ function newPage() {
   const may = fresh.access || (got && got.access) || "approval-required", copy = fresh.where === "worktree";
   const titled = p => state.machines.length > 1 ? `${p.title} on ${p.machine}` : p.title;
   const choices = {
-    project: () => [chips([...state.projects.slice(0, 40).map(x => chip(titled(x), x.id === state.project, () => compose(x.id))), chip("Add a project", false, adding, "plus")])],
-    model: () => got ? picker(got, model || {}, m => { fresh.model = m }) : [muted((extra && extra.error) || "Asking which there are.")],
-    access: () => [muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === may, () => { fresh.access = a; menu = "" })))],
+    project: () => [chips([...state.projects.slice(0, 40).map(x => chip(titled(x), x.id === state.project, () => compose(x.id, true))), chip("Add a project", false, adding, "plus")])],
+    model: () => got ? picker(got, model || {}, m => choose({model: m})) : [muted((extra && extra.error) || "Asking which there are.")],
+    access: () => [muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === may, () => { choose({access: a}); menu = "" })))],
     where: () => [
       muted("A copy keeps its changes apart, in a worktree of its own."),
       chips([
-        chip("In the project's folder", !copy, () => { fresh.where = "folder"; menu = "" }, "folder"),
-        chip("In a copy of its own", copy, () => { fresh.where = "worktree"; branches() }, "copy")
+        chip("In the project's folder", !copy, () => { choose({where: "folder"}); menu = "" }, "folder"),
+        chip("In a copy of its own", copy, () => { choose({where: "worktree"}); branches() }, "copy")
       ]),
       copy && fresh.branches && fresh.branches.length > 0 && col([muted("Starting from branch"), chips(fresh.branches.slice(0, 24).map(b => chip(b.name, b.name === fresh.branch, () => { fresh.branch = b.name; menu = "" }))), fresh.branchesLeft && muted("There are more in T3 Code.")], {gap: 6})
     ]
@@ -1138,7 +1140,7 @@ function newPage() {
         p && opens(p ? p.title : "Project", "project", "folder"),
         opens(got && model ? calls(got, model) : "Model", "model", "cpu"), opens(access(may), "access", "shield"),
         opens(copy ? `Own copy${fresh.branch ? ` of ${fresh.branch}` : ""}` : "Project's folder", "where", copy ? "copy" : "house"),
-        chip("Plan first", fresh.plan, () => { fresh.plan = !fresh.plan }, "list", true)
+        chip("Plan first", fresh.plan, () => choose({plan: !fresh.plan}), "list", true)
       ]},
       choices[menu] && card(choices[menu](), {gap: 12})
     ], {gap: 10})
@@ -1154,7 +1156,7 @@ function addPage() {
   const going = Object.keys(state.sent).filter(id => state.sent[id].what === "add" && !state.sent[id].asked).pop(), s = going && state.sent[going];
   const add = f => { const folder = (f.folder || "").trim(); if (folder) { state.folder = folder; if (s) delete state.sent[going]; put("projects", {folder, on: where(), create: !!fresh.create}, "add") } };
   return {type: "box", max: 860, gap: 16, children: [
-    head("Add a project", "A folder that agents work in", button("Cancel", () => compose(""))),
+    head("Add a project", "A folder that agents work in", button("Cancel", () => compose("", true))),
     state.machines.length > 1 && chips(state.machines.map(m => chip(m.name, m.name === where(), () => { fresh.on = m.name; browse("~/") }))),
     row([{type: "input", name: "folder", value: state.folder || "", placeholder: "~/Code/shop", focus: true, width: "fill"}, button("Look", f => { const p = (f.folder || "").trim(); browse(p ? p.endsWith("/") ? p : `${p}/` : "~/") }), button("Add it", add, true)]),
     chips([chip("Make the folder if it isn't there", !!fresh.create, () => { fresh.create = !fresh.create }, "folder")]),
