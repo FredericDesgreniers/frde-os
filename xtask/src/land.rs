@@ -1,5 +1,5 @@
 //! The way into main: up to date, reviewed, checked, and only then moved.
-use crate::{check, e2e, passed::turn, rules, site, vm::root};
+use crate::{check, e2e, passed::turn, rules, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -153,21 +153,36 @@ pub fn land(owner_said_yes: bool) {
     or_stop(prepare(&dir, owner_said_yes));
     // One after another, or main moves during the checks and they were for nothing.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
-    let _turn = std::env::var_os(HAS_TURN).is_none().then(|| turn("landing"));
+    let again = std::env::var_os(HAS_TURN);
+    let turn = again.is_none().then(|| turn("landing", true));
     let commit = or_stop(prepare(&dir, owner_said_yes));
+    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, "and publishes").status().expect("run ./os");
     if commit != before {
         // Main may have brought new checks, and this program still has the old ones.
         println!("merged main, starting again with its checks");
         // It's still our turn, or whoever lands next would make us start again and again.
-        let again = Command::new(dir.join("os")).args(std::env::args().skip(1)).env(HAS_TURN, "1").status().expect("run ./os");
-        exit(again.code().unwrap_or(1));
+        let status = os(&std::env::args().skip(1).collect::<Vec<_>>());
+        if !status.success() {
+            exit(status.code().unwrap_or(1));
+        }
+    } else {
+        check::run(true);
+        e2e::run(&[], true);
+        or_stop(advance(&dir, &commit));
+        println!("main is now at {commit}");
     }
-    check::run();
-    e2e::run(&[]);
-    or_stop(advance(&dir, &commit));
-    println!("main is now at {commit}");
-    if let Err(why) = site::publish() {
-        eprintln!("main has moved, but the website still has the version before it: {why}\nSolve that, and then run `./os publish`.");
+    // Whoever started us has the turn, and publishes it. A program from before this rule
+    // says "1", and leaves it to us.
+    if again.is_some_and(|a| a != "1") {
+        return;
+    }
+    // Main is where it should be, so the next one can start.
+    drop(turn);
+    if !os(&["publish".into()]).success() {
+        if or_stop(git(&dir, &["rev-parse", "main"])) != commit {
+            return println!("main has moved on, and whoever moved it puts this online too");
+        }
+        eprintln!("main has moved, but the website still has the version before it.\nSolve that, and then run `./os publish`.");
         exit(1);
     }
 }

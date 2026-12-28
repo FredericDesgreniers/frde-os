@@ -1,6 +1,6 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
-use crate::{land::{git, Res}, vm::root};
+use crate::{land::{git, Res}, passed::turn, vm::root};
 use sha1::{Digest, Sha1};
 use std::{fs, path::{Path, PathBuf}, process::Command, thread, time::Duration};
 
@@ -96,6 +96,8 @@ pub fn build(site: &Path) -> Res<()> {
 
 /// Put main on the website, and wait until it's there.
 pub fn publish() -> Res<()> {
+    // One after another, or the page never shows what the first one waits for.
+    let _turn = turn("publishing", false);
     let copy = root().join("run/site");
     push(&root(), WEBSITE, &copy, &|site| {
         // Everything in it is built here, so what we no longer build has to go.

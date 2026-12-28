@@ -1,17 +1,18 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
     e2e, names,
-    passed::{hash, turn, Passed},
+    passed::{each, hash, turn, Passed, Turn},
     rules, site,
     vm::{root, TARGET},
 };
 use fos_json::{json, FromJson, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs,
     path::Path,
     process::Command,
     thread,
+    time::Instant,
 };
 
 #[derive(FromJson)]
@@ -185,36 +186,48 @@ pub fn usual() -> bool {
     ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none())
 }
 
+/// Test programs running at once. Most use all cores for a while, and then wait for one
+/// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
+const PROGRAMS: usize = 3;
+/// They start first, so that none of them is left to run alone at the end. Of those that need
+/// much memory, only two start together. If this is out of date, it only takes longer.
+const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
+
 /// Run the test programs that haven't passed exactly as they are now, and those
 /// that can end differently. `turn` waits until we may use the whole computer.
-fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<File>) -> bool {
-    let built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
-    // Only then look at what passed, because it can fail for someone else while we wait.
-    let _turn = turn();
-    let (mut ok, mut ran) = (true, 0);
-    for (p, before) in built {
+fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
+    let mut built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
+    built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.rs")).unwrap_or(SLOWEST.len()));
+    let turn = turn();
+    let start = Instant::now();
+    let all = each(&built, PROGRAMS, turn.as_ref(), |(p, before)| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file);
-        if remember && passed.has(&name, &before) {
-            continue;
+        // Only now, because it can fail for someone else while we wait for our turn.
+        if remember && passed.has(&name, before) {
+            return None;
         }
-        ran += 1;
         // Also when someone stops us, an earlier pass says nothing any more.
         passed.remove(&name);
         let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
-            ok = false;
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-        } else if hash(&[p.path.as_ref()]) != before {
-            // Someone built another one while we waited or ran, so it's not known which one passed.
-            ok = false;
-            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
-        } else if remember {
-            passed.add(&name, &before);
+            return Some(false);
         }
-    }
+        if hash(&[p.path.as_ref()]) != *before {
+            // Someone built another one while we waited or ran, so it's not known which one passed.
+            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+            return Some(false);
+        }
+        if remember {
+            passed.add(&name, before);
+        }
+        Some(true)
+    });
+    let ran = all.iter().flatten().count();
+    let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
-        println!("ok     tests ({ran} programs ran, {} are the same as when they passed)", programs.len() - ran);
+        println!("ok     tests ({ran} programs ran, {} are the same as when they passed, {} s)", programs.len() - ran, start.elapsed().as_secs());
     }
     ok
 }
@@ -302,7 +315,8 @@ fn layers() -> Layers {
     from_toml(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
 }
 
-pub fn run() {
+/// `landing` goes before the checks of others.
+pub fn run(landing: bool) {
     stop_if("layers", &problems(&layers(), &crates()));
     // Side by side, because each spends much of its time waiting.
     let strict = ["--", "-D", "warnings"];
@@ -328,7 +342,7 @@ pub fn run() {
         });
         let programs = programs();
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests"))),
+            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -338,12 +352,12 @@ pub fn run() {
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
     stop_if("attacks", &missing(&layers(), &running(&programs)));
-    rules_only();
+    rules_only(landing);
 }
 
 /// Only the last part, for whoever works on a rule or its test.
-pub fn rules_only() {
-    stop_if("rules", &rules::problems(&root()));
+pub fn rules_only(landing: bool) {
+    stop_if("rules", &rules::problems(&root(), landing));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
