@@ -304,7 +304,7 @@ impl<D: BlockDevice> Tab<D> {
             // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();
-                if let Event::Size(..) | Event::CanConnect = event {
+                if let Event::Size(..) | Event::Covered(_) | Event::CanConnect = event {
                     f.surface.input(event, &nothing);
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(intent.into(), &self.name, &mut self.out);

@@ -14,7 +14,7 @@ const RADIUS: i32 = 27;
 const CHIP: i32 = 30;
 /// Space the pill takes at the bottom of the screen.
 pub const FOOT: i32 = PILL + 2 * BOTTOM + 6;
-const PACE: i64 = 70;
+pub const PACE: i64 = 70;
 const FADE: i64 = 110;
 /// How long the hint stays before the pill makes room for a game.
 const HINT_MS: u64 = 3000;
@@ -185,6 +185,8 @@ pub enum Touch {
 
 /// What the pill shows.
 pub struct Talk<'a> {
+    /// How much a phone's keyboard covers at the bottom, now and once it has moved.
+    pub covered: (i32, i32),
     pub prompt: &'a str,
     pub marked: Selection,
     pub notice: Option<&'a str>,
@@ -356,6 +358,7 @@ impl Agent {
     /// Returns what part of the screen that touched.
     pub fn draw(&mut self, state: &State, talk: &Talk, (page, fresh): (&[u32], Rect), c: &mut Canvas, fonts: &mut Fonts, t: &Theme) -> Rect {
         let full = c.size;
+        let (bottom, bottom_then) = (full.h - talk.covered.0, full.h - talk.covered.1);
         let waiting = !state.turns.is_empty() && state.network.is_none();
         self.working = !state.turns.is_empty() && !waiting;
         self.orbit.aim(if self.working { 256 } else { 0 });
@@ -379,7 +382,7 @@ impl Agent {
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 26);
         let mut chat_h = 0;
         if talking {
-            let most = (full.h - 2 * BOTTOM - 24 - head - foot).max(60);
+            let most = (bottom_then - 2 * BOTTOM - 24 - head - foot).max(60);
             let news = self.listen_again(state, open_w - 40, fonts);
             if news {
                 self.above = Above::default();
@@ -394,7 +397,7 @@ impl Agent {
             // Nothing to move from yet.
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
-        let panel = Rect::new((full.w - self.w.get()) / 2, full.h - BOTTOM - self.h.get(), self.w.get(), self.h.get());
+        let panel = Rect::new((full.w - self.w.get()) / 2, bottom - BOTTOM - self.h.get(), self.w.get(), self.h.get());
 
         let line = |(i, part): (usize, Range<usize>)| {
             let mut stops = stops(fonts, body, talk.prompt, part.clone());
@@ -446,7 +449,7 @@ impl Agent {
         let bubble_w = (said_w + words.undo.map_or(0, |_| undo_w + 6)).max(hint_w).max(wide) + 36;
         let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
-        self.bubble_at = Rect::new((full.w - bubble_w) / 2, full.h - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
+        self.bubble_at = Rect::new((full.w - bubble_w) / 2, bottom - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
         let visible = self.bubble.get() as u32;
         for (r, _) in &mut self.offers {
             (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
@@ -458,7 +461,7 @@ impl Agent {
         let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
 
         // Everything keeps its distance to the bottom while the panel grows.
-        let (left, top) = ((full.w - open_w) / 2, full.h - BOTTOM - foot - chat_h - head);
+        let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - chat_h - head);
         for (r, _, _) in &mut chips {
             (r.x, r.y) = (r.x + left + 16, r.y + top + 16);
         }
