@@ -287,7 +287,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
 #[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
 #[test] fn random_input_b() { random_input(40..80, false) }
 // Seed 575 once changed a page that was still coming in.
-#[test] fn random_input_c() { random_input(560..600, false) }
+#[test] fn random_input_c() { random_input(560..604, false) }
 
 #[test]
 fn field_values_stay_data() {
@@ -3211,36 +3211,107 @@ fn it_can_be_calm() {
     assert!(column(&at) == column(&d.draw()));
 }
 
-/// The knob of the timeline follows the hand, and the page what the knob says.
-#[test]
-fn the_timeline_can_be_dragged() {
+/// History after a few things happened, how high its timeline is, and the first and last place of its knob.
+fn timeline() -> (Desk, i32, (i32, i32)) {
     let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
     (0..20).for_each(|i| d.typed(&format!("/write file{i} x")));
     d.key(Key::F(3));
     d.draw();
-    // On the line, which is as wide as the page of 720.
-    let y = (80..300).find(|y| {
-        d.shell.click(W / 2, *y, d.rt.state());
+    d.pass(20);
+    // The page comes in from the side.
+    for _ in 0..50 {
+        d.shell.glide(100);
         d.draw();
-        d.pass(20);
-        d.shell.moment().is_some()
-    });
-    let y = y.expect("no timeline");
-    let middle = d.shell.moment().unwrap();
-    d.draw();
-    d.shell.click(W / 2, y, d.rt.state());
-    d.shell.drag(W / 2 - 100, y);
-    d.shell.drag(W / 2 - 200, y);
+    }
+    let line = d.shell.read().into_iter().find(|w| matches!(w.role, Role::Timeline(_))).expect("no timeline").rect;
+    (d, line.y + line.h / 2, (line.x + 9, line.x + line.w - 9))
+}
+
+/// Where the middle of the knob is, which is the only white on its line.
+fn knob(d: &mut Desk, y: i32) -> i32 {
     d.draw();
     d.pass(20);
+    let px = d.draw();
+    let white: Vec<i32> = (0..W).filter(|x| px[(y * W + x) as usize] == 0xffffff).collect();
+    assert!(white.len() > 9, "the knob isn't at this height");
+    (white[0] + white[white.len() - 1]) / 2
+}
+
+/// The knob of the timeline stays under the hand, and the page shows what the knob says.
+#[test]
+fn the_timeline_can_be_dragged() {
+    let (mut d, y, (first, last)) = timeline();
+    let near = |a: i32, b: i32| (a - b).abs() <= 1;
+    assert!(near(knob(&mut d, y), last));
+    // Pressed anywhere, it comes to the pointer.
+    d.shell.down(W / 2, y, d.rt.state());
+    let at = knob(&mut d, y);
+    assert!(near(at, W / 2), "{at}");
+    let middle = d.shell.moment().unwrap();
+    // A slow hand moves it as far as a fast one, though there are fewer moments than pixels.
+    for x in (W / 2 - 150..W / 2).rev() {
+        d.shell.drag(x, y + 90);
+        let at = knob(&mut d, y);
+        assert!(near(at, x), "{at} and not {x}");
+    }
     let earlier = d.shell.moment().unwrap();
     assert!(earlier < middle, "{earlier} {middle}");
-    // A finger, and far beyond the end.
-    d.draw();
-    d.shell.pan(W / 2, y, i32::MIN, 0);
-    d.draw();
-    d.pass(20);
+    // Beyond an end it waits there until the hand is back.
+    for (x, stays) in [(first - 200, first), (first - 60, first), (first + 40, first + 40), (last + 200, last), (last + 50, last)] {
+        d.shell.drag(x, y);
+        let at = knob(&mut d, y);
+        assert!(near(at, stays), "{at} and not {stays} for {x}");
+    }
     assert_eq!(d.shell.moment(), None);
+    // Let go, it goes to the moment that it chose, and the pointer no longer moves it.
+    d.shell.drag(first + 200, y);
+    let held = knob(&mut d, y);
+    let chosen = d.shell.moment();
+    d.shell.up(first + 200, y, d.rt.state());
+    let rests = knob(&mut d, y);
+    assert!((rests - held).abs() < 20, "{rests} {held}");
+    d.shell.drag(last, y);
+    assert_eq!((knob(&mut d, y), d.shell.moment()), (rests, chosen));
+    // Taken at its edge, it doesn't jump, and neither does a click change the moment.
+    d.shell.down(rests + 6, y, d.rt.state());
+    assert_eq!((knob(&mut d, y), d.shell.moment()), (rests, chosen));
+    d.shell.drag(rests + 106, y);
+    assert_eq!(knob(&mut d, y), rests + 100);
+}
+
+/// A finger moves the timeline like a pointer does, and only while it's on the glass.
+#[test]
+fn a_finger_drags_the_timeline() {
+    let (mut d, y, (first, last)) = timeline();
+    d.shell.finger(Some((last, y)));
+    // The browser says where a finger was once it moved some way.
+    for i in 1..=100 {
+        d.shell.pan(last - 8, y, 3, 0);
+        assert!((knob(&mut d, y) - (last - 3 * i)).abs() <= 1);
+    }
+    d.shell.pan(last - 8, y, 9000, 0);
+    assert!((knob(&mut d, y) - first).abs() <= 1);
+    d.shell.pan(last - 8, y, -9000, 0);
+    assert!((knob(&mut d, y) - (last - 300)).abs() <= 1);
+    d.shell.finger(None);
+    let rests = (knob(&mut d, y), d.shell.moment());
+    assert!(rests.1.is_some());
+    // What it set in motion goes on elsewhere, but not here.
+    d.shell.pan(last - 8, y, 40, 0);
+    assert_eq!((knob(&mut d, y), d.shell.moment()), rests);
+    // A tap brings the knob there.
+    d.shell.finger(Some((W / 2, y)));
+    d.shell.finger(None);
+    d.shell.click(W / 2, y, d.rt.state());
+    assert!((knob(&mut d, y) - W / 2).abs() < 20);
+    assert_ne!(d.shell.moment(), rests.1);
+    // However far something says that it moved, the knob stays on the line.
+    d.shell.finger(Some((W / 2, y)));
+    for (by, end) in [(i32::MIN, last), (i32::MIN, last), (i32::MAX, first), (i32::MAX, first), (i32::MAX, first), (i32::MIN, last)] {
+        (0..2).for_each(|_| d.shell.pan(W / 2, y, by, 0));
+        assert!((knob(&mut d, y) - end).abs() <= 1);
+        assert_eq!(d.shell.moment().is_none(), end == last);
+    }
 }
 
 /// Someone who changes their mind lets go somewhere else. Until then, what is pressed is lit.
