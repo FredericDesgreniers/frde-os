@@ -203,7 +203,7 @@ rule = "Where the past is damaged, the closest moment before it is shown"
 file = "crates/harness/src/past.rs"
 code = "if new.is_none() { chapter_before(log, &e) } else { None }"
 without = "None"
-test = "crates/sim/tests/history.rs damaged_history_b"
+test = "crates/sim/tests/history.rs damaged_history_c"
 
 [[rule]]
 rule = "Damage to one copy of history is found while the other is good"

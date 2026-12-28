@@ -400,6 +400,8 @@ fn search_goes_through_all_of_history() {
 }
 
 #[test] fn damaged_history_b() { damaged_history(102..104) }
+// Several of these lose the beginning of a chapter, which has to stay so for its rule.
+#[test] fn damaged_history_c() { damaged_history(104..107) }
 
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
