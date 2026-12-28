@@ -475,7 +475,7 @@ function pairing() {
     head("Threads", "Your coding agents in T3 Code, on this computer."),
     card([
       text("Connect it once, as you would a phone", {size: 18, bold: true}),
-      text("In T3 Code on your phone or computer, make a pairing link under Settings, Sharing & access. Then paste it here, or only its code."),
+      text("In T3 Code on your phone or computer, make a pairing link under Settings, Sharing & access. Then press this, and paste it in the box that comes up."),
       row([button("Connect a computer", connect, true)]),
       muted("Your threads appear by themselves. The link works once, and the sign-in stays outside of this system.")
     ], {gap: 14}),

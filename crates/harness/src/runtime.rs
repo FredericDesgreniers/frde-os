@@ -230,13 +230,14 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// This build may be newer than the one that an app was installed from. The app stays as it is
-    /// until someone wants the new one, so this only makes it known, once for each version.
+    /// until someone wants the new one, so this only makes it known, once for each version. Whoever
+    /// undoes an update didn't want that one, so it isn't offered again either.
     fn look_for_newer(&mut self) {
         for app in self.library {
             let Some(v) = self.state.views.get(app.name).filter(|v| app.made(v)) else { continue };
             let (version, newer) = (app.version(), v.code != app.code);
-            // One that was changed here isn't older because of that.
-            if v.offered != version && (newer || v.newer) {
+            // Also when it's the same code, because one that is changed here later isn't older because of that.
+            if v.offered != version {
                 self.emit(&Actor::System, Body::AppOffered { name: app.name.into(), version, newer });
             }
         }

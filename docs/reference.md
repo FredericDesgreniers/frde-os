@@ -605,13 +605,13 @@ so T3 Code goes on running where it is.
 
 `/install Threads`, open it, and press **Connect a computer**. In T3 Code, on your phone or a computer, open
 Settings, then Sharing & access, make a pairing link and copy it. Paste it in the box that came up, and your
-threads appear. If the computer isn't in your tailnet, choose its T3 Connect address for the link. An address in your local network only works for the computer that runs this system. Only the
-code of the link works too. It goes to T3 Code on the computer that runs this system, unless you fill in another address. More
+threads appear. If the computer isn't in your tailnet, choose its T3 Connect address for the link. An address in your local network only works for the computer that runs this system. In that
+box, only the code of the link works too. It goes to T3 Code on the computer that runs this system, unless you fill in another address. More
 computers are added the same way, one link each, and **Computers** below the list also removes them.
 
 That box (`xtask/src/pairing.html`) belongs to the pages that show the machine in a browser, and not to the system: the link is a key,
 and never gets into the system or its log. For the same reason, a pairing link that you paste anywhere
-else on that page opens the box. The page itself is plain HTTP, so it only takes a link on the computer that
+else on that page opens the box. Only the code can't be recognised, so don't paste that elsewhere. The page itself is plain HTTP, so it only takes a link on the computer that
 runs the system, or over Tailscale. What passes a page with `--port` on to others has to be private too.
 Without a browser, or by hand:
 
