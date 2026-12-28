@@ -143,8 +143,29 @@ fn fuzz_replies() {
     assert!(installed > 10, "only {installed} extensions were installed");
 }
 
-/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it.
+/// In three parts at once, because it takes long.
 fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
+    let part = (seeds.end - seeds.start).div_ceil(3);
+    let (mut partial, mut past, mut moved) = (0, 0, 0);
+    std::thread::scope(|s| {
+        let from = seeds.clone().step_by(part as usize);
+        let parts: Vec<_> = from.map(|n| s.spawn(move || random_inputs(n..(n + part).min(seeds.end), scrolls))).collect();
+        for p in parts {
+            let (a, b, c) = p.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (partial, past, moved) = (partial + a, past + b, moved + c);
+        }
+    });
+    if scrolls {
+        assert!(moved > 20, "a box was only scrolled {moved} times");
+        return;
+    }
+    assert!(partial > 500, "only {partial} partial frames");
+    assert!(past > 10, "only {past} clicks in the past");
+}
+
+/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it. Returns how many
+/// frames were partial, how many clicks were in the past, and how often a box was scrolled.
+fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let (mut partial, mut past, mut moved) = (0, 0, 0);
@@ -275,17 +296,14 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
         }
     }
-    if scrolls {
-        assert!(moved > 20, "a box was only scrolled {moved} times");
-        return;
-    }
-    assert!(partial > 500, "only {partial} partial frames");
-    assert!(past > 10, "only {past} clicks in the past");
+    (partial, past, moved)
 }
-#[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
-#[test] fn random_input_b() { random_input(40..80, false) }
+// Each seed has about 12 partial frames, give or take 45 for 40 of them, so with fewer than
+// 60 it's luck whether there are enough.
+#[test] fn random_input_a() { random_input(0..60, false); random_input(0..12, true) }
+#[test] fn random_input_b() { random_input(60..120, false) }
 // Seed 575 once changed a page that was still coming in.
-#[test] fn random_input_c() { random_input(560..604, false) }
+#[test] fn random_input_c() { random_input(560..620, false) }
 
 #[test]
 fn field_values_stay_data() {
