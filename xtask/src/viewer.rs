@@ -10,11 +10,12 @@ use crate::{
     web,
 };
 use fos_json::{json, Value};
+use fos_t3::trust;
 use std::{
     collections::VecDeque,
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, TcpListener, TcpStream, UdpSocket},
     os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
     sync::{
@@ -65,9 +66,8 @@ pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
     thread::spawn(move || {
         for s in listener.incoming().flatten() {
             let v = v.clone();
-            // A pairing link is a key, and this page isn't encrypted. So only where nobody can read along it may be asked for.
-            let private = s.peer_addr().is_ok_and(|a| fos_t3::trust::may_reach(false, a.ip()));
-            thread::spawn(move || v.serve(s, private));
+            let Ok(from) = s.peer_addr() else { continue };
+            thread::spawn(move || v.serve(s, from.ip()));
         }
     });
     Ok(address)
@@ -107,7 +107,9 @@ fn host() -> String {
 }
 
 impl Viewer {
-    fn serve(&self, s: TcpStream, private: bool) {
+    fn serve(&self, s: TcpStream, from: IpAddr) {
+        // A pairing link is a key, and this page isn't encrypted. So it may only be asked for where nobody can read along.
+        let private = trust::may_reach(false, from);
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let Some(r) = web::read(&s) else { return };
@@ -329,12 +331,12 @@ fn links_only_from_where_nobody_reads_along() {
         mouse: Mutex::new(None),
         t3: t3.clone(),
     });
-    for private in [false, true] {
+    for (from, private) in [("192.168.1.5", false), ("8.8.8.8", false), ("100.64.0.1", true), ("127.0.0.1", true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         tcp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
         let (v, s) = (v.clone(), listener.accept().unwrap().0);
-        thread::spawn(move || v.serve(s, private));
+        thread::spawn(move || v.serve(s, from.parse().unwrap()));
         let (mut page, _) = tungstenite::client("ws://localhost/key/live", tcp).unwrap();
         let mut hear = || page.read().ok().map(|m| fos_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
         assert_eq!(hear(), Some(json!({"private": private})));

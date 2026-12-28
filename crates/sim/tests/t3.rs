@@ -1355,6 +1355,18 @@ fn what_the_agent_can_do() {
     assert!(run(&mut d, "threads", json!({"state": "asks"})).contains(THREAD));
     let read = run(&mut d, "read", json!({"id": THREAD}));
     assert!(read.contains("It was the cookie."), "{read}");
+    // Nothing is left out without a word, and the rest can be read.
+    for n in 0..20 {
+        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Part {n}. {}", "long ".repeat(8000))}));
+    }
+    d.pass(1000);
+    let long = run(&mut d, "read", json!({"id": THREAD}));
+    let after = |what: &str| long.split(what).nth(1).unwrap_or_else(|| panic!("{long}")).trim_start_matches(['\\', '"', ':', ' ']).chars().take_while(|c| !"\\\"".contains(*c)).collect::<String>();
+    assert!(long.contains("is only its start"), "{long}");
+    let rest = run(&mut d, "read", json!({"id": THREAD, "item": after("item\\"), "from": 15_000}));
+    assert!(rest.contains("long long"), "{rest}");
+    let before = run(&mut d, "read", json!({"id": THREAD, "before": after("with before")}));
+    assert!(before.contains("conversation") && before.contains("Part"), "{before}");
     // It takes the item from what it read.
     let at = read.find("item").unwrap_or_else(|| panic!("{read}"));
     let item: String = read[at + 4..].trim_start_matches(['\\', '"', ':', ' ']).chars().take_while(|c| !"\\\"".contains(*c)).collect();
@@ -1709,6 +1721,14 @@ fn the_agent_in_a_terminal() {
         assert!(d.steps.is_empty() && format!("{:?}", d.seen).contains(shows), "{with}: {:?}", d.seen);
     }
     assert_eq!(d.w.t3.ran, ["git status"]);
+    // What it prints comes whole, and what the terminal itself has dropped is said.
+    d.w.t3.prints(THREAD, "term-1", &(0..400).map(|n| format!("line {n} {}\r\n", "x".repeat(60))).collect::<String>());
+    d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "terminal", "with": {"id": THREAD}}])];
+    d.seen.clear();
+    d.tell(json!({"do": "prompt", "text": "go"}));
+    d.pass(6000);
+    let read = format!("{:?}", d.seen);
+    assert!(read.contains("line 120 ") && read.contains("line 399 ") && read.contains("lines before these are gone"), "{read}");
     d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "add_project", "with": {"folder": "/home/sam/notes"}}])];
     d.tell(json!({"do": "prompt", "text": "go"}));
     d.pass(3000);

@@ -558,17 +558,14 @@ impl Screen {
         })
     }
 
-    /// The last lines as plain text.
-    pub fn words(&self, most: usize) -> String {
+    /// All lines that are kept, as plain text, and how many came before them.
+    pub fn words(&self) -> (String, u64) {
         let pen = self.lines.len() - self.rows + self.pen.row;
         let mut out: Vec<String> = self.lines.iter().take(pen + 1).map(plain).collect();
         if self.before.is_some() {
             out = self.lines.iter().map(plain).collect();
         }
-        let all = out.join("\n");
-        let all = all.trim_end();
-        let from = all.ceil_char_boundary(all.len().saturating_sub(most));
-        all[from..].into()
+        (out.join("\n").trim_end().into(), self.first)
     }
 }
 
@@ -654,7 +651,7 @@ mod tests {
         ] {
             assert_eq!(rows(&after(written)), shows, "{written:?}");
         }
-        assert!(after("a\x1b[?1049hvim").words(99).ends_with("vim"));
+        assert!(after("a\x1b[?1049hvim").words().0.ends_with("vim"));
     }
 
     #[test]

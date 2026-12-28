@@ -367,7 +367,7 @@ function drive(n, a, status, why) {
     d.opened = true;
     return go("open", {}, "opened");
   }
-  if (d.last) return over({shows: a.text.slice(-8000), state: a.state, ...(a.code !== null && a.code !== undefined ? {code: a.code} : {}), ...(a.busy ? {busy: "something still runs: look again later"} : {})});
+  if (d.last) return over({...(a.before ? {left_out: `${a.before} lines before these are gone, because a terminal keeps 300. Let the command write to a file, and read that in parts`} : {}), shows: a.text, state: a.state, ...(a.code !== null && a.code !== undefined ? {code: a.code} : {}), ...(a.busy ? {busy: "something still runs: look again later"} : {})});
   if ((d.text || d.key) && !d.typed) { d.typed = true; return go("write", {seen: a.cursor, text: d.text, ...(d.key ? {key: d.key} : {})}, "typed") }
   d.last = true;
   get(`${shellAt(d)}?words=1`, `drive ${n}`);
@@ -1190,16 +1190,15 @@ function which(w) {
 function forAgent(what, id, a, why) {
   if (!a) return {error: why};
   if (what === "find") return a;
-  let room = 14000;
-  const items = [];
-  for (const i of a.items.slice().reverse()) {
-    const {id, k, ...rest} = i, body = {...rest, ...(rest.text ? {text: rest.text.slice(0, 5000)} : {})};
-    const line = {kind: k, ...(k === "ask" ? {item: id} : {}), ...body};
-    room -= JSON.stringify(line).length;
-    if (room < 0) break;
-    items.unshift(line);
-  }
-  return {title: a.head && a.head.title, working: !!(a.head && a.head.run), conversation: items};
+  // All of one item, or a part of a very long one.
+  if (!a.items) return a;
+  const items = a.items.map(({id, k, ...rest}) => ({kind: k, ...(k === "ask" || rest.more ? {item: id} : {}), ...rest}));
+  return {
+    ...(a.head ? {title: a.head.title, working: !!a.head.run} : {}),
+    ...(a.earlier && a.items.length ? {left_out: `more came before this: read again with before: "${a.items[0].id}"`} : {}),
+    ...(items.some(i => i.more) ? {cut: "what has `more` is only its start: give its item to read all of it"} : {}),
+    conversation: items
+  };
 }
 function begin(a, why) {
   const w = waiting;
@@ -1216,10 +1215,16 @@ const actions = {
     run(w) {
       const words = String((w && w.words) || "").toLowerCase();
       const all = Object.values(state.threads).filter(t => (!w || !w.state || t.state === w.state) && `${t.title} ${(project(t.project) || {title: ""}).title}`.toLowerCase().includes(words)).sort((a, b) => b.at - a.at);
-      return {threads: all.slice(0, 40).map(brief), projects: state.projects.slice(0, 40).map(p => ({id: p.id, title: p.title})), problem: state.problem === "pair" ? "not paired with T3 Code: open Threads to see how" : state.problem || undefined};
+      return {threads: all.map(brief), projects: state.projects.map(p => ({id: p.id, title: p.title})), problem: state.problem === "pair" ? "not paired with T3 Code: open Threads to see how" : state.problem || undefined};
     }
   },
-  read: {about: "the end of a thread's conversation. with: {id}", run(w) { get(`threads/${encodeURIComponent(String(w.id))}`, "agent read") }},
+  read: {
+    about: "the end of a thread's conversation. with: {id, before: an item, for what came before it (optional), item: one of its items, for all of that (optional), from: where in it to go on (optional)}",
+    run(w) {
+      const of = w.item ? `/items/${encodeURIComponent(String(w.item))}?from=${Number(w.from) || 0}` : w.before ? `/before/${encodeURIComponent(String(w.before))}` : "";
+      get(`threads/${encodeURIComponent(String(w.id))}${of}`, "agent read");
+    }
+  },
   find: {about: "search what was said in all threads. with: {words}", run(w) { get(`search?q=${encodeURIComponent(String(w.words))}`, "agent find") }},
   send: {about: "tell the agent of a thread something, or give it work. with: {id, text}", run(w) { forIt(tell(which(w), "send", {text: String(w.text), how: "auto"}, "send")) }},
   start: {

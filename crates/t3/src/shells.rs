@@ -20,8 +20,6 @@ const HISTORY: u64 = 96 << 10;
 const MOST: usize = 256 << 10;
 /// When nothing came for this long, a command is probably done.
 const QUIET_MS: u64 = 800;
-/// Most of a terminal as plain text.
-const MAX_WORDS: usize = 16 << 10;
 /// The size that T3 Code gives one that nobody has seen yet.
 const SIZE: (u64, u64) = (120, 30);
 
@@ -277,7 +275,8 @@ impl Bridge {
             }
             let busy = s.about.value["busy"] == true;
             let quiet = now >= s.still.1.max(asked) + QUIET_MS && !busy;
-            let v = json!({"cursor": cursor, "text": s.screen.words(MAX_WORDS), "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
+            let (text, before) = s.screen.words();
+            let v = json!({"cursor": cursor, "text": text, "before": before, "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
             return (quiet || late).then(|| (200, v.to_string()));
         }
         let after = after.filter(|v| *v >= s.screen.whole);
