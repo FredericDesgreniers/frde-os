@@ -209,8 +209,6 @@ pub struct Shell {
     still_ms: u64,
     /// The hand holds the knob of History's timeline, and was here.
     sliding: Option<i32>,
-    /// How far it was moved since the last picture, and how long the line is.
-    slid: Option<(i32, i64)>,
     /// Nothing should fly around, because it makes some people sick.
     calm: bool,
     /// For someone who wants no motion: the picture from before the conversation came or went, and
@@ -312,7 +310,6 @@ impl Shell {
             bar: Ease::default(),
             still_ms: 0,
             sliding: None,
-            slid: None,
             calm: false,
             fades: None,
             was_open: false,
@@ -442,7 +439,7 @@ impl Shell {
         self.page = page;
         // What had the keys went with its page. A second Enter for that isn't for a draft.
         self.keys = if self.prompt.is_empty() || self.keys == Keys::Prompt { Keys::Prompt } else { Keys::Gone(0) };
-        self.sliding = None;
+        self.let_go();
         (self.pull, self.bar) = Default::default();
         self.scrolled.clear();
         self.held = None;
@@ -960,7 +957,7 @@ impl Shell {
                 }
                 if self.scene_page == Page::History {
                     let field = |name: &str| self.fields.get(name).cloned().unwrap_or_default();
-                    if self.history.action(action, place, state.events, field) {
+                    if self.history.action(action, field) {
                         return None;
                     }
                     // After bringing something back, show how things are.
@@ -996,7 +993,15 @@ impl Shell {
         }
     }
 
+    /// Something was pressed and let go here.
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
+        let intent = self.land(x, y, state);
+        self.let_go();
+        intent
+    }
+
+    /// A press begins here that doesn't wait for its end.
+    pub(crate) fn land(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
         (self.caret_ms, self.led) = (0, None);
         let before = self.clicked.take();
@@ -1004,7 +1009,8 @@ impl Shell {
         if core::mem::take(&mut self.hand.caught) || !self.tapped(x, y) {
             return None;
         }
-        (self.held, self.sliding) = (None, None);
+        self.held = None;
+        self.let_go();
         if matches!(self.keys, Keys::Own(_) | Keys::Gone(_)) {
             self.keys = Keys::Prompt;
         }
@@ -1046,7 +1052,7 @@ impl Shell {
                 return None;
             };
             let r = self.scene.hits[i].rect;
-            self.sliding = self.line_at(x, y).map(|_| x);
+            self.grab(x, y);
             let intent = self.press(i, Some((px - r.x, py - r.y)), state);
             if matches!(self.scene.hits[i].target, Target::Input { .. }) {
                 self.point(x, y);
@@ -1068,10 +1074,25 @@ impl Shell {
         self.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
     }
 
-    /// How wide the timeline is, if that is here.
-    fn line_at(&self, x: i32, y: i32) -> Option<i64> {
-        let (x, y) = self.on_page(x, y);
-        self.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(x, y)).map(|h| h.rect.w as i64)
+    /// Where a hand here is on the page, unless the agent has something in front of it.
+    fn reaches(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
+        on_page.then(|| self.on_page(x, y))
+    }
+
+    /// A hand takes hold of the timeline, if that is here.
+    fn grab(&mut self, x: i32, y: i32) -> bool {
+        let Some((px, py)) = self.reaches(x, y) else { return false };
+        let line = self.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(px, py));
+        let Some(rect) = line.map(|h| h.rect) else { return false };
+        self.history.grab(px - rect.x, rect.w);
+        self.sliding = Some(x);
+        true
+    }
+
+    pub(crate) fn let_go(&mut self) {
+        self.sliding = None;
+        self.history.let_go();
     }
 
     /// Press something of the agent's.
@@ -1147,12 +1168,14 @@ impl Shell {
     /// can't go any further leaves it to what is around it.
     pub fn pan(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
         self.slides();
-        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
-        if let Some(width) = self.line_at(x, y).filter(|_| on_page && dx != 0) {
-            self.slid = Some((self.slid.map_or(0, |s| s.0).saturating_sub(dx), width));
-            return;
+        // Only a finger that came down on the timeline moves it. What goes on after it let go doesn't.
+        if let Some(from) = self.finger_at().filter(|_| dx != 0) {
+            if self.sliding.is_some() || self.grab(from.0, from.1) {
+                self.history.pull(dx.saturating_neg());
+                return;
+            }
         }
-        let boxes: Vec<usize> = if on_page { self.scrolls_at(x, y).rev().collect() } else { Vec::new() };
+        let boxes: Vec<usize> = if self.reaches(x, y).is_some() { self.scrolls_at(x, y).rev().collect() } else { Vec::new() };
         if dx != 0 && !self.agent.pan_pages(x, y, dx) {
             boxes.iter().any(|n| self.scroll_box(*n, (dx, 0)));
         }
@@ -1168,8 +1191,7 @@ impl Shell {
             return;
         }
         if let Some(from) = self.sliding {
-            let width = self.scene.hits.iter().find(|h| self.is_timeline(&h.target)).map(|h| h.rect.w as i64);
-            self.slid = width.map(|w| (x.saturating_sub(from).saturating_add(self.slid.map_or(0, |s| s.0)), w));
+            self.history.pull(x.saturating_sub(from));
             self.sliding = Some(x);
             return;
         }
@@ -1549,9 +1571,6 @@ impl Shell {
                 _ => Node::Column { children: Vec::new() },
             },
             Page::History => {
-                if let Some((by, width)) = self.slid.take() {
-                    self.history.slide(by, width, state);
-                }
                 self.history.now = state.events;
                 self.history.page(state, widest.min(READING))
             }
