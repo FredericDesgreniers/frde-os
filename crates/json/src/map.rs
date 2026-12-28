@@ -339,35 +339,3 @@ impl<'a> IntoIterator for &'a mut Map {
         self.iter_mut()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::format;
-
-    #[test]
-    fn keys_made_to_collide_are_sorted_instead() {
-        // They all belong in the same place, in any map of up to 8192.
-        let bad: Vec<String> = (0..).map(|n| format!("k{n}")).filter(|k| hash(k) % (1 << 14) == 7).take(2 * FAR).collect();
-        let good: Vec<String> = (0..3000).map(|n| format!("g{n}")).collect();
-        let sorted = |m: &Map| matches!(m.index.as_deref(), Some(Index::Sorted(_)));
-        let pairs = |keys: &[String]| keys.iter().map(|k| (k.clone(), Value::from(k.len()))).collect::<Vec<_>>();
-        assert!(!sorted(&Map::from_pairs(pairs(&good))));
-
-        let all = [bad.as_slice(), &good].concat();
-        let mut one_by_one = Map::new();
-        for (k, v) in pairs(&all) {
-            assert_eq!(one_by_one.insert(k, v), None);
-        }
-        let at_once = Map::from_pairs(pairs(&all));
-        assert!(sorted(&one_by_one) && sorted(&at_once));
-        for mut m in [one_by_one, at_once] {
-            assert!(m.keys().eq(&all) && all.iter().all(|k| m[k.as_str()] == k.len()));
-            assert_eq!(m.get("k"), None);
-            for (n, k) in bad.iter().enumerate() {
-                assert!(m.remove(k).is_some() && !m.contains_key(k) && m.len() == all.len() - n - 1);
-            }
-            assert!(good.iter().all(|k| m.contains_key(k)));
-        }
-    }
-}

@@ -95,3 +95,40 @@ fn nothing_takes_forever() {
     assert_eq!(from_str::<f64>(&format!("0.{}1e{}", "0".repeat(N), N)).unwrap(), 0.1);
     assert!(from_str::<Value>(&"9".repeat(N)).is_err());
 }
+
+/// How `Map` makes the hash of a key of eight bytes. An enemy can read that too. If this
+/// is no longer how, then the keys below don't collide, and `./os rules` says that the
+/// test doesn't notice anything.
+fn hash(key: &str) -> u32 {
+    let last = u64::from_le_bytes(key.as_bytes().try_into().unwrap());
+    let all = u128::from(8 ^ 0x9e37_79b9_7f4a_7c15u64) * u128::from(last ^ 0xd1b5_4a32_d192_ed03);
+    all as u32 ^ (all >> 64) as u32
+}
+
+#[test]
+fn keys_made_to_collide_are_not_slow() {
+    const N: usize = 30_000;
+    let some = |wanted: fn(&String) -> bool| (0..).map(|n| format!("{n:08}")).filter(wanted).take(N).collect::<Vec<_>>();
+    // These belong in the first 256 of 65536 places, so each would have to pass most others.
+    let (good, bad) = (some(|_| true), some(|k| hash(k) % (1 << 16) < 256));
+    let time = |keys: &[String]| {
+        let start = std::time::Instant::now();
+        let text = format!("{{{}}}", keys.iter().map(|k| format!("\"{k}\":\"{k}\"")).collect::<Vec<_>>().join(","));
+        let at_once = from_str::<Value>(&text).unwrap();
+        let mut one_by_one = Map::new();
+        assert!(keys.iter().all(|k| one_by_one.insert(k.clone(), k.clone().into()).is_none()));
+        for m in [at_once.as_object().unwrap(), &one_by_one] {
+            assert!(m.keys().eq(keys) && keys.iter().all(|k| m[k.as_str()] == **k));
+            assert!(!m.contains_key("0000000") && !m.contains_key("99999999"));
+        }
+        // Without some of them it's still right.
+        for k in &keys[..20] {
+            assert!(one_by_one.remove(k).is_some() && !one_by_one.contains_key(k));
+        }
+        assert!(one_by_one.keys().eq(&keys[20..]) && one_by_one.contains_key(&keys[N - 1]));
+        start.elapsed()
+    };
+    let (good, bad) = (time(&good), time(&bad));
+    println!("{good:?} for usual keys, {bad:?} for these");
+    assert!(bad < good * 20, "{good:?} for usual keys, {bad:?} for these");
+}
