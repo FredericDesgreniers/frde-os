@@ -7,6 +7,7 @@ use crate::{
         clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, request_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
     },
+    quoted::Quoted,
     tools,
     types::*,
 };
@@ -95,9 +96,9 @@ pub struct Runtime<D> {
     /// A script's commands are being carried out.
     scripting: bool,
     /// Files whose content the current command has seen, so any words of it may be from there.
-    quoted: tools::Quoted,
+    quoted: Quoted,
     /// Files that it names.
-    named: tools::Quoted,
+    named: Quoted,
     /// Work done during this step, counted as steps of code.
     steps: Cell<u64>,
     /// The batch holds something that may not wait.
@@ -271,8 +272,8 @@ impl<D: BlockDevice> Runtime<D> {
         self.now = (now + self.skew).max(self.state.now);
         self.runs = 0;
         self.steps.set(0);
-        self.quoted.take();
-        self.named.take();
+        self.quoted.clear();
+        self.named.clear();
         self.screen = 0;
     }
 
@@ -392,7 +393,7 @@ impl<D: BlockDevice> Runtime<D> {
         let when = format!("event {}, on {}", s.events, date(s.now));
         if let Some(path) = file {
             let f = s.files.get(&path).ok_or(format!("{path} didn't exist at {when}"))?;
-            self.quoted.borrow_mut().extend(f.of.iter().cloned());
+            self.quoted.list(&f.of);
             let (place, shown) = part(&f.content, which);
             return Ok(format!("{path} at {when} contained{place}:\n{shown}"));
         }
@@ -638,7 +639,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run(&mut self, actor: &Actor, command: Command) -> Outcome {
         // A name that isn't a file's may be words from one, so it counts only once it's checked.
-        command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).for_each(|p| tools::quote(&self.state, &self.named, p));
+        command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).for_each(|p| self.named.file(&self.state, p));
         if self.full() {
             return self.reject(actor, &command.describe(), TOO_MUCH.into());
         }
@@ -661,14 +662,14 @@ impl<D: BlockDevice> Runtime<D> {
                 let free = names.find(|(n, p)| !self.state.files.contains_key(p) || *n > 0 && its(p));
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
                 if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
-                    self.named.borrow_mut().insert(path.clone());
+                    self.named.file(&self.state, &path);
                     self.perform(actor, draft);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
             }
             return if coded { self.failed(actor, &what, reason) } else { self.reject(actor, &what, reason) };
         }
-        self.named.borrow_mut().extend(command.files().into_iter().cloned());
+        command.files().into_iter().for_each(|p| self.named.file(&self.state, p));
         // Whatever this makes apps ask for is for the same turn.
         let before = self.asker;
         if let Actor::Agent { turn } = actor {
@@ -732,7 +733,7 @@ impl<D: BlockDevice> Runtime<D> {
                     rejected += 1;
                     // It may name a file where no name should be, or say why with words from one.
                     // Only the code of the script shows which, and that isn't kept.
-                    self.named.borrow_mut().insert(ANY.into());
+                    self.named.any();
                     format!("\n- {}: rejected, {}", clip(&brief), cut(&why, 300))
                 }
             };
@@ -748,7 +749,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// erase that, so it only gets words that can't be from a file. An agent has
     /// seen files, so any words of it may be. Its result has all of this anyway.
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
-        let quotes = matches!(actor, Actor::Agent { .. }) || !self.quoted.borrow().is_empty();
+        let quotes = matches!(actor, Actor::Agent { .. }) || !self.quoted.is_empty();
         let command = if quotes { "a command".into() } else { clip(what) };
         let known = if quotes && !LIMITS.contains(&&*reason) { "that couldn't be done".into() } else { kept(&reason, ERROR_KEPT) };
         self.emit(actor, Body::CommandRejected { command: Value::String(command), reason: known });
@@ -834,7 +835,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// These apps as the model sees them, and what each app can be asked to do. `None` if that
     /// is too much for now. If it can't wait any longer, it's as much as there is time for.
     fn look<'a>(&mut self, open: impl Iterator<Item = &'a String>, now: bool) -> Option<Look> {
-        self.quoted.take();
+        self.quoted.clear();
         let mut apps = BTreeMap::new();
         for name in open {
             if !apps.contains_key(name) {
@@ -849,9 +850,9 @@ impl<D: BlockDevice> Runtime<D> {
         let actions = self.actions(now)?;
         // And what was asked of others, if nobody knows how that went.
         let in_doubt = self.state.effects.values().filter(|e| e.state == EffectState::Unknown);
-        self.quoted.borrow_mut().extend(in_doubt.flat_map(|e| e.of.iter().cloned()));
+        in_doubt.for_each(|e| self.quoted.list(&e.of));
         let saw = self.quotes(false);
-        self.quoted.take();
+        self.quoted.clear();
         Some(Look { apps, actions, saw })
     }
 
@@ -877,8 +878,8 @@ impl<D: BlockDevice> Runtime<D> {
             if !known.is_empty() {
                 // What an action is about can be from there.
                 match self.learned.get(&name).and_then(|l| l.read.as_ref()) {
-                    Some(read) => self.quoted.borrow_mut().extend(read.iter().cloned()),
-                    None => _ = self.quoted.borrow_mut().insert(ANY.into()),
+                    Some(read) => read.iter().for_each(|p| self.quoted.file(&self.state, p)),
+                    None => self.quoted.any(),
                 }
                 let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -948,8 +949,9 @@ impl<D: BlockDevice> Runtime<D> {
         self.screen = asked_on.unwrap_or_else(|| self.home_of(name));
         let app = Actor::View { name: name.into() };
         // What it does with the answer may repeat what the request was made from.
-        self.quoted.replace(effect.of.iter().cloned().collect());
-        self.named.take();
+        self.quoted.clear();
+        self.quoted.list(&effect.of);
+        self.named.clear();
         let (out, answer) = self.give(&app, name, Input::Event(event), logged, None);
         let text = match (out, answer) {
             (Outcome::Rejected(why), _) => Some(why),
@@ -1338,7 +1340,7 @@ impl<D: BlockDevice> Runtime<D> {
         let said = format!("{what}: {answer}");
         let Some(t) = self.asker.and_then(|t| self.state.turns.get(&t)) else { return said };
         // Code may have said it, so like any result of that it can be from all that the agent has seen.
-        self.named.borrow_mut().extend(t.seen.iter().cloned());
+        self.named.list(&t.seen);
         let of = self.quotes(true);
         // What may quote a file that was erased isn't told, so it isn't kept either.
         if t.stale(&of) || said.chars().nth(SHOWN).is_none() {
@@ -1350,8 +1352,8 @@ impl<D: BlockDevice> Runtime<D> {
         text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0))));
         let path = format!("web/app {}", self.state.events);
         let told = filed(&what, &path, &text, text.len() < all);
-        self.quoted.borrow_mut().insert(path.clone());
-        self.emit(&Actor::System, Body::FileWritten { path, content: text, fetched: true, of });
+        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: true, of });
+        self.quoted.file(&self.state, &path);
         told
     }
 
@@ -1640,13 +1642,13 @@ impl<D: BlockDevice> Runtime<D> {
                 (self.cause, self.screen) = (cause, screen);
             } else if let Actor::Agent { turn } = effect.by {
                 if self.state.turns.contains_key(&turn) {
-                    self.quoted = RefCell::new(effect.of.iter().cloned().collect());
+                    self.quoted.clear();
+                    self.quoted.list(&effect.of);
                     self.result(by, turn, String::new(), format!("{} failed: {why}", effect.what()), true);
                 }
             }
         }
-        self.quoted.replace(quoted);
-        self.named.replace(named);
+        (self.quoted, self.named) = (quoted, named);
     }
 
     /// The start of an answer has arrived, up to and including `text`.
@@ -1783,18 +1785,19 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Tell a turn something that isn't about one of its commands.
     fn remark(&mut self, by: &Actor, turn: u64, text: String) {
-        self.quoted.take();
-        self.named.take();
+        self.quoted.clear();
+        self.named.clear();
         self.result(by, turn, String::new(), text, true);
     }
 
     /// The files that what is being done may quote.
     fn quotes(&self, named: bool) -> Vec<String> {
-        let mut of = self.quoted.borrow().clone();
+        let of = Quoted::default();
+        of.add(&self.quoted);
         if named {
-            of.append(&mut self.named.borrow().clone());
+            of.add(&self.named);
         }
-        if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().collect() }
+        of.noted()
     }
 
     /// Tell a turn what came of something, and which files that may quote. This is the only
@@ -1802,11 +1805,11 @@ impl<D: BlockDevice> Runtime<D> {
     /// isn't `plain`, code may have said it.
     fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, plain: bool) {
         if let Some(t) = self.state.turns.get(&turn).filter(|_| !plain) {
-            self.named.borrow_mut().extend(t.seen.iter().cloned());
+            self.named.list(&t.seen);
         }
         let of = self.quotes(true);
-        self.quoted.take();
-        self.named.take();
+        self.quoted.clear();
+        self.named.clear();
         let mut text = whole_or_start(text);
         // A file can be erased while the model still thinks about it, or by the script
         // that read it. Erasing only takes out what came before, so this can't have it.
@@ -1836,8 +1839,8 @@ impl<D: BlockDevice> Runtime<D> {
                     // Going round in circles is about what one command sets off.
                     self.runs = 0;
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
-                    self.quoted.take();
-                    self.named.take();
+                    self.quoted.clear();
+                    self.named.clear();
                     let did = tools::brief(c, &self.host());
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {

@@ -34,6 +34,7 @@ mod diary;
 mod library;
 mod model;
 mod past;
+mod quoted;
 mod runtime;
 mod state;
 mod tools;

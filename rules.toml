@@ -405,7 +405,7 @@ rule = "A long answer that an app made from a file goes with it"
 file = "crates/harness/src/runtime.rs"
 code = '''
 // Code may have said it, so like any result of that it can be from all that the agent has seen.
-        self.named.borrow_mut().extend(t.seen.iter().cloned());'''
+        self.named.list(&t.seen);'''
 without = "_ = t;"
 test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
 
@@ -418,9 +418,9 @@ test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
 
 [[rule]]
 rule = "Whatever quotes a file may quote what that was made from"
-file = "crates/harness/src/tools.rs"
-code = "quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));"
-without = "if !quoted.contains(path) { quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned())) }"
+file = "crates/harness/src/quoted.rs"
+code = "all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));"
+without = "if !all.contains(path) { all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned())) }"
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
 [[rule]]
@@ -429,6 +429,20 @@ file = "crates/harness/src/state.rs"
 code = "self.turns.values_mut().for_each(|t| t.forget(&made));"
 without = ""
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "What an app says of itself may quote what the files it read were made from"
+file = "crates/harness/src/runtime.rs"
+code = "Some(read) => read.iter().for_each(|p| self.quoted.file(&self.state, p)),"
+without = "Some(read) => self.quoted.list(&read.iter().cloned().collect::<Vec<_>>()),"
+test = "crates/sim/tests/tools.rs what_was_made_from_a_file_is_known_after_it_is_gone"
+
+[[rule]]
+rule = "A name that was a file's still says what that was made from"
+file = "crates/harness/src/quoted.rs"
+code = "self.list(&t.seen);"
+without = "_ = t;"
+test = "crates/sim/tests/tools.rs what_was_made_from_a_file_is_known_after_it_is_gone"
 
 [[rule]]
 rule = "Apps that read a file which goes with an erased one are asked again"
@@ -440,7 +454,7 @@ test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_
 [[rule]]
 rule = "What a file was made from is known of its past too"
 file = "crates/harness/src/runtime.rs"
-code = "self.quoted.borrow_mut().extend(f.of.iter().cloned());"
+code = "self.quoted.list(&f.of);"
 without = ""
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
@@ -496,7 +510,7 @@ test = "crates/sim/tests/tools.rs code_may_have_words_that_apps_showed"
 [[rule]]
 rule = "What the model is shown of requests in doubt counts as seen too"
 file = "crates/harness/src/runtime.rs"
-code = "self.quoted.borrow_mut().extend(in_doubt.flat_map(|e| e.of.iter().cloned()));"
+code = "in_doubt.for_each(|e| self.quoted.list(&e.of));"
 without = "drop(in_doubt);"
 test = "crates/sim/tests/tools.rs code_may_have_words_of_requests_in_doubt"
 
@@ -538,15 +552,19 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "What an agent hears of a request that was dropped may repeat what that was made from"
 file = "crates/harness/src/runtime.rs"
-code = "self.quoted = RefCell::new(effect.of.iter().cloned().collect());"
-without = "self.quoted.take();"
+code = '''
+self.quoted.clear();
+                    self.quoted.list(&effect.of);'''
+without = "self.quoted.clear();"
 test = "crates/sim/tests/tools.rs going_without_an_account_brings_nothing_back"
 
 [[rule]]
 rule = "What an app makes of an answer may repeat what the request was made from"
 file = "crates/harness/src/runtime.rs"
-code = 'self.quoted.replace(effect.of.iter().cloned().collect());'
-without = 'self.quoted.take();'
+code = '''
+self.quoted.clear();
+        self.quoted.list(&effect.of);'''
+without = 'self.quoted.clear();'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
@@ -580,7 +598,7 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "Code that looks for a file that is gone may quote it"
 file = "crates/harness/src/tools.rs"
-code = 'self.named.borrow_mut().insert(mark(path));'
+code = 'self.named.missing(self.live.0, path);'
 without = ''
 test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
@@ -601,7 +619,7 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "A refused command of a script may quote any file"
 file = "crates/harness/src/runtime.rs"
-code = "self.named.borrow_mut().insert(ANY.into());"
+code = "self.named.any();"
 without = ""
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 

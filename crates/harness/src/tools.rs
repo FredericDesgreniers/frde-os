@@ -2,13 +2,14 @@
 //! searches, edits in place, and trying code out. Nothing here changes
 //! anything; `runtime` does that with what it returns.
 //!
-//! Whatever quotes a file adds it to `Quoted`, so that erasing the file takes
+//! Whatever quotes a file adds it to a `Quoted`, so that erasing the file takes
 //! the quote along.
 use crate::{
     apps::{describe, explain},
     model::parse_command,
+    quoted::Quoted,
     runtime::FULL,
-    state::{clip, cut, mark, part, Live, State, ANY},
+    state::{clip, cut, part, Live, State, ANY},
     types::*,
 };
 use alloc::{
@@ -36,7 +37,7 @@ pub fn read_result(t: &crate::Turn, quoted: &Quoted, n: u64, text: Option<&str>,
     let have = || format!("there are results {} to {}", t.gone + 1, t.gone + t.feedback.len() as u64);
     let i = n.checked_sub(t.gone + 1).ok_or_else(have)? as usize;
     let from = t.feedback.get(i).ok_or_else(have)?;
-    quoted.borrow_mut().extend(from.of.iter().cloned());
+    quoted.list(&from.of);
     let all = &from.text;
     if let Some(text) = text {
         let mut skip = which.from;
@@ -108,7 +109,7 @@ fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str, from: usize)
         files += (named || count > 0) as usize;
         lines += count;
         if !found.is_empty() {
-            quote(s, quoted, &name);
+            quoted.file(s, &name);
         }
         hits.extend(found.into_iter().map(|l| format!("{name}:{l}")));
     };
@@ -154,16 +155,6 @@ fn find_in(path: &str, content: &str, text: &str, from: usize) -> String {
     }
     let more = next.map_or(String::new(), |n| format!(" The first {MOST}, and the rest is from {n} on."));
     format!("{path} has \"{}\" in {found} places from character {from} on.{more}{out}", clip(text))
-}
-
-/// Remember that a file may be quoted now, and with it those that it may quote itself.
-pub fn quote(s: &State, quoted: &Quoted, path: &str) {
-    let mut quoted = quoted.borrow_mut();
-    // Its name can be there already, without these.
-    quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
-    if !quoted.contains(path) {
-        quoted.insert(path.into());
-    }
 }
 
 /// What is directly in a folder. Folders are only the `/` in names.
@@ -280,7 +271,7 @@ impl Names<'_> {
             let files = &host.live.0.files;
             host.spent(files.len() as u64);
             let files = files.keys().map(String::as_str).chain(names.forgot.iter().copied());
-            host.named.borrow_mut().extend(files.filter(|f| imports.contains(tail(f))).map(String::from));
+            files.filter(|f| imports.contains(tail(f))).for_each(|f| host.named.file(host.live.0, f));
         }
     }
 
@@ -290,12 +281,12 @@ impl Names<'_> {
         if text.is_empty() || text.len() > MAX_PATH {
             return;
         }
-        let named = &self.host.named;
+        let (named, state) = (self.host.named, self.host.live.0);
         let look = |n: &str, place: bool| {
-            if self.host.live.0.files.contains_key(n) || self.forgot.contains(n) {
-                named.borrow_mut().insert(n.into());
+            if state.files.contains_key(n) || self.forgot.contains(n) {
+                named.file(state, n);
             } else if place {
-                named.borrow_mut().insert(mark(n));
+                named.missing(state, n);
             }
         };
         look(text, place);
@@ -316,7 +307,7 @@ impl Names<'_> {
         // It can be gone, and be erased later.
         let name = parts(text).join("/");
         for n in [name.clone(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
-            self.host.named.borrow_mut().insert(mark(&n));
+            self.host.named.missing(self.host.live.0, &n);
         }
     }
 
@@ -353,7 +344,7 @@ impl Names<'_> {
         let (mut before, mut looked) = ("", 0);
         for text in code.split(QUOTES) {
             for name in pieces.borrow_mut().remove(tail(text)).unwrap_or_default() {
-                self.host.named.borrow_mut().insert(name.into());
+                self.host.named.file(self.host.live.0, name);
             }
             if !text.is_empty() {
                 self.one(text, before.ends_with("read("));
@@ -383,7 +374,7 @@ pub fn brief(command: &Value, host: &Noting) -> String {
         let looks = matches!(command["do"].as_str(), Some("file.find" | "history.find"));
         let within = [&command["path"], &command["in"]].into_iter().filter_map(Value::as_str).any(|f| host.live.0.files.contains_key(f) || forgot.contains(f));
         if forgot.contains(ANY) || looks && !within {
-            host.named.borrow_mut().insert(ANY.into());
+            host.named.any();
         }
         Names::of(command, forgot, host);
     }
@@ -424,9 +415,6 @@ pub fn brief(command: &Value, host: &Noting) -> String {
     out.text()
 }
 
-/// Files that what is being done now may quote.
-pub type Quoted = RefCell<BTreeSet<String>>;
-
 /// Runs code, and remembers which files it reads and how many steps it takes.
 pub struct Noting<'a> {
     pub live: Live<'a>,
@@ -443,11 +431,11 @@ impl Host for Noting<'_> {
         let Some(text) = Host::read(&self.live, path) else {
             // Whoever wrote this can have seen it, before it was erased.
             if path.len() <= MAX_PATH {
-                self.named.borrow_mut().insert(mark(path));
+                self.named.missing(self.live.0, path);
             }
             return None;
         };
-        quote(self.live.0, self.quoted, path);
+        self.quoted.file(self.live.0, path);
         Some(text)
     }
     fn files(&self) -> Vec<String> {
@@ -548,7 +536,7 @@ fn tell(host: &Noting, commands: &[Value], others: usize, printed: &str, out: &m
     for c in commands {
         let wrong = parse_command(c).err().map_or(String::new(), |e| {
             // It may name a file where no name should be.
-            host.named.borrow_mut().insert(ANY.into());
+            host.named.any();
             format!(", which isn't right: {e}")
         });
         write!(out, " It gives {}{wrong}.", brief(c, host))?;

@@ -844,6 +844,51 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
     assert!(was.contains("twice xyzzy"), "{was:.300}");
 }
 
+/// Also if nothing else says so: the request hasn't seen the file, or the answer is gone.
+#[test]
+fn what_was_made_from_a_file_is_known_after_it_is_gone() {
+    for case in ["app", "deleted, then said", "deleted, erased, then said"] {
+        let (mut d, path) = answered();
+        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+        if case == "app" {
+            let app = format!("const actions = {{look: {{about: 'has ' + (read('{path}') || 'nothing').slice(5, 10), run() {{}}}}}}; function view() {{ return ['x'] }}");
+            let reply = json!({"commands": [{"do": "view.save", "name": "R", "code": app}], "done": true});
+            d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
+            // So many files that the next request isn't shown the answer.
+            for n in 0..20 {
+                d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("0{n:02}"), content: "new".into() }).unwrap();
+            }
+            while let Some(call) = d.rt.pump(1000).unwrap().pop() {
+                d.rt.effect_done(1000, call.id, EffectResult::Ok(json!({"done": true}).to_string())).unwrap();
+            }
+            assert!(d.rt.state().turns.is_empty());
+            d.rt.submit(1000, Actor::User, Command::Prompt { text: "again".into() }).unwrap();
+            d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+            assert_eq!(d.call.request["actions"]["R"]["look"], "has xyzzy");
+            d.give(json!({"do": "run", "code": "print('it says xyzzy')"}));
+            erase(&mut d);
+        } else {
+            d.rt.submit(1000, Actor::User, Command::FileDelete { path: path.clone() }).unwrap();
+            let edit = json!({"do": "file.edit", "path": path, "old": "xyzzy here. xyzzy", "new": "b"});
+            if case == "deleted, then said" {
+                d.give(edit);
+                erase(&mut d);
+            } else {
+                erase(&mut d);
+                d.give(edit);
+            }
+        }
+        let mut now = 1000;
+        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            now += 10;
+            assert!(now < 2_000_000, "erasing never ends");
+            drop(d.rt.pump(now).unwrap());
+        }
+        assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "{case}");
+        assert!(!d.rt.into_device().holds("xyzzy"), "{case}: it's still on the disk");
+    }
+}
+
 /// An agent would think that its app stops after those that it hears of.
 #[test]
 fn trying_out_leaves_nothing_out_in_silence() {
