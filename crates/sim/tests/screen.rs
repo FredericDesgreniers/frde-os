@@ -124,7 +124,7 @@ fn fuzz_replies() {
 fn random_input(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
-    let (mut partial, mut past) = (0, 0);
+    let (mut partial, mut past, mut moved) = (0, 0, 0);
     let (mut w, mut h) = (W, H);
     for seed in seeds {
         let mut rng = Rng::new(seed);
@@ -136,12 +136,39 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
         }
+        // Others start with a box that scrolls.
+        let scrolls = seed % 4 == 1 && rt.state().views.is_empty();
+        if scrolls {
+            let tree = serde_json::from_value(model::scrolling()).unwrap();
+            for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+                assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
+            }
+        }
         let mut shell = Shell::new(rt.state());
         for _ in 0..120 {
             now += rng.below(900);
             match rng.below(6) {
                 0 => shell.wheel(rng.below(4000) as i32 - 2000),
-                1 => shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000),
+                1 => {
+                    let far = |rng: &mut Rng, n: i32| *rng.pick(&[n, n, n, i32::MIN, i32::MAX]);
+                    let (dx, dy) = (rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000);
+                    let (dx, dy) = (far(&mut rng, dx), far(&mut rng, dy));
+                    if scrolls {
+                        // Back to it, as what happens here soon leads elsewhere.
+                        shell.key(Key::Esc, rt.state());
+                        rt.submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen: None }).unwrap();
+                        shell.glide(1000);
+                    }
+                    let mut inputs = |s: &mut Shell, px: &mut [u32]| {
+                        s.draw(rt.state(), now, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
+                        s.texts().iter().map(|r| r.x).collect::<Vec<_>>()
+                    };
+                    // Only a box takes the inputs along sideways.
+                    let before = scrolls.then(|| inputs(&mut shell, &mut px));
+                    shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, 0);
+                    moved += before.is_some_and(|b| b != inputs(&mut shell, &mut px)) as u32;
+                    shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, dy);
+                }
                 _ => {}
             }
             if rng.below(8) == 0 {
@@ -207,6 +234,7 @@ fn random_input(seeds: std::ops::Range<u64>) {
     }
     assert!(partial > 500, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
+    assert!(moved > 5, "a box was only scrolled {moved} times");
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
@@ -717,8 +745,61 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
     assert_eq!(red(&mut d), 0);
     d.carry_out(press);
     assert_eq!(d.data("Cards")["last"], 19);
-    // Up and down isn't for it, so that goes to the page.
-    d.shell.pan(x, y, 0, 50);
+}
+
+/// Where a box and the page both scroll, each does its part, and neither does
+/// anything behind the agent's layer.
+#[test]
+fn a_box_and_its_page_take_turns() {
+    let code = "let state = {last: 0}; function view() { return {type: 'box', gap: 0, children: [
+        {type: 'box', scroll: true, height: 600, gap: 0, children: Array.from({length: 10}, (_, i) =>
+            ({type: 'box', height: 100, fill: i ? 'card' : '#ff0000', label: 'Row ' + i, action: () => { state.last = i }}))},
+        {type: 'box', height: 100, fill: '#0000ff'}, {type: 'box', height: 2000}]} }";
+    let mut d = Desk::new("Rows", code);
+    // How much of the first row is in sight, and where what is below the box starts.
+    let seen = |d: &mut Desk| {
+        while d.shell.glide(100) {}
+        let px = d.draw();
+        let line = |y: i32| px[(y * W + 200) as usize];
+        ((0..H).filter(|y| line(*y) == 0xff0000).count(), (0..H).find(|y| line(*y) == 0x0000ff))
+    };
+    let (all, below) = seen(&mut d);
+    let below = below.unwrap();
+    assert_eq!(all, 100);
+    // Over the box only that moves, until it can't go any further.
+    d.shell.pan(200, 300, 0, 40);
+    assert_eq!(seen(&mut d), (60, Some(below)));
+    d.shell.pan(200, 300, 0, 9000);
+    assert_eq!(seen(&mut d), (0, Some(below)));
+    d.shell.pan(200, 300, 0, 50);
+    assert_eq!(seen(&mut d), (0, Some(below - 50)));
+    d.shell.pan(200, 300, 0, -9000);
+    d.shell.pan(200, 300, 0, -9000);
+    assert_eq!(seen(&mut d), (all, Some(below)));
+    // Next to the box it's the page.
+    d.shell.pan(200, below + 20, 0, 50);
+    assert_eq!(seen(&mut d).1, Some(below - 50));
+    d.shell.pan(200, below + 20, 0, -50);
+
+    // The pill is above the box, and so is everything once the conversation is open.
+    d.shell.pan(W / 2, H - 47, 0, 40);
+    assert_eq!(seen(&mut d).1, Some(below - 40));
+    d.shell.pan(W / 2, H - 47, 0, -40);
+    d.key(Key::Agent);
+    d.shell.pan(200, 300, 0, 40);
+    d.key(Key::Agent);
+    assert_eq!(seen(&mut d), (all, Some(below)));
+
+    // The keyboard brings what is further down into sight.
+    d.key(Key::Esc);
+    (0..10).for_each(|_| d.key(Key::Tab));
+    assert_eq!(seen(&mut d).0, 0);
+    d.key(Key::Enter);
+    assert_eq!(d.data("Rows")["last"], 9);
+    let (x, y) = (200, below - 50);
+    let last = d.shell.click(x, y, d.rt.state());
+    d.carry_out(last);
+    assert_eq!(d.data("Rows")["last"], 9, "the last row is at the end of the box");
 }
 
 /// A longer text has lines, and the keys for them.
@@ -1243,6 +1324,10 @@ fn apps_that_break() {
     assert!(matches!(&done, Outcome::Rejected(why) if why.contains("line 2: nope isn't defined")), "{done:?}");
     let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()) };
     assert!(matches!(rt.submit(1000, Actor::User, both).unwrap(), Outcome::Rejected(_)));
+    // A canvas with nothing on it is a slip, also without code.
+    let blank = serde_json::from_value(serde_json::json!({"type": "canvas", "width": 9, "height": 9, "shapes": []})).unwrap();
+    let blank = rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: Some(blank), code: None }).unwrap();
+    assert!(matches!(&blank, Outcome::Rejected(why) if why.contains("nothing on it")), "{blank:?}");
 
     // It only breaks after a while, so trying it out finds nothing.
     let later = "let state = {n: 0}; let every = 20;\nfunction tick() { if (++state.n > 200) state.n.x.y = 1 }\nfunction view() { return [] }";

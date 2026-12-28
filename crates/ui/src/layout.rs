@@ -318,8 +318,8 @@ pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, c
     for para in text.split('\n') {
         let mut used = 0;
         for word in para.split_inclusive(' ') {
-            let trimmed: i32 = word.trim_end().char_indices().map(|(i, c)| advance(at + i, c)).sum();
-            if used > 0 && used + trimmed > limit {
+            let trimmed: i32 = word.trim_end().char_indices().fold(0, |sum, (i, c)| advance(at + i, c).saturating_add(sum));
+            if used > 0 && trimmed.saturating_add(used) > limit {
                 lines.push(start..at);
                 start = at;
                 used = 0;

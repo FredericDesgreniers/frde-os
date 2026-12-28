@@ -309,7 +309,7 @@ impl<'a> Canvas<'a> {
         let ((a, a_end), (b, b_end)) = if steep { ((from.1, to.1), (from.0, to.0)) } else { ((from.0, to.0), (from.1, to.1)) };
         let ((a, b), (a_end, b_end)) = if a <= a_end { ((a, b), (a_end, b_end)) } else { ((a_end, b_end), (a, b)) };
         let long = (a_end - a).max(1) as i64;
-        let length = ((dx * dx + dy * dy) as u64 * 65536).isqrt() as i64;
+        let length = ((dx * dx + dy * dy) as u128 * 65536).isqrt() as i64;
         // Thickness measured across, in 1/256 pixel.
         let across = (width.max(1) as i64 * length / long).max(256);
         let c = self.clip;

@@ -466,3 +466,17 @@ file = "crates/app/src/lib.rs"
 code = "read(&Node::as_before(&tree)).map_err(|_: String| why)"
 without = "Err(why)"
 test = "crates/app/tests/language.rs an_old_app_still_opens"
+
+[[rule]]
+rule = "A box that can't scroll any further leaves the wheel to the page"
+file = "crates/shell/src/lib.rs"
+code = "self.scroll_box(*n, (0, dy))"
+without = "{ self.scroll_box(*n, (0, dy)); true }"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "What is behind the agent's layer doesn't scroll"
+file = "crates/shell/src/lib.rs"
+code = "self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y)"
+without = "self.content.contains(x, y)"
+test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"

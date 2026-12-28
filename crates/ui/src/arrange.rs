@@ -13,6 +13,9 @@ use crate::{
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
 
+/// Nothing wants to be wider than this, so that many together still fit in a number.
+const WIDE: i32 = 100_000;
+
 #[allow(clippy::large_enum_variant, reason = "almost everything is a box or a text, and a pointer to each would only add work. Not `expect`: with 32-bit pointers it is small enough")]
 pub(crate) enum Kind<'a> {
     Frame(Cow<'a, Frame>, Vec<Item<'a>>),
@@ -320,10 +323,10 @@ impl<'a> Ctx<'a> {
     fn longest(&mut self, text: &str, runs: &Runs, breaks: fn(char) -> bool) -> i32 {
         let (mut most, mut now) = (0, 0);
         for (i, c) in text.char_indices() {
-            now = if breaks(c) { 0 } else { now + self.fonts.advance(runs[run_at(runs, i)].1, c) };
+            now = if breaks(c) { 0 } else { self.fonts.advance(runs[run_at(runs, i)].1, c).saturating_add(now) };
             most = most.max(now);
         }
-        (most + 63) >> 6
+        most.saturating_add(63) >> 6
     }
 
     /// The narrowest that is any use, and the width that shows everything best.
@@ -367,7 +370,7 @@ impl<'a> Ctx<'a> {
         }
         let most = px(item.place.max).unwrap_or(i32::MAX);
         let low = px(item.place.min).unwrap_or(0);
-        best = best.min(most).max(low).clamp(0, 100_000);
+        best = best.min(most).max(low).clamp(0, WIDE);
         least = least.min(best).max(low);
         item.needs = Some((least, best));
         (least, best)
@@ -392,7 +395,7 @@ impl<'a> Ctx<'a> {
             for (i, s) in sizes.iter().enumerate() {
                 match s {
                     Size::Px(n) => (low[i], high[i]) = (*n, *n),
-                    Size::Fill(n) => (low[i], high[i]) = (low[i].min(40), widest * n),
+                    Size::Fill(n) => (low[i], high[i]) = (low[i].min(40), widest.saturating_mul(*n).min(WIDE)),
                     _ => {}
                 }
             }
@@ -1001,7 +1004,7 @@ fn icon_size(i: &Icon) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::{layout, layout_scrolled, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow};
+    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow};
     use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
     use serde_json::{json, Value};
 
@@ -1136,6 +1139,33 @@ mod tests {
         let mut out = vec![];
         of(&s.ops, &mut out);
         out
+    }
+
+    /// What passes the checks can still add up to more than a number holds.
+    #[test]
+    fn the_largest_numbers_fit() {
+        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); 1100], "size": 64});
+        let line = json!({"type": "canvas", "width": 1, "height": 9, "stretch": true, "shapes": [{"line": [-10000, -10000, 10000, 10000], "color": "red"}]});
+        let shares = json!(["1fr", {"count": 399, "size": "100fr"}]);
+        for v in [
+            long.clone(),
+            line,
+            json!({"type": "row", "children": vec![json!({"type": "row", "columns": shares, "children": [{"type": "text", "text": "W".repeat(4000), "size": 64}]}); 9]}),
+            json!({"type": "row", "children": [long]}),
+        ] {
+            let mut px = vec![0; 2000 * 300];
+            show(v, 2000).draw(&mut Canvas::new(&mut px, 2000, 300, 2000), &mut Fonts::new(), Rect::new(0, 0, 2000, 300), 0);
+        }
+    }
+
+    /// One box around everything says how wide the page is.
+    #[test]
+    fn a_page_is_as_wide_as_its_box() {
+        let page = |v: Value| node(v).page();
+        assert_eq!(page(json!({"type": "box", "children": []})), 1080);
+        assert_eq!(page(json!({"type": "box", "max": 1600, "children": []})), 1600);
+        assert_eq!(page(json!({"type": "box", "max": 600, "children": []})), 600);
+        assert_eq!(page(json!({"type": "box", "max": 3999, "children": []})), 2000);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The machine in a web page: the code that takes the kernel's place there,
 //! with a simulated disk, page and model.
-use fos_harness::{EffectKind, Fatal, Tour};
+use fos_harness::{Actor, Command, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
@@ -70,6 +70,14 @@ impl Page {
         }
     }
     /// Start again from what the disk has.
+    /// Start again with this open.
+    fn show(&mut self, tree: Value) {
+        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        for c in [Command::ViewSave { name: "Box".into(), tree: Some(serde_json::from_value(tree).unwrap()), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+            assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
+        }
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    }
     fn restart(&mut self) {
         let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
@@ -336,9 +344,11 @@ fn number(e: &Event) -> usize {
 #[test]
 fn a_hostile_page_changes_nothing() {
     let mut sent = [0; 16];
+    let mut moved = 0;
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
+        p.show(fos_sim::model::scrolling());
         p.event(Event::Size(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
@@ -355,7 +365,21 @@ fn a_hostile_page_changes_nothing() {
                 11 => Event::Connected(rng.below(2) == 0),
                 9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
-                1 => Event::Pan(400, 300, n, n),
+                1 => {
+                    // Back to the page, or the conversation may be in front of it.
+                    p.event(Event::Key("Escape".into()), b"").unwrap();
+                    p.step().unwrap();
+                    // Only a box takes the inputs along sideways.
+                    let across = |p: &mut Page| p.m().texts().iter().map(|r| r.x).collect::<Vec<_>>();
+                    let place = |rng: &mut Rng| if rng.below(2) == 0 { 300 } else { any(rng) };
+                    for _ in 0..4 {
+                        let before = across(&mut p);
+                        p.event(Event::Pan(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
+                        p.step().unwrap();
+                        moved += (before != across(&mut p)) as u32;
+                    }
+                    Event::Pan(any(&mut rng), any(&mut rng), any(&mut rng), any(&mut rng))
+                }
                 2 => Event::Size(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
@@ -430,6 +454,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
+    assert!(moved > 20, "a box was only scrolled {moved} times");
     assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
     for seed in 0..20 {
         hostile_notes_to_a_follower(seed);

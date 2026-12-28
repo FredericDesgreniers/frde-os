@@ -870,10 +870,10 @@ impl Shell {
 
     fn scroll_by(&mut self, d: i32) {
         if self.agent.is_open() {
-            let to = self.agent.scroll.target() - d;
+            let to = self.agent.scroll.target().saturating_sub(d);
             self.agent.scroll.aim(to.max(0));
         } else {
-            self.scroll.aim((self.scroll.target() + d).clamp(0, self.most_scroll(self.covered.target())));
+            self.scroll.aim(self.scroll.target().saturating_add(d).clamp(0, self.most_scroll(self.covered.target())));
         }
     }
 
