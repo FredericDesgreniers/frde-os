@@ -3,7 +3,8 @@
 use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
-    prim::{Align, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Text, Tracks},
+    markdown::{blocks, Block},
+    prim::{Align, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
@@ -99,6 +100,57 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
     stack(10, kids)
 }
 
+fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
+    Item::new(Kind::Text(Cow::Owned(Text { spans, ..look })), Place::default())
+}
+
+/// What a language model wrote.
+fn written<'a>(all: Vec<Block>) -> Item<'a> {
+    let size = |size| Text { size, bold: Some(true), ..Default::default() };
+    // Points stand closer to each other than parts do.
+    let mut parts: Vec<Item> = vec![];
+    let mut points: Vec<Item> = vec![];
+    for b in all {
+        if !matches!(b, Block::Point(..)) && !points.is_empty() {
+            parts.push(stack(6, core::mem::take(&mut points)));
+        }
+        parts.push(match b {
+            Block::Point(far, mark, s) => {
+                let mut mark = words(mark, 0, Tone::Muted);
+                mark.place.min = Some(Size::Px(18));
+                let both = Frame { flow: Flow::Row, gap: Gap(6, 6), align: Some(Align::Baseline), pad: Pad([0, 0, 0, far * 20]), ..Default::default() };
+                points.push(frame(both, vec![mark, wide(spans(s, Text::default()))]));
+                continue;
+            }
+            Block::Heading(deep, s) => {
+                let above = Frame { pad: Pad([if parts.is_empty() { 0 } else { 8 }, 0, 0, 0]), ..Default::default() };
+                frame(above, vec![spans(s, size(match deep { 1 => 20, 2 => 18, _ => 15 }))])
+            }
+            Block::Words(s) => spans(s, Text::default()),
+            Block::Quote(all) => {
+                let bar = Frame { fill: Fill(vec!["edge".into()]), radius: 2, place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
+                let both = Frame { flow: Flow::Row, gap: Gap(12, 12), color: "muted".into(), ..Default::default() };
+                frame(both, vec![frame(bar, vec![]), wide(written(all))])
+            }
+            Block::Code(s) => {
+                let look = Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([10, 12, 10, 12]), ..Default::default() };
+                frame(look, vec![spans(s, Text { mono: true, ..Default::default() })])
+            }
+            Block::Table(rows) => {
+                let columns = rows.first().map_or(1, Vec::len);
+                let cells = rows.into_iter().enumerate().flat_map(|(i, row)| row.into_iter().map(move |s| spans(s, Text { size: 13, bold: (i == 0).then_some(true), ..Default::default() })));
+                let look = Frame { columns: Some(Tracks::Same(columns as i32, Size::Fill(1))), gap: Gap(8, 12), pad: Pad([10, 12, 10, 12]), border: "edge".into(), radius: 10, ..Default::default() };
+                frame(look, cells.collect())
+            }
+            Block::Line => line(),
+        });
+    }
+    if !points.is_empty() {
+        parts.push(stack(6, points));
+    }
+    stack(10, parts)
+}
+
 /// How much a file holds, as people say it.
 pub fn amount(bytes: usize) -> String {
     match bytes {
@@ -153,6 +205,7 @@ impl<'a> Ctx<'a> {
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
+            Node::Markdown { text } => written(blocks(text)),
             Node::Icon(i) => Item::new(Kind::Icon(i), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),

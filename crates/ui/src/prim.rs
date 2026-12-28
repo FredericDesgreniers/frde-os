@@ -337,6 +337,10 @@ pub struct Frame {
     /// this inside, and down if it has a `height` in pixels and more is in it.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "scroll")]
     pub scroll: Option<i32>,
+    /// What the page is about, for one that is read from its end, such as a conversation. It
+    /// begins at its end, and stays there while it grows. Only for the box around everything.
+    #[serde(skip_serializing_if = "is_default")]
+    pub follow: String,
     /// Width to height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
@@ -462,7 +466,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
 }
 
 impl Frame {
-    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, action, label, children";
+    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, action, label, children";
     pub fn is_grid(&self) -> bool {
         self.flow == Flow::Grid || self.columns.is_some() || self.rows.is_some()
     }

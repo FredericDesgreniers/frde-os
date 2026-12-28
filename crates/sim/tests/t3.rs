@@ -1,0 +1,482 @@
+//! Threads of T3 Code, from its server to whoever looks at them: with
+//! connections that break, power cuts, and servers that send nonsense.
+use fos_sim::{t3::T3, Rng};
+use fos_t3::{Ask, Bridge};
+use serde_json::{json, Value};
+
+const THREAD: &str = "a1f00000-0000-4000-8000-000000000001";
+
+fn get(url: &str) -> Ask {
+    Ask { method: "GET".into(), url: url.into(), ..Default::default() }
+}
+fn put(url: &str, body: Value) -> Ask {
+    Ask { method: "PUT".into(), url: url.into(), body: body.to_string(), watch: false }
+}
+
+/// The one that asks, the bridge, and a T3 server, with a cable between the last two.
+struct World {
+    t3: T3,
+    bridge: Bridge,
+    up: bool,
+    now: u64,
+}
+
+impl World {
+    fn new() -> World {
+        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0 };
+        w.connect();
+        w
+    }
+    fn connect(&mut self) {
+        self.t3.connect();
+        self.bridge.up(0);
+        self.up = true;
+    }
+    fn cut(&mut self) {
+        self.bridge.down(0, "the cable is out");
+        self.up = false;
+    }
+    /// Move what is on its way. True if there was anything.
+    fn step(&mut self) -> bool {
+        if !self.up {
+            return false;
+        }
+        let there = self.bridge.say(0);
+        there.iter().for_each(|f| self.t3.hear(f));
+        let back = self.t3.say();
+        back.iter().for_each(|f| self.bridge.heard(0, f).unwrap());
+        let pages = self.bridge.fetches(0);
+        for p in &pages {
+            let page = self.t3.history(&p.path);
+            self.bridge.fetched(p.ticket, Ok(&page));
+        }
+        !(there.is_empty() && back.is_empty() && pages.is_empty())
+    }
+    fn settle(&mut self) {
+        while self.step() {}
+    }
+    fn ask(&mut self, ask: &Ask) -> (u16, Value) {
+        let ticket = self.bridge.ask(self.now, ask);
+        for _ in 0..100 {
+            self.settle();
+            if let Some((status, text)) = self.bridge.answer(self.now, ticket) {
+                return (status, serde_json::from_str(&text).unwrap_or(json!(text)));
+            }
+            self.now += 1000;
+        }
+        panic!("no answer to {ask:?}");
+    }
+    fn good(&mut self, ask: &Ask) -> Value {
+        let (status, v) = self.ask(ask);
+        assert_eq!(status, 200, "{ask:?}: {v}");
+        v
+    }
+}
+
+/// What an app keeps of a thread or of the list, and how it takes in the news.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Kept {
+    cursor: String,
+    head: Value,
+    items: Vec<Value>,
+}
+
+impl Kept {
+    fn take(&mut self, v: &Value) {
+        assert!(v["all"] == true || v["from"] == *self.cursor);
+        if v["all"] == true {
+            self.items.clear();
+        }
+        self.cursor = v["cursor"].as_str().unwrap().into();
+        for key in ["head", "about"] {
+            if !v[key].is_null() {
+                self.head = v[key].clone();
+            }
+        }
+        for gone in v["gone"].as_array().unwrap() {
+            self.items.retain(|i| i["id"] != *gone);
+        }
+        for new in v.get("items").unwrap_or(&v["threads"]).as_array().unwrap() {
+            let mut new = new.clone();
+            let (more, after) = (new["add"].take(), new["after"].take());
+            new.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            match self.items.iter().position(|i| i["id"] == new["id"]) {
+                Some(at) => {
+                    let old = &mut self.items[at];
+                    let text = old["text"].as_str().unwrap_or("").to_string() + more.as_str().unwrap_or("");
+                    if new["k"].is_null() && new["title"].is_null() {
+                        if new["text"].is_null() { old["text"] = json!(text) } else { old["text"] = new["text"].clone() }
+                    } else {
+                        if new["text"].is_null() && !text.is_empty() {
+                            new["text"] = json!(text);
+                        }
+                        *old = new;
+                    }
+                }
+                None => {
+                    let at = after.as_str().map_or(if v["all"] == true { self.items.len() } else { 0 }, |a| self.items.iter().position(|i| i["id"] == a).unwrap() + 1);
+                    self.items.insert(at, new);
+                }
+            }
+        }
+    }
+}
+
+fn sorted(mut k: Kept) -> Kept {
+    k.cursor.clear();
+    k.items.sort_by_key(|i| i["id"].to_string());
+    // Texts that are empty may be there or not.
+    for i in &mut k.items {
+        if i["text"] == "" {
+            i.as_object_mut().unwrap().shift_remove("text");
+        }
+    }
+    k
+}
+
+/// Whatever happens to connections, to the bridge and to the one who looks:
+/// it ends up seeing what is there, and every message arrives exactly once.
+fn chaos(seed: u64, count: &mut [u32; 6]) {
+    let mut rng = Rng::new(seed);
+    let mut w = World::new();
+    let (mut list, mut thread) = (Kept::default(), Kept::default());
+    let address = format!("t3://threads/{THREAD}");
+    let mut watching: Vec<(u64, bool)> = vec![];
+    let mut sent: Vec<String> = vec![];
+    let mut waiting: Vec<(u64, Ask)> = vec![];
+    let mut live: Option<String> = None;
+    let mut older = thread.clone();
+    let mut started = 0;
+    for step in 0..300 {
+        w.now += rng.below(3000);
+        match rng.below(24) {
+            0 if w.up => {
+                count[0] += 1;
+                w.cut();
+            }
+            1..=3 if !w.up => w.connect(),
+            4 => w.t3.begin(THREAD, "running"),
+            5 => {
+                w.t3.end(THREAD, rng.pick(&["completed", "failed"]));
+                live = None;
+            }
+            6..=9 => {
+                let words = *rng.pick(&["Hello ", "**naïve** ", "😀 ", "x\n\n", ""]);
+                live = Some(w.t3.says(THREAD, live.as_deref(), words));
+            }
+            10 => {
+                let name = w.t3.item(THREAD, json!({"type": "command_execution", "input": format!("ls {step}"), "status": "running"}));
+                if rng.below(2) == 0 {
+                    w.t3.item(THREAD, json!({"id": name, "type": "command_execution", "input": format!("ls {step}"), "exitCode": rng.below(2), "output": "x"}));
+                }
+            }
+            11 => w.t3.asks(THREAD, rng.below(2) == 0),
+            12 => {
+                started += 1;
+                w.t3.add(&format!("b2f00000-0000-4000-8000-{started:012}"), &format!("Thread {started}"));
+            }
+            13 => {
+                let text = format!("message {step}");
+                let how = *rng.pick(&["auto", "queue"]);
+                let ask = put(&format!("{address}/send"), json!({"id": format!("send-{seed}-{step}"), "text": text, "how": how}));
+                waiting.push((w.bridge.ask(w.now, &ask), ask));
+                sent.push(text);
+            }
+            14 => {
+                // The computer that runs the bridge starts again, and with it the connection.
+                count[1] += 1;
+                w.bridge = Bridge::new(&format!("word{step}"), &["laptop".into()]);
+                watching.clear();
+                w.connect();
+                // Whoever waited for an answer asks again.
+                for (ticket, ask) in &mut waiting {
+                    *ticket = w.bridge.ask(w.now, ask);
+                }
+            }
+            15 => {
+                // The one who looks goes back to an older state.
+                count[2] += 1;
+                thread = older.clone();
+                watching.retain(|(_, l)| *l);
+            }
+            16 => older = thread.clone(),
+            17 => w.bridge.tidy(w.now),
+            _ => {}
+        }
+        if rng.below(3) > 0 {
+            w.step();
+        }
+        for is_list in [true, false] {
+            if !watching.iter().any(|(_, l)| *l == is_list) {
+                let (url, kept) = if is_list { ("t3://threads", &list) } else { (address.as_str(), &thread) };
+                let ask = Ask { watch: true, ..get(&format!("{url}?after={}", kept.cursor)) };
+                watching.push((w.bridge.ask(w.now, &ask), is_list));
+            }
+        }
+        watching.retain(|(ticket, is_list)| {
+            let Some((status, text)) = w.bridge.answer(w.now, *ticket) else { return true };
+            if status == 200 {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                count[if v["all"] == true { 3 } else { 4 }] += 1;
+                assert!(text.len() < 60_000, "seed {seed}");
+                if *is_list { &mut list } else { &mut thread }.take(&v);
+            }
+            false
+        });
+        waiting = waiting.into_iter().filter_map(|(ticket, ask)| match w.bridge.answer(w.now, ticket) {
+            None => Some((ticket, ask)),
+            Some((200, _)) => None,
+            Some((status, why)) => {
+                assert!(status == 504, "seed {seed}: {status} {why}");
+                count[5] += 1;
+                Some((w.bridge.ask(w.now, &ask), ask))
+            }
+        }).collect();
+    }
+    // In the end all is well again.
+    if !w.up {
+        w.connect();
+    }
+    w.settle();
+    for (ticket, _) in waiting {
+        assert_eq!(w.bridge.answer(w.now, ticket).map(|a| a.0), Some(200), "seed {seed}");
+    }
+    for (url, kept) in [("t3://threads".to_string(), &mut list), (address, &mut thread)] {
+        if let (200, v) = w.ask(&get(&format!("{url}?after={}", kept.cursor))) {
+            kept.take(&v);
+        }
+        let mut fresh = Kept::default();
+        fresh.take(&w.good(&get(&url)));
+        if !fresh.items.first().is_some_and(|f| f["k"] == "user") || kept.items.len() == fresh.items.len() {
+            assert_eq!(sorted(kept.clone()), sorted(fresh), "seed {seed}: {url}");
+        }
+    }
+    let mut arrived: Vec<String> = w.t3.messages.iter().map(|(_, m)| m.clone()).collect();
+    arrived.sort();
+    sent.sort();
+    assert_eq!(arrived, sent, "seed {seed}");
+}
+
+fn runs(first: u64) {
+    let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    let mut count = [0; 6];
+    let seeds = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).map_or(first..first + n, |s: u64| s..s + 1);
+    seeds.for_each(|seed| chaos(seed, &mut count));
+    println!("{count:?}");
+    assert!(n < 100 || count.iter().all(|c| *c > 0), "{count:?}");
+}
+#[test] fn chaos_a() { runs(0) }
+#[test] fn chaos_b() { runs(1_000_000) }
+
+#[test]
+fn a_thread_from_start_to_end() {
+    let mut w = World::new();
+    let l = w.good(&get("t3://threads"));
+    assert_eq!((&l["threads"][0]["title"], &l["threads"][0]["state"], &l["all"]), (&json!("Fix the login page"), &json!("idle"), &json!(true)));
+    assert_eq!((&l["about"]["machines"][0], &l["about"]["projects"][0]["title"]), (&json!({"name": "laptop", "there": true}), &json!("shop")));
+    let agents = w.good(&get("t3://agents"));
+    assert_eq!((agents["agents"].as_array().unwrap().len(), &agents["agents"][0]["models"][0]["options"][0]["usual"]), (1, &json!("high")));
+
+    // A new thread, asked for twice.
+    let new = put("t3://threads", json!({"id": "new-1234", "project": fos_sim::t3::PROJECT, "text": "Make a cart\nwith a total", "model": {"instance": "claudeAgent", "model": "claude-test", "options": [{"id": "effort", "value": "low"}]}, "access": "full-access", "where": "worktree", "branch": "next"}));
+    let id = w.good(&new)["thread"].as_str().unwrap().to_string();
+    assert_eq!(w.good(&new)["thread"], id.as_str());
+    assert_eq!(w.t3.messages, [(id.clone(), "Make a cart\nwith a total".to_string())]);
+    let sent = w.t3.done.last().unwrap();
+    assert_eq!((&sent["title"], &sent["workspaceStrategy"], &sent["modelSelection"]["options"][0]["value"]), (&json!("Make a cart"), &json!({"type": "worktree", "baseRef": "next"}), &json!("low")));
+
+    let address = format!("t3://threads/{id}");
+    let mut kept = Kept::default();
+    kept.take(&w.good(&get(&address)));
+    assert!(kept.head["run"]["id"].is_string() && kept.items[0]["k"] == "user", "{kept:?}");
+    // It asks, and is answered.
+    w.t3.asks(&id, true);
+    w.settle();
+    kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
+    let ask = kept.items.last().unwrap().clone();
+    assert_eq!((&ask["open"], &ask["questions"][0]["options"][1]["label"]), (&json!(true), &json!("Blue")));
+    let l = w.good(&get("t3://threads"));
+    assert!(l["threads"].as_array().unwrap().iter().any(|t| t["id"] == id.as_str() && t["state"] == "asks"), "{l}");
+    w.good(&put(&format!("{address}/answer"), json!({"id": "answer-1", "item": ask["id"], "answers": {"Which color?": "Blue"}})));
+    assert_eq!(w.t3.answers[0]["answers"]["Which color?"], "Blue");
+    // Why something was refused reaches the one who asked.
+    let (status, why) = w.ask(&put(&format!("{address}/answer"), json!({"id": "answer-2", "item": ask["id"], "decision": "accept"})));
+    assert_eq!((status, why), (422, json!("That was answered already.")));
+
+    // One message waits, and is what comes next.
+    w.good(&put(&format!("{address}/send"), json!({"id": "send-1", "text": "And tests", "how": "queue"})));
+    kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
+    assert_eq!((&kept.items.last().unwrap()["text"], &kept.items.last().unwrap()["waits"]), (&json!("And tests"), &json!(true)));
+    w.good(&put(&format!("{address}/stop"), json!({"id": "stop-1"})));
+    kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
+    assert!(kept.items.last().unwrap()["waits"].is_null() && kept.head["run"]["id"].as_str().unwrap().ends_with(":2"), "{kept:?}");
+
+    let changes = w.good(&get(&format!("{address}/changes")));
+    assert!(changes["changes"].as_array().unwrap().len() == 1 && changes["changes"][0]["diff"].as_str().unwrap().contains("+new"));
+    let found = w.good(&get("t3://search?q=cart"));
+    assert_eq!((&found["found"][0]["id"], &found["found"][0]["title"]), (&json!(id), &json!("Make a cart")));
+    let tool = w.t3.item(&id, json!({"type": "command_execution", "input": "cargo test", "output": "ok ".repeat(40_000), "exitCode": 0}));
+    w.settle();
+    kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
+    let shown = kept.items.last().unwrap();
+    assert!(shown["name"] == "cargo test" && shown.to_string().len() < 200 && tool.len() > 40);
+    // All of a long output, a page at a time.
+    let (mut all, mut from) = (String::new(), json!(0));
+    while !from.is_null() {
+        let page = w.good(&get(&format!("{address}/items/{}?from={from}", shown["id"].as_str().unwrap())));
+        all += page["text"].as_str().unwrap();
+        from = page["next"].clone();
+    }
+    assert!(all.starts_with("$ cargo test\nok ok") && all.len() > 120_000);
+}
+
+/// What came before is there page by page, from memory and from the server.
+#[test]
+fn older_messages() {
+    let mut w = World::new();
+    w.t3.begin(THREAD, "running");
+    for n in 0..400 {
+        w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("{n:03} {}", "word ".repeat(100))}));
+    }
+    w.t3.threads.get_mut(THREAD).unwrap().hidden = 150;
+    let v = w.good(&get(&format!("t3://threads/{THREAD}")));
+    let mut seen: Vec<String> = v["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()[..3].into()).collect();
+    let (mut first, mut earlier) = (v["items"][0]["id"].clone(), v["earlier"].clone());
+    let mut pages = 0;
+    while earlier == true {
+        let v = w.good(&get(&format!("t3://threads/{THREAD}/before/{}", first.as_str().unwrap())));
+        seen.splice(..0, v["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()[..3].into()));
+        (first, earlier) = (v["items"][0]["id"].clone(), v["earlier"].clone());
+        pages += 1;
+    }
+    assert!(pages > 2);
+    assert_eq!(seen, (0..400).map(|n| format!("{n:03}")).collect::<Vec<_>>());
+    // Nobody is told about them as if they were new.
+    let c = w.good(&get(&format!("t3://threads/{THREAD}")))["cursor"].clone();
+    assert_eq!(w.ask(&get(&format!("t3://threads/{THREAD}?after={}", c.as_str().unwrap()))).0, 204);
+}
+
+/// Without a change there is no news, also when the connection was made again.
+#[test]
+fn quiet_when_nothing_changes() {
+    let mut w = World::new();
+    w.t3.begin(THREAD, "running");
+    w.t3.says(THREAD, None, "Working on it");
+    let address = format!("t3://threads/{THREAD}");
+    let (l, t) = (w.good(&get("t3://threads")), w.good(&get(&address)));
+    w.cut();
+    w.connect();
+    w.settle();
+    let cursor = |v: &Value| v["cursor"].as_str().unwrap().to_string();
+    assert_eq!(w.ask(&get(&format!("{address}?after={}", cursor(&t)))).0, 204);
+    // Words don't change the list. Only the watcher of the thread hears of them.
+    let l = w.ask(&get(&format!("t3://threads?after={}", cursor(&l)))).1;
+    assert!(l == "" || l["threads"] == json!([]), "{l}");
+    // A change is told to who waits, and only what is new.
+    let name = w.t3.threads[THREAD].items[0]["id"].as_str().unwrap().to_string();
+    let ask = Ask { watch: true, ..get(&format!("{address}?after={}", cursor(&t))) };
+    let ticket = w.bridge.ask(w.now, &ask);
+    w.settle();
+    assert_eq!(w.bridge.answer(w.now + 1000, ticket), None);
+    w.t3.says(THREAD, Some(&name), ", nearly done");
+    w.settle();
+    let v: Value = serde_json::from_str(&w.bridge.answer(w.now + 2000, ticket).unwrap().1).unwrap();
+    assert_eq!(v["items"], json!([{"id": t["items"][0]["id"], "add": ", nearly done"}]));
+}
+
+#[test]
+fn asks_that_make_no_sense() {
+    let mut w = World::new();
+    w.settle();
+    let send = format!("t3://threads/{THREAD}/send");
+    for (ask, status) in [
+        (get("https://a.test"), 400), (get("t3://"), 404), (get("t3://threads/none"), 404), (get("t3://%zz"), 400), (get("t3://search?q=a"), 400),
+        (get("t3://agents?on=other"), 404), (get("t3://branches?project=none"), 404), (get(&format!("t3://threads/{THREAD}/items/none")), 409),
+        (put(&send, json!({"text": "no id"})), 400), (put(&send, json!({"id": "a b c d e f", "text": "x"})), 400), (put(&send, json!({"id": "send-1", "text": " "})), 400),
+        (put(&send, json!({"id": "send-1", "text": "x", "how": "now"})), 400), (put(&format!("t3://threads/{THREAD}/delete"), json!({"id": "delete-1"})), 404),
+        (put("t3://threads", json!({"id": "new-1234", "text": "x", "project": "none"})), 404), (put(&format!("t3://threads/{THREAD}/access"), json!({"id": "access-1", "access": "root"})), 400),
+        (Ask { method: "POST".into(), ..put(&send, json!({"id": "send-1", "text": "x"})) }, 404),
+    ] {
+        assert_eq!(w.ask(&ask).0, status, "{ask:?}");
+    }
+    assert!(w.t3.messages.is_empty() && w.t3.done.is_empty());
+    // While nobody is there, it says so.
+    w.cut();
+    let (status, why) = w.ask(&put(&send, json!({"id": "send-1", "text": "x"})));
+    assert_eq!((status, why), (504, json!("laptop can't be reached: the cable is out")));
+}
+
+/// A server that sends nonsense can't break anything, or make an answer too large to handle.
+#[test]
+fn hostile_servers() {
+    // Everything that a server says in a busy moment.
+    let mut w = World::new();
+    let mut frames: Vec<String> = vec![];
+    w.t3.begin(THREAD, "running");
+    w.t3.asks(THREAD, true);
+    w.t3.asks(THREAD, false);
+    w.t3.item(THREAD, json!({"type": "checkpoint", "files": [{"path": "a.ts", "additions": 1, "deletions": 2}]}));
+    w.t3.item(THREAD, json!({"type": "todo_list", "steps": [{"text": "One", "status": "running"}]}));
+    w.t3.item(THREAD, json!({"type": "subagent", "title": "Look", "prompt": "Look at it", "result": null}));
+    w.bridge.ask(0, &get(&format!("t3://threads/{THREAD}")));
+    for _ in 0..4 {
+        w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
+        let name = w.t3.says(THREAD, None, "Hello");
+        w.t3.says(THREAD, Some(&name), " world");
+        for f in w.t3.say() {
+            w.bridge.heard(0, &f).unwrap();
+            frames.push(f);
+        }
+    }
+    let mut rng = Rng::new(5);
+    let huge = "é".repeat(200_000);
+    let mut taken = 0;
+    for round in 0..4000 {
+        let mut b = Bridge::new("w", &["laptop".into()]);
+        b.up(0);
+        let ticket = [b.ask(0, &get("t3://threads")), b.ask(0, &get(&format!("t3://threads/{THREAD}")))];
+        for f in &frames {
+            let mut v: Value = serde_json::from_str(f).unwrap();
+            for _ in 0..rng.below(3) {
+                spoil(&mut v, &mut rng, &huge);
+            }
+            let mut text = v.to_string();
+            if rng.below(40) == 0 {
+                text.truncate(text.floor_char_boundary(rng.below(text.len() as u64) as usize));
+            }
+            taken += u32::from(b.heard(0, &text).is_ok());
+            b.say(0);
+        }
+        for t in ticket {
+            if let Some((_, text)) = b.answer(20_000, t) {
+                assert!(text.len() < 200_000, "round {round}: {} bytes", text.len());
+            }
+        }
+    }
+    assert!(taken > 10_000);
+}
+
+/// Change one thing somewhere in a value.
+fn spoil(v: &mut Value, rng: &mut Rng, huge: &str) {
+    match v {
+        Value::Object(o) if !o.is_empty() && rng.below(8) > 0 => {
+            let n = rng.below(o.len() as u64) as usize;
+            spoil(o.values_mut().nth(n).unwrap(), rng, huge);
+        }
+        Value::Array(a) if !a.is_empty() && rng.below(8) > 0 => {
+            let n = rng.below(a.len() as u64) as usize;
+            spoil(&mut a[n], rng, huge);
+        }
+        v => *v = match rng.below(9) {
+            0 => Value::Null,
+            1 => json!(-1),
+            2 => json!(u64::MAX),
+            3 => json!(huge),
+            4 => json!([]),
+            5 => json!({"id": "x"}),
+            6 => json!("9999-99-99T99:99:99.999Z"),
+            7 => json!(["x", {"type": "user_message"}, 5]),
+            _ => json!(""),
+        },
+    }
+}

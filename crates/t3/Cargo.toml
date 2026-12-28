@@ -1,0 +1,7 @@
+[package]
+name = "fos-t3"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json.workspace = true

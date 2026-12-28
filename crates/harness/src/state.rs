@@ -790,7 +790,7 @@ impl State {
                         t.steps = t.steps.saturating_add(1);
                     }
                 }
-                let state = EffectState::Waiting { not_before: ev.at };
+                let state = EffectState::Waiting { not_before: ev.at + if effect.watches() { WATCH_GAP_MS } else { 0 } };
                 self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
             }
             Body::EffectStarted { id } => {

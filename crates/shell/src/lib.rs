@@ -204,6 +204,10 @@ pub struct Shell {
     pull: Ease,
     /// Where pages were scrolled to when someone left them.
     left_at: Vec<(Page, i32)>,
+    /// Where this page was scrolled to before it became one that is read from its end.
+    listed: i32,
+    /// What was pressed on it last, until that changed something.
+    tapped_at: Option<Rect>,
     /// How well the bar shows that says how far the page is scrolled, and since when it stood still.
     bar: Ease,
     still_ms: u64,
@@ -307,6 +311,8 @@ impl Shell {
             clicked_ms: 0,
             caret_ms: 0,
             scroll: Ease::default(),
+            listed: 0,
+            tapped_at: None,
             pull: Ease::default(),
             left_at: Vec::new(),
             bar: Ease::default(),
@@ -437,6 +443,7 @@ impl Shell {
             // Going back, it's as someone left it.
             let was = self.left_at.iter().find(|(p, _)| back && *p == page).map_or(0, |(_, at)| *at);
             self.scroll = Ease::rest(was);
+            (self.listed, self.tapped_at) = (0, None);
         }
         self.welcomed |= page == Page::About;
         self.page = page;
@@ -594,7 +601,7 @@ impl Shell {
         }
         if matches!(self.keys, Keys::Gone(_)) {
             match key {
-                Key::Enter | Key::Char(' ') => return None,
+                Key::Enter | Key::Char(' ') | Key::Edit(Edit::Insert('\n')) => return None,
                 Key::Char(_) | Key::Backspace | Key::Edit(_) | Key::Esc | Key::Agent => self.keys = Keys::Prompt,
                 _ => {}
             }
@@ -654,20 +661,27 @@ impl Shell {
             Key::Char(' ') if self.on_button() => return self.enter(state),
             Key::Char(c) => self.edit(Edit::Insert(c)),
             Key::Backspace => self.edit(Edit::Erase(To::Left)),
+            // Shift+Enter, or a line that ends in what is pasted. Neither sends anything.
+            Key::Edit(Edit::Insert('\n')) if self.on_button() => return self.enter(state),
+            Key::Edit(Edit::Insert('\n')) if self.long_input().is_none() => self.edit(Edit::Insert(' ')),
             Key::Edit(edit) => self.edit(edit),
-            Key::Enter if self.long_input().is_some() => self.edit(Edit::Insert('\n')),
+            Key::Enter if self.long_input().is_some_and(|(_, send)| !send) => self.edit(Edit::Insert('\n')),
             Key::Enter => return self.enter(state),
         }
         None
     }
 
-    /// The lines on screen of the input that has the focus, if there can be more than one.
-    fn long_input(&self) -> Option<&[InputLine]> {
+    /// The lines on screen of the input that has the focus, if there can be more than one, and
+    /// whether Enter is for when it's done.
+    fn long_input(&self) -> Option<(&[InputLine], bool)> {
         match &self.scene.hits.get(self.keys.page()?)?.target {
             Target::Input { name, lines, .. } => {
-                let mut long = false;
-                self.tree.walk(&mut |n| long |= matches!(n, Node::Input { name: other, lines, .. } if other == name && *lines > 1));
-                long.then_some(lines)
+                let mut long = None;
+                self.tree.walk(&mut |n| match n {
+                    Node::Input { name: other, lines, send, .. } if other == name && *lines > 1 => long = Some(*send),
+                    _ => {}
+                });
+                long.map(|send| (&lines[..], send))
             }
             _ => None,
         }
@@ -675,7 +689,7 @@ impl Shell {
 
     /// Move the caret a line up or down, in an input that has more than one.
     fn move_line(&mut self, by: i32) -> bool {
-        let Some(lines) = self.long_input() else { return false };
+        let Some((lines, _)) = self.long_input() else { return false };
         let caret = self.field_marked.caret;
         let on = lines.iter().rposition(|l| l.stops.iter().any(|s| s.0 == caret)).unwrap_or(0);
         let x = lines.get(on).and_then(|l| l.stops.iter().find(|s| s.0 == caret)).map_or(0, |s| s.1);
@@ -718,12 +732,13 @@ impl Shell {
             self.keys = Keys::Prompt;
         }
         let Some(i) = self.keys.page() else {
-            return edit::apply(edit, &mut self.prompt, &mut self.marked, &mut self.clip);
+            return edit::apply(edit, &mut self.prompt, &mut self.marked, &mut self.clip, edit::LINE);
         };
+        let most = if self.long_input().is_some() { edit::LINES } else { edit::LINE };
         if let Some(Target::Input { name, value, .. }) = self.scene.hits.get(i).map(|h| &h.target) {
             let old = self.fields.get(name).unwrap_or(value);
             let mut text = old.clone();
-            edit::apply(edit, &mut text, &mut self.field_marked, &mut self.clip);
+            edit::apply(edit, &mut text, &mut self.field_marked, &mut self.clip, most);
             if text != *old {
                 self.fields.insert(name.clone(), text);
             }
@@ -927,6 +942,7 @@ impl Shell {
         if matches!(hit.target, Target::Button { .. }) {
             self.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
             self.pressed.much.aim(0);
+            self.tapped_at = Some(hit.rect);
         }
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
@@ -1308,7 +1324,7 @@ impl Shell {
         if self.agent.is_open() {
             return self.agent.ends();
         }
-        (self.scroll.target() <= 0, self.scroll.target() >= self.most_scroll(self.covered.target() + self.kept_free()))
+        (self.scroll.target() <= 0, self.scroll.target() >= self.ends_page())
     }
 
     fn caret_shown(&self) -> bool {
@@ -1351,6 +1367,31 @@ impl Shell {
     /// How far the page scrolls when this much of it is covered.
     fn most_scroll(&self, covered: i32) -> i32 {
         (self.scene.height + FOOT + covered - self.content.h).max(0)
+    }
+
+    /// How far it scrolls once nothing moves any more.
+    fn ends_page(&self) -> i32 {
+        self.most_scroll(self.covered.target() + self.kept_free())
+    }
+
+    /// Whoever is at the end of a page that is read from there, such as a conversation, stays
+    /// there when it grows. Whoever reads further up stays where they are.
+    fn follow(&mut self, old: &Node, at_end: bool) {
+        let about = |n: &Node| if let Node::Frame(f) = n { f.follow.clone() } else { String::new() };
+        let (was, is, end) = (if self.scene_page == self.page { about(old) } else { String::new() }, about(&self.tree), self.ends_page());
+        let tapped = if *old == self.tree { None } else { self.tapped_at.take() };
+        if was != is {
+            if was.is_empty() {
+                self.listed = self.scroll.target();
+            }
+            self.scroll = Ease::rest(if is.is_empty() { self.listed } else { end });
+        } else if !is.is_empty() && at_end {
+            // What someone just opened doesn't run away from under their hand.
+            let stays = tapped.is_some_and(|r| self.scene.hits.iter().any(|h| (h.rect.x, h.rect.y) == (r.x, r.y)));
+            if !stays {
+                self.scroll.aim(end);
+            }
+        }
     }
 
     /// How high a screen has to be to show all of the page that was drawn last.
@@ -1539,6 +1580,7 @@ impl Shell {
     /// Work out what the page shows now, and which part of it that changes.
     fn lay_out(&mut self, state: &State, now: u64, full: Rect, fonts: &mut Fonts, t: &Theme) {
         let widest = full.w - 2 * PAD;
+        let at_end = self.ends_page() <= self.scroll.target();
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
@@ -1600,6 +1642,7 @@ impl Shell {
             self.touched.clear();
         }
         self.notice_changes(&old, state);
+        self.follow(&old, at_end);
         self.scene_page = self.page.clone();
         self.keep_in_reach();
         self.look_under();
@@ -1751,7 +1794,7 @@ fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: 
     if !status.durable {
         item(&mut x, Style::CAPTION, t.bad, "Nothing is being saved");
     }
-    let held = |e: &&Effect| matches!(e.state, EffectState::Waiting { .. }) && e.kind.needs_network();
+    let held = |e: &&Effect| matches!(e.state, EffectState::Waiting { .. }) && e.kind.needs_network() && !e.kind.watches();
     let held = state.effects.values().filter(held).count();
     if held > 0 && state.network.is_none() {
         item(&mut x, Style::CAPTION, t.warn, &format!("{held} waiting for the network"));

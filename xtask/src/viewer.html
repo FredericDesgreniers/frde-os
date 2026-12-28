@@ -124,7 +124,12 @@ addEventListener("keydown", e => {
   e.preventDefault();
 });
 const write = text => { for (const c of text.replace(/\s+/g, " ")) type(c); };
-addEventListener("paste", e => { write(e.clipboardData.getData("text")); e.preventDefault(); });
+// Lines stay lines where there can be some, and Shift+Enter never sends what is there so far.
+addEventListener("paste", e => {
+  const lines = e.clipboardData.getData("text").trimEnd().split(/\r?\n/);
+  lines.forEach((l, i) => { if (i) send({ keys: ["shift", "ret"] }); for (const c of l.replaceAll("\t", "  ")) type(c); });
+  e.preventDefault();
+});
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
 const taken = () => { write(typed.value.slice(1)); typed.value = " "; };
 typed.value = " ";

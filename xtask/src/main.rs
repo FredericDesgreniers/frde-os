@@ -2,6 +2,7 @@
 //!
 //!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless]   boot it
 //!   cargo xtask connect google [file]        let the system read your calendar and mail
+//!   cargo xtask connect t3 [link]            pair with T3 Code on one of your computers
 //!   cargo xtask eval [model...]              score real models on everyday requests
 //!   cargo xtask gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
 //!   cargo xtask e2e [name...]                boot real VMs and break them
@@ -29,6 +30,7 @@ mod model;
 mod passed;
 mod picture;
 mod site;
+mod t3;
 mod viewer;
 mod vm;
 mod web;
@@ -65,6 +67,7 @@ fn main() {
             run(name, edition, model, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
+        Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => check::run(),
@@ -76,7 +79,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
             std::process::exit(2);
         }
     }
@@ -127,6 +130,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, scre
         println!("Google: signed in, for reading the calendar and mail");
         let _ = m.outside.google.set(google);
     }
+    let _ = m.outside.t3.set(t3::T3::at(t3::file()));
     m.share_memory = port.is_some();
     m.start();
     if let Some(port) = port {

@@ -39,6 +39,8 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             let all: Vec<&str> = match n {
                 Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
                 Node::Heading { text } | Node::Badge { text, .. } => vec![text],
+                // Its marks are shown as what they mean, and `markdown.rs` tests that.
+                Node::Markdown { .. } => vec![],
                 Node::Button { label, .. } => vec![label],
                 Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],
                 Node::Icon(i) => vec![&i.name],
@@ -4031,5 +4033,79 @@ fn a_press_is_for_the_button_that_was_there() {
         let up = d.shell.up(to.0, to.1, d.rt.state());
         d.carry_out(up);
         assert_eq!(d.data("Ask")["said"].as_array().unwrap().len(), said);
+    }
+}
+
+/// A conversation is read from its end, and stays there while more comes. Whoever reads further
+/// up, or just opened something there, isn't taken away from it.
+#[test]
+fn a_page_can_follow_its_end() {
+    let code = "let state = {on: '', n: 30, open: false}; const row = (n, fill) => ({type: 'box', height: 40, fill, label: 'Row ' + n, action: () => { state.open = !state.open }});
+        function view() { return {type: 'box', follow: state.on, children: [...Array.from({length: state.n}, (_, i) => row(i, i === 32 ? '#00ff00' : i ? 'card' : '#ff0000')), state.open && {type: 'box', height: 200, fill: 'card'}, row('last', '#0000ff')]} }";
+    let mut d = Desk::new("Talk", code);
+    // Whether its start and its end are in sight, and where the end is.
+    let seen = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {}
+        let px = d.draw();
+        let at = |color: u32| (0..H).find(|y| px[(y * W + W / 2) as usize] == color);
+        (at(0xff0000).is_some(), at(0x0000ff))
+    };
+    let set = |d: &mut Desk, values: serde_json::Value| {
+        let values = serde_json::from_value(values).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
+    };
+    assert_eq!(seen(&mut d), (true, None));
+    d.shell.wheel(100);
+    assert_eq!(seen(&mut d), (false, None));
+    set(&mut d, serde_json::json!({"state.on": "one"}));
+    let (_, end) = seen(&mut d);
+    assert!(end.is_some());
+    set(&mut d, serde_json::json!({"state.n": 40}));
+    assert_eq!(seen(&mut d), (false, end), "it stays at the end");
+    // What is pressed further up opens there.
+    let y = end.unwrap() - 100;
+    let press = d.shell.click(W / 2, y, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["open"], true);
+    assert_eq!(seen(&mut d), (false, Some(end.unwrap() + 200)).min((false, None)), "it's below what was opened");
+    // Further up, nothing moves.
+    d.shell.wheel(-300);
+    let green = |d: &mut Desk| {
+        seen(d);
+        let px = d.draw();
+        (0..H).find(|y| px[(y * W + W / 2) as usize] == 0x00ff00)
+    };
+    let before = green(&mut d);
+    assert!(before.is_some());
+    set(&mut d, serde_json::json!({"state.n": 60}));
+    assert_eq!(green(&mut d), before);
+    // Another one begins at its end, and the list is as it was left.
+    set(&mut d, serde_json::json!({"state.on": "two", "state.open": false}));
+    assert_eq!(seen(&mut d).1, end);
+    set(&mut d, serde_json::json!({"state.on": "", "state.n": 30}));
+    let (first, _) = seen(&mut d);
+    assert!(!first);
+    d.shell.wheel(-100);
+    assert!(seen(&mut d).0, "100 pixels down, as before");
+}
+
+/// In a message, Enter sends and Shift+Enter starts a line, and it has room for much.
+#[test]
+fn a_message_can_have_lines() {
+    let code = "let state = {got: []}; const act = f => { state.got.push(f.text) }; function view() { return [{type: 'input', name: 'text', lines: 3, send: true}, {type: 'button', label: 'Send', primary: true, action: act}] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    d.key(Key::Tab);
+    let line = Key::Edit(fos_shell::Edit::Insert('\n'));
+    "one".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(line);
+    (0..5000).for_each(|_| d.key(Key::Char('x')));
+    d.key(Key::Enter);
+    assert_eq!(d.data("Post")["got"], serde_json::json!([format!("one\n{}", "x".repeat(5000))]));
+    // In the prompt, a line that was pasted sends nothing.
+    d.key(Key::Esc);
+    for k in [Key::Char('/'), Key::Char('a'), line, Key::Char('b')] {
+        assert!(d.shell.key(k, d.rt.state()).is_none());
     }
 }

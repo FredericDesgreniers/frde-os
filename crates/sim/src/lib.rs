@@ -10,6 +10,7 @@ pub mod google;
 pub mod model;
 pub mod net;
 pub mod photo;
+pub mod t3;
 pub mod world;
 
 /// What a computer offers to install.

@@ -14,6 +14,7 @@ mod canvas;
 mod draw;
 mod glass;
 mod layout;
+mod markdown;
 mod node;
 mod preset;
 mod prim;

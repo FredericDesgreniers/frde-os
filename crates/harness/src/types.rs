@@ -17,6 +17,10 @@ pub const MAX_PROMPT: usize = 8 * 1024;
 pub const MAX_STEPS: u32 = 50;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
+/// Addresses of the person's threads in T3 Code. Our services know them, and no website is behind them.
+pub const T3: &str = "t3://";
+/// How long a request that watches waits before it leaves, so that news comes at most this often.
+pub const WATCH_GAP_MS: u64 = 250;
 /// Results a turn may hold for the model. The oldest go first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
 
@@ -56,6 +60,10 @@ pub struct Web {
     /// Sign in with this account. Only its name is ever here, never what proves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// For an app: the answer may take as long as it likes, until there is something new.
+    /// It takes the place of an earlier one with the same `tag`.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub watch: bool,
 }
 fn get() -> String {
     "GET".into()
@@ -281,9 +289,10 @@ impl Web {
         let site = site.rsplit('@').next().unwrap_or(site);
         site.strip_prefix("www.").unwrap_or(site)
     }
-    /// Only asks for something, so doing it twice is harmless.
+    /// Doing it twice is harmless: it only asks for something, or T3 Code knows
+    /// it by its `id` and does it once.
     pub fn repeatable(&self) -> bool {
-        matches!(self.method.as_str(), "GET" | "HEAD")
+        matches!(self.method.as_str(), "GET" | "HEAD") || (self.method == "PUT" && self.url.starts_with(T3))
     }
 }
 
@@ -306,6 +315,10 @@ impl EffectKind {
             EffectKind::Web(w) => w.repeatable(),
             _ => false,
         }
+    }
+    /// Waits for something new, which can take forever.
+    pub fn watches(&self) -> bool {
+        matches!(self, EffectKind::Web(w) if w.watch)
     }
     pub fn needs_network(&self) -> bool {
         !matches!(self, EffectKind::Power { .. })

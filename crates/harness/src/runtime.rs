@@ -638,11 +638,18 @@ impl<D: BlockDevice> Runtime<D> {
         let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
         let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
         let program = self.program(name);
+        // To go on watching after an answer is free, since that comes only when there's something new.
+        let watched = match &input {
+            Input::Event(e) if e["type"] == "web" => e["tag"].clone(),
+            _ => Value::Null,
+        };
+        let counts = |c: &&Value| watched.is_null() || c["watch"] != true || c["tag"] != watched || c["do"] != "web.request";
         let v = &self.state.views[name];
         let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&v.vars, &input, &Live(&self.state, self.now)));
         let ran = ran.and_then(|did: Did| {
-            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * did.commands.len() as u64;
-            if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
+            let gave = did.commands.iter().filter(counts).count() as u64;
+            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * gave;
+            if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
             let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + n.to_string().len()).saturating_sub(v.size);
@@ -667,7 +674,7 @@ impl<D: BlockDevice> Runtime<D> {
                     (.., Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
                     _ => format!("{what}. Nothing changed."),
                 };
-                let gave = if alone { did.commands.len() as u64 } else { 0 };
+                let gave = if alone { did.commands.iter().filter(counts).count() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 (Outcome::Done(done), did.answer)
@@ -704,7 +711,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let names: Vec<&String> = old.as_object().into_iter().flat_map(|o| o.keys()).collect();
                 return Err(format!("there's no {} in {name}. Its variables: {names:?}", clip(&path)));
             }
-            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false }]);
+            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
         }
         if new.to_string().len() > fos_app::MAX_DATA {
             return Err("that's too much for an app to keep".into());
@@ -876,6 +883,7 @@ impl<D: BlockDevice> Runtime<D> {
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
+                need(!w.watch || (w.tag.is_some() && w.method == "GET" && w.url.starts_with(T3)), "only an app can watch, with a `tag`, and only an address that starts with t3://")?;
                 if let Some(account) = &w.sign_in {
                     need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
                     need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
@@ -1007,6 +1015,12 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
+                // Whoever watches something else now has no use for what it watched before.
+                let older = |e: &Effect| w.watch && e.by == *by && e.kind != kind && matches!(&e.kind, EffectKind::Web(o) if o.watch && o.tag == w.tag);
+                let older: Vec<u64> = self.state.effects.iter().filter(|(_, e)| older(e)).map(|(id, _)| *id).collect();
+                for id in older {
+                    self.emit(by, Body::EffectResolved { id, again: false });
+                }
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown;
                 let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.asker));
@@ -1025,6 +1039,13 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
+        if effect.watches() {
+            // What is new later is nobody's doing, and no turn waits for it.
+            let (asker, cause) = (self.asker.take(), self.cause.take());
+            self.emit(by, Body::EffectRequested { id, effect, turn: None });
+            (self.asker, self.cause) = (asker, cause);
+            return;
+        }
         // What an app asks for when the turn is over is its own.
         let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && self.state.turns.contains_key(t));
         self.emit(by, Body::EffectRequested { id, effect, turn });
@@ -1200,7 +1221,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {
-            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) {
+            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() {
                 overdue.push(*id);
             }
         }

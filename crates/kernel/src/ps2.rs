@@ -208,6 +208,7 @@ impl Decoder {
             0x0e => Key::Backspace,
             0x0f if self.shift => Key::BackTab,
             0x0f => Key::Tab,
+            0x1c if self.shift => Key::Edit(Edit::Insert('\n')),
             0x1c => Key::Enter,
             0x3b..=0x44 => Key::F(code - 0x3a),
             0x1e if self.ctrl => Key::Edit(Edit::All),

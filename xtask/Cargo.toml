@@ -7,6 +7,7 @@ edition.workspace = true
 fos-harness.workspace = true
 fos-log.workspace = true
 fos-sim.workspace = true
+fos-t3.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
 serde.workspace = true
@@ -15,5 +16,10 @@ serde_json.workspace = true
 lz4_flex = { version = "1", default-features = false, features = ["std"] }
 sha1 = "0.10"
 ureq = "3"
+# T3 Code: a WebSocket, and a sign-in that is bound to a key.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
 # Reads layers.toml.
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }

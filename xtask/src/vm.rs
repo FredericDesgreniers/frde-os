@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, model::Model, web};
+use crate::{connect::Google, model::Model, t3::T3, web};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -54,6 +54,8 @@ pub struct Outside {
     pub model: Arc<OnceLock<Model>>,
     /// The person's Google account, if they signed in to it.
     pub google: Arc<OnceLock<Google>>,
+    /// Their T3 Code. Without one, nothing is paired.
+    pub t3: Arc<OnceLock<T3>>,
 }
 
 /// QEMU's control connection.
@@ -451,6 +453,10 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 Ok(pass) => web::answer(&s, "200 OK", "application/json", pass.to_string().as_bytes()),
                 Err(why) => web::answer(&s, "403 Forbidden", "text/plain", why.as_bytes()),
             }
+        }
+        "/t3" => {
+            let (status, text) = outside.t3.get().map_or((424, "this computer isn't paired with T3 Code yet".into()), |t3| t3.answer(&v));
+            web::answer(&s, &format!("{status} -"), "text/plain", text.as_bytes());
         }
         "/send" => {
             let text = format!("{}: {}", v["to"].as_str().unwrap_or("?"), v["body"].as_str().unwrap_or("?"));

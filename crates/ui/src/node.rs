@@ -7,6 +7,8 @@ use serde_json::Value;
 pub const MAX_NODES: usize = 1200;
 pub const MAX_DEPTH: usize = 14;
 pub const MAX_TEXT: usize = 4000;
+/// What a language model says at once can be longer. It counts as a text for each `MAX_TEXT` of it.
+pub const MAX_MARKDOWN: usize = 32 * 1024;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
@@ -107,6 +109,8 @@ pub enum Node {
     },
     Heading { text: String },
     Text(Box<Text>),
+    /// Text as language models write it, with its marks shown as what they mean.
+    Markdown { text: String },
     Stat {
         label: String,
         value: String,
@@ -135,6 +139,9 @@ pub enum Node {
         /// How many lines of it show. With more than one, Enter starts a new line.
         #[serde(default, skip_serializing_if = "none")]
         lines: i32,
+        /// Enter is for when it's done, also with more lines. Shift+Enter starts a new one.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        send: bool,
         #[serde(flatten)]
         place: Box<Place>,
         #[serde(flatten, skip_serializing)]
@@ -406,7 +413,7 @@ impl Node {
             }
             Node::Canvas { action, .. } => *action = Value::Null,
             // By name, so that a new component has to be thought about here.
-            Node::Heading { .. } | Node::Text(_) | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
+            Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
         }
     }
@@ -474,6 +481,10 @@ impl Node {
                 }
                 false
             }
+            Node::Markdown { text } => {
+                count.nodes += text.len() / MAX_TEXT;
+                text.len() > MAX_MARKDOWN
+            }
             Node::Heading { text } | Node::Badge { text, .. } => long(text),
             Node::Stat { label, value, detail, .. } => long(label) || long(value) || long(detail),
             Node::Progress { label, .. } => long(label),
@@ -488,7 +499,7 @@ impl Node {
                 items.iter().any(|i| long(&i.title) || long(&i.detail) || long(&i.badge))
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
-                unknown("an input", rest, "name, label, placeholder, value, lines").map_err(TreeError)?;
+                unknown("an input", rest, "name, label, placeholder, value, lines, send").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }

@@ -211,7 +211,7 @@ impl History {
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
-        let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
+        let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), send: false, lines: 1, place: Default::default(), rest: Default::default() };
         children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
         let mut search = vec![];
         for h in self.found.iter().flatten() {
