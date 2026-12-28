@@ -1518,7 +1518,8 @@ impl Shell {
         }
         // It comes a moment after the rest of its page.
         if let Some(y) = self.scene.begins.filter(|_| began.is_none()) {
-            self.scroll = Ease::rest((y - RING).clamp(0, end.max(0)));
+            // With some of what comes before it.
+            self.scroll = Ease::rest((y - self.content.h / 4).clamp(0, end.max(0)));
         }
     }
 
@@ -1788,6 +1789,21 @@ impl Shell {
         if let Some(i) = asks_focus(&self.tree).filter(|name| self.came && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
             (self.keys, self.field_marked, self.came) = (Keys::Page(i), Selection::at(usize::MAX), false);
             scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
+        }
+        // An app put another text there, so the caret isn't where it was in it.
+        let says = |s: &Scene, i: usize| match s.hits.get(i).map(|h| &h.target) {
+            Some(Target::Input { name, value, .. }) if !self.fields.contains_key(name) => Some((name.clone(), value.clone())),
+            _ => None,
+        };
+        if let Some((i, (name, value))) = self.keys.page().and_then(|i| Some((i, says(&scene, i)?))) {
+            let before = self.scene.hits.iter().find_map(|h| match &h.target {
+                Target::Input { name: n, value, .. } if *n == name => Some(value),
+                _ => None,
+            });
+            if before.is_some_and(|b| *b != value) {
+                self.field_marked = Selection::at(usize::MAX);
+                scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
+            }
         }
         self.end_button = layout(&to_end(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
         scene.show_caret(self.caret_shown(), t);

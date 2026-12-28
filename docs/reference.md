@@ -329,7 +329,7 @@ will be familiar.
   shows as far as it goes.
 - **A page that grows at its end**, such as a conversation, has `follow` on the box around everything, with
   a name for what it shows. It begins at the end and stays there, unless someone scrolled up. After a look at
-  another page of the app, it's where it was. A child with `"begin": true` is where it opens when that one appears.
+  another page of the app, it's where it was. It opens at the first of the words in the `mark` of a `markdown`.
 - **The last child of that box can be its `foot`**, with `"foot": true`. It stays in sight at the bottom while
   the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end, and so does a round button
   above it that comes when someone reads further up. What the agent says shows above it too, so nothing moves.
@@ -554,7 +554,8 @@ same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` remo
 - It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
   says so, and skips what it doesn't know.
 - Not there: pictures and other attachments, the terminal, the browser preview, voice, adding projects,
-  moving a thread to another one, and finding words within one thread other than by searching all.
+  suggestions for a next message, moving a thread to another project, and finding words within one thread
+  other than by searching all.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.
 

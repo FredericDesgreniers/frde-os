@@ -236,7 +236,7 @@ function send(how) {
   }
   if (o.edits) {
     tell(o.id, "edit", {item: o.edits, text});
-    delete o.edits; delete state.drafts[o.id];
+    edited(o);
     return;
   }
   tell(o.id, "send", {text, how}, "send");
@@ -321,6 +321,12 @@ function under(t) {
   return t.unread ? "Done" : "";
 }
 function project(id) { return state.projects.find(p => p.id === id) }
+// Whoever comes from what was found goes back to it, and sees where the words are.
+function lookIn(id) {
+  const words = page === "found" && extra ? extra.words : "";
+  open(id);
+  if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words }
+}
 function threadRow(t, named) {
   const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), says = under(t);
   const asks = t.state === "asks", about = [p && p.title, t.branch, t.with].filter(x => x).join(", ");
@@ -335,7 +341,7 @@ function threadRow(t, named) {
     ], {gap: 1, width: "fill"}),
     t.pinned && icon("pin", "muted", 14),
     muted(ago(t.at))
-  ], {pad: [10, 12], radius: 10, key: `open ${t.id}`, action: act(() => open(t.id))});
+  ], {pad: [10, 12], radius: 10, key: `open ${t.id}`, action: act(() => lookIn(t.id))});
 }
 function rows(all, named) { return col(all.map(t => threadRow(t, named)), {gap: 0, pad: [4, 4], radius: 16, fill: "card", border: "edge"}) }
 function section(title, all, side, named) {
@@ -422,7 +428,7 @@ function foundPage() {
     return row([icon(f.by === "user" ? "user" : "message-circle", "muted", 18), col([
       row([text(f.title || "Untitled", {lines: 1, width: "fill"}), p && muted(p.title, {lines: 1}), f.at && muted(ago(f.at))]),
       {type: "text", size: 13, color: "muted", lines: 2, spans: [{text: f.by === "user" ? "You: " : f.by === "assistant" ? "The agent: " : ""}, ...marked(line, low)].filter(s => s.text)}
-    ], {gap: 2, width: "fill"})], {pad: [10, 12], radius: 10, align: "start", key: `open ${f.id}`, action: act(() => { const words = x.words; open(f.id); state.on.from = "found"; state.on.words = low; state.on.found = words })});
+    ], {gap: 2, width: "fill"})], {pad: [10, 12], radius: 10, align: "start", key: `open ${f.id}`, action: act(() => lookIn(f.id))});
   };
   return [
     head("Found", `"${x.words}"`, button("Back", () => { page = "list"; extra = null })),
@@ -441,9 +447,11 @@ const VERBS = {
 // Of what it thought, the beginning says what about.
 function firstLine(i) { return i ? (i.text || "").trim().split("\n")[0].replaceAll("**", "").replaceAll("`", "").slice(0, 300) || "Thought about it" : "" }
 const busy = i => i.state === "runs" || i.state === "waits";
+// A command that didn't get to its end.
+const cut = i => i.what === "ran" && (i.state === "stopped" || i.state === "refused");
 function summary(all) {
   const count = {};
-  for (const i of all) if (i.k === "did" && !busy(i)) count[i.what] = (count[i.what] || 0) + 1;
+  for (const i of all) if (i.k === "did" && !busy(i) && !cut(i)) count[i.what] = (count[i.what] || 0) + 1;
   const parts = Object.keys(count).map((w, n) => { const [verb, thing] = VERBS[w] || VERBS.used; return `${n ? verb.toLowerCase() : verb} ${plural(count[w], thing)}` });
   return parts.join(", ") || firstLine(all.find(i => i.k === "thought"));
 }
@@ -459,17 +467,17 @@ function grouped(items, past) {
       const all = own[i.t] = own[i.t] || {}, path = within(i.name), was = all[path] || {plus: 0, minus: 0};
       if (path) all[path] = {plus: was.plus + (i.plus || 0), minus: was.minus + (i.minus || 0)};
     }
-    if (i.k === "did" && i.what === "ran") ran[i.t] = true;
+    if (i.k === "did" && i.what === "ran" && !busy(i) && !cut(i)) ran[i.t] = true;
     if (past && past[i.t] && inside(i) && !(i.k === "ask" && i.open)) folds[i.t] = true;
   }
-  const cut = items.length && items[0].k !== "user" ? items[0].t : -1;
+  const half = items.length && items[0].k !== "user" ? items[0].t : -1;
   for (let n = 0; n < items.length; n++) {
     let i = items[n];
     // T3 Code also makes a message of what someone answered.
     const then = items[n + 1];
     if (i.k === "ask" && i.ask === "question" && then && then.k === "user" && then.t === i.t) continue;
     // T3 Code compares the whole folder, also with what others did there meanwhile.
-    if (i.k === "changed" && i.t !== cut) {
+    if (i.k === "changed" && i.t !== half) {
       const files = Object.keys(own[i.t] || {}), sum = name => files.reduce((n, f) => n + own[i.t][f][name], 0);
       // A command can change any file, and nobody notes which ones. So can someone else meanwhile.
       if (!files.length && !ran[i.t]) continue;
@@ -487,11 +495,9 @@ function grouped(items, past) {
       out.push({id: i.id, item: i}, {id, over});
       continue;
     }
-    // The line above says that already.
-    if (over && cutOff(over[1]) && i.k === "note" && i.text === "Stopped.") continue;
     if (over && inside(i) && !shows(id, over)) continue;
     const work = i.k === "did" || i.k === "thought", before = out[out.length - 1];
-    if (i.k === "says" && over && !cutOff(over[1]) && last[i.t] === i.id) i = {...i, end: "yes"};
+    if (i.k === "says" && over && !cutOff(over[1]) && last[i.t] === i.id) i = {...i, end: "yes", at: over[2]};
     if (work && before && before.work) before.work.push(i);
     else out.push(work ? {id: i.id, work: [i]} : {id: i.id, item: over && i.k === "todo" ? {...i, over: true} : i});
   }
@@ -536,13 +542,14 @@ function look(i) {
   if (extra && extra.item === i.id) { extra = null; return }
   more("item", `threads/${encodeURIComponent(id)}/items/${i.id}`, {item: i.id});
 }
+const ENDED = {failed: "Failed", stopped: "Stopped", refused: "Not run"};
 function did(i, quiet) {
   if (i.k === "thought") {
     const open = unfolded[i.id], all = (i.text || "").trim();
     return row([icon("lightbulb", "muted", 14), open ? col(pieces(all.replaceAll("**", "").replaceAll("`", ""), {size: 13, color: "muted"}), {gap: 0, width: "fill"}) : muted(firstLine(i), {lines: 1, width: "fill"})],
       {gap: 8, pad: [6, 8], radius: 8, align: "start", key: `thought ${i.id} ${!!open}`, action: act(() => { if (open) delete unfolded[i.id]; else unfolded[i.id] = true })});
   }
-  const [past, , sign, going] = VERBS[i.what] || VERBS.used, runs = busy(i);
+  const [past, , sign, going] = VERBS[i.what] || VERBS.used, runs = busy(i), ran = i.what === "ran";
   const color = i.state === "failed" ? "bad" : i.state === "runs" ? "blue" : "muted";
   // Of a file its name says most, and where it is comes after that.
   const file = CHANGES.includes(i.what) || i.what === "read", name = file ? i.name.split("/").pop() : i.name;
@@ -551,17 +558,18 @@ function did(i, quiet) {
     row([
       icon(i.state === "failed" ? "circle-alert" : sign, color, 14),
       // Some agents say what a command is for.
-      text(i.what === "ran" && i.detail && !i.detail.startsWith(i.name) ? `${runs ? "Running: " : i.state === "failed" ? "Failed: " : ""}${name}` : `${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(quiet && !runs ? {color: "muted"} : {}), ...(about ? {} : {width: "fill"})}),
+      text(ran && ENDED[i.state] ? `${ENDED[i.state]}: ${name}` : ran && i.detail && !i.detail.startsWith(i.name) ? `${runs ? "Running: " : ""}${name}` : `${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(quiet && !runs ? {color: "muted"} : {}), ...(about ? {} : {width: "fill"})}),
       about && muted(about, {lines: 1, width: "fill"}),
       i.plus !== undefined && text(`+${i.plus}`, {size: 13, color: "good"}), i.minus !== undefined && text(`-${i.minus}`, {size: 13, color: "bad"}),
-      i.state === "waits" && muted("waiting", {color: "warn"}), i.state === "stopped" && muted("stopped"), i.state === "failed" && muted("failed", {color: "bad"}),
+      i.state === "waits" && muted("waiting", {color: "warn"}), !ran && i.state === "stopped" && muted("stopped"), !ran && i.state === "failed" && muted("failed", {color: "bad"}),
       i.thread && icon("chevron-right", "muted", 14)
     ], {pad: [6, 8], radius: 8, gap: 8, key: `look ${i.id}`, action: act(() => i.thread ? open(i.thread) : look(i))}),
     output(i)
   ], {gap: 4});
 }
 function work(g, last, going) {
-  const open = unfolded[g.id], live = last && going ? g.work.slice(-1) : g.work.filter(busy), says = summary(g.work);
+  if (g.work.length === 1 && g.work[0].k === "thought") return did(g.work[0]);
+  const open = unfolded[g.id], live = g.work.filter((i, n) => cut(i) || (last && going ? n === g.work.length - 1 : busy(i))), says = summary(open ? g.work : g.work.filter(i => !live.includes(i)));
   return col([
     (says || open) && row([icon(open ? "chevron-down" : "chevron-right", "muted", 14), muted(says || "What it's doing", {lines: g.work.every(i => i.k === "thought") ? 1 : 2}), g.work.some(i => i.state === "failed") && icon("circle-alert", "muted", 14)],
       {pad: [6, 8], radius: 8, gap: 8, key: `work ${g.id} ${!!open}`, action: act(() => { if (open) delete unfolded[g.id]; else unfolded[g.id] = true })}),
@@ -571,10 +579,10 @@ function work(g, last, going) {
 }
 function bubble(children, look, beside) { return row([beside, col(children, {gap: 6, pad: [10, 14], radius: 16, fill: "control", x: "end", max: 640, ...look})], {justify: "end", gap: 4}) }
 // What someone wrote keeps its lines, and shows marks if it has any.
-function wrote(s, look) {
+function wrote(s, look, mark) {
   if (look) return pieces(s, look);
-  const marks = s.includes("`") || s.includes("**") || s.startsWith("- ") || s.includes("\n- ") || s.includes("\n1. ");
-  return marks ? [{type: "markdown", text: s.split("\n").join("  \n")}] : pieces(s, {});
+  const marks = mark || s.includes("`") || s.includes("**") || s.startsWith("- ") || s.includes("\n- ") || s.includes("\n1. ");
+  return marks ? [{type: "markdown", text: s.split("\n").join("  \n"), mark}] : pieces(s, {});
 }
 
 function answer(i, body) { tell(state.on.id, "answer", {item: i.id, ...body}); picked = {} }
@@ -645,26 +653,26 @@ function quote(i) {
   state.drafts[state.on.id] = `${said.split("\n").map(l => `> ${l}`).join("\n")}\n\n${state.drafts[state.on.id] || ""}`;
 }
 // Go back to before this message, if nothing goes on now.
-const undoes = i => i.back && !i.more && !state.on.head.run && row([icon("undo-2", "muted", 14)], {pad: 8, radius: 999, width: "fit", label: "Edit from here", key: `back ${i.id}`, action: act(() => { menu = "back"; state.on.back = i.id })});
+const undoes = i => i.back && !i.more && !state.on.head.run && row([icon("pencil", "muted", 14)], {pad: 8, radius: 999, width: "fit", label: "Edit from here", key: `back ${i.id}`, action: act(() => { menu = "back"; state.on.back = i.id })});
 function shown(i) {
   if (i.k === "user") return bubble([
     i.by === "agent" && muted("From another agent"),
-    ...wrote(i.text || ""), i.more && muted("And more, in T3 Code."),
+    ...wrote(i.text || "", null, i.mark), i.more && muted("And more, in T3 Code."),
     i.files && muted(`With ${i.files.join(", ")}`),
     i.waits && row([icon("clock", "muted", 14), muted("Waits for its turn", {width: "fill"}), small("Now", () => tell(state.on.id, "hurry", {item: i.id}), false, `now ${i.id}`),
-      !i.more && sign("pencil", "Change it", () => { state.on.edits = i.id; state.drafts[state.on.id] = i.text }, {key: `edit ${i.id}`}), sign("x", "Don't send", () => tell(state.on.id, "unqueue", {item: i.id}), {key: `unqueue ${i.id}`})], {gap: 6})
+      !i.more && sign("pencil", "Change it", () => { const o = state.on; if (!o.edits) o.had = state.drafts[o.id]; o.edits = i.id; state.drafts[o.id] = i.text }, {key: `edit ${i.id}`}), sign("x", "Don't send", () => tell(state.on.id, "unqueue", {item: i.id}), {key: `unqueue ${i.id}`})], {gap: 6})
   ], i.waits ? {fill: "clear", border: "edge"} : {}, undoes(i));
   if (i.k === "says") return col([
-    {type: "markdown", text: i.text || ""},
+    {type: "markdown", text: i.text || "", mark: i.mark},
     i.more && !i.live && (output(i) || row([button("Show all of it", () => look(i))])),
     // Without words on all but the last, because every answer has these.
-    i.end && row([quiet("reply", "Reply", i, () => quote(i)), quiet("copy", "Fork", i, () => tell(state.on.id, "fork", {item: i.id}))], {gap: 4})
+    i.end && row([quiet("reply", "Reply", i, () => quote(i)), quiet("git-branch", "Fork", i, () => tell(state.on.id, "fork", {item: i.id})), i.at && muted(ago(i.at))], {gap: 4})
   ], {gap: 6});
   if (i.k === "plan") {
     // What it's called stands in for a heading of our own.
     const [first, ...rest] = (i.text || "").trim().split("\n"), named = first.startsWith("# ");
     return card([
-    row([icon("list", "blue", 18), text(named ? first.slice(2).replaceAll("`", "").replaceAll("**", "") : "The plan", {size: named ? 18 : 15, bold: true, width: "fill"})]), {type: "markdown", text: named ? rest.join("\n") : i.text || ""},
+    row([icon("list", "blue", 18), text(named ? first.slice(2).replaceAll("`", "").replaceAll("**", "") : "The plan", {size: named ? 18 : 15, bold: true, width: "fill"})]), {type: "markdown", text: named ? rest.join("\n") : i.text || "", mark: i.mark},
     i.more && (output(i) || row([button("Show all of it", () => look(i))]))
     ]);
   }
@@ -674,7 +682,7 @@ function shown(i) {
     text(s.text, {size: 13, width: "fill", ...(s.state === "done" ? {color: "muted"} : {})})
   ], {gap: 8, align: "start"})), {gap: 6});
   if (i.k === "ask") return asked(i);
-  if (i.unsure) return row([icon("file-text", "muted", 14), muted("Files in the folder changed"), icon("chevron-right", "muted", 14)], {gap: 8, pad: [6, 8], radius: 8, key: `changed ${i.id}`, action: act(() => changes(i.id))});
+  if (i.unsure) return row([icon("file-text", "muted", 14), muted("The folder changed meanwhile"), icon("chevron-right", "muted", 14)], {gap: 8, pad: [6, 8], radius: 8, key: `changed ${i.id}`, action: act(() => changes(i.id))});
   if (i.k === "changed") return row([
     icon("file-text", "muted", 16), text(`Changed ${plural(i.count, "file")}`, {size: 13}), text(`+${i.plus}`, {size: 13, color: "good"}), text(`-${i.minus}`, {size: 13, color: "bad"}),
     muted(i.files.map(f => f.split("/").pop()).join(", "), {lines: 1, width: "fill"}), icon("chevron-right", "muted", 14)
@@ -696,6 +704,12 @@ function outgoing(id) {
   });
 }
 
+// What was being written before a waiting message was changed is there again.
+function edited(o) {
+  if (o.had) state.drafts[o.id] = o.had; else delete state.drafts[o.id];
+  delete o.edits; delete o.had;
+}
+
 function threadPage() {
   const o = state.on, h = o.head, t = state.threads[o.id] || {}, going = !!(h && h.run);
   const groups = grouped(o.items, h && h.past), title = (h && h.title) || t.title || "Thread";
@@ -708,8 +722,7 @@ function threadPage() {
     o.earlier && o.items.length > 0 && row([button("What came before", () => { page = "past"; more("past", `threads/${encodeURIComponent(o.id)}/before/${o.items[0].id}`, {}) })], {justify: "center"}),
     !h && !o.error && muted("Getting the conversation."),
     ...groups.map((g, n) => {
-      const part = g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item);
-      return g.item && g.id === sought ? col([part], {begin: true, gap: 0}) : part;
+      return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
     going && !o.items.some(i => i.k === "ask" && i.open) && row([icon("refresh-cw", "blue", 14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
@@ -730,6 +743,7 @@ function composer(o, h, title, inside, going) {
     ]),
     menu === "back" && raised([
       text("Go back to before this message?", {bold: true}),
+      muted(`"${firstLine(o.items.find(i => i.id === o.back))}"`, {lines: 1, color: "text"}),
       muted("What came after it goes away, and it comes back here so that you can write it differently."),
       chips([
         small("Go back", () => rewind(o, false), true),
@@ -741,7 +755,7 @@ function composer(o, h, title, inside, going) {
       text("Delete this thread for good?", {bold: true}), muted("Archive only puts it out of sight."),
       chips([small("Delete it", () => tell(id, "delete", {}), true), small("Cancel", () => { menu = "" })])
     ], 10),
-    o.edits && row([icon("pencil", "muted", 14), muted("Changing a message that waits", {width: "fill"}), small("Cancel", () => { delete o.edits; delete state.drafts[id] }, false, "edits")], {gap: 8, pad: [0, 8]}),
+    o.edits && row([icon("pencil", "muted", 14), muted("Changing a message that waits", {width: "fill"}), small("Cancel", () => edited(o), false, "edits")], {gap: 8, pad: [0, 8]}),
     // Its title is far up by now.
     row([
       sign("chevron-left", "All threads", back),
@@ -899,16 +913,16 @@ function newPage() {
     state.projects.length === 0 && muted("T3 Code has no projects yet. Add one there first."),
     s && s.error && row([icon("circle-alert", "bad"), text(s.error, {color: "bad", width: "fill"}), button("Try again", () => carry(going)), button("Change it", () => { delete state.sent[going] })]),
     s && !s.error ? muted("Starting it.") : col([
-      {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
       row([
-        {type: "box", flow: "wrap", gap: 2, width: "fill", children: [
-          many && opens(p ? p.title : "Project", "project", "folder"),
-          opens(got && model ? calls(got, model) : "Model", "model", "cpu"), opens(access(may), "access", "shield"),
-          opens(copy ? `Own copy${fresh.branch ? ` of ${fresh.branch}` : ""}` : "Project's folder", "where", copy ? "copy" : "house"),
-          chip("Plan first", fresh.plan, () => { fresh.plan = !fresh.plan }, "list", true)
-        ]},
-        small("Start", start, true)
-      ], {align: "center"}),
+        {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
+        round(icon("arrow-up", "text", 18), "Start", start, true)
+      ], {gap: 8, align: "end"}),
+      {type: "box", flow: "wrap", gap: 2, children: [
+        many && opens(p ? p.title : "Project", "project", "folder"),
+        opens(got && model ? calls(got, model) : "Model", "model", "cpu"), opens(access(may), "access", "shield"),
+        opens(copy ? `Own copy${fresh.branch ? ` of ${fresh.branch}` : ""}` : "Project's folder", "where", copy ? "copy" : "house"),
+        chip("Plan first", fresh.plan, () => { fresh.plan = !fresh.plan }, "list", true)
+      ]},
       choices[menu] && card(choices[menu](), {gap: 12})
     ], {gap: 10})
   ]};

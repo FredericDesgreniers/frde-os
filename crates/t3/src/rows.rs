@@ -351,7 +351,10 @@ impl Item {
 
 fn state(raw: &Value) -> &'static str {
     match text(&raw["status"]) {
+        "failed" if raw["exitCode"] == -1 => "stopped",
         _ if raw["outputIndicatesFailure"] == true || raw["exitCode"].as_i64().is_some_and(|c| c != 0) => "failed",
+        // Nobody let it run, or someone stopped it. One that failed by itself says with which number.
+        "failed" if raw["type"] == "command_execution" && raw["exitCode"].is_null() => "refused",
         "pending" | "running" => "runs",
         "waiting" => "waits",
         "failed" => "failed",
@@ -370,6 +373,22 @@ fn given(input: &Value) -> String {
     let known = ["description", "command", "file_path", "path", "pattern", "query", "url", "title", "name", "prompt", "message"];
     let found = known.iter().find_map(|k| input[*k].as_str()).or(input.as_str());
     found.map_or_else(String::new, |s| line(s, 200))
+}
+
+/// A path without its way back up.
+fn straight(path: &str) -> String {
+    if !path.contains("/..") {
+        return path.into();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            ".." if out.last().is_some_and(|p| !matches!(*p, "" | "..")) => drop(out.pop()),
+            ".." if out == [""] => {}
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
 }
 
 /// The name of a tool as people would say it. Those of other programs begin with `mcp__` and whose they are.
@@ -498,7 +517,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
         }
         "file_change" => {
             let what = match text(&raw["operation"]) { "create" => "created", "delete" => "deleted", "move" => "moved", _ => "edited" };
-            let (mut v, t) = did(what, clip(text(&raw["fileName"]), 300))?;
+            let (mut v, t) = did(what, clip(&straight(text(&raw["fileName"])), 300))?;
             if raw["additions"].as_u64().is_some() || raw["deletions"].as_u64().is_some() {
                 (v["plus"], v["minus"]) = (json!(raw["additions"].as_u64().unwrap_or(0)), json!(raw["deletions"].as_u64().unwrap_or(0)));
             }

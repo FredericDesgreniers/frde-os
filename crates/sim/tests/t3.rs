@@ -972,11 +972,12 @@ fn after_a_stop() {
     d.press("Send", json!({"text": "Begin"}));
     d.press("Queue", json!({"text": "And then this"}));
     d.pass(500);
-    d.press("Change it", json!({}));
+    d.press("Change it", json!({"text": "half a thought"}));
     assert!(d.shows().contains("Changing a message that waits") && d.shows().contains("\"value\":\"And then this\""), "{}", d.shows());
     d.press("Send", json!({"text": "And then that"}));
     d.pass(500);
     assert!(d.shows().contains("And then that") && !d.shows().contains("And then this"), "{}", d.shows());
+    assert!(d.shows().contains("\"value\":\"half a thought\""), "what was being written is there again: {}", d.shows());
     d.press("Stop", json!({}));
     d.pass(500);
     let runs = |d: &Desk| d.w.t3.threads[THREAD].runs.iter().map(|r| r["status"].as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -1072,14 +1073,21 @@ fn only_its_own_changes() {
     d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "Why?"}));
     d.w.t3.item(THREAD, edit("/home/sam/.notes/plan.md"));
     d.w.t3.item(THREAD, edit("/home/sam/shop-old/x.ts"));
+    d.w.t3.item(THREAD, edit("/home/sam/shop/../../../../home/sam/.notes/plan.md"));
     // The server only says how many, and that counts the work of others.
     d.w.t3.item(THREAD, json!({"type": "checkpoint", "files": [], "filesTotal": {"count": 2, "additions": 90, "deletions": 7}}));
     d.press("Fix the login page", json!({}));
-    assert!(!d.shows().contains("Changed ") && !d.shows().contains("Files in the folder changed"), "{}", d.shows());
-    // A command could have changed any of them.
+    assert!(!d.shows().contains("Changed ") && !d.shows().contains("The folder changed meanwhile"), "{}", d.shows());
+    // Nor did a command that nobody let run, or that someone stopped.
+    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "rm -rf build", "status": "failed"}));
+    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "sleep 200", "status": "interrupted"}));
+    d.pass(500);
+    let shows = d.shows();
+    assert!(!shows.contains("meanwhile") && shows.contains("Not run: rm -rf build") && shows.contains("Stopped: sleep 200") && !shows.contains("command\""), "{shows}");
+    // One that ran could have changed any of them.
     d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "make"}));
     d.pass(500);
-    assert!(!d.shows().contains("Changed ") && d.shows().contains("Files in the folder changed"), "{}", d.shows());
+    assert!(!d.shows().contains("Changed ") && d.shows().contains("The folder changed meanwhile"), "{}", d.shows());
     d.w.t3.item(THREAD, edit("/home/sam/shop/a/b.ts"));
     d.w.t3.item(THREAD, edit("a/b.ts"));
     d.pass(500);
@@ -1114,9 +1122,16 @@ fn search() {
     let shows = d.shows();
     assert!(shows.contains("You: ") && shows.contains("\"shop\"") && shows.contains("{\"text\":\"Basket\",\"bold\":true") && shows.contains(" is empty, and a "), "{shows}");
     d.press("Fix the login page", json!({}));
-    assert!(d.shows().contains("The Basket is empty") && d.shows().contains("\"begin\":true"), "{}", d.shows());
-    // Back goes to what was found.
+    assert!(d.shows().contains("The Basket is empty") && d.shows().contains("\"mark\":\"basket\""), "{}", d.shows());
+    // Back goes to what was found, also from one whose title has the word.
     d.press("All threads", json!({}));
     d.pass(500);
     assert!(d.shows().contains("\"Found\"") && d.shows().contains("You: "), "{}", d.shows());
+    d.press("Back", json!({}));
+    d.press("Search", json!({"words": "login"}));
+    d.pass(500);
+    d.press("Fix the login page", json!({}));
+    d.press("All threads", json!({}));
+    d.pass(500);
+    assert!(d.shows().contains("\"Found\""), "{}", d.shows());
 }

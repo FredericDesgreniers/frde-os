@@ -29,6 +29,9 @@ pub(crate) struct Change {
     pub text: Vec<Span>,
 }
 
+/// What stands before something that is done, and before what isn't yet.
+pub(crate) const DONE: &str = "✓";
+pub(crate) const OPEN: &str = "☐";
 /// Quotes in quotes go no deeper than this.
 const DEEPEST: u32 = 4;
 /// More don't fit beside each other, whatever the screen.
@@ -36,6 +39,51 @@ const MOST_COLUMNS: usize = 12;
 
 pub(crate) fn blocks(text: &str) -> Vec<Block> {
     read(&text.lines().collect::<Vec<_>>(), 0)
+}
+
+/// Make these words stand out, wherever they are. They are in small letters.
+pub(crate) fn mark(all: &mut [Block], words: &str) {
+    if words.is_empty() {
+        return;
+    }
+    for b in all {
+        match b {
+            Block::Heading(_, s) | Block::Words(s) | Block::Point(_, _, s) => seek(s, words, true),
+            Block::Code(_, s) => seek(s, words, false),
+            Block::Quote(all) => mark(all, words),
+            Block::Table(rows) => rows.iter_mut().flatten().for_each(|s| seek(s, words, true)),
+            Block::Diff(_) | Block::Line => {}
+        }
+    }
+}
+
+/// With `names`, one in code between other words stays in one piece.
+fn seek(spans: &mut Vec<Span>, words: &str, names: bool) {
+    let mut out = Vec::new();
+    for s in core::mem::take(spans) {
+        let low = s.text.to_lowercase();
+        if names && s.mono {
+            out.push(Span { sought: low.contains(words), ..s });
+            continue;
+        }
+        let mut at = 0;
+        // Some letters get longer in small ones, and then the places aren't the same.
+        while let Some(next) = low[at..].find(words).filter(|_| low.len() == s.text.len()) {
+            let (from, to) = (at + next, at + next + words.len());
+            if !s.text.is_char_boundary(from) || !s.text.is_char_boundary(to) {
+                break;
+            }
+            if from > at {
+                out.push(Span { text: s.text[at..from].into(), ..s.clone() });
+            }
+            out.push(Span { text: s.text[from..to].into(), sought: true, ..s.clone() });
+            at = to;
+        }
+        if at < s.text.len() {
+            out.push(Span { text: s.text[at..].into(), ..s });
+        }
+    }
+    *spans = out;
 }
 
 /// `>` or a point goes on in the lines after it, up to an empty one or another kind.
@@ -123,7 +171,8 @@ fn read(lines: &[&str], deep: u32) -> Vec<Block> {
             let rest = more(&mut at, &|l| l.starts_with(' ') && !l.trim().is_empty() && !begins(l));
             let mark = if mark.len() == 1 { "•" } else { mark };
             let (mark, words) = match words.get(..4) {
-                Some("[x] " | "[X] ") => ("✓", &words[4..]),
+                Some("[x] " | "[X] ") => (DONE, &words[4..]),
+                Some("[ ] ") => (OPEN, &words[4..]),
                 _ => (mark, words),
             };
             out.push(Block::Point((far / 2).min(4) as i32, mark.to_string(), spans(&joined(words, rest))));
@@ -352,6 +401,16 @@ mod tests {
     }
 
     #[test]
+    fn what_someone_looks_for_stands_out() {
+        let mut all = super::blocks("İ Light\n\nA lighthouse, `/light/on` and the LIGHT");
+        super::mark(&mut all, "light");
+        let Block::Words(s) = &all[1] else { panic!() };
+        let sought: Vec<_> = s.iter().filter(|s| s.sought).map(|s| s.text.as_str()).collect();
+        assert_eq!(sought, ["light", "/light/on", "LIGHT"]);
+        assert_eq!(s.iter().map(|s| s.text.as_str()).collect::<String>(), "A lighthouse, /light/on and the LIGHT");
+    }
+
+    #[test]
     fn marks_become_looks() {
         for (text, shown) in [
             ("a **b** c", "a *b* c"),
@@ -374,7 +433,7 @@ mod tests {
 
     #[test]
     fn blocks_are_found() {
-        let text = "# Title\nOne\ntwo  \nthree\n\n- a\n  more\n  1. b\n- [x] done\n> said\n> so\n\n| a | b |\n|---|:-:|\n| 1 | 2 | 3 |\n| 4\n---\n```rust\nlet a = [1];\n\n# no title\n```\nEnd";
+        let text = "# Title\nOne\ntwo  \nthree\n\n- a\n  more\n  1. b\n- [x] done\n- [ ] open\n> said\n> so\n\n| a | b |\n|---|:-:|\n| 1 | 2 | 3 |\n| 4\n---\n```rust\nlet a = [1];\n\n# no title\n```\nEnd";
         let w = |s: &str| spans(s);
         assert_eq!(blocks(text), vec![
             Block::Heading(1, w("Title")),
@@ -382,6 +441,7 @@ mod tests {
             Block::Point(0, "•".into(), w("a more")),
             Block::Point(1, "1.".into(), w("b")),
             Block::Point(0, "✓".into(), w("done")),
+            Block::Point(0, "☐".into(), w("open")),
             Block::Quote(vec![Block::Words(w("said so"))]),
             Block::Table(vec![vec![w("a"), w("b")], vec![w("1"), w("2")], vec![w("4"), w("")]]),
             Block::Line,

@@ -4327,11 +4327,11 @@ fn a_press_counts_for_what_an_app_named() {
     }
 }
 
-/// A look at something else doesn't lose the place in a conversation, and a page can begin at what someone searched for.
+/// A look at something else doesn't lose the place in a conversation, and a page opens at the words that someone searched for.
 #[test]
 fn a_page_opens_where_someone_reads() {
     let code = "let state = {page: 'one', find: -1}; function view() { return state.page === 'other' ? [{type: 'text', text: 'What changed'}] : {type: 'box', follow: state.page, children: [
-        ...Array.from({length: 60}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => {}, ...(i === state.find ? {begin: true} : {})})), {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
+        ...Array.from({length: 60}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => {}, children: i === state.find ? [{type: 'markdown', text: 'Row ' + i + ' is a **Light**house', mark: 'LIGHT'}] : []})), {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
     let mut d = Desk::new("Talk", code);
     let set = |d: &mut Desk, what: fos_json::Value| {
         d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() }).unwrap();
@@ -4354,12 +4354,38 @@ fn a_page_opens_where_someone_reads() {
     set(&mut d, fos_json::json!({"state.page": "two"}));
     assert!(d.shell.ends().1);
     set(&mut d, fos_json::json!({"state.find": 20}));
-    let row = d.shell.read().into_iter().find(|r| r.text == "Row 20").unwrap().rect;
-    assert!((40..110).contains(&row.y), "{row:?}");
+    let row = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).unwrap().rect;
+    assert!((150..300).contains(&row.y), "{row:?}");
     // From there on, it's a page like any other.
     d.shell.wheel(300);
     while d.shell.glide(100) { d.draw(); }
-    assert!(d.shell.read().into_iter().find(|r| r.text == "Row 20").is_none_or(|r| r.rect.y < 0 || r.rect.is_empty()));
+    assert!(d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).is_none_or(|r| r.rect.y < 0 || r.rect.is_empty()));
+}
+
+/// What an app puts into an input is written on from its end, wherever the caret was.
+#[test]
+fn a_new_text_is_written_on_at_its_end() {
+    let code = "let state = {text: ''}; function view() { return [{type: 'input', name: 'text', value: state.text, focus: true}, {type: 'button', label: 'Fill', action: () => { state.text = 'something longer' }}] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    let input = d.shell.read().into_iter().find(|r| r.role == Role::Input).unwrap().rect;
+    d.shell.click(input.x + 20, input.y + 20, d.rt.state());
+    d.draw();
+    "abcd".chars().for_each(|c| d.key(Key::Char(c)));
+    d.draw();
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: fos_json::from_value(fos_json::json!({"state.text": "from an agent"})).unwrap() }).unwrap();
+    d.pass(20);
+    d.draw();
+    // Half-typed text is its writer's.
+    assert!(d.shell.read().iter().any(|r| r.value == "abcd"));
+    let fill = d.shell.read().into_iter().find(|r| r.text == "Fill").unwrap().rect;
+    let pressed = d.shell.click(fill.x + 5, fill.y + 5, d.rt.state());
+    d.carry_out(pressed);
+    d.pass(20);
+    d.draw();
+    d.key(Key::Char('!'));
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.value == "something longer!"), "{:?}", d.shell.read().iter().map(|r| &r.value).collect::<Vec<_>>());
 }
 
 /// Who presses "New" can type at once. Who is typing somewhere else isn't interrupted.

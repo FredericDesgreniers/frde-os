@@ -109,7 +109,12 @@ pub enum Node {
     Heading { text: String },
     Text(Box<Text>),
     /// Text as language models write it, with its marks shown as what they mean.
-    Markdown { text: String },
+    Markdown {
+        text: String,
+        /// Words that someone looks for. They stand out, and a page with `follow` opens at the first.
+        #[json(default, skip_serializing_if = "String::is_empty")]
+        mark: String,
+    },
     Stat {
         label: String,
         value: String,
@@ -472,9 +477,9 @@ impl Node {
                 }
                 false
             }
-            Node::Markdown { text } => {
+            Node::Markdown { text, mark } => {
                 count.nodes += text.len() / MAX_TEXT;
-                text.len() > MAX_MARKDOWN
+                text.len() > MAX_MARKDOWN || long(mark)
             }
             Node::Heading { text } | Node::Badge { text, .. } => long(text),
             Node::Stat { label, value, detail, .. } => long(label) || long(value) || long(detail),

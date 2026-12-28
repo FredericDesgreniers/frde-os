@@ -494,7 +494,7 @@ impl Open {
         // How long each turn took, and how it ended.
         let past = |r: &Value| {
             let took = rows::time(&r["completedAt"])?.saturating_sub(rows::time(&r["startedAt"]).or(rows::time(&r["requestedAt"]))?);
-            Some((r["ordinal"].as_u64()?, json!([took, word(&r["status"])])))
+            Some((r["ordinal"].as_u64()?, json!([took, word(&r["status"]), rows::time(&r["completedAt"])])))
         };
         let mut ended: Vec<(u64, Value)> = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(past).collect();
         ended.sort_by_key(|(turn, _)| core::cmp::Reverse(*turn));

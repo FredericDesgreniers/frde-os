@@ -391,7 +391,7 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
             }
             v
         }
-        Reading::Turn { file } => json!({"changes": [changes("This turn", text(&value["diff"]), file, &mut PAGE.clone())]}),
+        Reading::Turn { file } => json!({"changes": [changes("In the folder during this turn", text(&value["diff"]), file, &mut PAGE.clone())]}),
         Reading::Changes { file } => {
             let mut room = PAGE;
             let sources: Vec<Value> = value["sources"].as_array().into_iter().flatten().filter(|s| !text(&s["diff"]).is_empty()).take(2).map(|s| {

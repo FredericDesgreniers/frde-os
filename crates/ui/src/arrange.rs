@@ -20,7 +20,7 @@ const WIDE: i32 = 100_000;
 pub(crate) enum Kind<'a> {
     Frame(Cow<'a, Frame>, Vec<Item<'a>>),
     Text(Cow<'a, Text>),
-    Icon(&'a Icon),
+    Icon(Cow<'a, Icon>),
     Input(&'a Node),
     Canvas(&'a Node),
 }
@@ -189,7 +189,10 @@ impl Part<'_> {
 
     /// Where the part of the page is that someone should see first, if there is one.
     pub fn begins(&self) -> Option<i32> {
-        self.kids.iter().find(|k| matches!(&k.item.kind, Kind::Frame(f, _) if f.begin)).map(|k| k.y)
+        self.kids.iter().find_map(|k| match &k.item.kind {
+            Kind::Text(t) => t.spans.iter().any(|s| s.sought).then_some(k.y),
+            _ => k.begins().map(|y| k.y + y),
+        })
     }
 }
 
@@ -239,6 +242,7 @@ struct Run {
     color: String,
     /// A name of something in code, between other words. It has a panel behind it.
     code: bool,
+    sought: bool,
 }
 type Runs = Vec<Run>;
 /// The room at both sides of a name in code, inside of its panel.
@@ -268,11 +272,11 @@ fn runs(t: &Text, style: Style) -> Runs {
         let code = s.mono && !t.mono;
         // Its letters are wider and look larger than others of the same size.
         let size = if code { SIZES.into_iter().rev().find(|n| *n < style.size).unwrap_or(style.size) } else { style.size };
-        out.push(Run { part: at..at + s.text.len(), style: Style { font, size, ..style }, color: s.color.clone(), code });
+        out.push(Run { part: at..at + s.text.len(), style: Style { font, size, ..style }, color: s.color.clone(), code, sought: s.sought });
         at += s.text.len();
     }
     if out.is_empty() {
-        out.push(Run { part: 0..t.text.len(), style, color: String::new(), code: false });
+        out.push(Run { part: 0..t.text.len(), style, color: String::new(), code: false, sought: false });
     }
     out
 }
@@ -550,7 +554,7 @@ impl<'a> Ctx<'a> {
                 Kind::Text(t)
             }
             Kind::Icon(i) => {
-                h = icon_size(i);
+                h = icon_size(&i);
                 base = h - h / 8;
                 Kind::Icon(i)
             }
@@ -1114,6 +1118,11 @@ impl<'a> Ctx<'a> {
                 let long = (air.0 + self.fonts.width(run.style, words) + air.1).min(r.x + r.w - x);
                 let (rect, fill) = (Rect::new(x, r.y + 1, long, r.h - 2), self.theme.control);
                 self.scene.ops.push(Op::Panel { rect, radius: 5, border: fill, fill });
+            }
+            if run.sought {
+                let rect = Rect::new(x + air.0, r.y + 1, self.fonts.width(run.style, words).min(r.x + r.w - x - air.0), r.h - 2);
+                let fill = self.theme.fill("accent/40").unwrap_or(bg);
+                self.scene.ops.push(Op::Panel { rect, radius: 3, border: fill, fill });
             }
             // What there is no room for is still said.
             let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { words };

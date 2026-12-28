@@ -3,8 +3,8 @@
 use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
-    markdown::{blocks, Block, Change},
-    prim::{Align, Cell, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Span, Text, Tracks},
+    markdown::{blocks, mark, Block, Change, DONE, OPEN},
+    prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
@@ -110,6 +110,11 @@ fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
     Item::new(Kind::Text(Cow::Owned(Text { spans, ..look })), Place::default())
 }
 
+fn sign<'a>(name: &str, color: &str) -> Item<'a> {
+    let look = Frame { place: Place { width: Some(Size::Px(18)), ..Default::default() }, ..Default::default() };
+    frame(look, vec![Item::new(Kind::Icon(Cow::Owned(Icon { name: name.into(), size: 14, color: color.into(), ..Default::default() })), Place::default())])
+}
+
 /// Columns of a table that say no more than this, in letters, are as wide as that.
 const SHORT: usize = 18;
 
@@ -125,7 +130,11 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
         }
         parts.push(match b {
             Block::Point(far, mark, s) => {
-                let mut mark = words(mark, 0, Tone::Muted);
+                let mut mark = match mark.as_str() {
+                    DONE => sign("square-check", "good"),
+                    OPEN => sign("square", "muted"),
+                    _ => words(mark, 0, Tone::Muted),
+                };
                 mark.place.min = Some(Size::Px(18));
                 let both = Frame { flow: Flow::Row, gap: Gap(6, 6), align: Some(Align::Baseline), pad: Pad([0, 0, 0, far * 20]), ..Default::default() };
                 points.push(frame(both, vec![mark, wide(spans(s, Text::default()))]));
@@ -268,8 +277,12 @@ impl<'a> Ctx<'a> {
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
-            Node::Markdown { text } => written(blocks(text)),
-            Node::Icon(i) => Item::new(Kind::Icon(i), i.place.clone()),
+            Node::Markdown { text, mark: words } => {
+                let mut all = blocks(text);
+                mark(&mut all, &words.to_lowercase());
+                written(all)
+            }
+            Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
 
