@@ -47,6 +47,7 @@ Answer with one JSON object and nothing else:
 {"do": "theme.set", "name": "light"}
 {"do": "tour", "on": true}
 {"do": "message.send", "to": "Sam", "body": "On my way"}
+{"do": "notice", "text": "Your build is done."}
 {"do": "web.request", "url": "https://example.com"}
 {"do": "web.request", "method": "POST", "url": "https://example.com/api", "headers": {"Content-Type": "application/json"}, "body": "{}"}
 {"do": "web.request", "url": "https://example.com", "save": "page.txt"}

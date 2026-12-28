@@ -48,6 +48,8 @@ use serde_json::Value;
 const TOP: i32 = 48;
 /// The room above a page without a title.
 const BARE: i32 = 12;
+/// In how much a page fades out above its foot.
+const MELTS: i32 = 20;
 /// How far the ring around what has the focus stands out.
 const RING: i32 = 5;
 const PAD: i32 = 24;
@@ -131,6 +133,43 @@ enum Page {
     /// One file's contents.
     Show(String),
     View(String),
+}
+
+/// Where the parts of a page are on the screen.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Seat {
+    /// Where the page has its top left corner.
+    by: (i32, i32),
+    /// Where on the page its foot begins, which stays in sight, and where its top left
+    /// corner would be if all of it was drawn as far down as that.
+    foot: Option<(i32, i32)>,
+}
+
+impl Seat {
+    /// Where the foot begins on the screen.
+    fn top(&self) -> Option<i32> {
+        self.foot.map(|(f, by)| f + by)
+    }
+
+    fn is_foot(&self, y: i32) -> bool {
+        self.foot.is_some_and(|(f, _)| y >= f)
+    }
+
+    fn place(&self, r: Rect) -> Rect {
+        let y = self.foot.filter(|_| self.is_foot(r.y)).map_or(self.by.1, |f| f.1);
+        Rect { x: r.x + self.by.0, y: r.y + y, ..r }
+    }
+
+    /// The other way around.
+    fn on_page(&self, x: i32, y: i32) -> (i32, i32) {
+        let on = match self.foot {
+            Some((f, by)) if y - by >= f => y - by,
+            // Between the end of a short page and its foot, there is nothing.
+            Some((f, _)) if y - self.by.1 >= f => i32::MIN / 2,
+            _ => y - self.by.1,
+        };
+        (x - self.by.0, on)
+    }
 }
 
 impl Page {
@@ -267,6 +306,8 @@ pub struct Shell {
     /// What `drawn` shows of the light in the room, the touched cards, the scroll, the page coming
     /// in, what a keyboard covers, and the bar.
     look: [i32; 7],
+    /// Where the parts of the page are in `drawn`.
+    seated: Seat,
     /// The same for what is lit.
     lit: [Glow; 2],
     /// What in the line at the top has the focus.
@@ -348,6 +389,7 @@ impl Shell {
             wall: Default::default(),
             drawn: Vec::new(),
             look: Default::default(),
+            seated: Seat::default(),
             lit: Default::default(),
             ringed: None,
             stale: Rect::default(),
@@ -714,7 +756,7 @@ impl Shell {
 
     /// As much as can be seen at once, less a little to go on from.
     fn one_page(&self) -> i32 {
-        (self.content.h - self.covered.target() - FOOT - 40).max(100)
+        (self.content.h - self.covered.target() - FOOT - self.foot_height() - 40).max(100)
     }
 
     /// There is no text for a caret to go to the start or the end of.
@@ -942,7 +984,13 @@ impl Shell {
         if matches!(hit.target, Target::Button { .. }) {
             self.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
             self.pressed.much.aim(0);
-            self.tapped_at = Some(hit.rect);
+            let on_foot = self.foot_height() > 0 && self.scene.foot.is_some_and(|f| hit.rect.y >= f);
+            // The foot is always in sight, so only on the page itself can it run away.
+            self.tapped_at = Some(hit.rect).filter(|_| !on_foot);
+            // What someone just sent is at the end, wherever they were reading.
+            if on_foot && matches!(hit.target, Target::Button { main: true, .. }) {
+                self.scroll.aim(self.ends_page());
+            }
         }
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
@@ -1076,7 +1124,23 @@ impl Shell {
 
     /// Where this place on the screen is on the page.
     fn on_page(&self, x: i32, y: i32) -> (i32, i32) {
-        (x - self.content.x, y - self.content.y + self.scroll.get() + self.pull.get())
+        self.seat(self.scroll.get() + self.pull.get(), self.covered.get() + self.over_was).on_page(x, y)
+    }
+
+    /// Where the parts of the page are on the screen when it's scrolled this far, and this much of the
+    /// bottom is covered.
+    fn seat(&self, scroll: i32, covered: i32) -> Seat {
+        let (Rect { x, y, h, .. }, scene) = (self.content, &self.scene);
+        let by = (x, y - scroll);
+        let room = h - FOOT - covered;
+        // One that would hide most of the page is a part of it like any other.
+        let foot = scene.foot.filter(|f| (scene.height - f) <= room * 2 / 3).map(|f| (f, y + room - scene.height));
+        Seat { by, foot }
+    }
+
+    /// How much of the bottom the foot of the page takes.
+    fn foot_height(&self) -> i32 {
+        self.seat(0, self.covered.target() + self.kept_free()).foot.map_or(0, |(f, _)| self.scene.height - f)
     }
 
     /// Whether this is History's timeline. A view can have a canvas that calls itself that, but not there.
@@ -1418,7 +1482,12 @@ impl Shell {
                 }
             }
             let h = Hit { rect, ..h };
-            let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - self.kept_free() - FOOT);
+            let foot = self.foot_height();
+            // It's always in sight.
+            if foot > 0 && self.scene.foot.is_some_and(|f| h.rect.y >= f) {
+                return;
+            }
+            let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - self.kept_free() - FOOT - foot);
             if h.rect.y < at {
                 self.scroll.aim((h.rect.y - 12).max(0));
             } else if h.rect.y + h.rect.h > at + room {
@@ -1483,6 +1552,11 @@ impl Shell {
         if look[4..6] != self.look[4..6] {
             self.stale = self.stale.around(&Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP));
         }
+        let seated = self.seat(look[2], look[4] + look[6]);
+        if seated.foot != self.seated.foot {
+            self.stale = self.stale.around(&self.around_content());
+        }
+        self.seated = seated;
         self.look = look;
         let lit = [self.over.glow(OVER), self.pressed.glow(PRESSED)];
         for (old, new) in self.lit.into_iter().zip(lit).filter(|(old, new)| old != new) {
@@ -1568,13 +1642,23 @@ impl Shell {
 
     /// Where this part of the page was last drawn, as far as it can be seen.
     fn on_screen(&self, r: Rect) -> Rect {
-        Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.look[2], ..r }.intersect(&self.content)
+        let edge = self.seated.top().unwrap_or(i32::MAX);
+        let on = self.seated.place(r).intersect(&self.content);
+        // What is behind the foot can't be seen.
+        if self.seated.is_foot(r.y) { on } else { Rect { h: on.h.min(edge.saturating_sub(on.y)).max(0), ..on } }
     }
 
     /// The same, with what may stand out from it.
     fn stains(&self, r: Rect) -> Rect {
-        let on = Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.look[2], ..r };
-        if r.is_empty() { r } else { on.inset(-RING).intersect(&self.around_content()) }
+        if r.is_empty() {
+            return r;
+        }
+        let mut on = self.seated.place(r);
+        // It can reach from the page into its foot.
+        if let Some((f, _)) = self.seated.foot.filter(|(f, _)| r.y < *f && r.y + r.h > *f) {
+            on = Rect { h: f - r.y, ..on }.around(&self.seated.place(Rect::new(r.x, f, r.w, r.y + r.h - f)));
+        }
+        on.inset(-RING).intersect(&self.around_content())
     }
 
     /// Work out what the page shows now, and which part of it that changes.
@@ -1659,26 +1743,42 @@ impl Shell {
         let top = Rect { h: scroll.clamp(0, 24), ..Rect::new(0, self.content.y, c.size.w, 0) };
         let foot = c.size.h - covered - over;
         let foot = Rect::new(0, foot - FOOT, c.size.w, FOOT + covered + over).intersect(&r);
-        let (above, below) = (c.read(top), c.read(foot));
         let lower = scroll - if self.calm { 0 } else { self.from } * (256 - arrived) / 256;
-        let by = (self.content.x, self.content.y - lower);
-        c.clipped(self.around_content(), |c| self.scene.lift(c, by, t));
-        self.scene.draw(c, fonts, self.content, lower);
-        c.clipped(self.around_content(), |c| self.scene.draw_ring(c, by, t));
-        c.clipped(self.content, |c| {
-            for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
-                self.scene.light(c, by, *rect, *radius, *much as u32, t);
-            }
-        });
-        if touch > 0 {
-            c.clipped(self.around_content(), |c| {
-                self.scene.light_cards(c, by, &self.touched, touch as u32, t);
+        let seat = self.seat(lower, covered + over);
+        // Where the foot of the page begins, and what it fades out into above that.
+        let edge = seat.top().map_or(0, |y| y - RING);
+        let last = Rect::new(0, edge - MELTS, c.size.w, MELTS).intersect(&r);
+        let (above, below, under) = (c.read(top), c.read(foot), c.read(last));
+        let mut part = |c: &mut Canvas, from: i32, to: i32, by: i32| {
+            let cut = |r: Rect| r.intersect(&Rect::new(0, from, c.size.w, to - from));
+            let (by, content, around) = ((self.content.x, by), cut(self.content), cut(self.around_content()));
+            c.clipped(around, |c| self.scene.lift(c, by, t));
+            self.scene.draw(c, fonts, content, content.y - by.1);
+            c.clipped(around, |c| self.scene.draw_ring(c, by, t));
+            c.clipped(content, |c| {
+                for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
+                    self.scene.light(c, by, *rect, *radius, *much as u32, t);
+                }
             });
+            if touch > 0 {
+                c.clipped(around, |c| self.scene.light_cards(c, by, &self.touched, touch as u32, t));
+            }
+        };
+        match seat.foot {
+            None => {
+                part(c, 0, c.size.h, seat.by.1);
+                // Gone before the pill begins, or before the bubble above it.
+                let end = c.size.h - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE;
+                c.melt(foot, &below, (end - 40, end));
+            }
+            Some((f, by)) => {
+                // Behind it there is only the wallpaper. On a short page it isn't where it would be.
+                part(c, 0, edge.min(seat.by.1 + f), seat.by.1);
+                c.melt(last, &under, (edge - MELTS, edge));
+                part(c, edge, c.size.h, by);
+            }
         }
-        // Gone before the pill begins, or before the bubble above it.
-        let end = c.size.h - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE;
         c.melt(top, &above, (top.y + 24, top.y));
-        c.melt(foot, &below, (end - 40, end));
         if bar > 0 {
             let side = Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP - covered);
             self.scene.draw_bar(c, side, (scroll, self.content.h - covered, self.scene.height + FOOT), bar as u32, t);

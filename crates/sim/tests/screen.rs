@@ -4090,6 +4090,72 @@ fn a_page_can_follow_its_end() {
     assert!(seen(&mut d).0, "100 pixels down, as before");
 }
 
+/// What someone writes in stays in sight at the bottom of a conversation, also of a short one, and
+/// what is behind it can't be seen or pressed.
+#[test]
+fn the_foot_of_a_page_stays() {
+    let code = "let state = {n: 40, high: 60, got: []}; const row = (n, fill) => ({type: 'box', height: 40, fill, label: 'Row ' + n, action: () => { state.got.push(n) }});
+        function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => row(i, i ? '#00ff00' : '#ff0000')),
+            {type: 'box', foot: true, height: state.high, pad: 10, fill: '#0000ff', children: [{type: 'input', name: 'text', lines: 1, send: true}, {type: 'button', label: 'Send', primary: true, action: f => { state.got.push(f.text); state.n += 1 }}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let find = |d: &mut Desk, color: u32| {
+        d.draw();
+        while d.shell.glide(100) {}
+        let px = d.draw();
+        // At the left, where nothing is on it.
+        let there = |y: &i32| (0..W).filter(|x| px[(y * W + x) as usize] == color).count() > 15;
+        ((0..H).find(there), (0..H).rev().find(there))
+    };
+    let set = |d: &mut Desk, values: serde_json::Value| {
+        let values = serde_json::from_value(values).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
+    };
+    set(&mut d, serde_json::json!({"state.high": 120}));
+    let foot = find(&mut d, 0x0000ff);
+    let (top, bottom) = (foot.0.unwrap(), foot.1.unwrap());
+    assert_eq!(bottom - top, 119);
+    assert!(bottom > H - 120, "it stands above the pill: {bottom}");
+    assert!(find(&mut d, 0x00ff00).1.unwrap() < top);
+    // However far the page is scrolled.
+    for by in [-300, -7, -99999] {
+        d.shell.wheel(by);
+        assert_eq!(find(&mut d, 0x0000ff), foot, "{by}");
+        assert!(find(&mut d, 0x00ff00).1.unwrap() < top, "nothing shows behind it or below it");
+    }
+    assert!(find(&mut d, 0xff0000).0.is_some(), "the start can be reached");
+    // A press goes to what is seen there.
+    let press = d.shell.click(W / 2, top - 45, d.rt.state());
+    d.carry_out(press);
+    let near = d.data("Talk")["got"][0].as_i64().unwrap();
+    assert!((5..39).contains(&near), "{near}");
+    let texts = d.shell.texts();
+    assert!(texts.iter().any(|r| r.y >= top && r.y + r.h <= bottom + 1), "{texts:?} is in {top}..{bottom}");
+    // Who writes from further up sees what they sent.
+    let input = *texts.iter().find(|r| r.y >= top && r.y < bottom).unwrap();
+    let press = d.shell.click(input.x + 5, input.y + 15, d.rt.state());
+    d.carry_out(press);
+    "hi".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    assert_eq!(d.data("Talk")["got"][1], "hi");
+    find(&mut d, 0x0000ff);
+    assert!(d.shell.ends().1);
+    // A keyboard on the screen moves it up.
+    d.shell.cover(200);
+    assert_eq!(find(&mut d, 0x0000ff), (Some(top - 200), Some(bottom - 200)));
+    d.shell.cover(0);
+    // It's as low when there is little above it, and in between nothing can be pressed.
+    set(&mut d, serde_json::json!({"state.n": 2, "state.got": []}));
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    let press = d.shell.click(W / 2, top - 40, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["got"], serde_json::json!([]));
+    // One that would hide the page is a part of it.
+    set(&mut d, serde_json::json!({"state.n": 40, "state.high": H - 150}));
+    assert!(find(&mut d, 0x0000ff).0.is_some());
+    d.shell.wheel(-99999);
+    assert_eq!(find(&mut d, 0x0000ff), (None, None));
+}
+
 /// In a message, Enter sends and Shift+Enter starts a line, and it has room for much.
 #[test]
 fn a_message_can_have_lines() {

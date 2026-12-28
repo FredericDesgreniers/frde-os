@@ -108,7 +108,8 @@ impl Shell {
             if self.settle.w > 0 {
                 out.push(own(Own::Settle, "Something needs an answer".to_string(), self.settle));
             }
-            let shift = |r: Rect| Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.scroll.target(), ..r };
+            let seat = self.seat(self.scroll.target(), self.covered.target() + self.kept_free());
+            let shift = |r: Rect| seat.place(r);
             let hits = &self.scene.hits;
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();

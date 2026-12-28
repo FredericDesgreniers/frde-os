@@ -179,6 +179,13 @@ impl Part<'_> {
     pub fn height(&self) -> i32 {
         self.h
     }
+
+    /// Where the last one begins, if it's the foot of the page that this is.
+    pub fn foot(&self) -> Option<i32> {
+        let foot = self.kids.last().filter(|k| matches!(&k.item.kind, Kind::Frame(f, _) if f.foot));
+        let down = matches!(&self.item.kind, Kind::Frame(f, _) if f.flow == Flow::Column && !f.is_grid());
+        foot.filter(|_| down).map(|k| k.y)
+    }
 }
 
 impl<'a> Item<'a> {
