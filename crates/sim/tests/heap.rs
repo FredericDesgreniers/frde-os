@@ -55,7 +55,7 @@ fn blocks_never_overlap() {
                         full += 1;
                         continue;
                     }
-                    assert!(p as usize % l.align() == 0 && all.contains(&p.cast_const()) && all.end as usize - p as usize >= size);
+                    assert!((p as usize).is_multiple_of(l.align()) && all.contains(&p.cast_const()) && all.end as usize - p as usize >= size);
                     // SAFETY: that much is ours now.
                     unsafe { p.write_bytes(mark, size) };
                     have.push((p, l, mark));
