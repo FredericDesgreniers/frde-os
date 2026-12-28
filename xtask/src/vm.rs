@@ -362,6 +362,14 @@ impl Machine {
         self.button(false);
     }
 
+    /// Move, and press the button before the mouse had time to say so.
+    pub fn move_and_press(&mut self, dx: i32, dy: i32) {
+        let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
+        let down = json!({"type": "btn", "data": {"button": "left", "down": true}});
+        self.qmp("input-send-event", json!({"events": [axis("x", dx), axis("y", dy), down]}));
+        thread::sleep(Duration::from_millis(40));
+    }
+
     pub fn button(&mut self, down: bool) {
         let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
         self.qmp("input-send-event", json!({"events": [event]}));
