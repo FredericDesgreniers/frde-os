@@ -146,8 +146,9 @@ impl Shell {
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
         (self.hand.caught, self.hand.began) = (false, None);
-        let Some((aim, lit)) = self.aim(x, y) else { return self.click(x, y, state) };
-        (self.clicked, self.sliding) = (None, None);
+        let Some((aim, lit)) = self.aim(x, y) else { return self.land(x, y, state) };
+        self.clicked = None;
+        self.let_go();
         self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y))).filter(|_| lit.on == On::Page);
         self.pressed = Lit { much: Ease::rest(256), ..lit };
         self.hand.holds = Some((aim, (x, y)));
@@ -156,6 +157,7 @@ impl Shell {
 
     /// It came up again. Elsewhere, nothing happens, because someone thought better of it.
     pub fn up(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
+        self.let_go();
         let (aim, _) = self.hand.holds.take()?;
         self.pressed.much.aim(0);
         self.sync(state);
@@ -179,6 +181,7 @@ impl Shell {
 
     /// A finger is on the glass here, or no longer. A tap comes as a click after that.
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
+        self.let_go();
         self.hand.finger = at.map(|at| (at, 0));
         if at.is_some() {
             self.hand.caught = self.hand.moving_ms > 0;
@@ -190,6 +193,11 @@ impl Shell {
             self.agent.pull.aim(0);
             self.pressed.much.aim(0);
         }
+    }
+
+    /// Where the finger that is on the glass came down.
+    pub(crate) fn finger_at(&self) -> Option<(i32, i32)> {
+        self.hand.finger.map(|(at, _)| at)
     }
 
     /// Whether a finger that came down here before it tapped did so on what is here now.
