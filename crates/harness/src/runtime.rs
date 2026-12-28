@@ -127,6 +127,8 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// Bytes of the path to a variable of an app.
+const MAX_PLACE: usize = 1000;
 /// Bytes that the log keeps about why something failed. It may quote what an app made.
 const MAX_REASON: usize = 4000;
 /// Memory for apps that were read already.
@@ -543,7 +545,19 @@ impl<D: BlockDevice> Runtime<D> {
         out
     }
 
+    /// Whether this call has done or written as much as it may.
+    fn full(&self) -> bool {
+        let written: usize = self.batch.iter().map(|(_, raw)| raw.len()).sum();
+        self.steps.get() > MAX_WORK || written > MAX_BATCH.min(self.budget / 2)
+    }
+
     fn run_raw(&mut self, actor: &Actor, command: &Value) -> Outcome {
+        // Then not even looking at how large it is.
+        if self.full() {
+            return self.reject(actor, &fos_app::start(command, 400), TOO_MUCH.into());
+        }
+        // Each kind goes over what it's given in its own way, so all pay for that here.
+        self.steps.set(self.steps.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
             Err(reason) => {
@@ -557,8 +571,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn run(&mut self, actor: &Actor, command: Command) -> Outcome {
         // A name that isn't a file's may be words from one, so it counts only once it's checked.
         self.named.extend(command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).cloned());
-        let written: usize = self.batch.iter().map(|(_, raw)| raw.len()).sum();
-        if self.steps.get() > MAX_WORK || written > MAX_BATCH.min(self.budget / 2) {
+        if self.full() {
             return self.reject(actor, &command.describe(), TOO_MUCH.into());
         }
         // Code counts its own.
@@ -831,6 +844,10 @@ impl<D: BlockDevice> Runtime<D> {
         let old = &self.state.views[name].vars;
         let mut new = old.clone();
         for (path, to) in values {
+            // Every part of it takes far more room than its letters.
+            if path.len() > MAX_PLACE {
+                return Err(format!("{} is too long for a place in an app's variables", clip(&path)));
+            }
             let mut at: Vec<Value> = Vec::new();
             let mut place = Some(old);
             for step in path.split('.') {

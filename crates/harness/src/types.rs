@@ -26,7 +26,7 @@ pub const MAX_WORK: u64 = 45_000_000;
 pub const LAST_WORK: u64 = 28_000_000;
 /// Inputs for an app that is being tried out.
 pub const MAX_TRIALS: usize = 60;
-/// Objects in one answer of the model. In memory each takes hundreds of times its text.
+/// Objects and lists in one answer of the model. In memory each takes hundreds of times its text.
 pub const MAX_PARTS: usize = 20_000;
 /// Commands in one answer of the model.
 pub const MAX_COMMANDS: usize = 32;

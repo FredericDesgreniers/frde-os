@@ -140,7 +140,7 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
             _ if escaped => escaped = false,
             b'\\' => escaped = inside,
             b'"' => inside = !inside,
-            b'{' if !inside => parts += 1,
+            b'{' | b'[' if !inside => parts += 1,
             _ => {}
         }
     }

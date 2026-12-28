@@ -487,6 +487,20 @@ without = "false"
 test = "crates/sim/tests/tools.rs crowded_answers_are_small"
 
 [[rule]]
+rule = "A command pays for its size before it's read"
+file = "crates/harness/src/runtime.rs"
+code = "self.steps.set(self.steps.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);"
+without = ""
+test = "crates/sim/tests/tools.rs large_commands_are_paid_for"
+
+[[rule]]
+rule = "The path to a variable is only so long"
+file = "crates/harness/src/runtime.rs"
+code = "path.len() > MAX_PLACE"
+without = "false"
+test = "crates/sim/tests/tools.rs crowded_answers_are_small"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"

@@ -365,7 +365,7 @@ gets everything at once, but it can always get at the rest:
   it ends, and none do if it fails. A step can only do so much work, and write 4 MB
   at most, so that nothing else waits long. The rest is refused, and goes in the next step.
 - `app.try` uses an app without anything happening, and tells what each of at most 60 inputs does.
-- One answer of the model can have 20,000 objects in it. Larger data belongs in files.
+- One answer of the model can have 20,000 objects and lists in it. Larger data belongs in files.
 - Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
 
 `tools.rs` in `crates/harness` has all of this.

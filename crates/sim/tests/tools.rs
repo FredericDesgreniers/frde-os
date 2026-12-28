@@ -399,6 +399,10 @@ fn no_step_takes_forever() {
         ("a nested command", vec![json!({"do": "theme.set", "name": "dark", "l": nest(115)}); 32]),
         ("a nested command in an app", vec![json!({"do": "app.try", "code": "var o = Array(60000).fill(0); for (let i = 0; i < 38; i++) o = {code: 'x'.repeat(241), a: o}; const p = {do: 'x', l: o}; function tick() { os(p) } function view() { return ['x'] }", "inputs": vec![json!({"ticks": 20}); 60]}); 32]),
         ("texts in lists", vec![json!({"do": "app.try", "code": "const c = ['İ'.repeat(500000)]; function tick() { for (let i = 0; i < 40; i++) 'a'.localeCompare(c) } function view() { return ['x'] }", "inputs": [{"ticks": 2000}]}); 32]),
+        ("long paths", vec![json!({"do": "run", "code": "const k = '.'.repeat(1000000); const c = {do: 'app.set', name: 'Slow', values: {[k]: 1}}; for (let i = 0; i < 20; i++) os(c)"}); 32]),
+        ("a very long path", vec![json!({"do": "app.set", "name": "Slow", "values": {".".repeat(1_900_000): 1}})]),
+        ("many paths", vec![json!({"do": "run", "code": "const p = '.'.repeat(990), v = {}; for (let i = 0; i < 900; i++) v[i + p] = 1; const c = {do: 'app.set', name: 'Slow', values: v}; for (let i = 0; i < 18; i++) os(c)"}); 32]),
+        ("many small lists", vec![json!({"do": "file.list", "l": vec![json!([0]); 450_000]})]),
         ("many inputs", vec![json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 600_000]})]),
         ("inputs from a script", vec![script("{do: 'app.try', code: 'x', inputs: Array(20000).fill([])}"); 32]),
         ("many small parts", vec![json!({"do": "file.list", "l": vec![json!({"": 0}); 270_000]})]),
@@ -453,10 +457,13 @@ fn crowded_answers_are_small() {
     let empty = json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 15_000]});
     for (command, says) in [
         (json!({"do": "file.list", "l": vec![json!({"": 0}); 200_000]}), "too many parts"),
+        (json!({"do": "file.list", "l": vec![json!([0]); 200_000]}), "too many parts"),
+        (json!({"do": "app.set", "name": "S", "values": {".".repeat(1_900_000): 1}}), "too long for a place"),
         (empty, "at most 60 inputs"),
         (json!({"do": "theme.set", "name": "dark", "l": nested}), "dark"),
     ] {
         let mut d = Desk::new(&[]);
+        d.step(json!([{"do": "view.save", "name": "S", "code": "let n = 0; function view() { return ['x'] }"}]));
         let said = d.step(json!([command]))[0]["result"].as_str().unwrap().to_string();
         assert!(said.contains(says) && said.len() < 2000, "{said}");
         println!("{says}: {} MB", d.cost.1);
@@ -466,6 +473,18 @@ fn crowded_answers_are_small() {
     let mut d = Desk::new(&[]);
     d.step(json!([{"do": "file.write", "path": "x", "content": "\\\"{".repeat(50_000)}]));
     assert_eq!(d.file("x").len(), 150_000);
+}
+
+/// Whatever a command does with what it's given, that is paid for before it's read.
+#[test]
+fn large_commands_are_paid_for() {
+    let mut d = Desk::new(&[]);
+    let mut counted = |command: Value| {
+        d.step(json!([command]));
+        d.counted
+    };
+    let small = counted(json!({"do": "nothing"}));
+    assert!(counted(json!({"do": "nothing", "l": "x".repeat(1_000_000)})) >= small + 250_000);
 }
 
 /// When many apps hear of the same thing, they don't all do their work at once.
