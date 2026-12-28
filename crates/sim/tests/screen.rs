@@ -3303,6 +3303,13 @@ fn a_finger_drags_the_timeline() {
     d.shell.click(W / 2, y, d.rt.state());
     assert!((knob(&mut d, y) - W / 2).abs() < 20);
     assert_ne!(d.shell.moment(), rests.1);
+    // However far something says that it moved, the knob stays on the line.
+    d.shell.finger(Some((W / 2, y)));
+    for (by, end) in [(i32::MIN, last), (i32::MIN, last), (i32::MAX, first), (i32::MAX, first), (i32::MAX, first), (i32::MIN, last)] {
+        (0..2).for_each(|_| d.shell.pan(W / 2, y, by, 0));
+        assert!((knob(&mut d, y) - end).abs() <= 1);
+        assert_eq!(d.shell.moment().is_none(), end == last);
+    }
 }
 
 /// Someone who changes their mind lets go somewhere else. Until then, what is pressed is lit.
