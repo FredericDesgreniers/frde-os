@@ -1066,7 +1066,7 @@ impl Machine<'_> {
     }
 
     fn stringify(&mut self, v: &Value, out: &mut Text, indent: usize, depth: usize) -> Res<()> {
-        self.work(1)?;
+        self.work(2)?;
         if depth > 40 {
             return self.throw("this is nested too deeply, or contains itself");
         }
