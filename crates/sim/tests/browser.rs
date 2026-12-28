@@ -880,28 +880,88 @@ fn whoever_wants_the_same_waits_for_it() {
     assert!(p.shows("Connect Google"));
 }
 
-/// An app that tries again when it hears "not now" doesn't make the question come back.
+/// An app that tries again when it hears "not now" doesn't make the question come back: not when the
+/// person pressed something in it, not when the agent waits for it, and not when the agent answers.
 #[test]
 fn not_now_is_the_end_of_it() {
     let code = r#"let tries = 0;
         function look() { tries++; os({do: "web.request", url: "https://www.googleapis.com/x", sign_in: "google", tag: "t"}) }
         function event(e) { if (e.type === "web" && tries < 3) look() }
+        const actions = {look: {about: "look", run() { look() }}};
         function view() { return {type: "button", label: "Look", action: look} }"#;
-    let mut p = Page::new(4);
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-    for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
-        assert!(matches!(rt.submit(NOW, Actor::User, serde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    for (presses, skips) in [(true, false), (false, false), (true, true)] {
+        let mut p = Page::new(4);
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
+            assert!(matches!(rt.submit(NOW, Actor::User, serde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+        }
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.event(Event::CanConnect, b"").unwrap();
+        p.run(30);
+        // The model gives these commands once, and then it's done.
+        let agent = |p: &mut Page, mut commands: Value| for _ in 0..60 {
+            p.step().unwrap();
+            for (id, _) in std::mem::take(&mut p.waiting) {
+                let reply = json!({"say": "", "done": commands == json!([]), "commands": commands}).to_string();
+                commands = json!([]);
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            }
+        };
+        if skips {
+            // It's at work already when they press the button, so that is the last thing they did.
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.ask("never mind Google");
+            while p.waiting.is_empty() {
+                p.step().unwrap();
+            }
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            (0..60).for_each(|_| p.step().unwrap());
+        }
+        if presses {
+            p.press("Look");
+        } else {
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.ask("look");
+        }
+        if skips {
+            (0..60).for_each(|_| p.step().unwrap());
+            assert!(p.shows("Connect Google"));
+            agent(&mut p, json!([{"do": "account.skip", "account": "google"}]));
+        } else {
+            agent(&mut p, json!([{"do": "app.run", "name": "Other", "action": "look"}]));
+            assert!(p.shows("Connect Google"));
+            p.press("Not now");
+            agent(&mut p, json!([]));
+        }
+        assert!(!p.shows("Connect Google"), "{presses} {skips}");
+        assert_eq!(p.m().state().views["Other"].vars["tries"], 3, "it never tried again");
+        assert!(p.m().state().turns.is_empty() && p.m().state().effects.is_empty());
     }
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
-    p.event(Event::CanConnect, b"").unwrap();
+}
+
+/// When an app shares the agent's request by looking again by itself, stopping the agent still ends the question.
+#[test]
+fn what_only_the_agent_wanted_ends_with_it() {
+    let mut p = Page::new(4);
+    p.ask("/install Calendar");
     p.run(30);
-    p.press("Look");
-    p.run(60);
+    p.event(Event::CanConnect, b"").unwrap();
+    p.ask("look at my calendar");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, _) = p.waiting.remove(0);
+    let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    (0..60).for_each(|_| p.step().unwrap());
+    p.up += 660_000;
+    (0..60).for_each(|_| p.step().unwrap());
     assert!(p.shows("Connect Google"));
-    p.press("Not now");
-    p.run(60);
-    assert!(!p.shows("Connect Google"));
-    assert_eq!(p.m().state().views["Other"].vars["tries"], 3, "it never tried again");
+    p.press("Stop");
+    (0..60).for_each(|_| p.step().unwrap());
+    assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty());
 }
 
 /// While something waits for the account, the plug is pulled at any write and time goes by. Once

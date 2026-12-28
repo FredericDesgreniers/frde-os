@@ -303,7 +303,7 @@ test = "crates/sim/tests/browser.rs chaos_while_the_account_is_asked_for"
 [[rule]]
 rule = "An app that works by itself never asks for an account"
 file = "crates/harness/src/state.rs"
-code = "e.wanted && its(e)"
+code = "wanted(e) && its(e)"
 without = "its(e)"
 test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
 
@@ -319,6 +319,20 @@ rule = "An app that hears not now can't ask again by itself"
 file = "crates/harness/src/runtime.rs"
 code = "self.cause.replace(effect.cause)"
 without = "self.cause"
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
+rule = "Nor can it when a turn of the agent waits for it"
+file = "crates/harness/src/state.rs"
+code = "t.wanted = false;"
+without = ""
+test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
+
+[[rule]]
+rule = "Nor can it when the agent gives that answer"
+file = "crates/harness/src/state.rs"
+code = "self.pressed == e.cause"
+without = "false"
 test = "crates/sim/tests/browser.rs not_now_is_the_end_of_it"
 
 [[rule]]

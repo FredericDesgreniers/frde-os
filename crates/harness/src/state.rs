@@ -135,7 +135,7 @@ pub struct Turn {
     /// Requests that apps made for it.
     #[serde(default)]
     pub asked: u32,
-    /// A person started it, and not an app by itself.
+    /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
     #[serde(default = "yes")]
     pub wanted: bool,
 }
@@ -207,9 +207,19 @@ pub struct Effect {
     /// The turn that it's part of, also when that is over.
     #[serde(default)]
     pub asker: Option<u64>,
-    /// A person did something that led to it, or a turn of theirs. An app that works by itself never bothers anyone.
+    /// The person did something in an app that led to it. An app that works by itself never bothers anyone.
     #[serde(default)]
     pub wanted: bool,
+}
+
+impl Effect {
+    /// The turn that waits for it.
+    fn waiter(&self) -> Option<u64> {
+        match self.by {
+            Actor::Agent { turn } => Some(turn),
+            _ => self.turn,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -625,7 +635,10 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0, wanted: ev.cause.unwrap_or(first) == self.pressed };
+                // One that a turn starts is wanted as much as that turn is.
+                let by = ev.for_turn().and_then(|t| self.turns.get(&t));
+                let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0, wanted };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -829,7 +842,7 @@ impl State {
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
             Body::EffectShared { id, turn } => {
-                let wanted = self.personal(*turn, ev.cause.unwrap_or(first));
+                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
                     e.turn = turn.or(e.turn);
@@ -862,8 +875,14 @@ impl State {
                         e.cause = ev.cause.unwrap_or(self.events);
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
-                } else {
-                    self.effects.remove(id);
+                } else if let Some(e) = self.effects.remove(id).filter(|e| matches!(e.state, EffectState::Waiting { .. })) {
+                    // Whoever wanted it has their answer. If it's tried again, that isn't for them.
+                    if let Some(t) = e.waiter().and_then(|t| self.turns.get_mut(&t)) {
+                        t.wanted = false;
+                    }
+                    if self.pressed == e.cause {
+                        self.pressed = 0;
+                    }
                 }
             }
         }
@@ -1150,16 +1169,17 @@ impl State {
         }
     }
 
-    /// Whether a person wants what a turn does, or if there is none, what this event led to.
+    /// Whether what this event led to comes from something that the person did, and not from a turn.
     pub(crate) fn personal(&self, turn: Option<u64>, cause: u64) -> bool {
-        turn.and_then(|t| self.turns.get(&t)).map_or(cause == self.pressed, |t| t.wanted)
+        turn.is_none() && cause == self.pressed
     }
 
-    /// What waits to use this account, because a person or a turn of theirs wants it.
+    /// What waits to use this account, because the person or a turn of theirs wants it.
     pub fn wants<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
         let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
         let there = |e: &Effect| !matches!(&e.by, Actor::View { name } if !self.views.contains_key(name));
-        self.effects.iter().filter(move |(_, e)| e.wanted && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
+        let wanted = |e: &Effect| e.wanted || e.waiter().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.wanted);
+        self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
     /// Whether a turn is still waiting for something it started.

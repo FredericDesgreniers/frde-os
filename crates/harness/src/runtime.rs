@@ -1023,7 +1023,7 @@ impl<D: BlockDevice> Runtime<D> {
                     // A turn that wants the same waits for it too, instead of asking again and again.
                     let turn = turn.filter(|_| e.turn != turn);
                     let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
-                    let wanted = !e.wanted && self.state.personal(turn, self.cause.unwrap_or(0));
+                    let wanted = !e.wanted && self.state.personal(turn.or(self.asker), self.cause.unwrap_or(0));
                     if turn.is_some() || others || wanted {
                         self.emit(by, Body::EffectShared { id, turn });
                     }
