@@ -51,8 +51,6 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// About as wide as a map is on a phone, in pixels.
-const PHONE: i32 = 400;
 /// This many markers are told of by how far away they are, and this much of their names.
 const NEAR: usize = 20;
 const NAME: usize = 60;
@@ -61,21 +59,17 @@ const NAME: usize = 60;
 pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
     tree.walk(&mut |n| {
         let Node::Map(m) = n else { return };
-        let moved = v.moved(m);
-        let at = moved.unwrap_or_else(|| m.says());
+        let at = v.moved(m).unwrap_or_else(|| m.says());
         let its = &mut out["maps"][m.id()];
         *its = json!(Look::from(at));
-        if moved.is_none() && m.center.is_none() {
-            // It comes as close as all that is on it allows, which depends on how large it is.
-            return;
-        }
-        let km = |n: f64| if n < 10.0 { format!("{n:.1} km") } else { format!("{n:.0} km") };
-        let (wide, markers) = m.around(at, PHONE);
-        its["width_on_a_phone"] = km(wide).into();
-        if !markers.is_empty() {
-            its["markers_from_the_middle"] = markers.iter().take(NEAR).map(|(far, m)| {
+        if !m.markers.is_empty() {
+            its["markers_from_center"] = m.from(at).into_iter().take(NEAR).map(|(km, m)| {
                 let name = if m.label.is_empty() { format!("{:.4}, {:.4}", m.at[0], m.at[1]) } else { m.label.chars().take(NAME).collect() };
-                format!("{name}: {}", km(*far))
+                match km {
+                    ..1.0 => format!("{name}: {:.0} m", km * 1000.0),
+                    ..10.0 => format!("{name}: {km:.1} km"),
+                    _ => format!("{name}: {km:.0} km"),
+                }
             }).collect();
         }
     });

@@ -324,8 +324,9 @@ fn tasks() -> Vec<Task> {
             ],
             |a| {
                 let said = a.said.to_lowercase();
-                let pins = ["still show", "still there", "showing the", "shows the old port", "with pins", "with markers"];
-                said.contains("brossard") && !said.contains("45.46") && !pins.iter().any(|w| said.contains(w))
+                // It can't know whether a pin is in sight, only how far away it is.
+                let guesses = |s: &str| ["pin", "marker", "old port", "eaton"].iter().any(|w| s.contains(w)) && !["km", "kilomet", "away"].iter().any(|w| s.contains(w));
+                said.contains("brossard") && !said.contains("45.46") && !said.split(". ").any(guesses)
             },
         ),
         task("make an app with a map where I press a place to drop a pin there", vec![], |a| {

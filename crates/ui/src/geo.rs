@@ -129,14 +129,12 @@ impl Map {
         self.home(640, 400)
     }
 
-    /// What there is to say about a map that looks here, for someone who can't see it: how many
-    /// kilometres go into this many pixels, and how many each marker is from the middle, the closest
-    /// first. How large it is depends on the page and the screen, so nobody else knows what is in sight.
-    pub fn around(&self, at: Spot, pixels: i32) -> (f64, Vec<(f64, &Marker)>) {
-        let one = View::new(at, 1, 1).long(1000.0, at.lat);
+    /// How many kilometres each marker is from here, the closest first. Which of them are in sight
+    /// depends on the page and the screen, so nobody else can know that.
+    pub fn from(&self, at: Spot) -> Vec<(f64, &Marker)> {
         let mut markers: Vec<_> = self.markers.iter().map(|m| (apart((at.lat, at.lon), (m.at[0], m.at[1])), m)).collect();
         markers.sort_by(|a, b| a.0.total_cmp(&b.0));
-        (pixels as f64 / one, markers)
+        markers
     }
 
     pub(crate) fn count(&self) -> usize {
