@@ -9,8 +9,7 @@ use crate::{distant::{About, Answer, Distant}, surface::Surface, Event, Machine,
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use fos_json::{FromJson, ToJson, Value};
 use std::collections::BTreeMap;
 
 /// How long a tab waits before it asks again.
@@ -19,8 +18,8 @@ const ASK_MS: u64 = 1000;
 const STUCK_MS: u64 = 3000;
 
 /// What tabs tell each other. All of them hear everything.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Note {
     /// The machine is somewhere else than before, so ask to join. For one tab, or for all.
     Here { tab: Option<String> },
@@ -41,8 +40,8 @@ pub enum Note {
 }
 
 /// What a person wants from the machine, as in `Intent`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Wanted {
     User(Command),
     View { name: String, action: Value },
@@ -297,7 +296,7 @@ impl<D: BlockDevice> Tab<D> {
         match event {
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::Note => {
-                if let Ok(note) = serde_json::from_slice(body) {
+                if let Ok(note) = fos_json::from_slice(body) {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }

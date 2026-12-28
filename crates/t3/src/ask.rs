@@ -8,7 +8,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// Most of one long text in an answer.
 const PAGE: usize = 24 << 10;
@@ -119,7 +119,7 @@ impl Bridge {
                 Ok(self.wait(now, machine, "vcs.listRefs", json!({"cwd": project["workspaceRoot"], "limit": 40}), Reading::Branches))
             }
             ("PUT", _) => {
-                let body: Value = serde_json::from_str(&ask.body).ok().filter(Value::is_object).ok_or((400, "say what to do in JSON".to_string()))?;
+                let body: Value = fos_json::from_str(&ask.body).ok().filter(Value::is_object).ok_or((400, "say what to do in JSON".to_string()))?;
                 self.change(now, &steps, &body)
             }
             _ => no(404, "there's nothing at that address"),

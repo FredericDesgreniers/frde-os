@@ -3,7 +3,7 @@ use crate::{disk::SimDisk, photo::{photo, snap, Photo}};
 use fos_harness::*;
 use fos_shell::{Key, Shell};
 use fos_ui::Fonts;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::thread;
 
 /// A machine with nothing on it but a theme, and the time there.

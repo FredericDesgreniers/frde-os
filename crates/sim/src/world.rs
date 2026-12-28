@@ -134,13 +134,13 @@ fn print(s: &State) -> String {
     let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
     let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
     lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
-    serde_json::to_string(&s).expect("a state is JSON")
+    fos_json::to_string(&s)
 }
 
 /// Whether only ticks happened after event `shown`, up to the moment that this
 /// state is from. Those may be joined. If anything else did, history has lost it.
 pub fn only_ticks_since(shown: u64, state: &str) -> bool {
-    let s: serde_json::Value = serde_json::from_str(state).expect("a state");
+    let s: fos_json::Value = fos_json::from_str(state).expect("a state");
     let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
     // Ticks in a row have the number of the first.
     let ticks = !s["ticks"].as_object().expect("a map").is_empty();
@@ -410,7 +410,7 @@ impl World {
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
                     4 => {
-                        let values = serde_json::json!({"state.n": self.rng.below(9)});
+                        let values = fos_json::json!({"state.n": self.rng.below(9)});
                         Command::AppSet { name, values: values.as_object().cloned().unwrap_or_default() }
                     }
                     _ => Command::AppRestart { name, fresh: self.rng.below(2) == 0 },
@@ -418,7 +418,7 @@ impl World {
                 self.submit(command);
             }
             _ => {
-                let action = serde_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
+                let action = fos_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
                 let now = self.now;
                 let r = self.rt().submit_raw(0, now, "v", &action);
                 self.settle(r);
@@ -477,9 +477,9 @@ impl World {
     /// it will erase, if the reply counts, with the words that are in them by then.
     fn watch(&mut self, reply: &str) -> BTreeMap<String, Vec<String>> {
         let mut erases = BTreeMap::new();
-        let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
+        let reply: fos_json::Value = fos_json::from_str(reply).unwrap_or_default();
         for c in reply["commands"].as_array().into_iter().flatten() {
-            let Ok(c) = serde_json::from_value::<Command>(c.clone()) else { continue };
+            let Ok(c) = fos_json::from_value::<Command>(c.clone()) else { continue };
             self.stats.commands.insert(number(&c));
             let state = self.rt().state();
             match &c {

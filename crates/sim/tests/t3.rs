@@ -4,7 +4,7 @@ use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
 use fos_sim::{disk::SimDisk, t3::T3, Rng, EXTENSIONS};
 use fos_t3::{trust, Ask, Bridge};
 use fos_ui::Node;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 const THREAD: &str = "a1f00000-0000-4000-8000-000000000001";
 
@@ -62,7 +62,7 @@ impl World {
         for _ in 0..100 {
             self.settle();
             if let Some((status, text)) = self.bridge.answer(self.now, ticket) {
-                return (status, serde_json::from_str(&text).unwrap_or(json!(text)));
+                return (status, fos_json::from_str(&text).unwrap_or(json!(text)));
             }
             self.now += 1000;
         }
@@ -130,7 +130,7 @@ fn sorted(mut k: Kept) -> Kept {
     // Texts that are empty may be there or not.
     for i in &mut k.items {
         if i["text"] == "" {
-            i.as_object_mut().unwrap().shift_remove("text");
+            i.as_object_mut().unwrap().remove("text");
         }
     }
     k
@@ -218,7 +218,7 @@ fn chaos(seed: u64, count: &mut [u32; 6]) {
         watching.retain(|(ticket, is_list)| {
             let Some((status, text)) = w.bridge.answer(w.now, *ticket) else { return true };
             if status == 200 {
-                let v: Value = serde_json::from_str(&text).unwrap();
+                let v: Value = fos_json::from_str(&text).unwrap();
                 count[if v["all"] == true { 3 } else { 4 }] += 1;
                 assert!(text.len() < 60_000, "seed {seed}");
                 if *is_list { &mut list } else { &mut thread }.take(&v);
@@ -386,7 +386,7 @@ fn quiet_when_nothing_changes() {
     assert_eq!(w.bridge.answer(w.now + 1000, ticket), None);
     w.t3.says(THREAD, Some(&name), ", nearly done");
     w.settle();
-    let v: Value = serde_json::from_str(&w.bridge.answer(w.now + 2000, ticket).unwrap().1).unwrap();
+    let v: Value = fos_json::from_str(&w.bridge.answer(w.now + 2000, ticket).unwrap().1).unwrap();
     assert_eq!(v["items"], json!([{"id": t["items"][0]["id"], "add": ", nearly done"}]));
 }
 
@@ -462,7 +462,7 @@ fn hostile_servers() {
         b.up(0);
         let ticket = [b.ask(0, &get("t3://threads")), b.ask(0, &get(&format!("t3://threads/{THREAD}")))];
         for f in &frames {
-            let mut v: Value = serde_json::from_str(f).unwrap();
+            let mut v: Value = fos_json::from_str(f).unwrap();
             for _ in 0..rng.below(3) {
                 spoil(&mut v, &mut rng, &huge);
             }
@@ -542,7 +542,7 @@ impl Desk {
         d
     }
     fn tell(&mut self, c: Value) {
-        let done = self.rt.submit(self.w.now, Actor::User, serde_json::from_value(c.clone()).unwrap()).unwrap();
+        let done = self.rt.submit(self.w.now, Actor::User, fos_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{c}: {done:?}");
     }
     fn pass(&mut self, ms: u64) {
@@ -614,7 +614,7 @@ impl Desk {
         tree
     }
     fn shows(&self) -> String {
-        serde_json::to_string(&self.tree()).unwrap()
+        fos_json::to_string(&self.tree())
     }
     /// Press the first button that says this, with what is typed.
     fn press(&mut self, label: &str, form: Value) {
@@ -809,7 +809,7 @@ fn watching() {
         const actions = {other: {about: 'watch something else', run() { state.tag = 'b'; watch() }}, plain: {about: 'x', run() { os({do: 'web.request', method: 'GET', url: 'https://a.test/', tag: 'p', watch: true}) }}};
         function view() { return [{type: 'text', text: state.tag}] }";
     let mut now = NOW;
-    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| rt.submit(now, Actor::User, serde_json::from_value(c).unwrap()).unwrap();
+    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
     submit(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
     let begun = |rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64| {
         let end = *now + ms;
@@ -868,7 +868,7 @@ fn only_threads_are_told_again() {
     let mut rt = runtime(5);
     for url in ["t3://threads/a/send", "https://a.test/order"] {
         let put = json!({"do": "web.request", "method": "PUT", "url": url, "body": "{}"});
-        rt.submit(NOW, Actor::User, serde_json::from_value(put).unwrap()).unwrap();
+        rt.submit(NOW, Actor::User, fos_json::from_value(put).unwrap()).unwrap();
     }
     let ids: Vec<u64> = rt.pump(NOW).unwrap().iter().map(|s| s.id).collect();
     assert_eq!(ids.len(), 2);

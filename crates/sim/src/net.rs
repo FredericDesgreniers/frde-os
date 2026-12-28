@@ -1,7 +1,7 @@
 //! A small internet on the other end of a bad cable. Its TCP comes from smoltcp
 //! and its TLS from ring and AWS-LC, so our stack is tested against other people's code.
 use crate::Rng;
-use serde_json::json;
+use fos_json::json;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
@@ -467,7 +467,7 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         // Our service for threads. Whoever watches is told twice that there's nothing new yet.
         let times = posted.entry(String::from_utf8_lossy(body).into_owned()).or_default();
         *times += 1;
-        let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+        let v: fos_json::Value = fos_json::from_slice(body).ok()?;
         if v["watch"] == true && *times < 3 { "HTTP/1.1 204 No Content\r\n\r\n".into() } else { plain("409 Conflict", "open that thread first") }
     } else if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();

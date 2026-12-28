@@ -13,8 +13,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value as Json};
+use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 const MAX_DEPTH: u32 = 60;
 
@@ -79,7 +78,7 @@ fn cell(v: &Value) -> Option<u32> {
 impl Machine<'_> {
     /// Every variable that can change, as JSON. Constants are left out while
     /// they are as in `constants`: the code makes them again.
-    pub fn save(&mut self, initial: &[Value], constants: Option<&Map<String, Json>>) -> Res<Json> {
+    pub fn save(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
         let mut seen = Seen { cells: vec![0; self.cells.len()], ..Default::default() };
         let vars = self.globals();
         for (name, v, _) in &vars {
@@ -102,7 +101,7 @@ impl Machine<'_> {
             // One with links must stay, or it would lead to the wrong things.
             let fixed = *constant && seen.links == links;
             let wanted = match constants {
-                Some(c) => !fixed || c.get(&**name) != Some(&j),
+                Some(c) => !fixed || c.get(name) != Some(&j),
                 // Finding out what the constants are.
                 None => fixed,
             };
@@ -245,7 +244,7 @@ impl Machine<'_> {
         let vars = self.globals();
         let mut links = vec![];
         for (n, (name, ..)) in vars.iter().enumerate() {
-            if let Some(j) = saved.get(&**name) {
+            if let Some(j) = saved.get(name) {
                 let v = self.load_value(j, initial.get(n), &mut links, &|| Link::Var(n))?;
                 self.set_global(n, v);
             }
@@ -350,7 +349,7 @@ impl Machine<'_> {
                     self.props_mut(i)?.push((k, v));
                 }
                 for (k, v) in old {
-                    if matches!(v, Value::Function(_)) && !o.contains_key(&*k) {
+                    if matches!(v, Value::Function(_)) && !o.contains_key(&k) {
                         self.set_prop(i, k, v)?;
                     }
                 }
@@ -380,16 +379,16 @@ impl Machine<'_> {
 }
 
 /// One difference between two states of an app.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Change {
     pub at: Vec<Json>,
-    #[serde(default, skip_serializing_if = "Json::is_null")]
+    #[json(default, skip_serializing_if = "Json::is_null")]
     pub to: Json,
     /// It was removed, and in a list everything after it too.
-    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
     pub gone: bool,
     /// The text there got longer, and `to` is what came at its end.
-    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
     pub more: bool,
 }
 
@@ -419,11 +418,11 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
     let size = match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
             // Changes can only add at the end, so the rest must be in order.
-            let kept = || a.keys().filter(|k| b.contains_key(*k));
+            let kept = || a.keys().filter(|k| b.contains_key(k));
             if !kept().eq(b.keys().take(kept().count())) {
                 0
             } else {
-                for k in a.keys().filter(|k| !b.contains_key(*k)) {
+                for k in a.keys().filter(|k| !b.contains_key(k)) {
                     let mut at = path.clone();
                     at.push(json!(k));
                     out.push(Change { at, to: Json::Null, gone: true, more: false });
@@ -495,7 +494,7 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
             continue;
         }
         match (place, last) {
-            (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.shift_remove(k)),
+            (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.remove(k)),
             (Some(Json::Object(o)), Json::String(k)) => drop(o.insert(k.clone(), c.to.clone())),
             (Some(Json::Array(a)), Json::Number(n)) => {
                 let n = n.as_u64().unwrap_or(u64::MAX) as usize;

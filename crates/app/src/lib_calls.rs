@@ -1,7 +1,7 @@
 //! The language's built-in functions and methods.
 use crate::run::{number, Cell, Machine, Res, Value, MAX_LIST, MAX_STR};
 use alloc::{format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
-use serde_json::Value as Json;
+use fos_json::Value as Json;
 
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
@@ -282,7 +282,7 @@ impl Machine<'_> {
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len())?;
-                match serde_json::from_str::<Json>(&s) {
+                match fos_json::from_str::<Json>(&s) {
                     Ok(j) => self.value_of(&j)?,
                     Err(e) => return self.throw(&format!("that isn't JSON: {e}")),
                 }
@@ -936,7 +936,7 @@ impl Machine<'_> {
             Value::Object(i) => {
                 let props = self.props(*i).clone();
                 self.charge(props.len() * 48)?;
-                let mut out = serde_json::Map::new();
+                let mut out = fos_json::Map::new();
                 for (k, v) in &props {
                     if !matches!(v, Value::Undefined) {
                         out.insert(k.to_string(), self.json_of(v, depth + 1, actions.as_deref_mut())?);
@@ -944,15 +944,15 @@ impl Machine<'_> {
                 }
                 // Its number says nothing about what it does, and is another one's in the next view.
                 if out.get("action").is_some_and(|a| a["do"] == crate::CALL) && out.get("key").is_some_and(Json::is_string) {
-                    let key = out.shift_remove("key");
-                    out["action"]["key"] = key.unwrap_or_default();
+                    let key = out.remove("key");
+                    out.get_or_add("action")["key"] = key.unwrap_or_default();
                 }
                 Json::Object(out)
             }
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    serde_json::json!({"do": crate::CALL, "n": list.len() - 1})
+                    fos_json::json!({"do": crate::CALL, "n": list.len() - 1})
                 }
                 None => return self.throw("only plain data can be used here, not a function"),
             },

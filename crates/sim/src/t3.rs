@@ -1,6 +1,6 @@
 //! A stand-in for T3 Code: enough of its server for a few threads that work,
 //! ask and answer. What it sends has the form that the real one sends.
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub const PROJECT: &str = "54789a2a-3146-4a6e-b0e0-6392bda4f522";
@@ -250,7 +250,7 @@ impl T3 {
     }
 
     pub fn hear(&mut self, frame: &str) {
-        let v: Value = serde_json::from_str(frame).unwrap();
+        let v: Value = fos_json::from_str(frame).unwrap();
         if v["_tag"] == "Interrupt" {
             self.subscribed.remove(v["requestId"].as_str().unwrap());
         }

@@ -32,7 +32,7 @@ use alloc::{
     vec::Vec,
 };
 use rows::{Item, Published};
-use serde_json::{json, Map, Value};
+use fos_json::{json, Map, Value};
 
 /// A question that watches gets an answer by now, also when nothing changed.
 const WATCH_MS: u64 = 25_000;
@@ -69,7 +69,7 @@ struct Machine {
     /// What the server said about itself.
     config: Value,
     projects: BTreeMap<String, Value>,
-    threads: BTreeMap<String, Map<String, Value>>,
+    threads: BTreeMap<String, Map>,
 }
 
 /// A conversation that someone is looking at.

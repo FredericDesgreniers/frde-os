@@ -146,7 +146,7 @@ fn tab<T>(f: impl FnOnce(&mut Tab<Disk>) -> Result<T, Fatal>) -> T {
             unsafe { watch(name.as_ptr(), name.len()) }
         }
         for note in t.notes() {
-            let json = serde_json::to_string(&note).expect("a note is JSON");
+            let json = fos_json::to_string(&note);
             // SAFETY: JavaScript only reads the text during the call.
             unsafe { tell(json.as_ptr(), json.len()) }
         }
@@ -228,7 +228,7 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
 extern "C" fn event(now: f64, json: usize) {
     INBOX.with_borrow(|inbox| {
         let (what, body) = inbox.split_at(json);
-        match serde_json::from_slice::<Event>(what) {
+        match fos_json::from_slice::<Event>(what) {
             Ok(e) => tab(|t| t.event(now as u64, e, body)),
             Err(e) => say(&format!("an event that isn't one: {e}")),
         }
@@ -240,13 +240,13 @@ extern "C" fn step(now: f64, up: f64) {
     let out = tab(|t| t.step(now as u64, up as u64));
     for (id, r) in out.requests {
         let body = String::from_utf8_lossy(&r.body);
-        let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
+        let json = fos_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
     }
     if let Some(texts) = out.texts {
         let four = |r: &fos_ui::Rect| [r.x, r.y, r.w, r.h];
-        let json = serde_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": out.ends}).to_string();
+        let json = fos_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": out.ends}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::texts(json.as_ptr(), json.len()) }
     }
@@ -265,9 +265,9 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Saying => "saying",
                 Role::Page => "page",
             };
-            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
+            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
         };
-        let json = serde_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
+        let json = fos_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::words(json.as_ptr(), json.len()) }
     }

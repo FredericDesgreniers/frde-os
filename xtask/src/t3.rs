@@ -11,7 +11,7 @@ use ring::{
     signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
 };
 use rustls::{crypto::CryptoProvider, pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
@@ -197,7 +197,7 @@ impl Account {
         // Only what pairs may name the device.
         let form = if kind == ACCESS { &form[..4] } else { &form[..] };
         let (status, text) = self.ask("POST", "/oauth/token", None, form).map_err(again)?;
-        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        let v: Value = fos_json::from_str(&text).unwrap_or_default();
         match (status, trust::bound(&v)) {
             (200, Some(t)) => Ok(t.into()),
             (200, _) => Err(("this T3 Code is too old to bind the sign-in to a key. Update it first".into(), false)),
@@ -224,7 +224,7 @@ impl Account {
         if status == 401 {
             *self.token.lock().unwrap() = None;
         }
-        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        let v: Value = fos_json::from_str(&text).unwrap_or_default();
         let ticket = v["ticket"].as_str().ok_or_else(|| again(format!("T3 Code gave no way in ({status})")))?;
         let proof = self.proof("GET", "/ws", Some(ticket)).map_err(again)?;
         let pipe = Pipe::open(&self.site).map_err(again)?;
@@ -484,7 +484,7 @@ impl T3 {
 
 fn kept(file: &Path) -> Result<Value, String> {
     match fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str(&text).map_err(|_| format!("{} is damaged. Delete it and pair again", file.display())),
+        Ok(text) => fos_json::from_str(&text).map_err(|_| format!("{} is damaged. Delete it and pair again", file.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(json!({"computers": []})),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }
@@ -505,7 +505,7 @@ pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, Strin
     let mut all = kept(file)?;
     let account = Account::new(site.clone(), String::new(), key.as_ref())?;
     let (_, about) = account.ask("GET", "/.well-known/t3/environment", None, &[])?;
-    let about: Value = serde_json::from_str(&about).map_err(|_| format!("there's no T3 Code at {}", site.origin()))?;
+    let about: Value = fos_json::from_str(&about).map_err(|_| format!("there's no T3 Code at {}", site.origin()))?;
     let plain = |s: &str| s.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
     let name = plain(name.or(about["label"].as_str()).unwrap_or(&site.host));
     let name = if name.is_empty() { site.host.clone() } else { name };
@@ -600,7 +600,7 @@ mod tests {
     /// Whether this proves that who asks has the key, for exactly this request. Returns the key.
     fn proven(proof: &str, method: &str, at: &str, token: Option<&str>, used: &mut Vec<String>) -> Vec<u8> {
         let parts: Vec<&str> = proof.split('.').collect();
-        let json = |p: &str| serde_json::from_slice::<Value>(&unbase64(p)).unwrap();
+        let json = |p: &str| fos_json::from_slice::<Value>(&unbase64(p)).unwrap();
         let (head, claims) = (json(parts[0]), json(parts[1]));
         let mut key = vec![4];
         key.extend(unbase64(head["jwk"]["x"].as_str().unwrap()));
@@ -736,7 +736,7 @@ mod tests {
     fn ask(t: &T3, method: &str, url: &str, body: Value, watch: bool) -> (u16, Value) {
         let (status, text) = t.answer(&json!({"method": method, "url": url, "body": body.to_string(), "watch": watch}));
         assert!(!text.contains("secret") && !text.contains("eyJ"), "{text}");
-        (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+        (status, fos_json::from_str(&text).unwrap_or(json!(text)))
     }
 
     /// From a pairing link to a message that arrives, over a real socket, also after the connection broke.
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(messages, ["Hello 1", "Hello 2"]);
         // Pairing again takes the place of the first time.
         pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), Some("Desk")).unwrap();
-        let kept: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let kept: Value = fos_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!((kept["computers"].as_array().unwrap().len(), &kept["computers"][0]["name"]), (1, &json!("Desk")));
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).1["about"]["machines"][0]["name"], "Desk");
         fs::remove_dir_all(file.parent().unwrap()).unwrap();

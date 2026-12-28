@@ -7,11 +7,11 @@ use crate::{
 };
 use alloc::{string::String, vec, vec::Vec};
 use fos_app::Input;
-use serde::{Deserialize, Serialize};
 use fos_log::{
     history::{marked, Entry, Kind, Moment, TIERS},
     BlockDevice, Cursor, Log, Piece,
 };
+use fos_json::{FromJson, ToJson};
 
 /// Keep a copy of the state every so many events, so that stepping around is quick.
 const COPIES: usize = 24;
@@ -119,7 +119,7 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     while let Some(e) = log.history_from(at.tier, at.end()).filter(|e| e.chapter == found.chapter && e.first == next) {
         let Some(raw) = log.content(&e) else { break };
         let lines = raw.split(|b| *b == b'\n').filter(|l| !l.is_empty());
-        let Ok(events) = lines.map(serde_json::from_slice::<Event>).collect::<Result<Vec<_>, _>>() else { break };
+        let Ok(events) = lines.map(fos_json::from_slice::<Event>).collect::<Result<Vec<_>, _>>() else { break };
         // Erasing can have emptied it. The numbers after it would be too low then.
         if events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first {
             break;
@@ -138,7 +138,7 @@ fn load_area<D: BlockDevice>(log: &mut Log<D>, mut at: Cursor, wanted: impl Fn(&
     let mut out = Loaded::new(Place::Area(seq, 0), start);
     while let Ok(Some(Piece::Events { events, .. })) = log.read(&mut at) {
         for raw in events {
-            let Ok(ev) = serde_json::from_slice(&raw) else { return Some(out) };
+            let Ok(ev) = fos_json::from_slice(&raw) else { return Some(out) };
             out.add(ev);
         }
     }
@@ -231,7 +231,7 @@ pub trait Past {
 }
 
 /// Something that a search found.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Hit {
     pub event: u64,
     pub at: u64,
@@ -262,7 +262,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
         while let Ok(Some(piece)) = log.read(&mut at) {
             let Piece::Events { first, events } = piece else { continue };
             for (n, raw) in (first..).zip(events).take_while(|(n, _)| *n < before) {
-                found.extend(serde_json::from_slice(&raw).ok().and_then(|ev| hit(n, &ev)));
+                found.extend(fos_json::from_slice(&raw).ok().and_then(|ev| hit(n, &ev)));
             }
         }
         hits.extend(found.into_iter().rev());
@@ -281,7 +281,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
             let mut found = vec![];
             let mut n = e.first;
             for line in log.content(&e).unwrap_or_default().split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-                let Ok(ev) = serde_json::from_slice::<Event>(line) else { break };
+                let Ok(ev) = fos_json::from_slice::<Event>(line) else { break };
                 found.extend(hit(n, &ev));
                 n += ev.count();
             }

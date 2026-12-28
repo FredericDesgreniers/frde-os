@@ -9,7 +9,7 @@ const SERVICES: &str = "http://a.test";
 const WALL: u64 = 1_800_000_000_000;
 
 fn start(id: u64, kind: EffectKind) -> Start {
-    Start { id, kind, request: serde_json::json!({"ask": 1}) }
+    Start { id, kind, request: fos_json::json!({"ask": 1}) }
 }
 fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
     carry_with(i, &mut Carrier::new(SERVICES), kind)

@@ -1,6 +1,6 @@
 //! What makes a connection to a T3 server safe enough. `xtask` asks before it connects or signs in.
 use core::net::{IpAddr, Ipv4Addr};
-use serde_json::Value;
+use fos_json::Value;
 
 /// Addresses that Tailscale gives out: 100.64.0.0/10. It encrypts everything.
 pub fn tailscale(ip: Ipv4Addr) -> bool {

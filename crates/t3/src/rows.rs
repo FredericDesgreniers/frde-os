@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use serde_json::{json, Map, Value};
+use fos_json::{json, Map, Value};
 
 /// Most of a message to show. The rest can be asked for.
 const MAX_SAYS: usize = 24 << 10;
@@ -41,7 +41,7 @@ const FIELDS: [&str; 25] = [
 ];
 
 /// Take over the fields that we read. What isn't in `from` stays.
-pub fn merge(into: &mut Map<String, Value>, from: &Value) {
+pub fn merge(into: &mut Map, from: &Value) {
     for field in FIELDS {
         let Some(v) = from.get(field) else { continue };
         let v = match field {
@@ -57,7 +57,7 @@ pub fn merge(into: &mut Map<String, Value>, from: &Value) {
 /// The model that a thread uses, with at most a few options.
 pub fn model(v: &Value) -> Value {
     let options: Vec<Value> = v["options"].as_array().into_iter().flatten().take(8).map(|o| {
-        let value = if o["value"].is_boolean() { o["value"].clone() } else { word(&o["value"]) };
+        let value = if o["value"].as_bool().is_some() { o["value"].clone() } else { word(&o["value"]) };
         json!({"id": word(&o["id"]), "value": value})
     }).collect();
     json!({"instance": word(&v["instanceId"]), "model": word(&v["model"]), "options": options})
@@ -97,7 +97,7 @@ pub fn busy(status: &str) -> bool {
 }
 
 /// A thread for the list, whether it's settled, and when something last happened. `None` if it doesn't belong there.
-pub fn thread(t: &Map<String, Value>, machine: &str, config: &Value) -> Option<(bool, u64, Value)> {
+pub fn thread(t: &Map, machine: &str, config: &Value) -> Option<(bool, u64, Value)> {
     let get = |name: &str| t.get(name).unwrap_or(&Value::Null);
     if !get("archivedAt").is_null() || !get("deletedAt").is_null() {
         return None;
@@ -112,7 +112,7 @@ pub fn thread(t: &Map<String, Value>, machine: &str, config: &Value) -> Option<(
         _ if !request.is_null() => "asks",
         s if busy(s) => "works",
         "failed" => "failed",
-        _ if get("hasActionableProposedPlan") == true => "plan",
+        _ if *get("hasActionableProposedPlan") == true => "plan",
         _ => "idle",
     };
     let ended = time(get("latestRunCompletedAt")).unwrap_or(0);
@@ -281,7 +281,7 @@ impl Item {
         new += chunk;
         let mut fields = self.fields.value.clone();
         if let (true, Some(o)) = (done, fields.as_object_mut()) {
-            o.shift_remove("live");
+            o.remove("live");
         }
         self.update(fields, new, version);
         true
@@ -293,7 +293,7 @@ impl Item {
         let Some(o) = fields.as_object_mut() else { return false };
         match value {
             Some(v) => drop(o.insert(name.into(), v)),
-            None => drop(o.shift_remove(name)),
+            None => drop(o.remove(name)),
         }
         self.fields.set(fields, version)
     }
@@ -499,7 +499,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
         "file_change" => {
             let what = match text(&raw["operation"]) { "create" => "created", "delete" => "deleted", "move" => "moved", _ => "edited" };
             let (mut v, t) = did(what, clip(text(&raw["fileName"]), 300))?;
-            if raw["additions"].is_u64() || raw["deletions"].is_u64() {
+            if raw["additions"].as_u64().is_some() || raw["deletions"].as_u64().is_some() {
                 (v["plus"], v["minus"]) = (json!(raw["additions"].as_u64().unwrap_or(0)), json!(raw["deletions"].as_u64().unwrap_or(0)));
             }
             Some((v, t))
@@ -554,7 +554,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
 
 /// All there is to an item, as text to read.
 pub fn detail(raw: &Value) -> String {
-    let pretty = |v: &Value| v.as_str().map_or_else(|| serde_json::to_string_pretty(v).unwrap_or_default(), ToString::to_string);
+    let pretty = |v: &Value| v.as_str().map_or_else(|| fos_json::to_string_pretty(v), ToString::to_string);
     let parts: Vec<String> = match text(&raw["type"]) {
         "command_execution" => alloc::vec![alloc::format!("$ {}", script(text(&raw["input"])).trim()), text(&raw["output"]).into()],
         "file_change" if raw["diffStr"].is_string() => alloc::vec![text(&raw["diffStr"]).into()],

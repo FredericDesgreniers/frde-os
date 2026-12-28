@@ -8,7 +8,7 @@ use crate::{
     vm::{Machine, Picture, Qmp},
     web,
 };
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     collections::VecDeque,
     fs,
@@ -135,7 +135,7 @@ impl Viewer {
                 // An empty message says that a frame has been drawn.
                 if m.is_empty() {
                     waiting.lock().unwrap().pop_front();
-                } else if let Ok(events) = serde_json::from_slice::<Vec<Value>>(&m) {
+                } else if let Ok(events) = fos_json::from_slice::<Vec<Value>>(&m) {
                     self.input(&events);
                 }
             }

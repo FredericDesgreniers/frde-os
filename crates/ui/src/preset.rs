@@ -8,7 +8,7 @@ use crate::{
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
-use serde_json::Value;
+use fos_json::Value;
 
 const MIN_BUTTON: i32 = 44;
 /// Between the cards of a page, and above what begins a new part of it.

@@ -2,7 +2,7 @@
 //! machine gets a token that lasts an hour, for the sites it is for.
 pub use crate::web::base64;
 use crate::web;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, Read, Write},
@@ -41,7 +41,7 @@ fn ask(form: &[(&str, &str)]) -> Result<Value, String> {
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
     let mut r = ureq::Agent::from(config).post(TOKENS).send_form(form.iter().copied()).map_err(|e| format!("Google can't be reached: {e}"))?;
     let text = r.body_mut().read_to_string().map_err(|e| format!("Google's answer was cut off: {e}"))?;
-    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let v: Value = fos_json::from_str(&text).unwrap_or_default();
     match v["error"].as_str() {
         Some("invalid_grant") => Err("the sign-in to Google has expired or was taken back. Run `./os connect google` again on the computer that runs this one".into()),
         Some(why) => Err(format!("Google refused to sign in: {why}")),
@@ -59,7 +59,7 @@ fn token(v: &Value) -> Token {
 impl Google {
     /// The account that `connect` left, if any.
     pub fn open() -> Option<Google> {
-        let v: Value = serde_json::from_str(&fs::read_to_string(file()).ok()?).ok()?;
+        let v: Value = fos_json::from_str(&fs::read_to_string(file()).ok()?).ok()?;
         let text = |name: &str| v[name].as_str().map(String::from);
         Some(Google { id: text("client_id")?, secret: text("client_secret")?, refresh: text("refresh_token")?, token: Mutex::new(None) })
     }
@@ -92,7 +92,7 @@ fn client(path: Option<&str>) -> Result<(String, String), String> {
         3. Under Clients, make one of the type \"Desktop app\" and download its JSON file.\n\
         4. Run: ./os connect google path/to/that/file.json";
     let text = fs::read_to_string(&at).map_err(|e| if path.is_some() { format!("{}: {e}", at.display()) } else { help.into() })?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} isn't JSON: {e}", at.display()))?;
+    let v: Value = fos_json::from_str(&text).map_err(|e| format!("{} isn't JSON: {e}", at.display()))?;
     let v = if v["installed"].is_object() { &v["installed"] } else { &v };
     match (v["client_id"].as_str(), v["client_secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),

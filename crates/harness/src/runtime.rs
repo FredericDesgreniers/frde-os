@@ -16,7 +16,7 @@ use alloc::{
 use fos_app::{Did, Fault, Input, Program};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
 use fos_ui::Theme;
-use serde_json::Value;
+use fos_json::Value;
 
 /// The disk stopped cooperating. The only safe move is to reopen from what is
 /// durable, which on a real machine means restarting.
@@ -120,7 +120,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut state = read_state(&opened.snapshot).ok_or(unreadable(first))?;
         let keeper = Keeper::new(opened.snapshot.len());
         for (i, raw) in opened.events.iter().enumerate() {
-            let ev: Event = serde_json::from_slice(raw).map_err(|_| unreadable(first + i as u64))?;
+            let ev: Event = fos_json::from_slice(raw).map_err(|_| unreadable(first + i as u64))?;
             state.apply(&ev);
         }
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
@@ -224,12 +224,7 @@ impl<D: BlockDevice> Runtime<D> {
             return Ok(());
         }
         self.urgent = false;
-        let raw: Vec<Vec<u8>> = self
-            .batch
-            .drain(..)
-            .map(|e| serde_json::to_vec(&e))
-            .collect::<Result<_, _>>()
-            .map_err(|_| Fatal::Disk)?;
+        let raw: Vec<Vec<u8>> = self.batch.drain(..).map(|e| fos_json::to_vec(&e)).collect();
         match self.log.append(&raw) {
             Ok(_) => Ok(()),
             // The state already includes this batch, so a snapshot of it is the commit.
@@ -599,7 +594,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// gets what the app makes of the answer.
     fn tell(&mut self, name: &str, tag: &str, result: EffectResult, to: &Effect) {
         let turn = to.turn;
-        let mut event = serde_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
+        let mut event = fos_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
         if to.kind.watches() {
             event["watch"] = true.into();
         }
@@ -692,7 +687,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// New values for an app's variables, if it works with them.
-    fn changes(&mut self, name: &str, values: serde_json::Map<String, Value>) -> Result<Vec<fos_app::Change>, String> {
+    fn changes(&mut self, name: &str, values: fos_json::Map) -> Result<Vec<fos_app::Change>, String> {
         let program = self.program(name)?;
         let old = &self.state.views[name].vars;
         let mut new = old.clone();
@@ -834,7 +829,7 @@ impl<D: BlockDevice> Runtime<D> {
                     }
                     _ => return Err("a view needs either a tree or code".into()),
                 };
-                let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
+                let size = fos_json::to_string(tree).len();
                 need(size <= MAX_FILE, "that view is too large")?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }

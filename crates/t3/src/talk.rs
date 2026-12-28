@@ -7,7 +7,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use serde_json::{json, Map, Value};
+use fos_json::{json, Map, Value};
 
 impl Machine {
     fn request(&mut self, tag: &str, payload: &Value) -> String {
@@ -82,7 +82,7 @@ impl Bridge {
     pub fn fetched(&mut self, ticket: u64, page: Result<&str, &str>) {
         let Some(Ticket::Call { call, .. }) = self.tickets.get(&ticket) else { return };
         let Reading::History { thread, before } = call.kind.clone() else { return };
-        let read = page.map_err(String::from).and_then(|p| serde_json::from_str::<Value>(p).map_err(|_| "that page made no sense".into()));
+        let read = page.map_err(String::from).and_then(|p| fos_json::from_str::<Value>(p).map_err(|_| "that page made no sense".into()));
         let result = read.map_or_else(|why| (502, why), |page| self.older(&thread, &before, &page));
         if let Some(Ticket::Call { call, .. }) = self.tickets.get_mut(&ticket) {
             call.result = Some(result);
@@ -102,7 +102,7 @@ impl Bridge {
 
     /// A frame arrived. What isn't in the protocol is an error, and then the connection should be dropped.
     pub fn heard(&mut self, machine: usize, frame: &str) -> Result<(), String> {
-        let v: Value = serde_json::from_str(frame).map_err(|_| "it didn't answer in T3 Code's protocol")?;
+        let v: Value = fos_json::from_str(frame).map_err(|_| "it didn't answer in T3 Code's protocol")?;
         match v {
             Value::Array(all) => all.iter().try_for_each(|v| self.message(machine, v)),
             v => self.message(machine, &v),
@@ -182,7 +182,7 @@ impl Bridge {
     /// News for the list of threads.
     fn on_list(&mut self, machine: usize, v: &Value) {
         let m = &mut self.machines[machine];
-        let put = |threads: &mut BTreeMap<String, Map<String, Value>>, t: &Value| {
+        let put = |threads: &mut BTreeMap<String, Map>, t: &Value| {
             if let Some(id) = id_text(&t["id"]) {
                 rows::merge(threads.entry(id).or_default(), t);
             }
@@ -499,7 +499,7 @@ impl Open {
         let mut ended: Vec<(u64, Value)> = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(past).collect();
         ended.sort_by_key(|(turn, _)| core::cmp::Reverse(*turn));
         ended.truncate(MAX_TURNS);
-        let past: Map<String, Value> = ended.into_iter().map(|(turn, v)| (turn.to_string(), v)).collect();
+        let past: Map = ended.into_iter().map(|(turn, v)| (turn.to_string(), v)).collect();
         let head = json!({
             "past": past, "with": rows::called(config, &rows::model(&t["modelSelection"])),
             "title": clip(text(&t["title"]), 200), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),

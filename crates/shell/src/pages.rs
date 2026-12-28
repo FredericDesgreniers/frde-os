@@ -9,7 +9,7 @@ use alloc::{
 };
 use fos_harness::{Effect, EffectKind, EffectState, Live, Tour, View, FILES_LISTED};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 pub fn text(s: impl Into<String>, tone: Tone) -> Node {
     Node::text(s, tone)
