@@ -358,16 +358,16 @@ impl Bridge {
     pub(crate) fn seek(&self, id: &str, words: &str, pages: usize) -> Result<(u16, String), (String, Reading)> {
         let Some(open) = self.open.get(id) else { return Ok((503, "that thread isn't open any more".into())) };
         let said = |i: &&rows::Item| matches!(i.kind(), "user" | "says" | "plan") && i.text().to_lowercase().contains(words);
-        let mut found: Vec<Value> = Vec::new();
-        for (n, i) in open.items.iter().enumerate().rev().filter(|(_, i)| said(i)).take(MAX_FOUND) {
+        let (found, more) = few(open.items.iter().enumerate().rev().filter(|(_, i)| said(i)), MAX_FOUND);
+        let found: Vec<Value> = found.into_iter().map(|(n, i)| {
             // What comes a little after it, so that whoever goes there sees how it went on.
             let next = open.items.get(n + 4).map(|i| &i.id);
-            found.push(json!({"item": i.id, "by": if i.kind() == "user" { "user" } else { "assistant" }, "text": around(i.text(), words), "turn": i.ordinal / rows::TURN, "next": next}));
-        }
+            json!({"item": i.id, "by": if i.kind() == "user" { "user" } else { "assistant" }, "text": around(i.text(), words), "turn": i.ordinal / rows::TURN, "next": next})
+        }).collect();
         if let (Some(cursor), true, true) = (&open.history, found.is_empty(), pages < MAX_PAGES) {
             return Err((history(id, cursor), Reading::Seek { thread: id.into(), words: words.into(), pages }));
         }
-        Ok((200, json!({"found": found, "more": open.history.is_some()}).to_string()))
+        Ok((200, json!({"found": found, "more": more || open.history.is_some()}).to_string()))
     }
 
     /// The part of a conversation before an item.
@@ -422,6 +422,12 @@ fn around(s: &str, words: &str) -> String {
     let at = s.floor_char_boundary(low.find(words).unwrap_or(0).saturating_sub(60));
     let from = if at == 0 { 0 } else { s[at..].find(char::is_whitespace).map_or(at, |n| if n < 40 { at + n } else { at }) };
     format!("{}{}", if from > 0 { "…" } else { "" }, clip(s[from..].trim_start(), 240))
+}
+
+/// The first of these, and whether there were more, which whoever asked has to hear.
+fn few<T>(mut all: impl Iterator<Item = T>, most: usize) -> (Vec<T>, bool) {
+    let first = all.by_ref().take(most).collect();
+    (first, all.next().is_some())
 }
 
 /// Whether a refusal says what to do instead.
@@ -524,24 +530,29 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
         }
         Reading::Found => {
             let mut found: Vec<Value> = Vec::new();
-            for m in value["matches"].as_array().into_iter().flatten().take(20) {
+            let (matches, _) = few(value["matches"].as_array().into_iter().flatten(), 20);
+            // It was asked for no more than this.
+            let more = matches.len() == 20;
+            for m in matches {
                 let id = text(&m["threadId"]);
                 if !found.iter().any(|f| f["id"] == id) {
                     let kept = m["title"].as_str().map(String::from).or_else(|| title(id));
                     found.push(json!({"id": word(&m["threadId"]), "project": word(&m["projectId"]), "title": kept.map(|t| clip(&t, 200)), "by": word(&m["source"]), "text": clip(text(&m["snippet"]), 240), "at": rows::time(&m["messageCreatedAt"])}));
                 }
             }
-            json!({"found": found})
+            json!({"found": found, "more": more})
         }
         Reading::Branches => {
-            let refs: Vec<Value> = value["refs"].as_array().into_iter().flatten().filter(|r| r["isRemote"] != true).take(40).map(|r| {
+            let (refs, more) = few(value["refs"].as_array().into_iter().flatten().filter(|r| r["isRemote"] != true), 40);
+            let refs: Vec<Value> = refs.into_iter().map(|r| {
                 json!({"name": word(&r["name"]), "current": r["current"] == true})
             }).collect();
-            json!({"git": value["isRepo"] == true, "branches": refs})
+            json!({"git": value["isRepo"] == true, "branches": refs, "more": more || value["nextCursor"].as_u64().is_some()})
         }
         Reading::Folders => {
-            let all: Vec<Value> = value["entries"].as_array().into_iter().flatten().take(200).map(|e| json!({"name": clip(text(&e["name"]), 200), "path": word(&e["fullPath"])})).collect();
-            json!({"in": word(&value["parentPath"]), "folders": all})
+            let (all, more) = few(value["entries"].as_array().into_iter().flatten(), 200);
+            let all: Vec<Value> = all.into_iter().map(|e| json!({"name": clip(text(&e["name"]), 200), "path": word(&e["fullPath"])})).collect();
+            json!({"in": word(&value["parentPath"]), "folders": all, "more": more})
         }
         Reading::History { .. } | Reading::Seek { .. } => Value::Null,
     };

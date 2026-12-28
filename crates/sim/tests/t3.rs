@@ -785,7 +785,9 @@ fn typed_once() {
 fn adding_a_project() {
     let mut w = World::new();
     let inside = w.good(&get("t3://folders?path=~/s"));
-    assert_eq!(inside, json!({"in": "/home/sam", "folders": [{"name": "shop", "path": "/home/sam/shop"}, {"name": "site", "path": "/home/sam/site"}]}));
+    assert_eq!(inside, json!({"in": "/home/sam", "folders": [{"name": "shop", "path": "/home/sam/shop"}, {"name": "site", "path": "/home/sam/site"}], "more": false}));
+    let many = w.good(&get("t3://folders?path=~/many/"));
+    assert_eq!((many["folders"].as_array().unwrap().len(), &many["more"]), (200, &json!(true)));
     let add = put("t3://projects", json!({"id": "add-123", "folder": "/home/sam/site/", "create": true}));
     let id = w.good(&add)["project"].clone();
     assert_eq!(w.good(&add)["project"], id);
@@ -819,6 +821,12 @@ fn finding_words_in_a_thread() {
     assert_eq!(w.good(&find("basket"))["found"].as_array().unwrap().len(), 3);
     assert_eq!(w.good(&find("nowhere")), json!({"found": [], "more": false}));
     assert_eq!(w.ask(&find("x")).0, 400);
+    for _ in 0..45 {
+        w.t3.item(THREAD, json!({"type": "assistant_message", "text": "One more basket."}));
+    }
+    w.settle();
+    let found = w.good(&find("one%20more"));
+    assert_eq!((found["found"].as_array().unwrap().len(), &found["more"]), (30, &json!(true)));
 }
 
 /// Neither can what it answers to a question, of any kind that there is.
@@ -1729,6 +1737,15 @@ fn the_agent_in_a_terminal() {
     d.pass(6000);
     let read = format!("{:?}", d.seen);
     assert!(read.contains("line 120 ") && read.contains("line 399 ") && read.contains("lines before these are gone"), "{read}");
+    // Also when it comes back later, and the start of it was cut on the way.
+    d.w.t3.prints(THREAD, "term-1", &format!("a warning\r\n{}done\r\n", "\rstep of the build".repeat(8000)));
+    d.w.bridge.tidy(d.w.now + 200_000);
+    d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "terminal", "with": {"id": THREAD}}])];
+    d.seen.clear();
+    d.tell(json!({"do": "prompt", "text": "go"}));
+    d.pass(6000);
+    let read = format!("{:?}", d.seen);
+    assert!(read.contains("done") && !read.contains("a warning") && read.contains("at least 0 lines before these are gone, and maybe more"), "{read}");
     d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "add_project", "with": {"folder": "/home/sam/notes"}}])];
     d.tell(json!({"do": "prompt", "text": "go"}));
     d.pass(3000);

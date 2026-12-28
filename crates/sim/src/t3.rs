@@ -297,7 +297,8 @@ impl T3 {
                 let (parent, start) = path.rsplit_once('/').unwrap();
                 let parent = parent.replace('~', "/home/sam");
                 let all: Vec<Value> = ["shop", "site", "notes"].iter().filter(|n| parent == "/home/sam" && n.starts_with(start)).map(|n| json!({"name": n, "fullPath": format!("{parent}/{n}")})).collect();
-                Ok(json!({"parentPath": parent, "entries": all}))
+                let many = (0..250).map(|n| json!({"name": format!("{n}"), "fullPath": format!("{parent}/{n}")}));
+                Ok(json!({"parentPath": parent, "entries": if parent == "/home/sam/many" { many.collect() } else { all }}))
             }
             "subscribeTerminalMetadata" => {
                 self.watched = Some(request.clone());
@@ -376,6 +377,9 @@ impl T3 {
             }
         }
         let history = self.terminals.get(key).ok_or("TerminalSessionLookupError")?.0.clone();
+        // As the real one: only the end, and without a word about it.
+        let most = p["maxHistoryBytes"].as_u64().unwrap() as usize;
+        let history = &history[history.ceil_char_boundary(history.len().saturating_sub(most))..];
         self.viewers.insert(request.into(), key.clone());
         let mut s = self.terminal(key);
         for (k, v) in [("history", json!(history)), ("cols", json!(80)), ("rows", json!(10))] {

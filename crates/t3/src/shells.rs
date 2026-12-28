@@ -36,6 +36,8 @@ pub(crate) struct Shell {
     ready: bool,
     /// The version in which it arrived over the connection there is now.
     since: Option<u64>,
+    /// There may have been more than what arrived.
+    cut: bool,
     /// Why it can't be shown.
     pub refused: Option<(u16, String)>,
     pub wanted: u64,
@@ -52,9 +54,11 @@ pub(crate) struct Typed {
     pub result: Option<(u16, String)>,
 }
 
-/// The end of a text, which is all that anyone would still see. Reading it takes time for each letter.
-fn last(s: &str) -> &str {
-    &s[s.ceil_char_boundary(s.len().saturating_sub(MOST))..]
+/// The end of a text, which is all that anyone would still see, and whether something came before it.
+/// Reading it takes time for each letter.
+fn last(s: &str) -> (&str, bool) {
+    let from = s.ceil_char_boundary(s.len().saturating_sub(MOST));
+    (&s[from..], from > 0)
 }
 
 fn size(v: &Value) -> Option<(u64, u64)> {
@@ -79,7 +83,7 @@ impl Bridge {
             }
             self.version += 1;
             let screen = Screen::new(SIZE.0, SIZE.1, self.version);
-            let shell = Shell { machine, request: String::new(), start: false, ready: false, since: None, refused: None, wanted: now, screen, about: Default::default(), still: (0, 0) };
+            let shell = Shell { machine, request: String::new(), start: false, ready: false, since: None, cut: false, refused: None, wanted: now, screen, about: Default::default(), still: (0, 0) };
             self.shells.insert(key.clone(), shell);
         }
         let Some(s) = self.shells.get_mut(key) else { return };
@@ -207,7 +211,10 @@ impl Bridge {
                 let of = &v["snapshot"];
                 let (cols, rows) = size(of).unwrap_or(SIZE);
                 s.screen = Screen::new(cols, rows, version);
-                s.screen.write(last(text(&of["history"])), version);
+                let (history, cut) = last(text(&of["history"]));
+                s.screen.write(history, version);
+                // The server keeps to the length that we ask for without a word, and then less can be left of it.
+                s.cut = cut || history.len() as u64 > HISTORY / 2;
                 // Whoever asked something in there has its answer by now.
                 s.screen.reply();
                 (s.ready, s.start, s.refused, s.since) = (true, false, None, Some(version));
@@ -217,7 +224,9 @@ impl Bridge {
                 });
             }
             "output" => {
-                s.screen.write(last(text(&v["data"])), version);
+                let (data, cut) = last(text(&v["data"]));
+                s.screen.write(data, version);
+                s.cut |= cut;
                 self.version = version;
                 let reply = s.screen.reply();
                 if !reply.is_empty() {
@@ -276,7 +285,7 @@ impl Bridge {
             let busy = s.about.value["busy"] == true;
             let quiet = now >= s.still.1.max(asked) + QUIET_MS && !busy;
             let (text, before) = s.screen.words();
-            let v = json!({"cursor": cursor, "text": text, "before": before, "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
+            let v = json!({"cursor": cursor, "text": text, "before": before, "cut": s.cut, "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
             return (quiet || late).then(|| (200, v.to_string()));
         }
         let after = after.filter(|v| *v >= s.screen.whole);

@@ -111,7 +111,7 @@ function event(e) {
   if (what === "connect") { byHand = e.status === 200 ? "" : why; return }
   if (what === "put") return heardPut(of, e.status, answer, why);
   if (what === "agent") return forAgent(of, more, answer, why);
-  if (what === "branches") { if (of === state.project && answer) { fresh.branches = answer.branches; fresh.branch = fresh.branch || (answer.branches.find(b => b.current) || {name: ""}).name } return }
+  if (what === "branches") { if (of === state.project && answer) { fresh.branches = answer.branches; fresh.branchesLeft = answer.more || answer.branches.length > 24; fresh.branch = fresh.branch || (answer.branches.find(b => b.current) || {name: ""}).name } return }
   if (what === "start") return begin(answer, why);
   if (!extra || extra.tag !== e.tag) return;
   if (answer) { extra.got = merged(extra, answer); extra.error = "" }
@@ -367,7 +367,7 @@ function drive(n, a, status, why) {
     d.opened = true;
     return go("open", {}, "opened");
   }
-  if (d.last) return over({...(a.before ? {left_out: `${a.before} lines before these are gone, because a terminal keeps 300. Let the command write to a file, and read that in parts`} : {}), shows: a.text, state: a.state, ...(a.code !== null && a.code !== undefined ? {code: a.code} : {}), ...(a.busy ? {busy: "something still runs: look again later"} : {})});
+  if (d.last) return over({...(a.before || a.cut ? {left_out: `${a.cut ? "at least " : ""}${a.before} lines before these are gone${a.cut ? ", and maybe more" : ""}: only the last 300 are kept. Let the command write to a file, and read that in parts`} : {}), shows: a.text, state: a.state, ...(a.code !== null && a.code !== undefined ? {code: a.code} : {}), ...(a.busy ? {busy: "something still runs: look again later"} : {})});
   if ((d.text || d.key) && !d.typed) { d.typed = true; return go("write", {seen: a.cursor, text: d.text, ...(d.key ? {key: d.key} : {})}, "typed") }
   d.last = true;
   get(`${shellAt(d)}?words=1`, `drive ${n}`);
@@ -555,7 +555,7 @@ function foundPage() {
     head("Found", `"${x.words}"`, button("Back", () => { page = "list"; extra = null })),
     titled.length > 0 && rows(titled, true),
     others.length > 0 && col(others.map(found), {gap: 0, pad: 4, radius: 16, fill: "card", border: "edge"}),
-    x.error ? text(x.error, {color: "bad"}) : !x.got ? muted("Searching.") : titled.length + others.length === 0 && muted("Nothing found.")
+    x.error ? text(x.error, {color: "bad"}) : !x.got ? muted("Searching.") : titled.length + others.length === 0 ? muted("Nothing found.") : (x.got.more || titled.length === 20) && muted("There may be more. More words find fewer.")
   ];
 }
 
@@ -1112,7 +1112,7 @@ function newPage() {
         chip("In the project's folder", !copy, () => { fresh.where = "folder"; menu = "" }, "folder"),
         chip("In a copy of its own", copy, () => { fresh.where = "worktree"; branches() }, "copy")
       ]),
-      copy && fresh.branches && fresh.branches.length > 0 && col([muted("Starting from branch"), chips(fresh.branches.slice(0, 24).map(b => chip(b.name, b.name === fresh.branch, () => { fresh.branch = b.name; menu = "" })))], {gap: 6})
+      copy && fresh.branches && fresh.branches.length > 0 && col([muted("Starting from branch"), chips(fresh.branches.slice(0, 24).map(b => chip(b.name, b.name === fresh.branch, () => { fresh.branch = b.name; menu = "" }))), fresh.branchesLeft && muted("There are more in T3 Code.")], {gap: 6})
     ]
   };
   return {type: "box", max: 860, gap: 16, children: [
@@ -1154,7 +1154,8 @@ function addPage() {
     got && col([
       up && row([icon("arrow-up"), text(up, {size: 13, color: "muted"})], {pad: [8, 12], radius: 10, key: "up", action: act(() => browse(`${up}/`))}),
       ...got.folders.map(f => row([icon("folder"), text(f.name, {lines: 1, width: "fill"}), icon("chevron-right", "muted", 14)], {pad: [8, 12], radius: 10, key: `folder ${f.path}`, action: act(() => browse(`${f.path}/`))})),
-      got.folders.length === 0 && muted("No folders in it.", {pad: [8, 12]})
+      got.folders.length === 0 && muted("No folders in it.", {pad: [8, 12]}),
+      got.more && muted("There are more. Type the path of the one you mean.", {pad: [8, 12]})
     ], {gap: 0, pad: 4, radius: 16, fill: "card", border: "edge"})
   ]};
 }
@@ -1211,7 +1212,7 @@ function begin(a, why) {
 }
 const actions = {
   threads: {
-    about: "the person's coding threads in T3 Code. state is asks (needs the person), works, failed, plan or idle. with: {words, state}, each optional",
+    about: "the person's coding threads in T3 Code: the newest 80, of which 30 settled ones. `find` searches all. state is asks (needs the person), works, failed, plan or idle. with: {words, state}, each optional",
     run(w) {
       const words = String((w && w.words) || "").toLowerCase();
       const all = Object.values(state.threads).filter(t => (!w || !w.state || t.state === w.state) && `${t.title} ${(project(t.project) || {title: ""}).title}`.toLowerCase().includes(words)).sort((a, b) => b.at - a.at);
