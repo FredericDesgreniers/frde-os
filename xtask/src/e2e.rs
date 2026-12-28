@@ -31,6 +31,7 @@ pub const CASES: &[Case] = &[
     ("bad-net", hostile_network),
     ("restart", restart_and_shutdown),
     ("mouse", mouse_presses_a_button),
+    ("texts", knows_where_its_texts_are),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
     ("panic", kernel_panic_recovers),
@@ -490,6 +491,26 @@ fn mouse_presses_a_button(m: &mut Machine) {
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");
+}
+
+/// The viewer's page brings up a phone's keyboard for a tap in these places, and nowhere else.
+fn knows_where_its_texts_are(m: &mut Machine) {
+    m.share_memory = true;
+    boot_online(m);
+    let texts = |m: &Machine| m.picture.lock().unwrap().unwrap().read_texts(m.memory.as_ref().unwrap());
+    let inside = |all: &[[u16; 4]], x, y| all.iter().any(|t| (t[0]..t[0] + t[2]).contains(&x) && (t[1]..t[1] + t[3]).contains(&y));
+    m.type_line("plan my day");
+    m.expect("view Today opened");
+    thread::sleep(Duration::from_millis(900));
+    let closed = texts(m);
+    assert!(inside(&closed, 640, 750), "the prompt: {closed:?}");
+    assert!(!inside(&closed, 833, 750), "the button at its end: {closed:?}");
+    assert!(!inside(&closed, 640, 20), "the status line: {closed:?}");
+    // They follow what is on the screen: a long prompt takes more room.
+    m.type_text(&"many words ".repeat(12));
+    thread::sleep(Duration::from_millis(900));
+    let long = texts(m);
+    assert!(long != closed && inside(&long, 640, 750), "a long prompt: {long:?}");
 }
 
 /// The keys for editing and a drag, as a real keyboard and mouse send them.

@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{fs::FileExt, net::{UnixListener, UnixStream}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -86,8 +86,17 @@ pub struct Picture {
     pub height: usize,
     pub pixels: u64,
     pub count: u64,
+    pub texts: u64,
 }
 impl Picture {
+    /// Where the machine has texts to type in, as x, y, width and height.
+    pub fn read_texts(&self, memory: &fs::File) -> Vec<[u16; 4]> {
+        let word = |i: u64| {
+            let mut b = [0; 8];
+            memory.read_exact_at(&mut b, self.texts + 8 * i).map_or(0, |()| u64::from_le_bytes(b))
+        };
+        (1..=word(0).min(32)).map(word).map(|t| [t >> 48, t >> 32, t >> 16, t].map(|n| n as u16)).collect()
+    }
     fn parse(line: &str) -> Option<Picture> {
         let mut words = line.strip_prefix("SCREEN ")?.split(' ');
         let (width, height) = words.next()?.split_once('x')?;
@@ -97,6 +106,7 @@ impl Picture {
             height: height.parse().ok()?,
             pixels: number("pixels=")?,
             count: number("count=")?,
+            texts: number("texts=")?,
         })
     }
 }
