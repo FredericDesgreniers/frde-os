@@ -17,6 +17,7 @@ pub const PARSING: u64 = 4;
 /// `path` is the file it's from, which decides what `./` means. For code that
 /// isn't in a file it's empty, or a folder with a `/` at the end.
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    fits(code.len())?;
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
         return again(code, host);
@@ -37,6 +38,14 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
         return Err("a /* comment is missing its */ in one of the files".into());
     }
     Ok(b.out)
+}
+
+/// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
+pub fn fits(len: usize) -> Result<(), String> {
+    if len > MAX_CODE {
+        return Err(format!("code can have at most {} KiB, with everything it imports", MAX_CODE >> 10));
+    }
+    Ok(())
 }
 
 /// All that such code imports is in it already, and what else it needs can't be
@@ -86,9 +95,7 @@ impl Bundle<'_> {
         };
         // Before it's read and what it imports is too, because all of that is held at once.
         self.size += MARK.len() + called.len() + code.len() + 2;
-        if self.size > MAX_CODE {
-            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
-        }
+        fits(self.size)?;
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
         parse(code, &mut names).map_err(|(line, why)| match loose {

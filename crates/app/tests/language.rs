@@ -419,6 +419,12 @@ fn only_so_much_comes_out() {
     for input in [key().unwrap(), Input::Press(Press { button: Some("b".into()), ..Default::default() })] {
         assert_eq!(app.input(&Nothing, input).unwrap().commands.len(), 4);
     }
+    // A function on a button is an object there.
+    let most = used(|| {
+        let (app, _) = App::start("const f = () => 1; function view() { return [{type: 'button', label: 'b', action: Array(60000).fill(f)}] }", &Value::Null, &Nothing).unwrap();
+        assert!(app.view(&Nothing).is_err());
+    });
+    assert!(most < 40, "{most} MB");
     // Nor does an error say all of what is wrong.
     let (app, _) = App::start("function view() { return [{type: 'x'.repeat(1000000)}] }", &Value::Null, &Nothing).unwrap();
     assert!(app.view(&Nothing).unwrap_err().len() < 1000);
@@ -446,6 +452,21 @@ fn long_files_are_not_all_read() {
     }
 }
 
+/// Text that is much larger than code may be is never read as code.
+#[test]
+fn only_so_much_is_read() {
+    let host = files(vec![]);
+    for start in ["", "//# file a\n"] {
+        let code = format!("{start}function f() {{ return\n{} }} function view() {{ return ['x'] }}", ";".repeat(1_000_000));
+        let most = used(|| {
+            assert!(fos_app::script(&code, &host).error.unwrap().contains("at most 256 KiB"));
+            assert!(fos_app::bundle("", &code, &host).unwrap_err().contains("at most 256 KiB"));
+            assert!(fos_app::Program::new(&code, 0, &host).err().unwrap().contains("at most 256 KiB"));
+        });
+        assert!(most < 10, "{most} MB");
+    }
+}
+
 /// How much memory code takes once it's read is never more than it says.
 #[test]
 fn room_is_enough() {
@@ -456,6 +477,13 @@ fn room_is_enough() {
         let took = held() - before;
         assert!(took <= program.room() as isize, "{dense} takes {took} bytes, not {}", program.room());
         println!("{dense} {took} of {}", program.room());
+    }
+    for constant in ["Array(20).fill('x'.repeat(1000000))", "Array(20000).fill(0)", "Array(300).fill(0).map(() => Array(100).fill({a: 0}))", "Array(20000).fill(0).map(() => ({a: 0}))", "new Set(Array(500).fill(0).map((x, i) => i))"] {
+        let before = held();
+        let program = fos_app::Program::new(&format!("const l = {constant}; function view() {{ return [] }}"), 0, &Nothing).unwrap();
+        let took = held() - before;
+        assert!(took <= program.room() as isize, "{constant} takes {took} bytes, not {}", program.room());
+        println!("{constant} {took} of {}", program.room());
     }
 }
 
@@ -470,14 +498,24 @@ fn long_numbers_are_paid_for() {
     assert!(steps("'0.' + '0'.repeat(300) + '1234567890'.repeat(9)") > steps("'0.5'") + 2 * 1000 * 40);
 }
 
+/// Letters that JSON writes with six take far longer than others, and all are looked at.
+#[test]
+fn measuring_is_paid_for() {
+    let host = Files(vec![], Default::default());
+    let ran = fos_app::script("const k = '\\u0001'.repeat(345000); for (let i = 0; i < 10; i++) os({l: k})", &host);
+    assert_eq!(ran.error, None);
+    assert!(host.1.get() > 10 * 6 * 345_000 / 64, "{}", host.1.get());
+}
+
 /// Every kind of code, very long, and run again and again. Lists in code can only
 /// be read by paying for them, see `Many` in parse.rs: this checks the price.
 #[test]
 fn long_code_is_paid_for() {
     let n = 20_000;
-    let many = |part: &str| part.repeat(n);
+    // As much as code may have.
+    let many = |part: &str| part.repeat(n.min(220_000 / part.len()));
     let of = |before: &str, part: &str, after: &str| format!("{before}{}{after}", many(part));
-    let name = "x".repeat(200_000);
+    let name = "x".repeat(60_000);
     let nested = |inner: &str| format!("{}{inner}{}", "{ let a = 1; ".repeat(100), "}".repeat(100));
     let code = [
         (of("function f() { return", ";", "}"), "f()".to_string()),

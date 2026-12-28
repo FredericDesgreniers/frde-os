@@ -986,7 +986,10 @@ impl Machine<'_> {
     pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
         let before = self.held();
         let out = self.json_of(v, 0, actions)?;
-        if self.held() - before > room || crate::length(&out, long).is_none() {
+        let length = crate::length(&out, long);
+        // Some letters are written as six, one by one.
+        self.work(length.unwrap_or(long) / 64)?;
+        if self.held() - before > room || length.is_none() {
             return self.stop("this is too large to give to the system or another app");
         }
         Ok(out)
@@ -1034,7 +1037,10 @@ impl Machine<'_> {
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    serde_json::json!({"do": crate::CALL, "n": list.len() - 1})
+                    let mut out = Fields::default();
+                    out.put(self, "do", crate::CALL.into())?;
+                    out.put(self, "n", (list.len() - 1).into())?;
+                    Json::Object(out.done())
                 }
                 None => return self.throw("only plain data can be used here, not a function"),
             },

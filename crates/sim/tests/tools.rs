@@ -388,6 +388,10 @@ fn no_step_takes_forever() {
         ("much given on and on", vec![json!({"do": "view.save", "name": "Slow", "code": "const k = 'x'.repeat(990000); function view() { return [{type: 'button', label: 'b', action: () => os({do: 'app.press', name: 'Slow', button: 'b', form: {a: k, b: k}})}] }"}), json!({"do": "app.press", "name": "Slow", "button": "b"})]),
         ("long names of files", vec![json!({"do": "app.try", "code": format!("//# file {}a\n{}{end}", "x/".repeat(60_000), "import\"./a\"\n".repeat(9_000))}); 32]),
         ("many names of files", vec![json!({"do": "app.try", "code": format!("//# file a\n{}{}{end}", "import\"./a\"\n".repeat(9_000), "//# file a\n".repeat(12_000))}); 32]),
+        ("long code that says it's from files", vec![json!({"do": "run", "code": format!("//# file a\nfunction f() {{ return\n{}}}", ";".repeat(1_900_000))}); 32]),
+        ("such code from a script", vec![json!({"do": "run", "code": "os({do: 'app.try', code: '//# file a\\nfunction f() { return\\n' + ';'.repeat(1000000) + '} function view() { return [] }'})"}); 32]),
+        ("large commands again and again", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(345000), c = {do: 'file.list', l: k}; function tick() { for (let i = 0; i < 11; i++) os(c) } function view() { return ['x'] }", "inputs": [{"ticks": 2000}]}); 32]),
+        ("large apps from few letters", (0..32).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "code": "const s = 'x'.repeat(1000000); const l = Array(22).fill(s); function event() {} function view() { return ['x'] }"})).collect()),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.

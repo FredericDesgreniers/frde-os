@@ -384,7 +384,7 @@ test = "crates/app/tests/language.rs nothing_runs_away"
 [[rule]]
 rule = "What an app gives to others can only be so large"
 file = "crates/app/src/lib_calls.rs"
-code = "self.held() - before > room || crate::length(&out, long).is_none()"
+code = "self.held() - before > room || length.is_none()"
 without = "false"
 test = "crates/app/tests/language.rs only_so_much_comes_out"
 
@@ -426,8 +426,8 @@ test = "crates/sim/tests/tools.rs an_error_is_short"
 [[rule]]
 rule = "Code from files is counted before all of it is read"
 file = "crates/app/src/files.rs"
-code = "self.size > MAX_CODE"
-without = "self.out.len() > MAX_CODE"
+code = "fits(self.size)?;"
+without = ""
 test = "crates/app/tests/language.rs long_files_are_not_all_read"
 
 [[rule]]
@@ -436,6 +436,27 @@ file = "crates/app/src/files.rs"
 code = "marks.len() > MAX_FILES || marks.iter().any(|(_, file)| file.len() > MAX_NAME)"
 without = "false"
 test = "crates/app/tests/language.rs long_files_are_not_all_read"
+
+[[rule]]
+rule = "Text that is too large for code is never read as code"
+file = "crates/app/src/files.rs"
+code = "len > MAX_CODE"
+without = "false"
+test = "crates/app/tests/language.rs only_so_much_is_read"
+
+[[rule]]
+rule = "What an app keeps in memory counts its constants"
+file = "crates/app/src/lib.rs"
+code = "p.room += m.held() - before;"
+without = "let _ = before;"
+test = "crates/app/tests/language.rs room_is_enough"
+
+[[rule]]
+rule = "Measuring what leaves an app is paid for"
+file = "crates/app/src/lib_calls.rs"
+code = "self.work(length.unwrap_or(long) / 64)?;"
+without = ""
+test = "crates/app/tests/language.rs measuring_is_paid_for"
 
 [[rule]]
 rule = "What is too long isn't written out to find that out"

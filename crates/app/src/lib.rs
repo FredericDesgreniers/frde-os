@@ -186,9 +186,6 @@ impl Host for AtBirth<'_> {
 
 impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
-        if code.len() > MAX_CODE {
-            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
-        }
         host.spent(files::PARSING * code.len() as u64);
         let code_len = code.len();
         let (names, code) = read(code)?;
@@ -204,7 +201,10 @@ impl Program {
         if !shows && !p.hears && p.actions.is_empty() {
             return Err("the app needs a function view() that returns components, or else actions or a function event()".into());
         }
+        let before = m.held();
         let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
+        // A few letters can make very large ones.
+        p.room += m.held() - before;
         if let Json::Object(c) = constants {
             p.constants = c;
         }
@@ -349,6 +349,7 @@ impl Program {
 
 /// Parse code, which may be made of several files.
 fn read(code: &str) -> Result<(Rc<parse::Names>, Vec<parse::Stmt>), String> {
+    files::fits(code.len())?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
     let out = parse::parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", files::place(&names.files, line)))?;

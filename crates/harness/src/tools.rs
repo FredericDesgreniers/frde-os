@@ -291,7 +291,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
             answer = did.answer;
             commands.extend(did.commands.into_iter().take(20usize.saturating_sub(commands.len())));
             printed += cut(&did.printed, 2000usize.saturating_sub(printed.len())).as_str();
-            if host.steps.get() - start > TRIAL_COST {
+            if host.steps.get() - start > TRIAL_COST || host.steps.get() > MAX_WORK {
                 return Err("trying this out takes too long: give fewer inputs".into());
             }
         }
