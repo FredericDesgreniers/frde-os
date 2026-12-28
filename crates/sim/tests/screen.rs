@@ -301,7 +301,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
     assert!(partial > runs * 10, "only {partial} partial frames");
     assert!(past > runs / 4, "only {past} clicks in the past");
 }
-#[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
+#[test] fn random_input_a() { random_input(0..40, false); random_input(0..16, true) }
 #[test] fn random_input_b() { random_input(40..82, false) }
 // Seed 575 once changed a page that was still coming in.
 #[test] fn random_input_c() { random_input(560..604, false) }
