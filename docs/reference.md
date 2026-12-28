@@ -1,6 +1,6 @@
 # frde_os reference
 
-The details behind the [README](../README.md).
+The details behind the [README](../README.md) and [how it's built](architecture.md).
 
 ## Try it
 
