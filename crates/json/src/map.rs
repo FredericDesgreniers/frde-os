@@ -1,4 +1,4 @@
-use crate::{write::last_eight, Value};
+use crate::Value;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{fmt, iter, ops, slice};
 
@@ -16,14 +16,15 @@ pub struct Map {
 /// Places in the list of all pairs, by key.
 #[derive(Clone)]
 enum Index {
-    /// By hash, with the hash next to the place, which counts from 1. At most half
-    /// of it is in use, and a key is less than `FAR` after where it should be.
-    Hashed(Vec<(u32, u32)>),
+    /// By hash. The low bits hold its place in
+    /// the list, which counts from 1, and the ones above are those of its hash. At most a
+    /// quarter is in use, and a key is less than `FAR` after where it should be.
+    Hashed(Vec<u32>),
     /// Sorted by key. Whoever knows how the hashes are made can choose keys that all
     /// have the same one, and this stays fast then, also for all keys that come after them.
     Sorted(BTreeMap<String, u32>),
 }
-const FREE: (u32, u32) = (0, 0);
+const FREE: u32 = 0;
 const FAR: usize = 128;
 
 fn hash(key: &str) -> u32 {
@@ -33,25 +34,39 @@ fn hash(key: &str) -> u32 {
         let all = u128::from(a ^ MIX[0]) * u128::from(b ^ MIX[1]);
         all as u64 ^ (all >> 64) as u64
     };
+    // Two parts that cover all of up to 16 bytes, so that most keys take the same way.
     let b = key.as_bytes();
+    let four = |b: &[u8; 4]| u64::from(u32::from_le_bytes(*b));
+    let (first, last) = match (b.first_chunk(), b.last_chunk()) {
+        (Some(first), Some(last)) => (u64::from_le_bytes(*first), u64::from_le_bytes(*last)),
+        _ => match (b.first_chunk(), b.last_chunk()) {
+            (Some(first), Some(last)) => (four(first), four(last)),
+            _ => (b.iter().fold(0, |all, b| all << 8 | u64::from(*b)), 0),
+        },
+    };
     let mut h = b.len() as u64;
-    if b.len() > 8 {
-        // The last eight are left for the end, with some of these if they aren't whole.
-        for eight in b[..b.len() - 1].as_chunks().0 {
+    if b.len() > 16 {
+        // Those before the last eight, and some of these if they aren't whole.
+        for eight in b[8..b.len() - 1].as_chunks().0 {
             h = mix(h, u64::from_le_bytes(*eight));
         }
     }
-    mix(h, last_eight(b)) as u32
+    mix(h.rotate_left(32) ^ first, last) as u32
 }
 
 impl Index {
     /// For pairs that have no key twice.
     fn new(all: &[(String, Value)]) -> Index {
-        let mut index = Index::Hashed(vec![FREE; (all.len() * 2).next_power_of_two()]);
+        let mut index = Index::empty(all.len());
         for n in 0..all.len() {
             index.add(all, n);
         }
         index
+    }
+
+    /// With room for this many.
+    fn empty(len: usize) -> Index {
+        Index::Hashed(vec![FREE; (len * 4).next_power_of_two()])
     }
 
     fn sorted(all: &[(String, Value)]) -> Index {
@@ -63,11 +78,12 @@ impl Index {
             Index::Hashed(slots) => {
                 let h = hash(key);
                 for place in places(h, slots.len()) {
-                    let (other, at) = slots[place];
-                    if at == 0 {
+                    let slot = slots[place];
+                    if slot == FREE {
                         break;
                     }
-                    if other == h && all[at as usize - 1].0 == key {
+                    let at = slot & low(slots);
+                    if slot - at == h & !low(slots) && all[at as usize - 1].0 == key {
                         return Some(at as usize - 1);
                     }
                 }
@@ -80,14 +96,14 @@ impl Index {
     /// Add the pair at `n`, whose key isn't there yet.
     fn add(&mut self, all: &[(String, Value)], n: usize) {
         match self {
-            Index::Hashed(slots) if slots.len() < 2 * (n + 1) => {
+            Index::Hashed(slots) if slots.len() < 4 * (n + 1) => {
                 let mut more = vec![FREE; slots.len() * 2];
-                let known = slots.iter().filter(|s| **s != FREE).all(|s| put(&mut more, *s));
-                *self = if known { Index::Hashed(more) } else { Index::sorted(&all[..n]) };
+                let near = all[..n].iter().zip(1..).all(|((k, _), at)| put(&mut more, hash(k), at));
+                *self = if near { Index::Hashed(more) } else { Index::sorted(&all[..n]) };
                 self.add(all, n);
             }
             Index::Hashed(slots) => {
-                if !put(slots, (hash(&all[n].0), n as u32 + 1)) {
+                if !put(slots, hash(&all[n].0), n as u32 + 1) {
                     *self = Index::sorted(&all[..=n]);
                 }
             }
@@ -98,17 +114,17 @@ impl Index {
     }
 
     /// Forget the pair at `n` with this key, after which all later ones move up.
-    fn remove(&mut self, key: &str, n: usize) {
+    fn remove(&mut self, all: &[(String, Value)], key: &str, n: usize) {
         let place = n as u32 + 1;
         match self {
             Index::Hashed(slots) => {
-                let mask = slots.len() - 1;
-                if let Some(mut gap) = places(hash(key), slots.len()).find(|at| slots[*at].1 == place) {
+                let (mask, low) = (slots.len() - 1, low(slots));
+                if let Some(mut gap) = places(hash(key), slots.len()).find(|at| slots[*at] & low == place) {
                     slots[gap] = FREE;
                     // Nothing may be behind a gap that it was put past.
                     let mut at = (gap + 1) & mask;
                     while slots[at] != FREE {
-                        let past = at.wrapping_sub(slots[at].0 as usize) & mask;
+                        let past = at.wrapping_sub(hash(&all[(slots[at] & low) as usize - 1].0) as usize) & mask;
                         if past >= (at.wrapping_sub(gap) & mask) {
                             slots.swap(gap, at);
                             gap = at;
@@ -116,7 +132,7 @@ impl Index {
                         at = (at + 1) & mask;
                     }
                 }
-                slots.iter_mut().for_each(|s| s.1 -= u32::from(s.1 > place));
+                slots.iter_mut().for_each(|s| *s -= u32::from(*s & low > place));
             }
             Index::Sorted(s) => {
                 s.remove(key);
@@ -132,11 +148,16 @@ fn places(hash: u32, len: usize) -> impl Iterator<Item = usize> {
     (from..from + FAR).map(move |n| n & (len - 1))
 }
 
+/// The bits that hold a place in the list.
+fn low(slots: &[u32]) -> u32 {
+    slots.len() as u32 / 2 - 1
+}
+
 /// Whether there was a place for it that is near enough.
-fn put(slots: &mut [(u32, u32)], it: (u32, u32)) -> bool {
-    let free = places(it.0, slots.len()).find(|at| slots[*at] == FREE);
-    if let Some(at) = free {
-        slots[at] = it;
+fn put(slots: &mut [u32], hash: u32, at: u32) -> bool {
+    let free = places(hash, slots.len()).find(|place| slots[*place] == FREE);
+    if let Some(place) = free {
+        slots[place] = hash & !low(slots) | at;
     }
     free.is_some()
 }
@@ -164,7 +185,7 @@ impl Map {
             }
             return Map { all, index: None };
         }
-        let mut index = Index::Hashed(vec![FREE; (all.len() * 2).next_power_of_two()]);
+        let mut index = Index::empty(all.len());
         for n in 0..all.len() {
             if matches!(index, Index::Sorted(_)) || index.find(&all, &all[n].0).is_some() {
                 return Map::from_doubles(all);
@@ -251,7 +272,7 @@ impl Map {
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let n = self.place(key)?;
         if let Some(index) = &mut self.index {
-            index.remove(key, n);
+            index.remove(&self.all, key, n);
         }
         let (_, value) = self.all.remove(n);
         if self.all.len() <= FEW {
