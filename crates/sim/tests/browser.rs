@@ -417,7 +417,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 27], u32) {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..240 {
+        for _ in 0..280 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
