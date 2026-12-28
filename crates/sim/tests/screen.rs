@@ -4425,6 +4425,34 @@ fn a_map_can_be_moved_by_command() {
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
 }
 
+/// Whoever asks what is on a map that was moved isn't told of what can't be seen there any more.
+#[test]
+fn an_agent_knows_what_is_out_of_sight() {
+    let mut rt = runtime();
+    let mut run = |what: fos_json::Value| {
+        let out = rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+        assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+        model_request(rt.state(), &[], 0)["open_view_maps"]["map"].clone()
+    };
+    let map = |more: fos_json::Value| {
+        let mut m = fos_json::json!({"type": "map", "height": 400, "markers": [{"at": [45.5075, -73.554], "label": "Old Port"}, {"at": [45.5032, -73.5711]}]});
+        m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        fos_json::json!({"do": "view.save", "name": "Montreal", "tree": m})
+    };
+    run(map(fos_json::json!({})));
+    let seen = run(fos_json::json!({"do": "view.open", "name": "Montreal"}));
+    assert!(seen["out_of_sight"].is_null() && seen["out_of_sight_on_a_phone"].is_null(), "it shows all by itself: {seen}");
+    let go = |lat: f64, lon: f64| fos_json::json!({"do": "map.move", "name": "Montreal", "center": [lat, lon], "zoom": 13});
+    let seen = run(go(45.462357, -73.470736));
+    assert_eq!(seen["out_of_sight"], fos_json::json!(["Old Port", "45.5032, -73.5711"]));
+    assert!(seen["out_of_sight_on_a_phone"].is_null() && seen["zoom"].as_f64() == Some(13.0), "{seen}");
+    // Four kilometres to the side, which only a large screen shows.
+    let seen = run(go(45.5075, -73.50));
+    assert!(seen["out_of_sight"].is_null() && seen["out_of_sight_on_a_phone"][0] == "Old Port", "{seen}");
+    // Also when the view itself looks elsewhere.
+    assert_eq!(run(map(fos_json::json!({"center": [48.86, 2.35], "zoom": 12})))["out_of_sight"][0], "Old Port");
+}
+
 /// The foot of a page is drawn after the rest of it, and maps show in both.
 #[test]
 fn maps_show_in_all_parts_of_a_page() {

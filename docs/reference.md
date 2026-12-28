@@ -132,7 +132,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 51 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 55 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -367,7 +367,7 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
   seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
   after a restart, until the view itself says something else about where the map is. `open_view_maps`, or `maps` in
-  `open_app`, tells the agent where the maps on the screen are, the history shows a map where it was, and an app hears the event `{type: "map"}`.
+  `open_app`, tells the agent where the maps on the screen are and which markers are out of sight there, the history shows a map where it was, and an app hears the event `{type: "map"}`.
 - **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
   which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
   the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it

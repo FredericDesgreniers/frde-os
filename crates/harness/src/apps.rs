@@ -51,12 +51,31 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// Where its maps look now, whoever moved them.
+/// How wide a map is on a phone, and at most on any screen.
+const PHONE: i32 = 400;
+const WIDEST: i32 = 2000;
+/// This many markers are named that can't be seen.
+const NAMED: usize = 20;
+
+/// Where its maps look now, whoever moved them, and what is on them but not in sight there.
 pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
     tree.walk(&mut |n| {
-        if let Node::Map(m) = n {
-            let look = Look::from(v.moved(m).unwrap_or_else(|| m.says()));
-            out["maps"][m.id()] = json!(look);
+        let Node::Map(m) = n else { return };
+        let moved = v.moved(m);
+        let at = moved.unwrap_or_else(|| m.says());
+        let its = &mut out["maps"][m.id()];
+        *its = json!(Look::from(at));
+        if moved.is_none() && m.center.is_none() {
+            // It shows all of them, however large it is.
+            return;
+        }
+        let name = |m: &fos_ui::Marker| if m.label.is_empty() { format!("{}, {}", m.at[0], m.at[1]) } else { m.label.chars().take(60).collect() };
+        let gone: Vec<&fos_ui::Marker> = m.out_of_sight(at, WIDEST).collect();
+        let on_phones: Vec<&fos_ui::Marker> = m.out_of_sight(at, PHONE).filter(|m| !gone.iter().any(|g| core::ptr::eq(*g, *m))).collect();
+        for (key, markers) in [("out_of_sight", gone), ("out_of_sight_on_a_phone", on_phones)] {
+            if !markers.is_empty() {
+                its[key] = markers.into_iter().take(NAMED).map(name).collect();
+            }
         }
     });
 }

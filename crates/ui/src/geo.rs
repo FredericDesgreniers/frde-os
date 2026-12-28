@@ -129,6 +129,16 @@ impl Map {
         self.home(640, 400)
     }
 
+    /// Which of its markers can't be seen on a map of this width that looks here.
+    pub fn out_of_sight(&self, at: Spot, w: i32) -> impl Iterator<Item = &Marker> {
+        let h = if let Some(crate::prim::Size::Px(h)) = self.place.height { h } else { HEIGHT };
+        let view = View::new(at, w, h);
+        self.markers.iter().filter(move |m| {
+            let (x, y) = view.find(m.at[0], m.at[1]);
+            !(0.0..=view.w as f64).contains(&x) || !(0.0..=view.h as f64).contains(&y)
+        })
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.shapes.iter().map(|s| s.path.len() + if s.circle.is_some() { 181 } else { 0 }).sum()
     }
