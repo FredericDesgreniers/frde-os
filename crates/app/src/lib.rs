@@ -65,6 +65,8 @@ const COMMAND: Limit = (4 << 20, 2 << 20);
 /// at hand, and those for others again.
 const GIVEN: usize = 4 << 20;
 const ANSWER: Limit = (4 << 20, 256 << 10);
+/// Bytes that say what went wrong.
+const MAX_WHY: usize = 1000;
 /// Everything on the screen, with what its buttons do.
 const SCREEN: Limit = (24 << 20, 4 << 20);
 /// Most that the names and descriptions of an app's actions may take together.
@@ -286,7 +288,7 @@ impl Program {
             Input::Run { action, with } => {
                 if !self.actions.iter().any(|(name, _)| name == action) {
                     let all: Vec<&str> = self.actions.iter().map(|(name, _)| name.as_str()).collect();
-                    return Err(Fault::Refused(format!("it has no action {action}, only: {}", all.join(", "))));
+                    return Err(Fault::Refused(format!("it has no action {}, only: {}", start(action, 100), start(&all.join(", "), MAX_WHY))));
                 }
                 ("an action", run_of(&mut m, action), vec![with.clone()])
             }
@@ -354,7 +356,7 @@ fn read(code: &str) -> Result<(Rc<parse::Names>, Vec<parse::Stmt>), String> {
     files::fits(code.len())?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
-    let out = parse::parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", files::place(&names.files, line)))?;
+    let out = parse::parse(code, &mut names).map_err(|(line, why)| at(&names, line, &why))?;
     // Only needed to put files together.
     names.imports.clear();
     names.declares.clear();
@@ -412,7 +414,7 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
                 left = left.checked_sub(name.len() + about.len()).ok_or("the names and descriptions of its actions take more than 64 KiB")?;
                 out.push((name.to_string(), about.to_string()))
             }
-            _ => return Err(format!("the action {name} needs a text `about` that says what it does and takes, and a function `run`")),
+            _ => return Err(format!("the action {} needs a text `about` that says what it does and takes, and a function `run`", start(&name, 100))),
         }
     }
     Ok(out)
@@ -500,7 +502,7 @@ fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
     let found = all.iter().find(numbered).or_else(|| press.button.as_deref().and_then(by_name));
     let Some((_, action)) = found else {
         let labels: Vec<&str> = all.iter().map(|(l, _)| l.as_str()).take(40).collect();
-        return Err(format!("there's no such button now, only: {}", labels.join(", ")));
+        return Err(format!("there's no such button now, only: {}", start(&labels.join(", "), MAX_WHY)));
     };
     let mut form = Map::new();
     tree.walk(&mut |n| {
@@ -559,15 +561,20 @@ fn compatible(old: &Value, new: &Value) -> bool {
         || Machine::kind(old) == Machine::kind(new) && matches!(old, Value::Array(_)) == matches!(new, Value::Array(_))
 }
 
+/// A mistake, and where it is. It may quote what an app made, which can be megabytes.
+fn at(names: &parse::Names, line: u32, why: &str) -> String {
+    format!("{}: {}", files::place(&names.files, line), start(&why, MAX_WHY))
+}
+
 fn explain(m: &mut Machine, e: Error) -> String {
     match e {
-        Error::Stop(why, line) => format!("{}: {why}", files::place(&m.names.files, line)),
+        Error::Stop(why, line) => at(&m.names, line, &why),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
             let message = if let Value::Object(i) = v { m.prop(i, "message").ok().flatten() } else { None };
             let text = m.text(&message.unwrap_or(v)).map_or("an error".to_string(), |t| t.chars().take(300).collect());
-            format!("{}: {text}", files::place(&m.names.files, line))
+            at(&m.names, line, &text)
         }
     }
 }

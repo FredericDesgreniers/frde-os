@@ -581,6 +581,20 @@ without = "alloc::string::ToString::to_string(vars).len() > MAX_DATA"
 test = "crates/app/tests/language.rs only_so_much_comes_out"
 
 [[rule]]
+rule = "Whatever is wrong with an app is said in few words"
+file = "crates/app/src/lib.rs"
+code = "start(&name, 100)"
+without = "name.to_string()"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "The screen looks at an app again when files changed"
+file = "crates/shell/src/apps.rs"
+code = "self.files != version(state)"
+without = "false"
+test = "crates/sim/tests/screen.rs a_file_mends_an_app"
+
+[[rule]]
 rule = "What an app says about its actions can only be so long"
 file = "crates/app/src/lib.rs"
 code = "left.checked_sub(name.len() + about.len())"

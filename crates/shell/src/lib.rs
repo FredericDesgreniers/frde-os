@@ -309,7 +309,7 @@ impl Shell {
             self.app = Some(app);
         }
         if let Some(app) = &mut self.app {
-            app.sync(view);
+            app.sync(view, state);
             self.playing &= app.wants_keys();
         }
     }

@@ -396,6 +396,13 @@ fn only_so_much_comes_out() {
         // Nobody asked for that.
         limited(&format!("function event() {{ return {list} }}"), Some(Input::Event(json!({}))), "");
     }
+    // What went wrong may quote names of its own.
+    let actions = "const actions = {[k]: {run() { return 1 }}}";
+    limited(actions, None, "needs a text `about`");
+    for code in [actions, "const o = {}; o[k]()", "null[k]", "throw new Error(k)", "const actions = {a: {about: 'a', run() {}}}; k.b.c"] {
+        let e = App::start(&format!("const k = 'x'.repeat(1000000); {code}; function view() {{ return ['x'] }}"), &Value::Null, &Nothing).err().unwrap();
+        assert!(e.len() < 1200, "{} bytes: {code}", e.len());
+    }
     // Nor does what is on a button.
     let button = |l: &str| format!("let on = 0; function key() {{ on = 1 }} function view() {{ return on ? [{{type: 'button', label: 'b', action: {{do: 'file.list', l: {l}}}}}] : ['x'] }}");
     for list in ["Array(20).fill(k)", "odd", "Array(40).fill(odd)"] {

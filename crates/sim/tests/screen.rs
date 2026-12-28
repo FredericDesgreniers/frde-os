@@ -2263,6 +2263,29 @@ fn undo_fits_on_a_phone() {
     assert!(found.is_some_and(|x| x < PHONE - 16), "{found:?}");
 }
 
+/// An app that can't start because of what is in a file is fine again once that is, and
+/// what it said is gone with the file.
+#[test]
+fn a_file_mends_an_app() {
+    let mut d = Desk::new("R", "const w = read('w'); if (w) throw new Error(w); function view() { return [{type: 'button', label: 'Go', action: {do: 'prompt', text: 'fine'}}] }");
+    // What the first button in it asks for.
+    let asks = |d: &mut Desk| {
+        d.draw();
+        d.key(Key::Esc);
+        (0..20).find_map(|_| {
+            d.key(Key::Tab);
+            d.shell.focused().map(|a| a.to_string()).filter(|a| a.contains("prompt"))
+        })
+    };
+    assert!(asks(&mut d).unwrap().contains("fine"));
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "w".into(), content: "secret".into() }).unwrap();
+    // Someone who opens it now sees it stopped.
+    d.shell = Shell::new(d.rt.state());
+    assert!(asks(&mut d).unwrap().contains("secret"));
+    d.rt.submit(d.now, Actor::User, Command::FileErase { path: "w".into() }).unwrap();
+    assert!(asks(&mut d).unwrap().contains("fine"));
+}
+
 /// Of very many files, lists show the ones that changed last.
 #[test]
 fn long_lists_of_files_end() {

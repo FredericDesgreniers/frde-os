@@ -15,8 +15,15 @@ pub struct Shown {
     pub name: String,
     code: String,
     born: u64,
+    /// Which files there were. What it did as it started may be from any of them.
+    files: u64,
     program: Result<Program, String>,
     stopped: bool,
+}
+
+/// Another number whenever a file has changed.
+fn version(state: &State) -> u64 {
+    state.files.values().fold(state.files.len() as u64, |v, f| v.wrapping_mul(31).wrapping_add(f.event))
 }
 
 impl Shown {
@@ -25,6 +32,7 @@ impl Shown {
             name: name.into(),
             code: view.code.clone(),
             born: view.born,
+            files: version(state),
             program: Program::new(&view.code, view.born, &Live(state, state.now)),
             stopped: false,
         }
@@ -38,7 +46,10 @@ impl Shown {
         !self.stopped && self.program.as_ref().is_ok_and(|p| p.keys)
     }
 
-    pub fn sync(&mut self, view: &View) {
+    pub fn sync(&mut self, view: &View, state: &State) {
+        if self.files != version(state) {
+            *self = Shown::new(&self.name, view, state);
+        }
         self.stopped = view.error.is_some();
     }
 
