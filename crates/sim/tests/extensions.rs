@@ -395,7 +395,7 @@ const actions = {post: {about: 'post', run() { for (const n of [1, 2]) os({do: '
     let no = |rt: &mut Runtime<SimDisk>, c: Value, why: &str| {
         assert!(matches!(user(rt, now, c), Outcome::Rejected(w) if w.contains(why)), "{why}");
     };
-    no(&mut rt, json!({"do": "app.install", "name": "Doom"}), "Calendar, Mail");
+    no(&mut rt, json!({"do": "app.install", "name": "Doom"}), "only Calendar and Mail can be");
     no(&mut rt, json!({"do": "web.request", "url": "http://a.test", "sign_in": "google"}), "https://");
     no(&mut rt, json!({"do": "web.request", "url": "https://a.test", "save": "a", "tag": "b"}), "not both");
 }

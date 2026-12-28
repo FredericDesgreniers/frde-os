@@ -6,9 +6,9 @@
 //! box can stick out at the side, whatever a model writes.
 use crate::{
     canvas::CLEAR,
-    layout::{breaks_by, Ctx, Scroll, Within},
+    layout::{breaks_by, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
-    Font, Node, Op, Rect, Style, Target, Tone,
+    Font, Node, Op, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
@@ -84,6 +84,8 @@ impl Need {
     }
 }
 
+/// Something smaller than this is a mark on the page, and has no shadow.
+const FLOATS: i32 = 32;
 /// The highest that anything can be.
 const HIGHEST: i32 = 1_000_000;
 /// In less than this, a word that doesn't fit is cut. In more, it's an address or the like, and goes on below.
@@ -162,6 +164,18 @@ fn part(of: i32, hundredths: i32) -> i32 {
 }
 
 impl Part<'_> {
+    /// A button beside something to type in is as high as that.
+    fn match_field(&mut self) {
+        let Kind::Frame(f, _) = &mut self.item.kind else { return };
+        let missing = CONTROL - self.h;
+        if f.action.is_null() || f.fill.0.is_empty() || self.item.place.height.is_some() || !(1..12).contains(&missing) {
+            return;
+        }
+        f.to_mut().pad.0[0] += missing / 2;
+        self.base += missing / 2;
+        (self.h, self.whole) = (CONTROL, self.whole + missing);
+    }
+
     pub fn height(&self) -> i32 {
         self.h
     }
@@ -216,7 +230,7 @@ fn style_of(t: &Text) -> Style {
     };
     let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
     let bold = t.bold.unwrap_or(size >= 20);
-    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size }
+    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even: false }.about(&t.plain())
 }
 
 fn runs(t: &Text, style: Style) -> Runs {
@@ -229,7 +243,7 @@ fn runs(t: &Text, style: Style) -> Runs {
             Some(false) => Font::Regular,
             None => style.font,
         };
-        out.push((at, Style { font, size: style.size }, s.color.clone()));
+        out.push((at, Style { font, ..style }, s.color.clone()));
         at += s.text.len();
     }
     if out.is_empty() {
@@ -241,15 +255,11 @@ fn run_at(runs: &Runs, at: usize) -> usize {
     runs.partition_point(|r| r.0 <= at).max(1) - 1
 }
 
-fn baseline(style: Style) -> i32 {
-    let size = style.size as i32;
-    (style.line_height() - size) / 2 + size - size / 6
-}
-
-/// The pads of a frame this wide, which never take more than half of it.
-fn sides(f: &Frame, w: i32) -> (i32, i32) {
+/// The pads of a frame this wide. They never take more than half of it from `content`, which is
+/// as wide as what is inside would like to be.
+fn sides(f: &Frame, w: i32, content: i32) -> (i32, i32) {
     let [_, r, _, l] = f.pad.0;
-    if l + r <= w / 2 { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
+    if l + r <= (w / 2).max(w - content) { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
 }
 
 /// What the columns or rows are. More than were given are as large as they need to be.
@@ -321,9 +331,10 @@ fn starts(sizes: &[i32], gap: i32) -> Vec<i32> {
 
 impl<'a> Ctx<'a> {
     fn longest(&mut self, text: &str, runs: &Runs, breaks: fn(char) -> bool) -> i32 {
-        let (mut most, mut now) = (0, 0);
+        let (mut most, mut now, mut before) = (0, 0, None);
         for (i, c) in text.char_indices() {
-            now = if breaks(c) { 0 } else { self.fonts.advance(runs[run_at(runs, i)].1, c).saturating_add(now) };
+            let step = self.fonts.step(runs[run_at(runs, i)].1, before.replace(c), c);
+            now = if breaks(c) { 0 } else { step.saturating_add(now) };
             most = most.max(now);
         }
         most.saturating_add(63) >> 6
@@ -420,6 +431,55 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A text in lines of at most this width, and how large it is then.
+    fn broken(&mut self, t: &Text, w: i32) -> (String, Style, Vec<Range<usize>>) {
+        let text = t.plain();
+        let mut style = style_of(t);
+        // Rather a smaller text than a broken word.
+        while style.size > SIZES[0] && self.longest(&text, &runs(t, style), char::is_whitespace) > w {
+            style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
+        }
+        let runs = runs(t, style);
+        let fonts = &mut *self.fonts;
+        let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+        if t.lines > 0 {
+            lines.truncate(t.lines as usize);
+        } else {
+            lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+        }
+        // Where there is no room for a word, its start says more than a column of letters.
+        if w < NARROW {
+            let space = |s: &str, end: bool| if end { s.ends_with(char::is_whitespace) } else { s.is_empty() || s.starts_with(char::is_whitespace) };
+            if let Some(broken) = lines.iter().position(|l| !space(&text[..l.end], true) && !space(&text[l.end..], false)) {
+                lines.truncate(broken + 1);
+            }
+        }
+        (text, style, lines)
+    }
+
+    /// The width of a box around nothing but texts, once they are broken to fit in `room`. Lines
+    /// end before the edge, and a bubble that is wider than its words looks like a mistake.
+    fn hugged(&mut self, item: &Item<'a>, room: i32) -> i32 {
+        let Kind::Frame(f, kids) = &item.kind else { return room };
+        let plain = |k: &Item| matches!(&k.kind, Kind::Text(t) if t.lines == 0) && k.place.width.is_none() && !matches!(k.place.x, Some(Pos::Px(_)));
+        if f.is_grid() || f.scroll.is_some() || !matches!(f.flow, Flow::Column) && kids.len() > 1 || kids.is_empty() || !kids.iter().all(plain) {
+            return room;
+        }
+        let (left, right) = sides(f, room, room);
+        let mut widest = 0;
+        for k in kids {
+            let Kind::Text(t) = &k.kind else { continue };
+            let (text, style, lines) = self.broken(t, room - left - right);
+            let runs = runs(t, style);
+            for l in lines {
+                let mut before = None;
+                let long: i32 = text[l.clone()].trim_end().char_indices().map(|(i, c)| self.fonts.step(runs[run_at(&runs, l.start + i)].1, before.replace(c), c)).sum();
+                widest = widest.max((long + 63) >> 6);
+            }
+        }
+        room.min(widest + left + right)
+    }
+
     /// The width of something that has `room` for itself. `whole` is what a percentage is of.
     fn width(&mut self, item: &mut Item<'a>, whole: i32, room: i32, stretch: bool) -> i32 {
         let (_, best) = self.needs(item);
@@ -429,6 +489,7 @@ impl<'a> Ctx<'a> {
             Some(Size::Part(n)) => part(whole, n),
             Some(Size::Fill(_)) => room,
             None if stretch && !fixed => room,
+            _ if best > room => self.hugged(item, room),
             _ => best,
         };
         w.min(px(item.place.max).unwrap_or(i32::MAX)).max(px(item.place.min).unwrap_or(0)).min(room).max(0)
@@ -443,27 +504,9 @@ impl<'a> Ctx<'a> {
         let mut inside = None;
         item.kind = match kind {
             Kind::Text(t) => {
-                let text = t.plain();
-                let mut style = style_of(&t);
-                // Rather a smaller text than a broken word.
-                while style.size > SIZES[0] && self.longest(&text, &runs(&t, style), char::is_whitespace) > w {
-                    style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
-                }
-                let runs = runs(&t, style);
-                let fonts = &mut *self.fonts;
-                let mut lines = breaks_by(&text, w, |i, c| fonts.advance(runs[run_at(&runs, i)].1, c));
-                if t.lines > 0 {
-                    lines.truncate(t.lines as usize);
-                }
-                // Where there is no room for a word, its start says more than a column of letters.
-                if w < NARROW {
-                    let space = |s: &str, end: bool| if end { s.ends_with(char::is_whitespace) } else { s.is_empty() || s.starts_with(char::is_whitespace) };
-                    if let Some(broken) = lines.iter().position(|l| !space(&text[..l.end], true) && !space(&text[l.end..], false)) {
-                        lines.truncate(broken + 1);
-                    }
-                }
+                let (_, style, lines) = self.broken(&t, w);
                 h = lines.len() as i32 * style.line_height();
-                base = baseline(style);
+                base = style.baseline();
                 how = How::Lines(lines, style);
                 Kind::Text(t)
             }
@@ -474,7 +517,7 @@ impl<'a> Ctx<'a> {
             }
             Kind::Input(n) => {
                 h = self.input_height(n, w);
-                base = h - 13;
+                base = h - crate::layout::FIELD_FOOT;
                 Kind::Input(n)
             }
             Kind::Canvas(n) => {
@@ -488,8 +531,10 @@ impl<'a> Ctx<'a> {
                 base = h;
                 Kind::Canvas(n)
             }
-            Kind::Frame(f, mut items) => {
-                let (left, right) = sides(&f, w);
+            Kind::Frame(mut f, mut items) => {
+                let lone = matches!(&items[..], [Item { kind: Kind::Text(_) | Kind::Icon(_), .. }]);
+                let content = self.inner(&f, &mut items).1;
+                let (left, right) = sides(&f, w, content);
                 let mut room = w - left - right;
                 if let Some(keep) = f.scroll {
                     let (least, best) = self.inner(&f, &mut items);
@@ -500,8 +545,14 @@ impl<'a> Ctx<'a> {
                 }
                 (h, kids, how) = self.solve_frame(&f, items, room);
                 kids.iter_mut().for_each(|k| k.x += left);
-                base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
                 h += f.pad.0[0] + f.pad.0[2];
+                // As round as this can only be meant as a circle.
+                let missing = w - h;
+                if lone && place.width == Some(Size::Px(w)) && place.height.is_none() && f.ratio.is_none() && f.radius >= w / 2 && missing > 0 && missing <= w / 4 {
+                    f.to_mut().pad.0[0] += missing / 2;
+                    h = w;
+                }
+                base = f.pad.0[0] + kids.first().map_or(0, |k| k.base);
                 // Room for the bar that says where you are.
                 if inside.is_some_and(|i| i.0 > w) {
                     h += 10;
@@ -627,11 +678,16 @@ impl<'a> Ctx<'a> {
                         Some(Align::Between) if n > 1 => (0, free / (n - 1)),
                         _ => (0, 0),
                     };
-                    for (k, w) in items.by_ref().take(line.len()).zip(widths) {
+                    for (mut k, w) in items.by_ref().take(line.len()).zip(widths) {
+                        let tight = k.place.width == Some(Size::Fit) && self.needs(&mut k).1 > w;
+                        let w = if tight { self.hugged(&k, w) } else { w };
                         let mut p = self.solve(k, w);
                         p.x = x;
                         x += w + gap + between;
                         kids.push(p);
+                    }
+                    if kids[line.clone()].iter().any(|k| matches!(k.item.kind, Kind::Input(_))) {
+                        kids[line.clone()].iter_mut().for_each(Part::match_field);
                     }
                     let line_kids = &kids[line.clone()];
                     let mut h = line_kids.iter().map(|k| k.h).max().unwrap_or(0);
@@ -791,7 +847,7 @@ impl<'a> Ctx<'a> {
         let rect = Rect::new(x + p.x, y + p.y, p.w, p.h);
         if rect.w <= 0 || rect.h <= 0 {
             // Still counted, because cards are known by their number.
-            self.skip(p);
+            self.skip(p, rect);
             return;
         }
         let cut = p.h < p.whole && p.inside.is_none();
@@ -802,19 +858,24 @@ impl<'a> Ctx<'a> {
                 w.reach = w.reach.intersect(&rect);
             }
         }
+        let on = self.on;
         self.emit_inside(p, rect, bg, fg);
+        if let Some(hit) = self.on.filter(|_| self.on != on).and_then(|i| self.scene.hits.get_mut(i)) {
+            hit.says.end = self.scene.says.len();
+        }
+        self.on = on;
         if cut {
             (self.clip, self.within) = (clip, within);
-            self.group(first, rect);
+            self.group(first, rect, 0);
         }
     }
 
     /// Cut everything from this op on to this place.
-    fn group(&mut self, first: usize, rect: Rect) {
+    fn group(&mut self, first: usize, rect: Rect, radius: i32) {
         let mut ops = self.scene.ops.split_off(first);
         ops.iter_mut().for_each(|o| o.shift(-rect.x, -rect.y));
         self.scene.forget_caret(first);
-        self.scene.ops.push(Op::Group { rect, ops });
+        self.scene.ops.push(Op::Group { rect, radius, ops });
     }
 
     /// Draw what is in a box that scrolls, as far as it's scrolled.
@@ -832,7 +893,7 @@ impl<'a> Ctx<'a> {
             self.emit(k, from.0, from.1, bg, fg);
         }
         (self.clip, self.within) = (clip, within);
-        self.group(first, r);
+        self.group(first, r, 0);
         // How much there is, and which part of it this is.
         let color = crate::canvas::see_through(self.theme.readable(self.theme.muted, bg), 40);
         let bar = |room: i32, all: i32, at: i32| {
@@ -851,14 +912,15 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn skip(&mut self, p: &Part<'a>) {
+    fn skip(&mut self, p: &Part<'a>, r: Rect) {
+        self.unseen(&p.item.kind, r);
         if p.item.card {
             self.scene.card(Rect::default());
         }
         if p.inside.is_some() {
             self.scene.scrolls.push(Scroll::default());
         }
-        p.kids.iter().for_each(|k| self.skip(k));
+        p.kids.iter().for_each(|k| self.skip(k, Rect::new(r.x + k.x, r.y + k.y, k.w, k.h)));
     }
 
     fn color(&self, name: &str, bg: u32, fg: Option<u32>) -> u32 {
@@ -878,8 +940,8 @@ impl<'a> Ctx<'a> {
         let t = *self.theme;
         match &p.item.kind {
             Kind::Frame(f, _) => {
-                let fills: Vec<u32> = f.fill.0.iter().filter_map(|c| t.color(c)).collect();
-                let edge = t.color(&f.border);
+                let fills: Vec<u32> = f.fill.0.iter().filter_map(|c| t.fill(c)).collect();
+                let edge = t.fill(&f.border);
                 let radius = f.radius.clamp(0, 2000);
                 match (&fills[..], edge) {
                     ([], None) => {}
@@ -896,6 +958,11 @@ impl<'a> Ctx<'a> {
                 if p.item.card {
                     let seen = self.clip.map_or(r, |c| c.intersect(&r));
                     self.scene.card(seen);
+                    // Something see-through would show its own shadow, and what is in a card doesn't float.
+                    let solid = !fills.is_empty() && fills.iter().all(|c| c >> 24 < 40);
+                    if solid && seen == r && r.w.min(r.h) >= FLOATS {
+                        self.scene.lift_up(r, radius.min(r.w / 2).min(r.h / 2));
+                    }
                 }
                 let over = |under: u32, c: u32| crate::canvas::mix(under, c, 256 - (c >> 24));
                 let bg = match fills[..] {
@@ -911,17 +978,21 @@ impl<'a> Ctx<'a> {
                 } else {
                     fg
                 };
-                let focused = !f.action.is_null() && self.hit(r, Target::Button { action: f.action.clone() });
+                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") }, if f.label.is_empty() { Called::Itself } else { Called::Name(&f.label) });
+                let first = self.scene.ops.len();
                 if let Some(size) = p.inside {
                     self.emit_scrolled(p, size, r, bg, fg);
                 } else {
                     p.kids.iter().for_each(|k| self.emit(k, r.x, r.y, bg, fg));
                 }
+                if self.scene.ops[first..].iter().any(|o| o.fills_corner(r, radius)) {
+                    self.group(first, r, radius);
+                    if let Some(edge) = edge {
+                        self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR });
+                    }
+                }
                 if focused {
-                    // Two lines, so focus shows without relying on colour.
-                    let ring = t.readable(t.text, bg);
-                    self.scene.ops.push(Op::Panel { rect: r, radius, border: ring, fill: CLEAR });
-                    self.scene.ops.push(Op::Panel { rect: r.inset(1), radius: (radius - 1).max(0), border: ring, fill: CLEAR });
+                    self.ring(r, radius);
                 }
             }
             Kind::Text(text) => {
@@ -949,7 +1020,9 @@ impl<'a> Ctx<'a> {
                 let color = self.color(&i.color, bg, fg);
                 let size = icon_size(i).min(r.w);
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
-                    self.scene.ops.push(Op::Icon { rect: Rect::new(r.x, r.y, size, size), name, color });
+                    let rect = Rect::new(r.x, r.y, size, size);
+                    self.scene.ops.push(Op::Icon { rect, name, color });
+                    self.say(rect, name, What::Icon);
                 }
             }
             Kind::Input(n) => self.input(n, r.x, r.y, r.w),
@@ -960,7 +1033,10 @@ impl<'a> Ctx<'a> {
     #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
     fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (bg, color): (u32, u32)) {
         let mut text = plain[line.clone()].trim_end().to_string();
-        let mut wide = |s: &str| s.char_indices().map(|(i, c)| self.fonts.advance(runs[run_at(runs, line.start + i)].1, c)).sum::<i32>();
+        let mut wide = |s: &str| {
+            let mut before = None;
+            s.char_indices().map(|(i, c)| self.fonts.step(runs[run_at(runs, line.start + i)].1, before.replace(c), c)).sum::<i32>()
+        };
         let mut width = wide(&text);
         if more {
             let dots = wide("…");
@@ -970,8 +1046,10 @@ impl<'a> Ctx<'a> {
             text = format!("{}…", text.trim_end());
             width = wide(&text);
         }
+        let rest = plain[line.start..].trim_end();
         // There isn't even room for one letter.
         if width > r.w << 6 {
+            self.say(r, if more { rest } else { &text }, What::Text);
             return;
         }
         let width = (width + 63) >> 6;
@@ -986,8 +1064,10 @@ impl<'a> Ctx<'a> {
             let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
             let (_, style, own) = &runs[run];
             let color = if own.is_empty() { color } else { self.color(own, bg, None) };
-            self.line(from + (pen >> 6), r.y, *style, color, &text[at..end]);
-            pen += text[at..end].chars().map(|c| self.fonts.advance(*style, c)).sum::<i32>();
+            // What there is no room for is still said.
+            let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { &text[at..end] };
+            self.cut_line(from + (pen >> 6), r.y, *style, color, &text[at..end], all);
+            pen += self.fonts.long(*style, &text[at..end]);
             at = end;
         }
         if t.strike && width > 0 {
@@ -1004,7 +1084,7 @@ fn icon_size(i: &Icon) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow};
+    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow, What};
     use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
     use serde_json::{json, Value};
 
@@ -1034,7 +1114,7 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Fill { rect, color: 0xe5484d } => out.push(Rect { x: rect.x + x, y: rect.y + y, ..*rect }),
-                    Op::Group { rect, ops } => of(ops, x + rect.x, y + rect.y, out),
+                    Op::Group { rect, ops, .. } => of(ops, x + rect.x, y + rect.y, out),
                     _ => {}
                 }
             }
@@ -1166,6 +1246,66 @@ mod tests {
         assert_eq!(page(json!({"type": "box", "max": 1600, "children": []})), 1600);
         assert_eq!(page(json!({"type": "box", "max": 600, "children": []})), 600);
         assert_eq!(page(json!({"type": "box", "max": 3999, "children": []})), 2000);
+    }
+
+    /// A bubble ends where its words do, also when they need more than one line.
+    #[test]
+    fn a_box_hugs_words_that_were_broken() {
+        let words = "Yes! It's about 14 km, so let's start early.";
+        let mut fonts = Fonts::new();
+        let mut bubble = |around: &str, w: i32| {
+            let v = json!({"type": around, "align": "end", "children": [
+                {"type": "box", "width": "fit", "pad": [8, 12], "fill": "#e5484d", "children": [{"type": "text", "text": words}]}]});
+            let s = layout(&node(v), w, &mut fonts, &Theme::DARK, &Nothing, &BTreeMap::new(), None);
+            let longest = texts(&s).iter().map(|l| fonts.width(crate::Style::BODY, l)).max().unwrap();
+            (red(&s)[0], texts(&s), longest)
+        };
+        for w in (130..500).step_by(3) {
+            for around in ["column", "row"] {
+                let (r, lines, longest) = bubble(around, w);
+                assert_eq!(lines.join(" "), words);
+                assert!((longest + 24..=longest + 26).contains(&r.w), "{} around {longest} in {w}", r.w);
+                assert!(around == "row" || r.x + r.w == w);
+            }
+        }
+    }
+
+    /// Each knows its own words, also with another one in it or out of sight, and next to a drawing.
+    #[test]
+    fn words_belong_to_what_they_are_on() {
+        let go = |of: serde_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let page = node(json!({"type": "box", "children": [
+            text("before"),
+            go(json!([text("a"), go(json!([{"type": "icon", "name": "x"}, text("b")])), text("c")])),
+            {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
+            {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
+            {"type": "box", "scroll": true, "height": 30, "children": [{"type": "box", "action": {"do": "turn.stop"}, "label": "h", "height": 50, "children": []}]},
+            {"type": "grid", "columns": 1, "rows": {"count": 1, "size": 28}, "children": [{"type": "box", "gap": 8, "action": {"do": "turn.stop"}, "children": [text("i"), text("j")]}]},
+            text("after"),
+            {"type": "box", "action": {"do": "turn.stop"}, "label": "g", "height": 20, "fill": "accent", "children": []},
+            {"type": "text", "text": "One that is much too long for its line, and then says more", "lines": 1},
+        ]}));
+        let s = layout(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None);
+        let on = |s: &Scene| s.hits.iter().map(|h| s.says[h.says.clone()].iter().map(|w| w.text.as_str()).collect()).collect::<Vec<String>>();
+        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f", "h", "ij", "g"]);
+        assert!(s.hits[4].rect.is_empty());
+        assert!(!texts(&s).contains(&"j".to_string()));
+        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefhijaftergOne that is much too long for its line, and then says more");
+        assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
+        // Scrolled, it's drawn elsewhere, and still in the same place.
+        let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
+        assert_eq!(on(&far), on(&s));
+        let place = |s: &Scene| s.says.iter().map(|s| s.at).collect::<Vec<_>>();
+        assert_eq!(place(&far), place(&s));
+        assert_eq!(s.says[7].rect.y - far.says[7].rect.y, 100);
+    }
+
+    /// Pads that leave enough room for what is inside stay as they were asked for.
+    #[test]
+    fn one_letter_stands_in_the_middle() {
+        let s = show(json!({"type": "row", "children": [{"type": "box", "width": 37, "pad": [8, 14], "fill": "#0000ff", "children": [{"type": "box", "height": 9, "fill": "#e5484d", "width": 9}]}]}), 300);
+        assert_eq!((red(&s)[0].x, red(&s)[0].w), (14, 9));
     }
 
     #[test]

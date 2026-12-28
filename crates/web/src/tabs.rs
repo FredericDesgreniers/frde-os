@@ -179,7 +179,8 @@ impl Follower {
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
             let status = Status { durable: self.durable, saying: self.saying.as_deref() };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
-            step.texts = self.surface.take_texts();
+            (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
+            (step.words, step.depth) = self.surface.take_words(up);
         }
         step
     }
@@ -304,7 +305,7 @@ impl<D: BlockDevice> Tab<D> {
             // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();
-                if let Event::Size(..) | Event::Covered(_) | Event::CanConnect = event {
+                if let Event::Size(..) | Event::Sharp(_) | Event::Calm(_) | Event::Covered(_) | Event::CanConnect = event {
                     f.surface.input(event, &nothing);
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(intent.into(), &self.name, &mut self.out);

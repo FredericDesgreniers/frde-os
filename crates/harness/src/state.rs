@@ -1,4 +1,4 @@
-use crate::{tour::Tour, types::*};
+use crate::{diary::{self, Told}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
+pub(crate) const DIARY_KEPT: usize = 40;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
 const ACTS_KEPT: usize = 30;
@@ -403,6 +404,9 @@ pub struct State {
     /// Which event each of them was.
     #[serde(default)]
     pub recent_at: VecDeque<u64>,
+    /// The latest of what is worth telling people.
+    #[serde(default)]
+    pub diary: VecDeque<Told>,
     /// How often each app has ticked since anything else happened.
     #[serde(default)]
     ticks: BTreeMap<String, u64>,
@@ -446,6 +450,7 @@ impl Default for State {
             chat: VecDeque::new(),
             recent: VecDeque::new(),
             recent_at: VecDeque::new(),
+            diary: VecDeque::new(),
             ticks: BTreeMap::new(),
             signals: VecDeque::new(),
             finished: VecDeque::new(),
@@ -513,6 +518,9 @@ impl State {
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
+        if self.diary.is_empty() {
+            self.diary = diary::from_lines(self);
+        }
     }
 
     /// The view that is open on a screen.
@@ -547,6 +555,10 @@ impl State {
 
     /// `first` is the number of the event, or of the first tick in it.
     fn note(&mut self, ev: &Event, first: u64) {
+        self.diary.extend(diary::told(ev));
+        while self.diary.len() > DIARY_KEPT {
+            self.diary.pop_front();
+        }
         let mut line = summary(ev, Some(self));
         if let Body::AppRan { name, input: Input::Tick, times, .. } = &ev.body {
             let apps = self.ticks.len();
@@ -1185,23 +1197,39 @@ impl State {
         }
         let Some(e) = self.effects.get_mut(&id) else { return };
         let sending = matches!(kind, EffectKind::Send { .. });
+        // What people read says which website, and the agent gets the whole address.
+        let whose = match &kind {
+            EffectKind::Web(w) => format!("Your request to {}", w.host()),
+            _ => what.clone(),
+        };
         let (from, short, full) = match result {
             EffectResult::Unknown if e.state == EffectState::Unknown => return,
             EffectResult::Unknown => {
                 e.state = EffectState::Unknown;
-                let text = format!("{what} was interrupted. It may or may not have gone through.");
-                (Chat::Error, text.clone(), text)
+                let end = "was interrupted. It may or may not have gone through.";
+                (Chat::Error, format!("{whose} {end}"), format!("{what} {end}"))
             }
             EffectResult::Failed(why) => {
-                let text = format!("{what} didn't go through: {why}");
-                (Chat::Error, text.clone(), text)
+                (Chat::Error, format!("{whose} didn't go through: {why}"), format!("{what} didn't go through: {why}"))
             }
             EffectResult::Ok(text) if sending => (Chat::System, format!("{what} was sent"), format!("{what} was sent. {text}")),
             EffectResult::Ok(text) => (Chat::System, format!("{what}: {text}"), format!("{what}: {text}")),
             EffectResult::Answer { status, body, truncated } => {
                 let cut = if *truncated { " (only the start)" } else { "" };
                 let from = if (200..300).contains(status) { Chat::System } else { Chat::Error };
-                (from, format!("{what} answered {status}"), format!("{what} answered {status}{cut}:\n{body}"))
+                let site = match &kind {
+                    EffectKind::Web(w) => w.host(),
+                    _ => "The other side",
+                };
+                let short = match status {
+                    200..300 => format!("{site} answered."),
+                    401 | 403 => format!("{site} doesn't allow that ({status})."),
+                    404 | 410 => format!("{site} couldn't find that page ({status})."),
+                    429 => format!("{site} wants fewer requests. Try again later ({status})."),
+                    500.. => format!("{site} has a problem of its own ({status})."),
+                    _ => format!("{site} didn't accept that ({status})."),
+                };
+                (from, short, format!("{what} answered {status}{cut}:\n{body}"))
             }
         };
         if *result != EffectResult::Unknown {
@@ -1272,7 +1300,7 @@ fn wanted(effect: &EffectKind, of: &[String]) -> String {
     }
 }
 
-fn describe(body: &Body, before: Option<&State>) -> String {
+pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
     match body {
         Body::Booted => "booted".to_string(),
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
@@ -1351,7 +1379,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
 }
 
 /// The names of the variables that changed.
-fn changed(changes: &[fos_app::Change]) -> String {
+pub(crate) fn changed(changes: &[fos_app::Change]) -> String {
     let mut names: Vec<&str> = changes.iter().filter_map(|c| c.at.first()?.as_str()).collect();
     names.dedup();
     if names.is_empty() { String::new() } else { clip(&format!(", changed {}", names.join(", "))) }

@@ -1,5 +1,5 @@
 //! Drawing any outline: what a path, an arc or an icon looks like in pixels.
-use crate::{canvas::mix, Canvas, Rect};
+use crate::{canvas::mix, Canvas, Fonts, Rect};
 use alloc::{vec, vec::Vec};
 
 /// Points are in 1/64 of a pixel, so that small shapes stay smooth.
@@ -22,7 +22,7 @@ pub(crate) fn icon(name: &str, size: i32) -> Vec<u8> {
     for part in line.split('|') {
         let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).collect();
         // Lines are 2 of 24 wide. A large icon looks better with thinner ones.
-        let width = if size > 32 { size * UNIT / 16 } else { size * UNIT / 12 };
+        let width = if size > 24 { size * UNIT / 15 } else { size * UNIT / 12 };
         stroke(&points, width.max(UNIT * 5 / 4), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))
@@ -166,8 +166,21 @@ pub(crate) fn cover(outlines: &[Points], area: Rect) -> Vec<u8> {
 }
 
 impl Canvas<'_> {
+    /// One of our icons, as large as this square.
+    pub fn icon(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, color: u32) {
+        let r = r.times(self.scale());
+        self.stamp(fonts.icon(name, r.w), r, color);
+    }
+
     /// Fill in these outlines, moved by `by` pixels. `reach` is where they are before that.
     pub(crate) fn outlines(&mut self, outlines: &[Points], reach: Rect, by: (i32, i32), color: u32) {
+        let n = self.scale();
+        let (reach, by) = (reach.times(n), (by.0 * n, by.1 * n));
+        let larger: Vec<Points>;
+        let outlines = if n == 1 { outlines } else {
+            larger = outlines.iter().map(|o| o.iter().map(|p| (p.0 * n, p.1 * n)).collect()).collect();
+            &larger
+        };
         let clip = Rect { x: self.clip.x - by.0, y: self.clip.y - by.1, ..self.clip };
         let area = reach.intersect(&clip);
         if !area.is_empty() {
@@ -175,7 +188,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// Colour in what `coverage` says, one byte for each pixel of `r`.
+    /// Colour in what `coverage` says, one byte for each pixel of `r`, which is in pixels.
     pub(crate) fn stamp(&mut self, coverage: &[u8], r: Rect, color: u32) {
         let solid = 256 - (color >> 24);
         let seen = r.intersect(&self.clip);
@@ -194,12 +207,16 @@ impl Canvas<'_> {
 
     /// A rounded box whose colour goes from one to another, top to bottom.
     pub(crate) fn shade(&mut self, r: Rect, radius: i32, from: u32, to: u32) {
-        for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
-            let part = ((y - r.y) as i64 * 256 / r.h.max(1) as i64) as u32;
+        let (all, old) = (r.times(self.scale()), self.clip);
+        let row = Rect { h: 1, ..all };
+        for y in all.y.max(old.y)..(all.y + all.h).min(old.y + old.h) {
+            let part = ((y - all.y) as i64 * 256 / all.h.max(1) as i64) as u32;
             let clear = ((from >> 24) * (256 - part) + (to >> 24) * part) >> 8;
             let color = mix(from, to, part) & 0xffffff | clear << 24;
-            self.clipped(Rect::new(r.x, y, r.w, 1), |c| c.rounded(r, radius, color));
+            self.clip = old.intersect(&Rect { y, ..row });
+            self.rounded(r, radius, color);
         }
+        self.clip = old;
     }
 }
 

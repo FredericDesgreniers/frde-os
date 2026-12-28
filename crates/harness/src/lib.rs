@@ -30,6 +30,7 @@ extern crate alloc;
 mod apps;
 mod archive;
 mod convert;
+mod diary;
 mod library;
 mod model;
 mod past;
@@ -40,6 +41,7 @@ mod tour;
 mod types;
 
 pub use convert::convert;
+pub use diary::{Told, Who};
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use past::{Hit, Past};

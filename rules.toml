@@ -930,9 +930,9 @@ test = "crates/sim/tests/tabs.rs each_tab_has_its_own_screen"
 [[rule]]
 rule = "What is said above the pill leaves room for Undo, also on a phone"
 file = "crates/shell/src/agent.rs"
-code = "most - turn.map_or(0, |_| undo_w + 6)"
-without = "most"
-test = "crates/sim/tests/screen.rs random_input_a"
+code = "turn.map_or(0, |_| undo_w + 6)"
+without = "0"
+test = "crates/sim/tests/screen.rs undo_has_room_beside_every_answer"
 
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
@@ -951,8 +951,8 @@ test = "crates/sim/tests/screen.rs fuzz_trees_a"
 [[rule]]
 rule = "What is out of sight in a box that scrolls can still be reached with the keyboard"
 file = "crates/ui/src/layout.rs"
-code = "rect.is_empty() && inside.is_none()"
-without = "rect.is_empty()"
+code = "inside.is_some()"
+without = "false"
 test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything"
 
 [[rule]]
@@ -982,3 +982,115 @@ file = "crates/shell/src/lib.rs"
 code = "!self.agent.covers(x, y)"
 without = "true"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "A press counts only if it ends on what it began on"
+file = "crates/shell/src/hand.rs"
+code = "now.still(&aim)"
+without = "true || now.still(&aim)"
+test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
+
+[[rule]]
+rule = "What an app moved during a press isn't what the press began on"
+file = "crates/shell/src/thing.rs"
+code = "!moved(b)"
+without = "(!moved(b) || true)"
+test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
+
+[[rule]]
+rule = "A finger's tap counts only on what the finger came down on"
+file = "crates/shell/src/lib.rs"
+code = "self.tapped(x, y)"
+without = "(self.tapped(x, y) || true)"
+test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
+
+[[rule]]
+rule = "The focus never goes to another of several buttons with the same name"
+file = "crates/shell/src/thing.rs"
+code = "(there.named() != was.named() && (was.around_is_still(there) || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1))"
+without = "(there.named() == was.named() || was.around_is_still(there) || then_named.len() == 1)"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "Of several with the same name, none is taken for the one that had the focus"
+file = "crates/shell/src/thing.rs"
+code = "then_named.len() == 1 && now_named.len() == 1"
+without = "!now_named.is_empty()"
+test = "crates/sim/tests/screen.rs enter_never_presses_another_one"
+
+[[rule]]
+rule = "An icon that changed beside a button counts as a change of the page"
+file = "crates/shell/src/thing.rs"
+code = "a.text == b.text"
+without = "(a.text == b.text || a.what == What::Icon)"
+test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
+
+[[rule]]
+rule = "What moved elsewhere on the page counts as a change, also while a clock goes on"
+file = "crates/shell/src/thing.rs"
+code = "a.at.0 == b.at.0"
+without = "(a.at.0 == b.at.0 || true)"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "What something to press is called counts, also if that isn't drawn on it"
+file = "crates/ui/src/layout.rs"
+code = "self.say(whole, label, What::Label)"
+without = "()"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "What there is no room for on a button counts too"
+file = "crates/ui/src/arrange.rs"
+code = "more && end == text.len()"
+without = "more && end == text.len() && false"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "What there is no room for at all is still said"
+file = "crates/ui/src/arrange.rs"
+code = "self.unseen(&p.item.kind, r)"
+without = "()"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+[[rule]]
+rule = "An input is known by all that is typed in it"
+file = "crates/ui/src/layout.rs"
+code = "self.say(r, &text, What::Text)"
+without = "()"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+[[rule]]
+rule = "What moved up or down on the page counts as a change"
+file = "crates/shell/src/thing.rs"
+code = "a.at.1 == b.at.1"
+without = "(a.at.1 == b.at.1 || true)"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "Enter twice on what leads to another page doesn't send what is still being written"
+file = "crates/shell/src/lib.rs"
+code = "self.prompt.is_empty() || self.keys == Keys::Prompt"
+without = "(self.prompt.is_empty() || self.keys == Keys::Prompt || true)"
+test = "crates/sim/tests/screen.rs a_draft_is_only_sent_from_the_prompt"
+
+[[rule]]
+rule = "Enter for a button that is gone doesn't send what is still being written"
+file = "crates/shell/src/lib.rs"
+code = "matches!(self.keys, Keys::Gone(_))"
+without = "(matches!(self.keys, Keys::Gone(_)) && { self.keys = Keys::Prompt; false })"
+test = "crates/sim/tests/screen.rs a_draft_is_only_sent_from_the_prompt"
+
+[[rule]]
+rule = "Who hears the screen presses what was read to them, or nothing"
+file = "crates/shell/src/words.rs"
+code = "read.key == key"
+without = "true || read.key == key"
+test = "crates/sim/tests/screen.rs the_screen_can_be_heard"
+
+[[rule]]
+rule = "Drawing a page twice looks the same, also while something is said above the pill"
+file = "crates/shell/src/lib.rs"
+code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
+without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
+test = "crates/sim/tests/screen.rs random_input_b"

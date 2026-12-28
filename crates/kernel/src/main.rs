@@ -141,13 +141,14 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let mut network = Network::start();
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
-    while fonts.warm() {}
+    while fonts.warm(boot.screen.map_or(1, |s| s.scale())) {}
     let mut shell = Shell::new(rt.state());
     if let Some(n) = notice {
         shell.notify(n);
     }
     let mut display = boot.screen.map(Display::new);
     let mut mouse: Option<(i32, i32)> = None;
+    let in_units = |(x, y): (i32, i32)| boot.screen.map_or((x, y), |s| (x / s.scale(), y / s.scale()));
     let mut glided = cpu::uptime();
     let mut logged = rt.state().events;
     let mut seen = (logged, 0);
@@ -169,18 +170,22 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                     let (x, y) = mouse.unwrap_or((w / 2, h / 2));
                     let (x, y) = ((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1));
                     mouse = Some((x, y));
+                    let (x, y) = in_units((x, y));
                     if held {
                         shell.drag(x, y);
+                    } else {
+                        shell.hover(Some((x, y)));
                     }
                     None
                 }
                 Input::Wheel(notches) => {
                     // Without a pointer, it's for the page.
-                    let (x, y) = mouse.unwrap_or((-1, -1));
+                    let (x, y) = mouse.map_or((-1, -1), in_units);
                     shell.pan(x, y, 0, notches * WHEEL);
                     None
                 }
-                Input::Click => mouse.and_then(|(x, y)| shell.click(x, y, rt.state())),
+                Input::Down => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
+                Input::Up => mouse.map(in_units).and_then(|(x, y)| shell.up(x, y, rt.state())),
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),

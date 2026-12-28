@@ -32,6 +32,28 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
         let scene = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        // Whatever is on the page is said, also if there is no room for it.
+        let plain = |s: &str| s.split_whitespace().collect::<String>();
+        let says = plain(&scene.says.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
+        node.walk(&mut |n| {
+            let all: Vec<&str> = match n {
+                Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
+                Node::Heading { text } | Node::Badge { text, .. } => vec![text],
+                Node::Button { label, .. } => vec![label],
+                Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],
+                Node::Icon(i) => vec![&i.name],
+                Node::Frame(f) if !f.action.is_null() => vec![&f.label],
+                Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
+                Node::Card { title, .. } => vec![title],
+                Node::Stat { label, value, detail, .. } => vec![label, value, detail],
+                Node::Progress { label, .. } => vec![label],
+                Node::Chart { label, points } => points.iter().map(|p| p.label.as_str()).chain([label.as_str()]).collect(),
+                Node::List { items } => items.iter().flat_map(|i| [i.title.as_str(), &i.detail, &i.badge]).collect(),
+                // A box says what is in it, and the system's own lists come from its state.
+                Node::Frame(_) | Node::Column { .. } | Node::Row { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => vec![],
+            };
+            all.into_iter().for_each(|text| assert!(says.contains(&plain(text)), "seed {seed}, {} wide: {text:?} isn't in {says}", area.w));
+        });
         let mut points = 0;
         for op in &scene.ops {
             if let Op::Group { ops, .. } = op {
@@ -144,6 +166,9 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
         }
         let mut shell = Shell::new(rt.state());
+        // Some screens have twice as many pixels.
+        let n = if seed % 20 == 5 { 2 } else { 1 };
+        px = vec![0; (w * h * n * n) as usize];
         for _ in 0..120 {
             now += rng.below(900);
             match rng.below(6) {
@@ -155,7 +180,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                     rt.submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen: None }).unwrap();
                     shell.glide(1000);
                     let mut inputs = |s: &mut Shell, px: &mut [u32]| {
-                        s.draw(rt.state(), now, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
+                        s.draw(rt.state(), now, STATUS, &mut Canvas::sharp(px, w, h, (w * n) as usize, n), &mut fonts);
                         s.texts().iter().map(|r| r.x).collect::<Vec<_>>()
                     };
                     let before = inputs(&mut shell, &mut px);
@@ -174,6 +199,26 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             shell.glide(rng.below(200));
             if let Some(c) = shell.left(rt.state()) {
                 rt.submit(now, Actor::User, c).unwrap();
+            }
+            // More hands than one, in no order that makes sense.
+            let (x, y) = (rng.below(W as u64) as i32, rng.below(H as u64) as i32);
+            let handled = match rng.below(24) {
+                0 => shell.down(x, y, rt.state()),
+                1 => shell.up(x, y, rt.state()),
+                2 => { shell.finger(Some((x, y))); None }
+                3 => { shell.finger(None); None }
+                4 => shell.back(),
+                5 => {
+                    let words = shell.read();
+                    let n = rng.below(words.len() as u64 + 1) as usize;
+                    words.get(n).and_then(|w| shell.choose(n, &w.key, rt.state()))
+                }
+                _ => None,
+            };
+            match handled {
+                Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                None => {}
             }
             if rng.below(3) == 0 {
                 shell.drag(rng.below(W as u64) as i32, rng.below(H as u64) as i32);
@@ -203,28 +248,29 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
             shell.recall(&mut rt);
             // Drawing only what is new must look like drawing everything.
-            for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
+            for moving in 0..if rng.below(4) == 0 { 4 } else { 0 } {
                 if moving == 0 && rng.below(4) == 0 {
                     // Sometimes a phone.
                     w = if rng.below(2) == 0 { 320 + rng.below(120) as i32 } else { W - rng.below(300) as i32 };
                     h = H - rng.below(300) as i32;
-                    px = vec![0; (w * h) as usize];
+                    px = vec![0; (w * h * n * n) as usize];
                 }
                 let before = px.clone();
-                let mut c = Canvas::new(&mut px, w, h, w as usize);
+                let mut c = Canvas::sharp(&mut px, w, h, (w * n) as usize, n);
                 let r = if moving == 0 {
                     shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
-                } else if shell.glide(rng.below(60)) {
+                } else if shell.glide(*rng.pick(&[10, 60, 600])) {
+                    // Sometimes long enough for a page to have come in, which takes most of the screen until then.
                     shell.draw_moved(rt.state(), &mut c, &mut fonts)
                 } else {
                     break;
                 };
                 partial += (r.w * r.h < w * h / 2) as u32;
-                let same = |i: usize| r.contains(i as i32 % w, i as i32 / w) || px[i] == before[i];
+                let same = |i: usize| r.contains(i as i32 % (w * n) / n, i as i32 / (w * n) / n) || px[i] == before[i];
                 assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
                 shell.forget();
-                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, w, h, w as usize), &mut fonts);
+                shell.draw_moved(rt.state(), &mut Canvas::sharp(&mut whole, w, h, (w * n) as usize, n), &mut fonts);
                 assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
             }
         }
@@ -331,6 +377,37 @@ fn a_turn_waits_for_the_web() {
     assert_eq!(next.request["results"][1]["result"], "GET a.test answered 200:\nthe news");
 }
 
+/// People read which site it was and what kind of problem. The agent gets the whole address and answer.
+#[test]
+fn answers_are_short_for_people_and_whole_for_the_agent() {
+    let url = "https://www.a.test/deep/page?q=1";
+    for (status, says) in [
+        (200, "a.test answered."), (204, "a.test answered."), (302, "a.test didn't accept that (302)."), (400, "a.test didn't accept that (400)."),
+        (401, "a.test doesn't allow that (401)."), (403, "a.test doesn't allow that (403)."), (404, "a.test couldn't find that page (404)."),
+        (410, "a.test couldn't find that page (410)."), (429, "a.test wants fewer requests. Try again later (429)."),
+        (500, "a.test has a problem of its own (500)."), (503, "a.test has a problem of its own (503)."),
+    ] {
+        let answer = || EffectResult::Answer { status, body: "the body".into(), truncated: false };
+        let mut rt = runtime();
+        rt.submit(1000, Actor::User, Command::Web(Web { method: "GET".into(), url: url.into(), ..Default::default() })).unwrap();
+        let id = start(&mut rt, 1000).id;
+        rt.effect_done(1000, id, answer()).unwrap();
+        let last = rt.state().chat.back().unwrap();
+        assert_eq!((last.text.as_str(), last.from == Chat::Error), (says, status >= 300));
+
+        rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let model = start(&mut rt, 1000);
+        let reply = serde_json::json!({"commands": [{"do": "web.request", "url": url}]}).to_string();
+        rt.effect_done(1000, model.id, EffectResult::Ok(reply)).unwrap();
+        let id = start(&mut rt, 1000).id;
+        rt.effect_done(1000, id, answer()).unwrap();
+        assert_eq!(start(&mut rt, 1000).request["results"][1], format!("GET {url} answered {status}:\nthe body"));
+    }
+    for (url, host) in [("a.test/x", "a.test"), ("http://a.test:81?x", "a.test:81"), ("https://good.test@evil.test/", "evil.test"), ("https://evil.test/@good.test", "evil.test"), ("", "")] {
+        assert_eq!(Web { url: url.into(), ..Default::default() }.host(), host);
+    }
+}
+
 /// A post that was cut off may have arrived, so only someone's decision repeats it.
 #[test]
 fn an_interrupted_post_is_not_repeated() {
@@ -375,7 +452,7 @@ fn scrolling_glides_to_its_place() {
     shell.key(Key::Enter, rt.state());
     let mut picture = |shell: &mut Shell| {
         // Whenever this is, the caret is in sight.
-        shell.key(Key::Edit(Edit::Move(To::End)), rt.state());
+        shell.key(Key::Edit(Edit::Select(To::End)), rt.state());
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
         px.clone()
     };
@@ -390,16 +467,27 @@ fn scrolling_glides_to_its_place() {
     assert!(last != start);
     let mut frames = 1;
     while shell.glide(8) {
-        last = picture(&mut shell);
+        picture(&mut shell);
         frames += 1;
     }
+    shell.glide(1000);
+    while shell.glide(8) {
+        picture(&mut shell);
+    }
+    last = picture(&mut shell);
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
     shell.wheel(-400);
-    while shell.glide(100) {}
+    // The bar at the side stays for a moment.
+    let settle = |shell: &mut Shell| {
+        while shell.glide(100) {}
+        shell.glide(1000);
+        while shell.glide(100) {}
+    };
+    settle(&mut shell);
     assert!(picture(&mut shell) == start);
     shell.wheel(400);
-    while shell.glide(100) {}
+    settle(&mut shell);
     assert!(picture(&mut shell) == last);
 }
 
@@ -680,18 +768,18 @@ fn an_app_runs_by_itself() {
     let mut d = Desk::new("Walk", WALKER);
     let count = |px: &[u32], color: u32| px.iter().filter(|p| **p == color).count();
     let px = d.draw();
-    assert_eq!(count(&px, 0xff0000), 400);
+    // But for the round corner of the picture.
+    assert!((370..400).contains(&count(&px, 0xff0000)));
     assert!(count(&px, 0x00ff00) >= 1200 && count(&px, 0x0000ff) > 1100);
 
     d.key(Key::Right);
     d.key(Key::Right);
     d.key(Key::Char('q'));
     let moved = d.draw();
-    let first = |px: &[u32]| px.iter().position(|p| *p == 0xff0000).unwrap();
-    assert_eq!(first(&moved), first(&px) + 20);
+    let red = |px: &[u32], of: fn(i32) -> i32| (0..W * H).filter(|i| px[*i as usize] == 0xff0000).map(of).min().unwrap();
+    assert_eq!(red(&moved, |i| i % W), red(&px, |i| i % W) + 20);
     // Click 30 to the right and 40 down from the canvas's corner.
-    let corner = px.iter().position(|p| *p == 0xff0000).unwrap() as i32;
-    let click = d.shell.click(corner % W + 30, corner / W + 40, d.rt.state());
+    let click = d.shell.click(red(&px, |i| i % W) + 30, red(&px, |i| i / W) + 40, d.rt.state());
     d.carry_out(click);
     d.pass(1100);
     assert_eq!(d.data("Walk")["x"], 20);
@@ -755,17 +843,18 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
 /// anything behind the agent's layer.
 #[test]
 fn a_box_and_its_page_take_turns() {
-    let code = "let state = {last: 0}; function view() { return {type: 'box', gap: 0, children: [
+    let code = "let state = {last: 0}; function view() { return {type: 'box', flow: 'grid', columns: ['fill', 60], gap: 0, children: [
         {type: 'box', scroll: true, height: 730, gap: 0, children: Array.from({length: 10}, (_, i) =>
             ({type: 'box', height: 100, fill: i ? 'card' : '#ff0000', label: 'Row ' + i, action: () => { state.last = i }}))},
-        {type: 'box', height: 100, fill: '#0000ff'}, {type: 'box', height: 2000}]} }";
+        {type: 'box', children: [{type: 'box', height: 200}, {type: 'box', height: 100, fill: '#0000ff'}]}, {type: 'box', height: 2000}]} }";
     let mut d = Desk::new("Rows", code);
-    // How much of the first row is in sight, and where what is below the box starts.
+    const BESIDE: i32 = 1150;
+    // How much of the first row is in sight, and where what is beside the box starts.
     let seen = |d: &mut Desk| {
         while d.shell.glide(100) {}
         let px = d.draw();
-        let line = |y: i32| px[(y * W + 200) as usize];
-        ((0..H).filter(|y| line(*y) == 0xff0000).count(), (0..H).find(|y| line(*y) == 0x0000ff))
+        let at = |x: i32, y: i32| px[(y * W + x) as usize];
+        ((0..H).filter(|y| at(200, *y) == 0xff0000).count(), (0..H).find(|y| at(BESIDE, *y) == 0x0000ff))
     };
     let (all, below) = seen(&mut d);
     let below = below.unwrap();
@@ -781,9 +870,9 @@ fn a_box_and_its_page_take_turns() {
     d.shell.pan(200, 300, 0, -9000);
     assert_eq!(seen(&mut d), (all, Some(below)));
     // Next to the box it's the page.
-    d.shell.pan(200, below + 9, 0, 50);
+    d.shell.pan(BESIDE, below + 9, 0, 50);
     assert_eq!(seen(&mut d).1, Some(below - 50));
-    d.shell.pan(200, below + 9, 0, -50);
+    d.shell.pan(BESIDE, below + 9, 0, -50);
     // A finger takes it along up and down too.
     d.shell.click(200, 300, d.rt.state());
     d.shell.drag(200, 260);
@@ -793,7 +882,6 @@ fn a_box_and_its_page_take_turns() {
 
     // The pill is in front of the box, and leaves the wheel to the page.
     let (pill, bubble) = (H - 47, H - 100);
-    assert!(pill < below);
     d.shell.pan(W / 2, pill, 0, 40);
     assert_eq!(seen(&mut d).1, Some(below - 40));
     d.shell.pan(W / 2, pill, 0, -40);
@@ -818,7 +906,7 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d).0, 0);
     d.key(Key::Enter);
     assert_eq!(d.data("Rows")["last"], 9);
-    let (x, y) = (200, below - 50);
+    let (x, y) = (200, 700);
     let last = d.shell.click(x, y, d.rt.state());
     d.carry_out(last);
     assert_eq!(d.data("Rows")["last"], 9, "the last row is at the end of the box");
@@ -1245,6 +1333,11 @@ fn old_logs_still_open() {
     ];
     log.append(&old.map(|e| e.to_string())).unwrap();
     let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    // What was kept as lines stays as it was, and what comes after it is told by who did it.
+    let old = Told { who: None, what: "user      view Walk saved".into() };
+    assert_eq!(rt.state().diary.iter().filter(|t| **t == old).count(), 1);
+    assert_eq!(rt.state().diary[0], old);
+    assert!(rt.state().diary.contains(&Told { who: Some(Who::You), what: "Saved the screen Two".into() }), "{:?}", rt.state().diary);
     let key = |name: &str| Command::AppKey { name: name.into(), key: "ArrowRight".into() };
     rt.submit(1000, Actor::User, key("Walk")).unwrap();
     rt.submit(1000, Actor::User, key("Two")).unwrap();
@@ -1439,6 +1532,9 @@ fn going_back_in_time() {
     d.key(Key::Right);
     d.press(r#""see":"now""#);
     d.key(Key::Esc);
+    // What was pressed is lit for a moment. Then the caret is in sight again.
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
     assert!(d.draw() == now && d.rt.state().events == events);
 
     // Step back to when the file was still the first one.
@@ -2138,7 +2234,7 @@ fn what_the_agent_changed_glows() {
     // How much of the left and the right half is in the colour of the glow's edge.
     let mut glowing = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-        let lit = |i: &usize| px[*i] == Theme::DARK.accent && (*i as i32 / W) < 300;
+        let lit = |i: &usize| px[*i] == Theme::DARK.fills[0] && (*i as i32 / W) < 300;
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
@@ -2184,6 +2280,10 @@ fn it_shows_what_happens_after_asking() {
             shell.glide(50);
         }
         let waiting = bubble(&look(&rt, &mut shell, None));
+        look(&rt, &mut shell, Some("Here"));
+        for _ in 0..40 {
+            shell.glide(50);
+        }
         let answering = bubble(&look(&rt, &mut shell, Some("Here")));
         (waiting, answering)
     });
@@ -2195,7 +2295,7 @@ fn it_shows_what_happens_after_asking() {
     let model = start(&mut rt, 1000);
     let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
-    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.accent).map(|i| i as i32 / W);
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.fills[0]).map(|i| i as i32 / W);
     assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
     // The upper edge of the card is the most amber line up there.
     let edge = |px: &[u32]| {
@@ -2210,7 +2310,9 @@ fn it_shows_what_happens_after_asking() {
         tops.push(edge(&px));
     }
     assert!(lit, "it doesn't glow");
-    while shell.glide(100) {}
+    while shell.glide(100) {
+        look(&rt, &mut shell, None);
+    }
     tops.dedup();
     assert!(tops.len() > 2 && tops.is_sorted_by(|a, b| a > b), "it doesn't come up: {tops:?}");
 
@@ -2318,7 +2420,7 @@ fn a_request_is_undone_with_a_press() {
         let reply = serde_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
         d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
     };
-    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.accent).count() > 500;
+    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.fills[0]).count() > 500;
     d.pass(1100);
     assert!(!glows(&d.draw()), "it only ticked");
     turn(&mut d, serde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
@@ -2349,7 +2451,8 @@ fn a_request_is_undone_with_a_press() {
             d.draw();
         }
         let mut found = 0;
-        for y in (H / 3..H - 80).step_by(12) {
+        // From below, as a press above the conversation closes it.
+        for y in (H / 3..H - 80).rev().step_by(12) {
             for x in (W / 2 - 300..W / 2 + 300).step_by(12) {
                 found += matches!(d.shell.click(x, y, d.rt.state()), Some(Intent::User(Command::Undo { .. }))) as usize;
             }
@@ -2583,4 +2686,1377 @@ fn a_click_on_what_the_tour_suggests() {
     // And beside it is the way out.
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
     assert_eq!(shell.click(770, 685, rt.state()), Some(Intent::User(Command::Tour { on: false })));
+}
+
+/// There is always a way back in sight, and going back leaves things as they were.
+#[test]
+fn the_way_back_is_at_the_top() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'heading', text: 'Long'}, {type: 'box', height: 3000}] }");
+    d.draw();
+    let click = d.shell.click(40, 24, d.rt.state());
+    d.carry_out(click);
+    d.pass(20);
+    assert_eq!(d.rt.state().open_on(0), None, "it didn't leave the screen");
+    // A file is one deeper.
+    d.typed("/write a x");
+    d.typed("/show a");
+    let shown = d.draw();
+    d.shell.click(40, 24, d.rt.state());
+    let files = d.draw();
+    assert!(files != shown);
+    d.shell.click(40, 24, d.rt.state());
+    let home = d.draw();
+    assert!(home != files);
+    // From Home there is nowhere to go, and Esc never leaves a page.
+    d.shell.click(40, 24, d.rt.state());
+    d.key(Key::F(2));
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
+    let files = d.draw();
+    d.key(Key::Esc);
+    d.key(Key::Esc);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(d.draw() == files);
+}
+
+/// Where this is on the screen, once everything stands still.
+fn place(d: &mut Desk, text: &str) -> Option<Rect> {
+    for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    }
+    d.shell.read().into_iter().find(|r| r.text == text).map(|r| r.rect)
+}
+
+fn page(d: &Desk) -> String {
+    d.shell.read().pop().unwrap().text
+}
+
+/// Going back, a page is where someone left it, and one that is opened begins at its top.
+#[test]
+fn a_page_remembers_how_far_it_was_scrolled() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    for n in 0..60 {
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "file.write", "path": format!("{n}.md"), "content": "line\n".repeat(200)})).unwrap()).unwrap();
+    }
+    d.key(Key::F(2));
+    d.pass(20);
+    let top = place(&mut d, "Files").unwrap();
+    d.shell.wheel(300);
+    let left = place(&mut d, "Files").unwrap();
+    assert_eq!(top.y - left.y, 300);
+    d.typed("/show 7.md");
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.shell.ends().0), ("7.md", true));
+    d.shell.wheel(500);
+    let back = d.shell.back();
+    d.carry_out(back);
+    d.pass(20);
+    assert_eq!(place(&mut d, "Files"), Some(left));
+    // From Home it's opened anew.
+    d.key(Key::F(1));
+    d.pass(20);
+    d.key(Key::F(2));
+    d.pass(20);
+    assert_eq!(place(&mut d, "Files"), Some(top));
+}
+
+/// Back in a browser is one step at a time: out of the conversation, then a file, then its list.
+#[test]
+fn back_goes_one_step() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/write a.md x");
+    d.typed("/show a.md");
+    d.pass(20);
+    d.key(Key::Agent);
+    d.draw();
+    let mut steps = vec![];
+    while d.shell.depth() > 0 {
+        steps.push((page(&d), d.shell.depth()));
+        let back = d.shell.back();
+        d.carry_out(back);
+        d.pass(20);
+        d.draw();
+    }
+    assert_eq!(steps, [("a.md".to_string(), 3), ("a.md".to_string(), 2), ("Files".to_string(), 1)]);
+    assert_eq!(page(&d), "Home");
+    // There is nowhere to go from there. And from a screen it's Home, also for the system.
+    assert_eq!(d.shell.back(), None);
+    d.typed("any");
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.rt.state().open_on(0)), ("Any", Some("Any")));
+    let back = d.shell.back();
+    d.carry_out(back);
+    d.pass(20);
+    d.draw();
+    assert_eq!((page(&d).as_str(), d.rt.state().open_on(0)), ("Home", None));
+}
+
+/// What may or may not have happened before a crash is asked at Home, and the line at the top leads there.
+#[test]
+fn what_needs_an_answer_is_one_press_away() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.rt.submit(d.now, Actor::User, Command::Web(Web { method: "POST".into(), url: "https://a.test/".into(), body: "x".into(), ..Default::default() })).unwrap();
+    assert_eq!(d.rt.pump(d.now).unwrap().len(), 1);
+    let mut d = d.restart();
+    d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
+    for by in ["mouse", "keyboard"] {
+        d.key(Key::F(2));
+        d.pass(20);
+        let at = place(&mut d, "Something needs an answer").expect("it says so");
+        assert_eq!(page(&d), "Files");
+        if by == "mouse" {
+            let press = d.shell.click(at.x + at.w / 2, at.y + at.h / 2, d.rt.state());
+            d.carry_out(press);
+        } else {
+            assert!((0..20).any(|_| {
+                d.key(Key::Tab);
+                d.shell.read().iter().any(|r| r.here && r.text == "Something needs an answer")
+            }));
+            d.key(Key::Enter);
+        }
+        d.pass(20);
+        d.draw();
+        assert_eq!(page(&d), "Home", "by {by}");
+    }
+}
+
+/// There can be more screens than fit above the conversation, and then their names scroll.
+#[test]
+fn the_names_above_the_conversation_scroll() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    for n in 0..40 {
+        let save = Command::ViewSave { name: format!("Screen {n:02}"), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None };
+        d.rt.submit(d.now, Actor::User, save).unwrap();
+    }
+    d.key(Key::Agent);
+    place(&mut d, "Home").expect("the names are there");
+    // One in the middle, because those at the ends are cut.
+    let name = d.shell.read().into_iter().filter(|r| r.text.starts_with("Screen")).nth(2).unwrap().text;
+    let first = place(&mut d, &name).unwrap();
+    let (x, y) = (first.x + first.w / 2, first.y + first.h / 2);
+    d.shell.pan(x, y, 40, 0);
+    assert_eq!(first.x - place(&mut d, &name).unwrap().x, 40);
+    // Not beyond where they begin, and not from elsewhere.
+    d.shell.pan(x, y, -9000, 0);
+    assert_eq!(place(&mut d, &name), Some(first));
+    d.shell.pan(x, y + 200, 200, 0);
+    assert_eq!(place(&mut d, &name), Some(first));
+}
+
+/// While it works, its button stops it, unless there is something to send.
+#[test]
+fn the_round_button_stops_the_agent() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    d.typed("make a game");
+    d.draw();
+    let round = (W / 2 + 220 - 27, H - 47);
+    let stop = d.shell.click(round.0, round.1, d.rt.state());
+    let turn = *d.rt.state().turns.keys().next().unwrap();
+    assert_eq!(stop, Some(Intent::User(Command::CancelTurn { turn })));
+    d.key(Key::Char('b'));
+    d.draw();
+    let send = d.shell.click(round.0, round.1, d.rt.state());
+    assert_eq!(send, Some(Intent::User(Command::Prompt { text: "b".into() })));
+    // The keyboard gets there too.
+    d.draw();
+    d.key(Key::BackTab);
+    assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::CancelTurn { turn })));
+}
+
+/// Whatever an app does to its page, Enter presses what had the focus, or nothing. The buttons
+/// all look alike, but the app knows which one it was.
+#[test]
+fn enter_never_presses_another_one() {
+    let kept: u32 = std::thread::scope(|all| {
+        let some = (0..4).map(|n| all.spawn(move || (n..1200).step_by(4).map(enter_after_changes).sum::<u32>())).collect::<Vec<_>>();
+        some.into_iter().map(|one| one.join().unwrap()).sum()
+    });
+    assert!(kept > 100, "the focus stayed only {kept} times");
+}
+
+/// Whether the focus stayed.
+fn enter_after_changes(seed: u64) -> u32 {
+    let mut rng = Rng::new(seed);
+    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box", "icons", "slots"]);
+    let mut next = 4;
+    let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
+    let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
+    let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'], icons = ['sun', 'moon', 'star', 'x', 'plus', 'minus', 'square', 'circle'];
+        const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
+        function view() {{
+            const row = ([id, s]) => {{
+                const press = {{type: 'button', label: state.look === 'items' ? names[id] : 'Cancel', action: () => {{ state.pressed.push(id) }}}};
+                const t = (text) => ({{type: 'text', text}});
+                if (state.look === 'items') return press;
+                if (state.look === 'row' || state.look === 'shared') return {{type: 'row', children: [t(names[id]), t(words[s]), press]}};
+                if (state.look === 'status' || state.look === 'loose') return {{type: state.look === 'loose' ? 'column' : 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
+                if (state.look === 'headed') return {{type: 'column', children: [{{type: 'heading', text: names[id]}}, {{type: 'card', children: [t(words[s]), press]}}]}};
+                return {{type: state.look, children: [t(names[id]), t(words[s]), press]}};
+            }};
+            // The names of the rows are all the same, and only the group's is not.
+            if (state.look === 'grouped') return state.rows.map(([id, s]) => ({{type: 'column', children: [{{type: 'heading', text: names[id]}}, ...[0, 1].map(n =>
+                ({{type: 'row', children: [{{type: 'text', text: ['Early', 'Late'][n]}}, {{type: 'button', label: 'Cancel', action: () => {{ state.pressed.push(id * 2 + n) }}}}]}}))]}}));
+            // All names come first, and then all buttons.
+            if (state.look === 'above') return [{{type: 'row', children: state.rows.map(([id]) => ({{type: 'text', text: names[id]}}))}},
+                {{type: 'row', children: state.rows.map(([id]) => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}))}}, {{type: 'text', text: 'All of them'}}];
+            if (state.look === 'icons') return state.rows.map(([id]) => ({{type: 'row', children: [{{type: 'icon', name: icons[id]}}, {{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}]}}));
+            // Buttons that stay, under names that all move by one with the first one's number.
+            if (state.look === 'slots') {{
+                const of = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => state.rows[i - state.rows[0][1] % 2]);
+                return {{type: 'box', flow: 'grid', columns: of.map(() => 90), children: [...of.map(r => r ? {{type: 'text', text: names[r[0]]}} : {{type: 'box', height: 20}}),
+                    ...of.map(r => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(r ? r[0] : -1) }}}}))]}};
+            }}
+            const all = state.rows.map(row);
+            if (state.look === 'box') return {{type: 'box', scroll: true, height: 90, children: all}};
+            return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
+        }}", now(&rows));
+    let mut d = Desk::new("Rows", &code);
+    d.draw();
+    let on = rng.below(if look == "grouped" { 8 } else { 4 }) as usize;
+    let moved = if look == "slots" { rows[0].1 as usize % 2 } else { 0 };
+    (0..=on + moved).for_each(|_| d.key(Key::Tab));
+    let (was, before) = (if look == "grouped" { rows[on / 2].0 * 2 + on as u64 % 2 } else { rows[on].0 }, rows.clone());
+    if look == "box" {
+        // What has the focus can be out of sight by now.
+        d.draw();
+        let at = d.shell.read().into_iter().find(|r| r.here).expect("a row has the focus").rect;
+        d.shell.pan(at.x + 1, at.y + at.h / 2, 0, *rng.pick(&[-900, 0, 900]));
+    }
+    // One change, or some at once. Of buttons that are the items, a single other one in the
+    // same place can't be told from a switch.
+    let many = rng.below(3);
+    for _ in 0..=many {
+        let at = rng.below(rows.len() as u64) as usize;
+        match rng.below(7) {
+            0 if next < 8 => { rows.insert(at, (next, rng.below(6))); next += 1 }
+            1 if rows.len() > 2 => drop(rows.remove(at)),
+            2 => rows.reverse(),
+            3 => rows.rotate_left(1),
+            4 => { let first = rows[0].1; let last = rows.len() - 1; (0..last).for_each(|i| rows[i].1 = rows[i + 1].1); rows[last].1 = first }
+            5 => rows[at].1 = rng.below(6),
+            6 if next < 8 => {
+                rows.remove(at);
+                let to = if look == "items" { (at + 1) % (rows.len() + 1) } else { rng.below(rows.len() as u64 + 1) as usize };
+                rows.insert(to, (next, rng.below(6)));
+                next += 1;
+            }
+            _ => {}
+        }
+    }
+    let set = serde_json::from_value(serde_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
+    assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
+    d.pass(50);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(rows), "seed {seed}");
+    // As the machine does, before it takes the next key.
+    d.draw();
+    let heard = d.shell.read().into_iter().any(|r| r.here);
+    d.key(Key::Enter);
+    let pressed = d.data("Rows")["pressed"].clone();
+    assert!(pressed == serde_json::json!([]) || pressed == serde_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
+    assert_eq!(heard, pressed != serde_json::json!([]), "seed {seed}, {look}");
+    heard as u32
+}
+
+/// What was undone is what had the focus or was read, and not what came in its place.
+#[test]
+fn the_agents_buttons_are_who_they_are() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    let does = |d: &mut Desk, path: &str| {
+        d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        let reply = serde_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": path, "content": "x"}], "done": true}).to_string();
+        d.rt.effect_done(d.now, id, EffectResult::Ok(reply)).unwrap();
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+    };
+    let undo = |d: &Desk| d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Undo").map(|(n, r)| (n, r.key));
+    d.draw();
+    d.key(Key::BackTab);
+    assert!(d.shell.read().iter().any(|r| r.here && r.text == "Open the conversation"));
+    // The answer, with Undo before that button.
+    does(&mut d, "one");
+    let (n, heard) = undo(&d).expect("there is something to undo");
+    let pressed = d.shell.key(Key::Enter, d.rt.state());
+    assert_eq!(pressed, None, "it undid that");
+    d.key(Key::Esc);
+    // Someone heard this one, and then another answer came.
+    does(&mut d, "two");
+    let (m, new) = undo(&d).expect("there is something to undo");
+    assert_ne!(heard, new);
+    assert_eq!(d.shell.choose(n, &heard, d.rt.state()), None);
+    assert_eq!(d.shell.choose(m, &heard, d.rt.state()), None);
+    assert!(matches!(d.shell.choose(m, &new, d.rt.state()), Some(Intent::User(Command::Undo { .. }))));
+
+    // Another problem took the place of the one that someone heard.
+    let shown = |d: &mut Desk, site: &str| {
+        d.rt.submit(d.now, Actor::User, Command::Web(Web { method: "GET".into(), url: format!("https://{site}/"), ..Default::default() })).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        d.rt.effect_done(d.now, id, EffectResult::Answer { status: 500, body: String::new(), truncated: false }).unwrap();
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Dismiss").map(|(n, r)| (n, r.key)).expect("it can be dismissed")
+    };
+    let (_, first) = shown(&mut d, "one.test");
+    let (n, second) = shown(&mut d, "two.test");
+    assert_eq!(d.shell.choose(n, &first, d.rt.state()), None);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.key == second));
+    d.shell.choose(n, &second, d.rt.state());
+    d.draw();
+    assert!(!d.shell.read().iter().any(|r| r.role == Role::Button && r.text == "Dismiss"));
+
+    // A notice goes with a press on it, and one that came during the press stays.
+    for (then, stays) in [("Two", true), ("One", false)] {
+        d.shell.notify("One".into());
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        let at = d.shell.read().into_iter().find(|r| r.text == "One").unwrap().rect;
+        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+        assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+        d.shell.notify(then.into());
+        d.draw();
+        d.shell.up(x, y, d.rt.state());
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        assert_eq!(d.shell.read().iter().any(|r| r.text == then), stays, "{then}");
+        d.key(Key::Esc);
+    }
+}
+
+/// Another question has other answers, and a second Enter isn't for one of those.
+#[test]
+fn all_new_buttons_have_no_focus() {
+    let code = "let state = {n: 0, said: []}; const all = [['Paris', 'Rome', 'Oslo'], ['Nile', 'Amazon', 'Congo']];
+        function view() { return [{type: 'text', text: 'Question ' + state.n}, ...all[state.n % 2].map(a => ({type: 'button', label: a, action: () => { state.said.push(a); state.n++ }}))] }";
+    let mut d = Desk::new("Quiz", code);
+    d.draw();
+    (0..2).for_each(|_| d.key(Key::Tab));
+    for _ in 0..2 {
+        d.key(Key::Enter);
+        d.draw();
+    }
+    assert_eq!(d.data("Quiz")["said"], serde_json::json!(["Rome"]));
+}
+
+/// Enter for a button that is gone doesn't send what is still being written.
+#[test]
+fn a_draft_is_only_sent_from_the_prompt() {
+    let code = "let state = {there: true}; const actions = {hide: {about: 'hide it', run() { state.there = false }}};
+        function view() { return state.there ? {type: 'button', label: 'Go', action: () => {}} : {type: 'text', text: 'None'} }";
+    for change in [serde_json::json!({"do": "app.run", "name": "A", "action": "hide"}), serde_json::json!({"do": "view.close"})] {
+        let mut d = Desk::new("A", code);
+        "not yet".chars().for_each(|c| d.key(Key::Char(c)));
+        d.draw();
+        d.key(Key::Tab);
+        d.draw();
+        assert!(d.shell.read().iter().any(|r| r.here && r.text == "Go"));
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(change).unwrap()).unwrap();
+        d.draw();
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None);
+        assert_eq!(d.shell.key(Key::Char(' '), d.rt.state()), None);
+        // Whoever writes on is in the prompt again.
+        d.key(Key::Char('!'));
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::Prompt { text: "not yet!".into() })));
+    }
+    // Enter twice on what leads to another page: one of ours, a screen, a file, and the way back.
+    for (from, to) in [(Key::F(1), "Files"), (Key::F(1), "History"), (Key::F(1), "A"), (Key::F(2), "a.md"), (Key::F(3), "Back to Home")] {
+        let mut d = Desk::new("A", code);
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
+        d.key(from);
+        d.pass(50);
+        "not yet".chars().for_each(|c| d.key(Key::Char(c)));
+        d.draw();
+        let was = d.shell.read().pop().unwrap().text;
+        let there = (0..40).any(|_| {
+            d.key(Key::Tab);
+            d.draw();
+            d.shell.read().iter().any(|r| r.here && r.text.starts_with(to))
+        });
+        assert!(there, "no {to} in {:?}", d.shell.read());
+        d.key(Key::Enter);
+        // Also before the new page is there.
+        for _ in 0..2 {
+            assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None, "{to}");
+            d.pass(50);
+            d.draw();
+        }
+        assert_ne!(d.shell.read().pop().unwrap().text, was, "{to} led nowhere");
+        d.key(Key::Char('!'));
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::Prompt { text: "not yet!".into() })), "{to}");
+    }
+    // Enter twice on one of the agent's own, which is gone after the first.
+    for name in ["Undo", "Dismiss"] {
+        let mut d = Desk::new("A", code);
+        let (ask, answer) = if name == "Undo" {
+            let reply = serde_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": "one", "content": "x"}], "done": true}).to_string();
+            (Command::Prompt { text: "go".into() }, EffectResult::Ok(reply))
+        } else {
+            (Command::Web(Web { method: "GET".into(), url: "https://a.test/".into(), ..Default::default() }), EffectResult::Answer { status: 500, body: String::new(), truncated: false })
+        };
+        d.rt.submit(d.now, Actor::User, ask).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        d.rt.effect_done(d.now, id, answer).unwrap();
+        let settle = |d: &mut Desk| for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        };
+        "not yet".chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
+        settle(&mut d);
+        let there = (0..20).any(|_| {
+            assert!(d.shell.key(Key::Tab, d.rt.state()).is_none());
+            d.shell.read().iter().any(|r| r.here && r.text == name)
+        });
+        assert!(there, "no {name} in {:?}", d.shell.read());
+        d.key(Key::Enter);
+        settle(&mut d);
+        assert!(!d.shell.read().iter().any(|r| r.text == name), "{name} did nothing");
+        for _ in 0..2 {
+            assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None, "{name}");
+        }
+    }
+}
+
+/// Whoever moves on just as the page changes isn't left on what they came from.
+#[test]
+fn an_old_key_leaves_nothing_with_the_focus() {
+    let code = "let state = {rows: ['a', 'b', 'c'], gone: []}; const actions = {add: {about: 'add one', run() { state.rows = ['new', ...state.rows] }}};
+        function view() { return state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})) }";
+    for to in ["Remove", "Ask for anything: not yet"] {
+        for choose in [false, true] {
+            let mut d = Desk::new("Rows", code);
+            "not yet".chars().for_each(|c| d.key(Key::Char(c)));
+            d.draw();
+            d.key(Key::Tab);
+            d.draw();
+            let (n, one) = d.shell.read().into_iter().enumerate().rfind(|(_, r)| r.text == to).unwrap();
+            d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "Rows", "action": "add"})).unwrap()).unwrap();
+            d.draw();
+            if choose {
+                assert_eq!(d.shell.choose(n, &one.key, d.rt.state()), None);
+            } else {
+                d.shell.stand(n, &one.key, d.rt.state());
+            }
+            let sent = d.shell.key(Key::Enter, d.rt.state());
+            // The prompt is always the same one.
+            let draft = Some(Intent::User(Command::Prompt { text: "not yet".into() }));
+            assert_eq!(sent, draft.filter(|_| to != "Remove"), "{to}");
+        }
+    }
+    // Nor does the same name in another app count.
+    let clear = |name: &str| format!("let state = {{n: 0}}; function view() {{ return [{{type: 'text', text: '{name}'}}, {{type: 'button', label: 'Clear', action: () => {{ state.n++ }}}}] }}");
+    let mut d = Desk::new("One", &clear("same"));
+    d.draw();
+    let (n, one) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Clear").unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Two".into(), tree: None, code: Some(clear("same")), file: None }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "Two".into(), screen: None }).unwrap();
+    d.draw();
+    assert_eq!(d.shell.choose(n, &one.key, d.rt.state()), None);
+}
+
+/// Enter goes from one input to the next, and then does what they are for. It never guesses.
+#[test]
+fn enter_in_an_input_goes_on() {
+    let form = |rest: &str| format!("let state = {{got: ''}}; function view() {{ return [{rest}] }}");
+    let (a, b) = ("{type: 'input', name: 'a'}", "{type: 'input', name: 'b'}");
+    let button = |label: &str, main: bool| format!("{{type: 'button', label: '{label}', primary: {main}, action: f => {{ state.got = '{label}' + (f.a || '') + (f.b || '') }}}}");
+    let all = [
+        // Both, and then the main button, wherever it is after them.
+        (form(&format!("{a}, {b}, {}, {}", button("No", false), button("Yes", true))), "Yesxy"),
+        // Only one button could be meant.
+        (form(&format!("{{type: 'row', children: [{a}, {}]}}", button("Add", false))), "Addx"),
+        // Not sure enough.
+        (form(&format!("{a}, {}", button("Delete", false))), ""),
+    ];
+    for (code, got) in all {
+        let mut d = Desk::new("Form", &code);
+        d.draw();
+        d.key(Key::Tab);
+        for c in ['x', 'y'].into_iter().take(if code.contains("'b'") { 2 } else { 1 }) {
+            d.draw();
+            d.key(Key::Char(c));
+            d.draw();
+            d.key(Key::Enter);
+        }
+        assert_eq!(d.data("Form")["got"], got, "{code}");
+    }
+}
+
+/// What the pointer is on lights up, and a press beside a small button still means it.
+#[test]
+fn a_pointer_and_a_finger_find_buttons() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', width: 200, height: 24, fill: '#0000ff', label: 'More', action: () => state.n++}, {type: 'box', height: 100}] }";
+    let mut d = Desk::new("Small", code);
+    let px = d.draw();
+    let blue = |of: fn(i32) -> i32| (0..W * H).filter(|i| px[*i as usize] == 0x0000ff).map(of);
+    let (x, top, bottom) = (blue(|i| i % W).min().unwrap() + 50, blue(|i| i / W).min().unwrap(), blue(|i| i / W).max().unwrap());
+    let settle = |d: &mut Desk| {
+        while d.shell.glide(100) {}
+        d.draw()[((top + 5) * W + x) as usize]
+    };
+    d.shell.hover(Some((x, top + 5)));
+    assert_ne!(settle(&mut d), 0x0000ff);
+    d.shell.hover(None);
+    assert_eq!(settle(&mut d), 0x0000ff);
+    for (y, n) in [(top + 5, 1), (bottom + 6, 2), (bottom + 30, 2)] {
+        let press = d.shell.click(x, y, d.rt.state());
+        d.carry_out(press);
+        assert_eq!(d.data("Small")["n"], n, "at {y}, from {top} to {bottom}");
+    }
+}
+
+/// Who gets sick from motion sees things where they go, at once.
+#[test]
+fn it_can_be_calm() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: ['#ff0000', '#0000ff']}] }");
+    while d.shell.glide(100) {}
+    d.shell.calm(true);
+    d.shell.wheel(400);
+    d.shell.glide(1);
+    let at = d.draw();
+    let column = |px: &[u32]| (60..H - 200).map(|y| px[(y * W + W / 2) as usize]).collect::<Vec<_>>();
+    while d.shell.glide(100) {}
+    assert!(column(&at) == column(&d.draw()), "it still moved");
+    d.shell.wheel(-4000);
+    d.shell.glide(1);
+    // And never past the end.
+    d.shell.pan(300, 300, 0, -40);
+    let at = d.draw();
+    d.shell.glide(50);
+    assert!(column(&at) == column(&d.draw()));
+}
+
+/// The knob of the timeline follows the hand, and the page what the knob says.
+#[test]
+fn the_timeline_can_be_dragged() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    (0..20).for_each(|i| d.typed(&format!("/write file{i} x")));
+    d.key(Key::F(3));
+    d.draw();
+    // On the line, which is as wide as the page of 720.
+    let y = (80..300).find(|y| {
+        d.shell.click(W / 2, *y, d.rt.state());
+        d.draw();
+        d.pass(20);
+        d.shell.moment().is_some()
+    });
+    let y = y.expect("no timeline");
+    let middle = d.shell.moment().unwrap();
+    d.draw();
+    d.shell.click(W / 2, y, d.rt.state());
+    d.shell.drag(W / 2 - 100, y);
+    d.shell.drag(W / 2 - 200, y);
+    d.draw();
+    d.pass(20);
+    let earlier = d.shell.moment().unwrap();
+    assert!(earlier < middle, "{earlier} {middle}");
+    // A finger, and far beyond the end.
+    d.draw();
+    d.shell.pan(W / 2, y, i32::MIN, 0);
+    d.draw();
+    d.pass(20);
+    assert_eq!(d.shell.moment(), None);
+}
+
+/// Someone who changes their mind lets go somewhere else. Until then, what is pressed is lit.
+#[test]
+fn a_press_counts_where_it_ends() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', width: 200, height: 60, fill: '#0000ff', label: 'More', action: () => state.n++}, {type: 'box', height: 100}] }";
+    let mut d = Desk::new("Press", code);
+    let first = d.draw().iter().position(|p| *p == 0x0000ff).unwrap() as i32;
+    let (x, y) = (first % W + 50, first / W + 9);
+    let blue = |d: &mut Desk| {
+        while d.shell.glide(100) {}
+        d.draw()[(y * W + x) as usize] == 0x0000ff
+    };
+    let press = |d: &mut Desk, from: (i32, i32), to: (i32, i32)| {
+        let down = d.shell.down(from.0, from.1, d.rt.state());
+        assert_eq!(down, None, "it didn't wait");
+        assert!(!blue(d), "nothing shows that it's held");
+        d.shell.drag(to.0, to.1);
+        assert_eq!(blue(d), from != to);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        d.carry_out(up);
+        assert!(blue(d));
+    };
+    press(&mut d, (x, y), (x + 600, y));
+    assert_eq!(d.data("Press")["n"], 0);
+    press(&mut d, (x, y), (x, y));
+    assert_eq!(d.data("Press")["n"], 1);
+    // From one thing to another is neither.
+    for (from, to) in [((x, y), (40, 24)), ((40, 24), (x, y))] {
+        d.shell.down(from.0, from.1, d.rt.state());
+        d.shell.drag(to.0, to.1);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        assert!(up.is_none() && d.shell.depth() == 1, "it pressed where it came up");
+    }
+    // The agent's own buttons and the way back wait too.
+    for at in [(W / 2 + 193, H - 47), (40, 24)] {
+        assert_eq!(d.shell.down(at.0, at.1, d.rt.state()), None);
+        d.shell.up(x + 600, y, d.rt.state());
+        assert_eq!(d.shell.depth(), 1, "{at:?} didn't wait");
+        d.shell.down(at.0, at.1, d.rt.state());
+        d.shell.up(at.0, at.1, d.rt.state());
+        assert_ne!(d.shell.depth(), 1, "{at:?} did nothing");
+        d.key(Key::Esc);
+    }
+}
+
+/// A page gives way past its end as long as a finger holds it there, and comes back once
+/// it lets go. What still arrives of a push after that doesn't keep it there.
+#[test]
+fn the_end_of_a_page_gives_way() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: '#0000ff'}] }");
+    while d.shell.glide(100) {}
+    let top = |d: &mut Desk| (d.draw().iter().skip((W / 2) as usize).step_by(W as usize).position(|p| *p == 0x0000ff).unwrap()) as i32;
+    let rests = top(&mut d);
+    d.shell.finger(Some((600, 300)));
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, -10));
+    while d.shell.glide(100) {}
+    let held = top(&mut d);
+    assert!((60..150).contains(&(held - rests)), "held {held}, at rest {rests}");
+    // Back by as much, and it's where it was.
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, 10));
+    assert_eq!(top(&mut d), rests);
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, -10));
+    d.shell.finger(None);
+    let mut most = 0;
+    for ms in (0..1500).step_by(16) {
+        // It was thrown, and that goes on for a while.
+        d.shell.pan(600, 300, 0, -12);
+        d.shell.glide(16);
+        most = most.max(top(&mut d) - rests);
+        assert!(ms < 700 || top(&mut d) == rests, "still {} past its end after {ms} ms", top(&mut d) - rests);
+    }
+    assert!(most > 20, "only {most}");
+}
+
+/// Everything that is on the screen can be heard, and pressed by who only hears it.
+#[test]
+fn the_screen_can_be_heard() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'Counter'}, {type: 'text', text: 'Pressed ' + state.n}, {type: 'button', label: 'Again', action: () => state.n++}, {type: 'input', name: 'note'}] }";
+    let mut d = Desk::new("Count", code);
+    let heard = |d: &mut Desk| {
+        d.draw();
+        d.shell.read()
+    };
+    let has = |all: &[Read], role: Role, text: &str| all.iter().position(|r| (r.role, r.text.as_str()) == (role, text)).unwrap_or_else(|| panic!("no {text} in {all:?}"));
+    let all = heard(&mut d);
+    let (back, title, says, button) = (has(&all, Role::Button, "Back to Home"), has(&all, Role::Heading, "Counter"), has(&all, Role::Text, "Pressed 0"), has(&all, Role::Button, "Again"));
+    assert!(back < title && title < says && says < button);
+    has(&all, Role::Input, "note");
+    has(&all, Role::Button, "Open the conversation");
+    let press = d.shell.choose(button, &all[button].key, d.rt.state());
+    d.carry_out(press);
+    has(&heard(&mut d), Role::Text, "Pressed 1");
+    // Whoever pressed it is on it.
+    assert!(heard(&mut d)[button].here);
+    // What has changed since isn't what someone meant, and nor is what they came from.
+    assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
+    assert!(!heard(&mut d).iter().any(|r| r.here));
+    d.key(Key::Esc);
+    // What Tab gets to is said too, also the way back.
+    let mut reached = vec![];
+    for _ in 0..5 {
+        d.key(Key::Tab);
+        reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
+    }
+    assert_eq!(reached, ["Again", "note", "Back to Home", "Open the conversation"]);
+    d.key(Key::Esc);
+    (0..3).for_each(|_| d.key(Key::Tab));
+    d.key(Key::Enter);
+    has(&heard(&mut d), Role::Heading, "Home");
+}
+
+/// What the tour says stays, so the end of the page has to come out from under it. And on a
+/// narrow screen, an empty conversation says all of what it says.
+#[test]
+fn nothing_stays_hidden_on_a_phone() {
+    let rt = runtime();
+    let (w, h) = (390, 640);
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (w * h) as usize]);
+    let mut shell = Shell::new(rt.state());
+    let mut settle = |shell: &mut Shell, px: &mut Vec<u32>| for _ in 0..3 {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
+        while shell.glide(50) {}
+    };
+    settle(&mut shell, &mut px);
+    shell.wheel(9000);
+    settle(&mut shell, &mut px);
+    let all = shell.read();
+    let said = all.iter().find(|r| r.role == Role::Said).expect("the tour says nothing").rect;
+    let last = all.iter().find(|r| r.text.starts_with("Help")).unwrap().rect;
+    assert!(last.y > 48 && last.y + last.h <= said.y, "{last:?} is behind {said:?}");
+    shell.key(Key::Agent, rt.state());
+    settle(&mut shell, &mut px);
+    // The words are 20 from the side of the panel, which is 16 from that of the screen.
+    let bright = |p: u32| p >> 8 & 0xff > 0x90;
+    let (right, words) = (w - 16 - 18, h - 190..h - 90);
+    let beyond = words.clone().flat_map(|y| (right..w - 17).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
+    let inside = words.flat_map(|y| (36..right).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
+    assert!(beyond == 0 && inside > 500, "{beyond} beyond, {inside} inside");
+}
+
+/// The conversation goes with a finger as a page does: at once, less and less past its end, and
+/// back once it's let go.
+#[test]
+fn a_finger_holds_the_conversation() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    (0..30).for_each(|n| d.typed(&format!("/rm {}", "no".repeat(n))));
+    d.key(Key::Agent);
+    let settle = |d: &mut Desk| for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    };
+    // How much of each line of the screen is lit by words. No two are as long.
+    let lit = |d: &mut Desk| -> Vec<i32> {
+        let px = d.draw();
+        let row = |y: i32| (W / 2 - 300..W / 2 + 300).filter(|x| px[(y * W + x) as usize] >> 8 & 0xff > 0xb0).count() as i32;
+        (0..H).map(row).collect()
+    };
+    let moved = |from: &[i32], to: &[i32]| (-200i32..200).min_by_key(|by| (300..450).map(|y: i32| (to[y as usize] - from[(y - by) as usize]).abs()).sum::<i32>()).unwrap();
+    settle(&mut d);
+    let rests = lit(&mut d);
+    let drag = |d: &mut Desk, by: i32| (0..by.abs() / 10).for_each(|_| d.shell.pan(W / 2, H / 2, 0, by.signum() * 10));
+    d.shell.finger(Some((W / 2, H / 2)));
+    drag(&mut d, -40);
+    assert_eq!(moved(&rests, &lit(&mut d)), 40, "it comes later than the finger");
+    drag(&mut d, 40);
+    assert_eq!(moved(&rests, &lit(&mut d)), 0);
+    drag(&mut d, 200);
+    settle(&mut d);
+    let held = moved(&rests, &lit(&mut d));
+    assert!((-150..-60).contains(&held), "{held}");
+    d.shell.finger(None);
+    settle(&mut d);
+    assert_eq!(moved(&rests, &lit(&mut d)), 0);
+}
+
+/// A finger that comes down on a page that still moves only stops it.
+#[test]
+fn a_moving_page_is_caught() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', height: 3000, label: 'More', fill: '#0000ff', action: () => state.n++}] }";
+    let mut d = Desk::new("Long", code);
+    d.draw();
+    let tap = |d: &mut Desk| {
+        d.shell.finger(Some((600, 300)));
+        d.shell.finger(None);
+        let done = d.shell.click(600, 300, d.rt.state());
+        d.carry_out(done);
+        d.data("Long")["n"].as_i64().unwrap()
+    };
+    assert_eq!(tap(&mut d), 1);
+    d.shell.pan(600, 300, 0, 30);
+    d.shell.glide(16);
+    assert_eq!(tap(&mut d), 1, "it was pressed");
+    d.shell.glide(100);
+    assert_eq!(tap(&mut d), 2);
+    // At its end nothing moves, however hard it was pushed.
+    d.shell.pan(600, 300, 0, i32::MAX);
+    while d.shell.glide(100) {}
+    d.shell.pan(600, 300, 0, 30);
+    assert_eq!(tap(&mut d), 3);
+}
+
+/// Space presses what has the focus, and other letters are for the agent, unless it's an input.
+#[test]
+fn no_letter_is_lost() {
+    let mut d = Desk::new("Count", "let state = {n: 0}; function view() { return [{type: 'button', label: 'More', action: () => state.n++}, {type: 'input', name: 'note'}] }");
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Char(' '));
+    assert_eq!(d.data("Count")["n"], 1);
+    d.key(Key::Char('h'));
+    d.key(Key::Char(' '));
+    d.key(Key::Char('o'));
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert_eq!(d.data("Count")["n"], 1);
+}
+
+/// What the agent says is put away or opened by a press, and that too can be taken back.
+#[test]
+fn a_press_on_the_bubble_waits() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/nonsense");
+    let said = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(5) {}
+        d.shell.read().into_iter().find(|r| r.role == Role::Said).map(|r| (r.rect.x + 9, r.rect.y + 9))
+    };
+    d.draw();
+    d.shell.glide(300);
+    d.draw();
+    let at = d.shell.read().into_iter().find(|r| r.role == Role::Said).map(|r| (r.rect.x + 9, r.rect.y + 9)).unwrap();
+    assert_eq!(d.shell.down(at.0, at.1, d.rt.state()), None);
+    d.shell.up(9, 400, d.rt.state());
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Said), "it's gone, though someone thought better of it");
+    d.shell.down(at.0, at.1, d.rt.state());
+    d.shell.up(at.0, at.1, d.rt.state());
+    assert_eq!(said(&mut d), None);
+}
+
+/// A finished text has no word alone on its last line, and lines of a title are about as long as
+/// each other. It takes no more lines than it has to, and nothing of it is lost.
+#[test]
+fn lines_break_well() {
+    let mut fonts = Fonts::new();
+    let mut rng = Rng::new(7);
+    let words = ["a", "of", "them", "remind", "conversation", "9:00.", "möglich", "\n", "unbelievablylongwords"];
+    let mut better = 0;
+    for n in 0..600 {
+        let text = (0..rng.below(24)).map(|_| *rng.pick(&words)).collect::<Vec<_>>().join(" ");
+        let (width, even) = (60 + rng.below(400) as i32, n % 2 == 0);
+        let plain = fos_ui::wrap(&mut fonts, Style::BODY, &text, width);
+        let well = fos_ui::wrap_well(&mut fonts, Style::BODY, &text, width, even);
+        let bare = |lines: &[String]| lines.concat().replace(' ', "");
+        assert_eq!((well.len(), bare(&well)), (plain.len(), bare(&plain)), "{text:?} at {width}");
+        assert!(well.iter().all(|l| fonts.width(Style::BODY, l) <= width + 1), "{well:?} at {width}");
+        better += (well != plain) as u32;
+    }
+    assert!(better > 50, "only {better}");
+    let said = "Added. I'll remind you on Friday at 9:00.";
+    assert_eq!(fos_ui::wrap(&mut fonts, Style::BODY, said, 250).last().unwrap(), "9:00.");
+    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
+    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
+}
+
+/// What is as round as can be and has only a width is a circle, and a button is as high as the
+/// field beside it, however a model wrote them.
+#[test]
+fn small_things_are_put_right() {
+    let mut fonts = Fonts::new();
+    let mut panels = |tree: serde_json::Value| -> Vec<Rect> {
+        let node: Node = serde_json::from_value(tree).unwrap();
+        let scene = layout(&node, 600, &mut fonts, &Theme::DARK, &Live(&State::default(), 0), &BTreeMap::new(), None);
+        scene.ops.into_iter().filter_map(|op| if let Op::Panel { rect, .. } = op { Some(rect) } else { None }).collect()
+    };
+    let round = panels(serde_json::json!({"type": "box", "flow": "row", "children": [{"type": "box", "width": 56, "radius": 999, "pad": 14, "fill": "#ff0000", "children": [{"type": "text", "text": "AM"}]}]}));
+    assert!(round.iter().any(|r| (r.w, r.h) == (56, 56)), "{round:?}");
+    let row = panels(serde_json::json!({"type": "box", "flow": "row", "children": [{"type": "input", "name": "card"}, {"type": "box", "pad": [8, 16], "radius": 12, "fill": "accent", "action": {"do": "undo"}, "children": [{"type": "text", "text": "Add"}]}]}));
+    assert!(row.len() == 2 && (row[0].y, row[0].h) == (row[1].y, row[1].h), "{row:?}");
+}
+
+/// Without motion, the conversation is there without growing, and one picture fades into the other.
+#[test]
+fn calm_things_fade() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.shell.calm(true);
+    let settle = |d: &mut Desk| for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    };
+    settle(&mut d);
+    let closed = d.draw();
+    d.key(Key::Agent);
+    let mut on_the_way = vec![];
+    for _ in 0..6 {
+        on_the_way.push(d.draw());
+        d.shell.glide(16);
+    }
+    settle(&mut d);
+    let open = d.draw();
+    let green = |px: &[u32], i: usize| (px[i] >> 8 & 0xff) as i32;
+    // Nothing is anywhere on the way that isn't between where it was and where it will be.
+    for px in &on_the_way {
+        let far = (0..px.len()).filter(|&i| green(px, i) < green(&closed, i).min(green(&open, i)) - 3 || green(px, i) > green(&closed, i).max(green(&open, i)) + 3).count();
+        // Only the caret and the light in the round button.
+        assert!(far < 1500, "{far} pixels are elsewhere");
+    }
+    assert!(on_the_way[3] != closed && on_the_way[3] != open, "it only cuts");
+}
+
+/// What is said stays while someone points at it, and a moment longer.
+#[test]
+fn nothing_goes_while_you_point_at_it() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/nonsense");
+    let said = |d: &mut Desk| {
+        d.draw();
+        d.shell.read().into_iter().find(|r| r.role == Role::Said && r.text.contains("nonsense")).map(|r| (r.rect.x + 9, r.rect.y + 9))
+    };
+    said(&mut d);
+    d.shell.glide(300);
+    let at = said(&mut d);
+    d.shell.hover(at);
+    for _ in 0..600 {
+        d.shell.glide(100);
+    }
+    assert!(said(&mut d).is_some(), "it went away under the pointer");
+    d.shell.hover(None);
+    d.shell.glide(1500);
+    assert!(said(&mut d).is_some(), "it went away at once");
+    for _ in 0..80 {
+        d.shell.glide(100);
+    }
+    assert_eq!(said(&mut d), None);
+}
+
+/// With nothing to edit, the keys that lead to an end lead to that of the page.
+#[test]
+fn a_page_has_a_start_and_an_end() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'heading', text: 'Top'}, {type: 'box', height: 3000, fill: '#0000ff'}] }");
+    let at = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {}
+        d.shell.read().iter().find(|r| r.text == "Top").unwrap().rect.y
+    };
+    let top = at(&mut d);
+    d.key(Key::PageDown);
+    assert!((300..H - 48).contains(&(top - at(&mut d))));
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(top - at(&mut d) > 2300);
+    d.key(Key::Edit(Edit::Move(To::Start)));
+    assert_eq!(at(&mut d), top);
+    // While someone types, they are for the text.
+    d.key(Key::Char('x'));
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert_eq!(at(&mut d), top);
+}
+
+/// In the conversation, each thing that was said is heard where it is, and the prompt where that is.
+#[test]
+fn a_conversation_is_heard_where_it_is() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    ["one", "two", "three"].iter().for_each(|n| d.typed(&format!("/rm {n}")));
+    d.key(Key::Agent);
+    for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    }
+    let all = d.shell.read();
+    let of = |text: &str| all.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).rect;
+    let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
+    assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
+}
+
+/// The focus stays on the same button when others come or go. If it's gone, Enter presses nothing
+/// else, and Tab goes on from where it was.
+#[test]
+fn the_focus_follows_what_it_is_on() {
+    let code = "let state = {rows: ['a', 'b', 'c'], done: false};
+        function view() { return [...state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r, width: 90}, {type: 'button', label: 'Remove', action: () => { state.rows = state.rows.filter(o => o !== r) }}]})),
+            {type: 'button', label: state.done ? 'Done' : 'Do it', action: () => { state.done = !state.done }},
+            {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }}] }";
+    let mut d = Desk::new("Rows", code);
+    let on = |d: &mut Desk| {
+        d.draw();
+        let all = d.shell.read();
+        let at = all.iter().position(|r| r.here)?;
+        Some(if all[at].text == "Remove" { all[at - 1].text.clone() } else { all[at].text.clone() })
+    };
+    let tab = |d: &mut Desk| {
+        d.key(Key::Tab);
+        on(d)
+    };
+    assert_eq!(on(&mut d), None);
+    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+    // Something comes above it. As one of several with this name it could be any of them now, so
+    // nothing has the focus, and Tab goes on where it was.
+    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+    d.pass(50);
+    assert_eq!(on(&mut d), None);
+    assert_eq!(tab(&mut d).as_deref(), Some("b"));
+    // It goes away itself.
+    d.key(Key::Enter);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(["new", "a", "c"]));
+    assert_eq!(on(&mut d), None);
+    d.key(Key::Enter);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(["new", "a", "c"]));
+    assert_eq!(tab(&mut d).as_deref(), Some("c"));
+    // It says something else.
+    assert_eq!(tab(&mut d).as_deref(), Some("Do it"));
+    d.key(Key::Enter);
+    assert_eq!(on(&mut d).as_deref(), Some("Done"));
+
+    // The same in one card, where all of them share the words around them.
+    let mut d = Desk::new("Rows", &code.replace("return [", "return {type: 'card', children: [").replace("}] }", "}]} }"));
+    d.draw();
+    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+    d.pass(50);
+    assert_eq!(on(&mut d), None);
+    assert_eq!(tab(&mut d).as_deref(), Some("b"));
+
+    // Another one is in its place, of the same name, whether the others stayed or not.
+    for rows in ["['a', 'c', 'z']", "['a', 'e', 'c']"] {
+        let mut d = Desk::new("Rows", &code.replace("['new', ...state.rows]", rows));
+        d.draw();
+        assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+        d.pass(50);
+        assert_eq!(on(&mut d), None, "{rows}");
+    }
+
+    // What says which one it is can be far from it: the name of a group, or names above all of them.
+    let groups = "let state = {all: ['Tea', 'Milk'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(g => ({type: 'column', children: [{type: 'heading', text: g}, ...['Monday', 'Tuesday'].map(t =>
+            ({type: 'row', children: [{type: 'text', text: t}, {type: 'button', label: 'Remove', action: () => { state.gone.push(g + t) }}]}))]})) }";
+    let days = "let state = {all: ['Mon', 'Tue', 'Wed'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return [{type: 'row', children: state.all.map(t => ({type: 'text', text: t}))},
+            {type: 'row', children: state.all.map(t => ({type: 'button', label: 'Book', action: () => { state.gone.push(t) }}))}, {type: 'text', text: 'Times are local'}] }";
+    // A row can lose its button, or there is nothing but icons.
+    let some = "let state = {all: ['Tea', 'Milk'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'row', children: [{type: 'text', text: t.replace('!', '')}, ...(t.includes('!') ? [] : [{type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}])]})) }";
+    let icons = "let state = {all: ['a', 'b', 'c'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'box', pad: 12, children: [{type: 'icon', name: 'x'}], action: () => { state.gone.push(t) }})) }";
+    let beside = "let state = {all: ['sun', 'moon'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'row', children: [{type: 'icon', name: t}, {type: 'button', label: 'Choose', action: () => { state.gone.push(t) }}]})) }";
+    // A day that is taken has an empty place.
+    let week = "let state = {all: ['Mon', 'Wed'], gone: []}; const days = ['Mon', 'Tue', 'Wed'], actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200], children: [...days.map(t => ({type: 'text', text: t})),
+            ...days.map(t => state.all.includes(t) ? {type: 'button', label: 'Book', action: () => { state.gone.push(t) }} : {type: 'box', height: 40})]} }";
+    // Only names move to other places, above buttons that stay.
+    let names = "let state = {all: ['Tea', 'Milk', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200], children: [...state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+            ...state.all.map(t => ({type: 'button', label: 'Go', action: () => { state.gone.push(t) }}))]} }";
+    // The same in columns that are narrower than how much wider a number can get.
+    let narrow = names.replace("200, 200, 200], children: [", "40, 40, 40], gap: 0, children: [").replace("['Tea', 'Milk', '']", "['A', 'B', '']");
+    // Names that only move up or down, beside a button that stays.
+    let down = "let state = {all: ['Tea', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'row', align: 'start', children: [{type: 'column', children: state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20})},
+            ...[0, 1].map(i => ({type: 'button', label: 'Go', action: () => { state.gone.push(state.all[i]) }}))]} }".to_string();
+    // What it's called isn't drawn: a colour, an icon that all have, and a name that is cut.
+    let called = |row: &str| "let state = {all: ['Pick red', 'Pick blue', 'Pick green'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => (ROW)) }".replace("ROW", row);
+    let colours = called("{type: 'box', height: 40, fill: t.split(' ')[1], label: t, action: () => { state.gone.push(t) }, children: []}").replace("t.split(' ')[1]", "{red: '#ff0000', blue: '#0000ff', green: '#00ff00', gold: '#ffcc00'}[t.split(' ')[1]]");
+    let icons_called = called("{type: 'box', pad: 12, label: t, action: () => { state.gone.push(t) }, children: [{type: 'icon', name: 'x'}]}");
+    let cut = called("{type: 'row', children: [{type: 'box', height: 20, children: [{type: 'text', lines: 1, width: 90, text: 'An appointment to ' + t}]}, {type: 'button', label: 'Go', action: () => { state.gone.push(t) }}]}");
+    let (other, same) = (vec!["Pick red", "Pick green", "Pick gold"], vec!["Pick red", "Pick blue", "Pick green"]);
+    let inputs = called("{type: 'row', children: [{type: 'input', name: 'f' + state.all.indexOf(t), placeholder: 'How much of ' + t, value: '1'}, {type: 'button', label: 'Save', action: () => { state.gone.push(t) }}]}");
+    // Rows that are too low for the second text.
+    let hidden = called("{type: 'box', gap: 8, action: () => { state.gone.push(t) }, children: [{type: 'text', text: 'Meeting'}, {type: 'text', text: t}]}")
+        .replace("return ", "return {type: 'box', flow: 'grid', columns: 1, rows: {count: 3, size: 28}, children: ").replace("})) }", "}))} }");
+    for (code, tabs, then, pressed) in [
+        (inputs.as_str(), 4, other.clone(), None),
+        (&inputs, 4, same.clone(), Some("Pick blue")),
+        (&hidden, 2, other.clone(), None),
+        (&hidden, 2, same.clone(), Some("Pick blue")),
+        (colours.as_str(), 2, other.clone(), None),
+        (&colours, 2, same.clone(), Some("Pick blue")),
+        (&icons_called, 2, other.clone(), None),
+        (&icons_called, 2, same.clone(), Some("Pick blue")),
+        (&cut, 2, other, None),
+        (&cut, 2, same, Some("Pick blue")),
+        (names, 1, vec!["", "Tea", "Milk"], None),
+        (&narrow, 2, vec!["", "A", "B"], None),
+        (&narrow, 2, vec!["A", "B", ""], Some("B")),
+        (&down, 1, vec!["", "Tea"], None),
+        (&down, 1, vec!["Tea", ""], Some("Tea")),
+        (names, 2, vec!["Tea", "Milk", ""], Some("Milk")),
+        (some, 1, vec!["Tea!", "Eggs", "Milk"], None),
+        (some, 1, vec!["Tea", "Milk"], Some("Tea")),
+        (icons, 2, vec!["c"], None),
+        (beside, 2, vec!["sun", "star"], None),
+        (beside, 1, vec!["moon", "sun"], None),
+        (beside, 2, vec!["sun", "moon"], Some("moon")),
+        (week, 1, vec!["Tue", "Wed"], None),
+        (week, 2, vec!["Mon", "Wed"], Some("Wed")),
+        (groups, 2, vec!["Tea", "Eggs", "Milk"], None),
+        (groups, 2, vec!["Eggs", "Tea", "Milk"], None),
+        (groups, 2, vec!["Milk"], None),
+        (days, 3, vec!["Tue", "Wed", "Thu"], None),
+        (days, 3, vec!["Mon", "Tue", "Wed"], Some("Wed")),
+    ] {
+        // The same goes with a clock on the page, and for every way to press it.
+        let clock = code.replace("state.all = w.all", "state.all = w.all; state.at++").replace("let state = {", "let state = {at: 1, ").replace("function view()", "function rest()")
+            + " function view() { return {type: 'box', children: [{type: 'text', text: 'Updated ' + (state.at === 1 ? 0 : 1048576) + ' times'}].concat(rest())} }";
+        for (code, how) in [code, &clock].into_iter().flat_map(|c| ["key", "choose", "press", "tap"].map(|how| (c, how))) {
+            let mut d = Desk::new("All", code);
+            d.draw();
+            (0..tabs).for_each(|_| d.key(Key::Tab));
+            d.draw();
+            while d.shell.glide(100) {}
+            let (n, heard) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.here).unwrap();
+            if code.contains("label: t,") {
+                assert_eq!(heard.text, "Pick blue");
+            }
+            let (x, y) = (heard.rect.x + 9, heard.rect.y + 9);
+            match how {
+                "press" => assert_eq!(d.shell.down(x, y, d.rt.state()), None),
+                "tap" => d.shell.finger(Some((x, y))),
+                _ => {}
+            }
+            d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+            d.pass(50);
+            d.draw();
+            let does = match how {
+                "key" => d.shell.key(Key::Enter, d.rt.state()),
+                "choose" => d.shell.choose(n, &heard.key, d.rt.state()),
+                "press" => d.shell.up(x, y, d.rt.state()),
+                _ => {
+                    d.shell.finger(None);
+                    d.shell.click(x, y, d.rt.state())
+                }
+            };
+            d.carry_out(does);
+            assert_eq!(d.data("All")["gone"], serde_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}, by {how}: {code}");
+        }
+    }
+
+    // It says something else, as a switch does, but the names above moved too.
+    let switch = "let state = {all: ['Tea', 'Milk', ''], on: ['Switched on', 'Off', 'Switched on', 'Off'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all; state.on[1] = 'Switched on' }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [60, 60, 60, 60], gap: 0, children: [...[...state.all, 'All'].map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+            ...state.on.map((s, i) => ({type: 'button', label: s, action: () => { state.gone.push(i) }}))]} }";
+    for (then, pressed) in [(["", "Tea", "Milk"], vec![]), (["Tea", "Milk", ""], vec![1])] {
+        let mut d = Desk::new("All", switch);
+        d.draw();
+        (0..2).for_each(|_| d.key(Key::Tab));
+        d.draw();
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        d.key(Key::Enter);
+        assert_eq!(d.data("All")["gone"], serde_json::json!(pressed), "{then:?}");
+    }
+
+    // One that is scrolled out of sight in a box has its name too, so it's still one of several.
+    let list = "let state = {all: ['a', 'b', 'c', 'd', 'e'], gone: []}; const actions = {next: {about: 'go on', run() { state.all = ['b', 'c', 'd', 'e', 'f'] }}};
+        function view() { return {type: 'box', scroll: true, height: 172, children: state.all.map(t => ({type: 'box', flow: 'row', height: 44, children: [{type: 'text', text: t}, {type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}]}))} }";
+    for choose in [false, true] {
+        let mut d = Desk::new("List", list);
+        d.draw();
+        d.key(Key::Tab);
+        d.draw();
+        let first = |d: &Desk| d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Remove").expect("it has its name");
+        let at = first(&d).1.rect;
+        d.shell.pan(at.x + 1, at.y + at.h / 2, 0, 900);
+        d.draw();
+        let (n, heard) = first(&d);
+        assert!(heard.here && heard.rect.is_empty(), "it's still in sight: {heard:?}");
+        assert_eq!(d.shell.read().iter().filter(|r| r.text == "Remove").count(), 5);
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "List", "action": "next"})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        if choose {
+            assert_eq!(d.shell.choose(n, &heard.key, d.rt.state()), None);
+        } else {
+            d.key(Key::Enter);
+        }
+        assert_eq!(d.data("List")["gone"], serde_json::json!([]));
+    }
+
+    // A number that goes on keeps it, also to one that is on the page already.
+    let counts = "let state = {n: [3, 4]}; function view() { return state.n.map((n, i) => ({type: 'row', children: [{type: 'text', text: 'Some'}, {type: 'text', text: '' + n}, {type: 'button', label: 'More', action: () => { state.n[i]++ }}]})) }";
+    let mut d = Desk::new("Counts", counts);
+    d.draw();
+    d.key(Key::Tab);
+    for _ in 0..3 {
+        d.key(Key::Enter);
+        d.draw();
+    }
+    assert_eq!(d.data("Counts")["n"], serde_json::json!([6, 4]));
+
+    // All around it changes, but there is only one.
+    let quiz = "let state = {n: 0}; let asked = ['Is it far?', 'Is it cold?', 'Is it late?'];
+        function view() { return {type: 'card', children: [{type: 'text', text: asked[state.n]}, {type: 'button', label: 'Next', action: () => { state.n = (state.n + 1) % 3 }}]} }";
+    let mut d = Desk::new("Quiz", quiz);
+    d.draw();
+    d.key(Key::Tab);
+    for n in 1..3 {
+        d.key(Key::Enter);
+        assert_eq!(d.data("Quiz")["n"], n);
+        d.draw();
+    }
+}
+
+/// In the past, going back to now takes away the button that did it. And the timeline is heard
+/// above what it's for, where pressing it doesn't go to a time that nobody chose.
+#[test]
+fn history_is_walked_with_the_keyboard() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    ["one", "two", "three"].iter().for_each(|n| d.typed(&format!("/rm {n}")));
+    d.key(Key::F(3));
+    d.draw();
+    let at = |d: &Desk, text: &str| d.shell.read().iter().position(|r| r.text.starts_with(text));
+    let (line, search) = (at(&d, "Timeline").unwrap(), at(&d, "Search").unwrap());
+    assert!(0 < line && line < search, "{:?}", d.shell.read());
+    let said = d.shell.read()[line].key.clone();
+    assert!(d.shell.choose(line, &said, d.rt.state()).is_none());
+    d.draw();
+    assert!(d.shell.read()[line].here && d.shell.moment().is_none());
+    assert_eq!(d.shell.read()[line].role, Role::Timeline(100));
+    d.key(Key::Left);
+    d.draw();
+    assert!(d.shell.moment().is_some());
+    assert!(matches!(d.shell.read()[line].role, Role::Timeline(1..100)));
+    let back = at(&d, "Back to now").unwrap();
+    let press = d.shell.choose(back, &d.shell.read()[back].key, d.rt.state());
+    d.carry_out(press);
+    d.pass(50);
+    d.draw();
+    assert!(d.shell.moment().is_none());
+    assert!(at(&d, "Search").is_some_and(|i| !d.shell.read()[i].here));
+
+    // Whoever hears it and then uses the keyboard goes on from what was heard.
+    let earlier = at(&d, "Earlier").unwrap();
+    d.shell.stand(earlier, &d.shell.read()[earlier].key, d.rt.state());
+    d.draw();
+    assert!(d.shell.read()[earlier].here && d.shell.moment().is_none());
+
+    // By keyboard, Tab goes on where the button was, and what a search finds is said.
+    let press = |d: &mut Desk, wanted: &str| {
+        for _ in 0..20 {
+            d.key(Key::Tab);
+            d.draw();
+            if d.shell.read().iter().any(|r| r.here && r.text == wanted) {
+                d.key(Key::Enter);
+                d.pass(50);
+                return drop(d.draw());
+            }
+        }
+        panic!("no {wanted}");
+    };
+    d.key(Key::Esc);
+    press(&mut d, "Earlier");
+    assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text.starts_with("How it was on")));
+    press(&mut d, "Back to now");
+    assert!(!d.shell.read().iter().any(|r| r.here || r.role == Role::News));
+    d.key(Key::Tab);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.here && r.text == "Search what happened"), "{:?}", d.shell.read());
+    "zzz".chars().for_each(|c| d.key(Key::Char(c)));
+    press(&mut d, "Search");
+    assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text == "Nothing found for zzz"));
+}
+
+/// Undo sits beside what the agent said, however long that is and however narrow the screen.
+#[test]
+fn undo_has_room_beside_every_answer() {
+    let mut shown = 0;
+    for words in 4..16 {
+        let mut rt = runtime();
+        let mut shells = [320, 340, 360, 390, 430, 700, W].map(|w| (w, Shell::new(rt.state())));
+        rt.submit(1000, Actor::User, Command::Prompt { text: "write it down".into() }).unwrap();
+        for s in rt.pump(1000).unwrap() {
+            let done = serde_json::json!({"say": "Wrote it down. ".repeat(words), "commands": [{"do": "file.write", "path": "a.md", "content": "x"}], "done": true});
+            rt.effect_done(1000, s.id, EffectResult::Ok(done.to_string())).unwrap();
+        }
+        for (w, shell) in &mut shells {
+            let w = *w;
+            let (mut px, mut fonts) = (vec![0; (w * H) as usize], Fonts::new());
+            for _ in 0..3 {
+                // This is where the layer itself looks whether something sticks out.
+                shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, w, H, w as usize), &mut fonts);
+                while shell.glide(40) {}
+            }
+            let undo = shell.read().into_iter().find(|r| r.text.starts_with("Undo")).map(|r| r.rect);
+            shown += undo.is_some_and(|r| r.x > 16 && r.x + r.w < w - 16) as u32;
+        }
+    }
+    assert_eq!(shown, 12 * 7);
+}
+
+/// Every row has the same button. If the rows move while one is held, or after it was heard, the
+/// press isn't for the one that is there now. A clock that goes on beside it changes nothing.
+#[test]
+fn a_press_is_for_the_button_that_was_there() {
+    let code = "let state = {rows: ['a', 'b', 'c', 'd', 'e', 'f'], secs: 10, gone: []};
+        function view() { return [...state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r + ' ' + state.secs, width: 90}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})),
+            {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }},
+            {type: 'button', label: 'Swap', action: () => { state.rows = [...state.rows].reverse() }},
+            {type: 'button', label: 'Tick', action: () => { state.secs++ }}] }";
+    // Rows that only differ in an icon.
+    let icons = code.replace("'a', 'b', 'c', 'd', 'e', 'f'", "'sun', 'moon', 'star', 'plus', 'minus', 'circle'").replace("'new'", "'square'").replace("{type: 'text', text: r + ' ' + state.secs, width: 90}", "{type: 'icon', name: r}, {type: 'text', text: 'At ' + state.secs}");
+    assert!(icons.contains("name: r"));
+    // Cards that only differ in a number, and whose button is on a line of its own.
+    let cards = code.replace("'a', 'b', 'c', 'd', 'e', 'f'", "'1', '2', '3', '4', '5', '6'").replace("'new'", "'0'").replace("{type: 'row', children", "{type: 'card', children").replace("', width: 90}", "'}");
+    assert_ne!(cards, code);
+    let columns = cards.replace("{type: 'card', children", "{type: 'column', children");
+    for (code, (between, gone)) in [code, &cards, &columns, &icons].into_iter().flat_map(|c| [("Tick", 1), ("New", 0), ("Swap", 0)].map(|b| (c, b))) {
+        let find = |d: &mut Desk| {
+            d.draw();
+            while d.shell.glide(100) {}
+            d.draw();
+            d.shell.read().into_iter().enumerate().filter(|(_, r)| r.text == "Remove").nth(1).unwrap()
+        };
+        let change = |d: &mut Desk| {
+            let press = serde_json::from_value(serde_json::json!({"button": between})).unwrap();
+            d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press }).unwrap();
+            d.pass(50);
+            d.draw();
+        };
+        let mut d = Desk::new("Rows", code);
+        let (_, heard) = find(&mut d);
+        let (x, y) = (heard.rect.x + 9, heard.rect.y + 9);
+        assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+        change(&mut d);
+        let up = d.shell.up(x, y, d.rt.state());
+        d.carry_out(up);
+        assert_eq!(d.data("Rows")["gone"].as_array().unwrap().len(), gone, "{between}, with a mouse");
+
+        let mut d = Desk::new("Rows", code);
+        let (n, heard) = find(&mut d);
+        change(&mut d);
+        let chosen = d.shell.choose(n, &heard.key, d.rt.state());
+        // A clock doesn't count, unless its lines differ in nothing else.
+        assert_eq!(chosen.is_some(), between == "Tick" && code.contains("'a'"), "{between}, by someone who hears it");
+
+        let mut d = Desk::new("Rows", code);
+        find(&mut d);
+        d.shell.finger(Some((x, y)));
+        change(&mut d);
+        d.shell.finger(None);
+        let tap = d.shell.click(x, y, d.rt.state());
+        d.carry_out(tap);
+        assert_eq!(d.data("Rows")["gone"].as_array().unwrap().len(), gone, "{between}, with a finger");
+
+        let (n, heard) = find(&mut d);
+        let chosen = d.shell.choose(n, &heard.key, d.rt.state());
+        assert!(chosen.is_some());
+
+        // With the keyboard, it's the one that had the focus, or none.
+        let mut d = Desk::new("Rows", code);
+        d.draw();
+        (0..2).for_each(|_| d.key(Key::Tab));
+        assert_eq!(d.shell.read().iter().find(|r| r.here).map(|r| r.text.as_str()), Some("Remove"));
+        change(&mut d);
+        d.key(Key::Enter);
+        let gone = d.data("Rows")["gone"].clone();
+        let was = if code.contains("'a'") { "b" } else if code.contains("'sun'") { "moon" } else { "2" };
+        assert!(gone == serde_json::json!([]) || gone == serde_json::json!([was]), "{between}, with the keyboard: {gone}");
+        assert!(between != "Tick" || gone != serde_json::json!([]), "a clock took the focus away");
+    }
+
+    // A picture and the text it was are not the same, and neither is another picture.
+    let art = "let state = {on: 'two', n: 0}; function view() { return [state.on === 'text' ? {type: 'text', text: 'Soon', height: 200} : {type: 'canvas', width: 200, height: 200, shapes: [], action: state.on === 'one' ? () => { state.n++ } : {do: 'file.write', path: 'two', content: 'x'}}, {type: 'button', label: 'text', action: () => { state.on = 'text' }}, {type: 'button', label: 'one', action: () => { state.on = 'one' }}, {type: 'button', label: 'Score ' + state.n, action: () => { state.n++ }}] }";
+    for (first, then, count) in [("text", "one", 0), ("two", "one", 0), ("one", "one", 1)] {
+        let mut d = Desk::new("Art", &art.replace("on: 'two'", &format!("on: '{first}'")));
+        d.draw();
+        while d.shell.glide(100) {}
+        let top = d.shell.read().into_iter().find(|r| r.text == "text").unwrap().rect;
+        let (x, y) = (top.x + 9, top.y - 60);
+        d.shell.finger(Some((x, y)));
+        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Art".into(), press: serde_json::from_value(serde_json::json!({"button": then})).unwrap() }).unwrap();
+        d.pass(50);
+        d.draw();
+        d.shell.finger(None);
+        let tap = d.shell.click(x, y, d.rt.state());
+        d.carry_out(tap);
+        assert_eq!(d.data("Art")["n"], count, "{first}, then {then}");
+    }
+
+    // Two beside each other share all that is on their line.
+    let mut d = Desk::new("Ask", "let state = {said: []}; function view() { return {type: 'row', children: [{type: 'button', label: 'Yes', action: () => { state.said.push('yes') }}, {type: 'button', label: 'No', action: () => { state.said.push('no') }}]} }");
+    d.draw();
+    let at = |d: &Desk, text: &str| d.shell.read().into_iter().find(|r| r.text == text).map(|r| (r.rect.x + 9, r.rect.y + 9)).unwrap();
+    for (from, to, said) in [("Yes", "No", 0), ("No", "Yes", 0), ("No", "No", 1)] {
+        let (from, to) = (at(&d, from), at(&d, to));
+        assert_eq!(d.shell.down(from.0, from.1, d.rt.state()), None);
+        d.shell.drag(to.0, to.1);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        d.carry_out(up);
+        assert_eq!(d.data("Ask")["said"].as_array().unwrap().len(), said);
+    }
 }

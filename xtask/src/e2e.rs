@@ -31,6 +31,7 @@ pub const CASES: &[Case] = &[
     ("bad-net", hostile_network),
     ("restart", restart_and_shutdown),
     ("mouse", mouse_presses_a_button),
+    ("sharp", a_sharp_screen_is_drawn_sharp),
     ("texts", knows_where_its_texts_are),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
@@ -488,6 +489,41 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
     m.move_mouse(-226, -390);
+    let from = m.seen.len();
+    m.click();
+    m.expect_after(from, "user      view Today opened");
+}
+
+/// A screen with twice as many pixels shows the same at the same size, only sharper, and a press
+/// lands where the pointer is.
+fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
+    m.sharp = true;
+    m.share_memory = true;
+    boot_online(m);
+    m.type_line("plan my day");
+    m.expect("view Today opened");
+    thread::sleep(Duration::from_millis(900));
+    let picture = m.picture.lock().unwrap().unwrap();
+    assert_eq!((picture.width, picture.height), (2560, 1600));
+    m.screenshot("7-sharp");
+    // This format has the colours as they are, after a short header.
+    let path = m.dir.join("sharp.ppm");
+    m.qmp("screendump", serde_json::json!({"filename": path.to_str()}));
+    let shot = fs::read(path).unwrap();
+    let colours = &shot[shot.len() - 3 * 2560 * 1600..];
+    let at = |x: usize, y: usize| &colours[3 * (2560 * y + x)..][..3];
+    // Drawn for one pixel and then doubled, every block of two by two would be of one colour.
+    let mixed = (0..800).flat_map(|y| (0..1280).map(move |x| (2 * x, 2 * y)));
+    let mixed = mixed.filter(|&(x, y)| at(x, y) != at(x + 1, y)).count();
+    assert!(mixed > 5000, "only {mixed} blocks are sharp");
+    // The same way as in `mouse_presses_a_button`, with every step twice as long.
+    m.move_mouse(386, 700);
+    m.click();
+    thread::sleep(Duration::from_millis(900));
+    m.move_mouse(-926, -412);
+    m.click();
+    thread::sleep(Duration::from_millis(900));
+    m.move_mouse(-452, -780);
     let from = m.seen.len();
     m.click();
     m.expect_after(from, "user      view Today opened");

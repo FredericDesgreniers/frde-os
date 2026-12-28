@@ -1,11 +1,13 @@
 //! Looking at the past: the state as it was at any moment that is still kept.
 use crate::{
     archive::{read_state, words},
+    diary::{told_at_all, Told},
     state::{summary, State},
     types::*,
 };
 use alloc::{string::String, vec, vec::Vec};
 use fos_app::Input;
+use serde::{Deserialize, Serialize};
 use fos_log::{
     history::{marked, Entry, Kind, Moment, TIERS},
     BlockDevice, Cursor, Log, Piece,
@@ -229,11 +231,13 @@ pub trait Past {
 }
 
 /// Something that a search found.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hit {
     pub event: u64,
     pub at: u64,
     pub line: String,
+    /// The same for people.
+    pub told: Told,
 }
 
 /// Events before number `before` with all these words, newest first, and
@@ -251,7 +255,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
         let line = summary(ev, None);
         let has: Vec<String> = words(&line).collect();
         let all = marks.iter().all(|w| has.contains(w)) && numbers.iter().all(|n| line.contains(n));
-        all.then_some(Hit { event: n, at: ev.at, line })
+        all.then(|| Hit { event: n, at: ev.at, line, told: told_at_all(ev) })
     };
     for mut at in [Some(log.live()), log.unarchived()].into_iter().flatten() {
         let mut found = vec![];

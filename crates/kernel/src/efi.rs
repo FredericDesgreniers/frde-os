@@ -19,6 +19,9 @@ const BS_LOCATE_PROTOCOL: usize = 37;
 const RT_GET_TIME: usize = 0;
 const RT_RESET: usize = 10;
 
+/// From this many lines, a unit is two pixels.
+const SHARP: u32 = 1600;
+
 const CONVENTIONAL: u32 = 7;
 const MMIO: u32 = 11;
 const MMIO_PORT: u32 = 12;
@@ -38,6 +41,12 @@ pub struct Screen {
     pub bytes: u64,
     /// Red and blue are swapped compared with our XRGB buffer.
     pub swap: bool,
+}
+impl Screen {
+    /// How many pixels to a unit. On a screen with this many, a unit of one would be too small to read.
+    pub fn scale(&self) -> i32 {
+        if self.height >= SHARP as i32 { 2 } else { 1 }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,11 +100,13 @@ unsafe fn screen(boot: usize) -> Option<Screen> {
         return None;
     }
     let g = &*gop;
+    // A screen this sharp stays as the firmware set it, since anything less would be blurry on it.
+    let sharp = !(*g.mode).info.is_null() && (*(*g.mode).info).height >= SHARP;
     for i in 0..(*g.mode).max {
         let (mut size, mut info) = (0, ptr::null());
         if (g.query)(gop, i, &mut size, &mut info) == 0 {
             let m = &*info;
-            if (m.width, m.height) == (1280, 800) && m.format < 2 {
+            if (m.width, m.height) == (1280, 800) && m.format < 2 && !sharp {
                 (g.set)(gop, i);
                 break;
             }

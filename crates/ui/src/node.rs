@@ -356,6 +356,11 @@ impl Node {
         (picture && !boxes).then(|| self.wants().max(400))
     }
 
+    /// Whether a page made of this starts with its title, which brings its own room above it.
+    pub fn is_titled(&self) -> bool {
+        matches!(self, Node::Column { children } if matches!(children.first(), Some(Node::Heading { .. })))
+    }
+
     /// The most room that a page made of this takes. One box can ask for more or less with `max`.
     pub fn page(&self) -> i32 {
         match self {

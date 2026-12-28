@@ -470,7 +470,8 @@ fn a_new_tab_shows_no_old_words() {
     assert!(new(true) == new(false));
 }
 
-/// A search from there finds the same as one in the tab with the disk.
+/// A search from there finds the same as one in the tab with the disk. These screens are as low as
+/// a phone's on its side, where the welcome doesn't hide the page.
 #[test]
 fn every_tab_can_search_the_past() {
     let mut b = two();
@@ -492,7 +493,10 @@ fn every_tab_can_search_the_past() {
     }
     assert!(b.picture("a") != before, "the search showed nothing");
     assert!(b.picture("b") == b.picture("a"));
-    // The same search later finds more.
+    // The same search later finds more, further down.
+    for tab in ["a", "b"] {
+        b.event(tab, Event::Pan(160, 100, 0, 200));
+    }
     b.command("b", serde_json::json!({"do": "file.write", "path": "more", "content": "x"}));
     b.run(100);
     before = b.picture("a");
@@ -890,16 +894,28 @@ fn a_new_tab_keeps_the_screen_it_used() {
 #[test]
 fn every_tab_reaches_its_own_page() {
     let mut b = two();
+    let last = |b: &mut Browser, tab: &str| {
+        // Twice, as some of them put others away.
+        for n in (1..=6).chain(1..=6) {
+            b.keys(tab, &["Escape"]);
+            b.keys(tab, &vec!["BackTab"; n]);
+            b.keys(tab, &["Enter"]);
+            b.run(2);
+            b.keys(tab, &["F1", "Escape"]);
+            b.run(1);
+        }
+        let mut asked = std::mem::take(&mut b.outside);
+        asked.retain(|(_, o)| !matches!(o, Outside::Open(_)));
+        asked.dedup();
+        asked
+    };
     for tab in ["a", "b"] {
         b.keys(tab, &["h", "e", "y", "All", "Cut"]);
         b.run(1);
         assert_eq!(std::mem::take(&mut b.copied), [(tab.to_string(), "hey".to_string())]);
-        // The last button of Home connects Google, if the page can.
+        // The last button of the page, before the agent's own, connects Google, if the page can.
         for expected in [vec![], vec![(tab.to_string(), Outside::Connect)]] {
-            b.keys(tab, &["Escape", "BackTab", "Enter"]);
-            b.run(2);
-            assert_eq!(std::mem::take(&mut b.outside), expected);
-            b.keys(tab, &["F1", "Escape"]);
+            assert_eq!(last(&mut b, tab), expected);
             b.event(tab, Event::CanConnect);
             b.run(2);
         }
@@ -908,12 +924,11 @@ fn every_tab_reaches_its_own_page() {
     b.open("c", None);
     b.event("c", Event::CanConnect);
     b.run(5);
-    b.keys("c", &["Escape", "BackTab", "Enter"]);
-    b.run(2);
-    assert_eq!(b.outside, [("c".to_string(), Outside::Connect)]);
+    assert_eq!(last(&mut b, "c"), [("c".to_string(), Outside::Connect)]);
     b.close("c");
     // It knows where to type, also after a change.
-    b.run(100);
+    // What was said on the way there has to be gone.
+    b.run(800);
     assert!(!b.texts["b"].is_empty() && b.texts["a"] == b.texts["b"]);
     let tree = serde_json::json!({"type": "input", "name": "who", "label": "Who"});
     b.command("b", serde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));

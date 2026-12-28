@@ -1159,7 +1159,10 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppInstall { name } => {
                 let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
                 let app = self.library.iter().find(|a| a.name == name);
-                let app = app.ok_or_else(|| format!("only these can be installed: {}", known.join(", ")))?;
+                let app = app.ok_or_else(|| {
+                    let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
+                    format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
+                })?;
                 self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()), file: None })
             }
             Command::AppRestart { name, .. } => {

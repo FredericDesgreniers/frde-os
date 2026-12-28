@@ -1,7 +1,7 @@
 //! What someone should know when the machine runs in a web page of ours: where
 //! their words go, what answers them, and whose data it shows. The page around
 //! it shows nothing of its own, so all of that is said here.
-use crate::{agent::Offer, button, card, text};
+use crate::{agent::Offer, pages::{button, card, text}};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_ui::{Node, Tone};
 use serde_json::{json, Value};
@@ -58,13 +58,13 @@ impl Demo {
     }
 
     /// For Home, where people find it later.
-    pub(crate) fn card(&self) -> Node {
+    pub(crate) fn section(&self) -> [Node; 2] {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
         let mut buttons = vec![button("About this demo", json!({"about": true}))];
         if self.can_connect {
             buttons.push(button("Connect Google", json!({"connect": true})));
         }
-        card("This is a demo", vec![text(note, Tone::Muted), Node::Row { children: buttons }])
+        [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
     }
 
     pub(crate) fn page(&self) -> Vec<Node> {

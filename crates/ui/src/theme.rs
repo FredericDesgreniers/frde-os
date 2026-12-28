@@ -1,4 +1,5 @@
 use crate::{canvas::mix, see_through};
+use alloc::format;
 
 /// What WCAG asks of normal text.
 const READABLE: f32 = 4.5;
@@ -23,6 +24,9 @@ pub struct Theme {
     pub good: u32,
     pub warn: u32,
     pub bad: u32,
+    /// What accent, good, warn and bad are where they fill something in. Words need
+    /// more contrast than a bar or a button, which would look muddy in those.
+    pub fills: [u32; 4],
     // See-through ones, which let the wallpaper come through.
     pub card: u32,
     pub edge: u32,
@@ -37,63 +41,84 @@ pub struct Theme {
     pub light: bool,
     /// The light the agent gives off while it works.
     pub lamp: u32,
+    /// From the top down to the horizon.
     pub sky: [u32; 3],
-    pub hills: [u32; 3],
+    /// Where the sun is just below the horizon, and how strongly it shines, up to 256.
+    pub dawn: (u32, u32),
+    /// The farthest hill and the nearest one, with those between them mixed from both:
+    /// the colour of the ridge, and of the mist at its foot.
+    pub hills: [(u32, u32); 2],
+    /// How dark the shadow under a card is. On something dark, light at its edge says the same.
+    pub lift: u32,
 }
 
 impl Theme {
     pub const NAMES: [&'static str; 2] = ["dark", "light"];
 
     pub const DARK: Theme = Theme {
-        bg: 0x111a19,
-        surface: 0x1a2624,
-        raised: 0x293735,
-        border: 0x3d4c49,
-        text: 0xf1f3ef,
-        muted: 0xb9c2bb,
-        accent: 0xf2b84b,
+        bg: 0x0d181d,
+        surface: 0x17252b,
+        raised: 0x24363d,
+        border: 0x3a4d55,
+        text: 0xf3f6f6,
+        muted: 0xbcc9cc,
+        accent: 0xf4bc52,
         on_accent: 0x1c1405,
-        good: 0x8fdcaa,
-        warn: 0xf4bd6c,
-        bad: 0xffaa9e,
-        card: see_through(0x16211f, 38),
+        good: 0x86dfa8,
+        warn: 0xffbb8c,
+        bad: 0xffb6ae,
+        fills: [0xf2b84b, 0x3fcf7f, 0xf07a2b, 0xff6b5f],
+        card: see_through(0x283d47, 8),
         edge: see_through(0xffffff, 86),
-        control: see_through(0xffffff, 89),
-        well: see_through(0x000000, 72),
-        glass: see_through(0x44534f, 52),
-        rim: see_through(0xffffff, 55),
+        control: see_through(0xffffff, 88),
+        well: see_through(0x000000, 74),
+        glass: see_through(0x5a6e76, 60),
+        rim: see_through(0xffffff, 52),
         limit: 52,
         light: false,
         lamp: 0xf2b84b,
-        sky: [0x0e1a1e, 0x24403d, 0x57482f],
-        hills: [0x1e3836, 0x172b29, 0x101f1d],
+        sky: [0x0a1218, 0x10232b, 0x142e38],
+        dawn: (0x2f6a70, 20),
+        hills: [(0x122a34, 0x152f39), (0x0a151b, 0x060f14)],
+        lift: 0,
     };
     pub const LIGHT: Theme = Theme {
-        bg: 0xf0f4f2,
+        bg: 0xeef3f5,
         surface: 0xffffff,
-        raised: 0xe2e9e6,
-        border: 0xc3cfca,
-        text: 0x16201d,
-        muted: 0x46524d,
-        accent: 0x6e4600,
-        on_accent: 0xffffff,
-        good: 0x14562d,
-        warn: 0x6e4600,
-        bad: 0x8f2318,
-        card: see_through(0xffffff, 38),
-        edge: see_through(0x0c2a24, 88),
-        control: see_through(0x0c2a24, 92),
-        well: see_through(0xffffff, 40),
+        raised: 0xe3eaed,
+        border: 0xc3ced3,
+        text: 0x12191c,
+        muted: 0x3f4b51,
+        accent: 0x7a4900,
+        on_accent: 0x1c1405,
+        good: 0x095c32,
+        warn: 0x963300,
+        bad: 0x9f2019,
+        fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
+        card: see_through(0xffffff, 12),
+        edge: see_through(0x0c2a34, 88),
+        control: see_through(0x0c2a34, 90),
+        well: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
         rim: see_through(0xffffff, 15),
         limit: 34,
         light: true,
         lamp: 0xffd78c,
-        sky: [0xdbe8e8, 0xe4edea, 0xf6e6c8],
-        hills: [0xcfe0db, 0xc3d7d1, 0xb8cfc8],
+        sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
+        dawn: (0xffe2bd, 170),
+        hills: [(0xd0e1ea, 0xdfeaee), (0xb0cdd9, 0xbfd8e0)],
+        lift: 13,
     };
 
-    /// A colour as an app writes it. Tones follow the theme.
+    /// A colour as an app writes it, for something that is filled in. Tones follow the theme.
+    pub fn fill(&self, name: &str) -> Option<u32> {
+        let (tone, part) = name.split_once('/').map_or((name, None), |(tone, part)| (tone, Some(part)));
+        let Some(i) = ["accent", "good", "warn", "bad"].iter().position(|t| *t == tone) else { return self.color(name) };
+        let same = format!("#{:06x}{}{}", self.fills[i], if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
+        self.color(&same)
+    }
+
+    /// The same for words.
     pub fn color(&self, name: &str) -> Option<u32> {
         // `blue/20` is 20% of it, over whatever is there.
         if let Some((name, part)) = name.split_once('/') {
@@ -167,7 +192,7 @@ impl Theme {
 
     /// How strongly the agent's light shines while it works.
     pub const fn glow(&self) -> u32 {
-        if self.light { 200 } else { 64 }
+        if self.light { 200 } else { 50 }
     }
 
     /// Behind selected text.
@@ -210,6 +235,17 @@ pub(crate) fn contrast(a: u32, b: u32) -> f32 {
     let (a, b) = (of(a), of(b));
     (if a > b { a } else { b } + 0.05) / (if a > b { b } else { a } + 0.05)
 }
+
+/// For small pictures of screens and the like. Deep enough for white on them, and as strong as each other, so that none stands out.
+pub const FACES: [(&str, &str); 7] = [
+    ("#3f7cf0", "#2c62d2"),
+    ("#178f7e", "#0f7466"),
+    ("#8a5fee", "#7046d2"),
+    ("#cc4a76", "#b33a61"),
+    ("#bf5f1c", "#a34d10"),
+    ("#368d52", "#277241"),
+    ("#58788f", "#446177"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -261,13 +297,22 @@ mod tests {
             walls.extend([t.bg, t.surface, t.raised]);
             for wall in walls {
                 let card = on(wall, t.card);
-                for bg in [wall, card, on(card, t.control), on(card, t.well)] {
+                for bg in [wall, card, on(card, t.control), on(card, t.well), on(wall, t.well)] {
                     for fg in [t.text, t.muted, t.accent, t.good, t.warn, t.bad] {
                         assert!(contrast(fg, bg) >= 4.5, "{fg:06x} on {bg:06x}, wall {wall:06x}: {:.2}", contrast(fg, bg));
                     }
                 }
             }
-            assert!(contrast(t.on_accent, t.accent) >= 4.5);
+            assert!(contrast(t.on_accent, t.fills[0]) >= 4.5);
+        }
+    }
+
+    /// A card in the dark has no shadow, so its own colour has to set it apart from the hills.
+    #[test]
+    fn a_card_stands_out_from_the_wallpaper() {
+        for wall in wallpaper(&Theme::DARK, 320, 200) {
+            let card = on(wall, Theme::DARK.card);
+            assert!(contrast(card, wall) >= 1.15, "{card:06x} on {wall:06x}: {:.2}", contrast(card, wall));
         }
     }
 
@@ -277,7 +322,7 @@ mod tests {
         for t in [Theme::DARK, Theme::LIGHT] {
             for under in [0xffffff, 0x000000, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff, 0x808080] {
                 let mut px = std::vec![under; 200 * 100];
-                crate::Canvas::new(&mut px, 200, 100, 200).glass(crate::Rect::new(20, 20, 160, 60), 27, &t);
+                crate::Canvas::new(&mut px, 200, 100, 200).glass(crate::Rect::new(20, 20, 160, 60), 27, 256, &t);
                 for x in 50..150 {
                     let bg = px[50 * 200 + x];
                     for bg in [bg, on(bg, t.control)] {

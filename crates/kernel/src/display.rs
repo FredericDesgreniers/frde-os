@@ -37,15 +37,16 @@ impl Display {
 
     /// `f` returns the part that it may have changed, and where there are texts to type in.
     pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> (Rect, Vec<Rect>)) {
-        let (w, h) = (self.screen.width, self.screen.height);
+        let (w, h, n) = (self.screen.width, self.screen.height, self.screen.scale());
         self.count.fetch_add(1, SeqCst);
         fence(SeqCst);
-        let (r, texts) = f(&mut Canvas::new(&mut self.frame, w, h, w as usize));
+        let (r, texts) = f(&mut Canvas::sharp(&mut self.frame, w / n, h / n, w as usize, n));
         self.texts[0].store(texts.len().min(TEXTS) as u64, SeqCst);
         for (to, t) in self.texts[1..].iter().zip(texts) {
-            let t = t.intersect(&Rect::new(0, 0, w, h));
+            let t = t.times(n).intersect(&Rect::new(0, 0, w, h));
             to.store([t.x, t.y, t.w, t.h].iter().fold(0, |all, n| all << 16 | *n as u16 as u64), SeqCst);
         }
+        let r = r.times(n);
         fence(SeqCst);
         self.count.fetch_add(1, SeqCst);
         self.fresh = Some(self.fresh.map_or(r, |old| old.around(&r)));

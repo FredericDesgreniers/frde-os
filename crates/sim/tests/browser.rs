@@ -4,7 +4,7 @@ use fos_harness::{Actor, Command, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
-use fos_shell::Outside;
+use fos_shell::{Outside, Role};
 use fos_web::{Event, Machine, Note, Tab, SERVICES};
 use serde_json::{json, Value};
 
@@ -126,8 +126,8 @@ fn any_window_and_any_key_works() {
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
     p.run(80);
-    // Where the link is in a window of 1280 by 800.
-    p.event(Event::Click(535, 685), b"").unwrap();
+    let link = p.m().words().iter().find(|w| w.text == "openrouter.ai").map(|w| w.rect).expect("the link is on the screen");
+    p.event(Event::Click(link.x + link.w / 2, link.y + link.h / 2), b"").unwrap();
     p.run(1);
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
@@ -137,8 +137,8 @@ fn a_demo_says_so_first() {
 fn only_our_own_page_reaches_out_of_the_machine() {
     let mut p = Page::new(6);
     p.run(2);
-    let press_all = |p: &mut Page| {
-        for n in 1..=13 {
+    let press_all = |p: &mut Page, buttons: usize| {
+        for n in 1..=buttons {
             p.event(Event::Key("Escape".into()), b"").unwrap();
             (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
             p.event(Event::Key("Enter".into()), b"").unwrap();
@@ -148,7 +148,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     };
     p.ask("about");
     p.run(2);
-    let out = press_all(&mut p);
+    let out = press_all(&mut p, 13);
     for url in ["https://openrouter.ai", "https://openrouter.ai/meta/muse-ember-1.1", "https://github.com/FredericDesgreniers/frde-os", "https://open-meteo.com/", "https://github.com"] {
         assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
     }
@@ -165,14 +165,29 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         {type: "button", label: "a", action: {open: "https://evil.example"}},
         {type: "button", label: "b", action: {start_over: true}},
         {type: "button", label: "c", action: {connect: true}},
+        {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
+        {type: "input", name: "x", label: "Ask for anything"},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
-    assert_eq!(press_all(&mut p), []);
+    // Five times on the only one, and then on each of what came.
+    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.event(Event::Key("Tab".into()), b"").unwrap();
+    for _ in 0..5 {
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(1);
+    }
+    assert_eq!(press_all(&mut p, 5), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
+    // Nor does it pass for the timeline or the prompt, for someone who only hears it.
+    p.run(20);
+    let words = p.m().words();
+    assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
+    assert!(!words.iter().any(|w| matches!(w.role, Role::Timeline(_))));
+    assert_eq!(words.iter().filter(|w| w.text == "Ask for anything").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
 /// Home only offers to connect Google where the page can, and then only asks the page, which warns first.
@@ -180,15 +195,21 @@ fn only_our_own_page_reaches_out_of_the_machine() {
 fn google_is_offered_only_where_the_page_can() {
     let mut p = Page::new(6);
     p.run(2);
-    // The last button there is.
+    // The last buttons there are: those of the agent, and before them that of the page.
     let press = |p: &mut Page| {
-        p.event(Event::Key("Escape".into()), b"").unwrap();
-        p.event(Event::Key("BackTab".into()), b"").unwrap();
-        p.event(Event::Key("Enter".into()), b"").unwrap();
-        p.run(2);
-        p.event(Event::Key("F1".into()), b"").unwrap();
-        p.run(2);
-        std::mem::take(&mut p.outside)
+        // Twice, as some of them put others away.
+        for n in (1..=6).chain(1..=6) {
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            (0..n).for_each(|_| p.event(Event::Key("BackTab".into()), b"").unwrap());
+            p.event(Event::Key("Enter".into()), b"").unwrap();
+            p.run(2);
+            p.event(Event::Key("F1".into()), b"").unwrap();
+            p.run(2);
+        }
+        let mut asked = std::mem::take(&mut p.outside);
+        asked.retain(|o| !matches!(o, Outside::Open(_)));
+        asked.dedup();
+        asked
     };
     assert_eq!(press(&mut p), []);
     p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
@@ -336,6 +357,15 @@ fn number(e: &Event) -> usize {
         Event::Note => 13,
         Event::Gone(_) => 14,
         Event::Covered(_) => 15,
+        Event::Sharp(_) => 16,
+        Event::Hover(..) => 17,
+        Event::Calm(_) => 18,
+        Event::Down(..) => 19,
+        Event::Up(..) => 20,
+        Event::Touch(..) => 21,
+        Event::Back => 22,
+        Event::Choose(..) => 23,
+        Event::Stand(..) => 24,
     }
 }
 
@@ -343,7 +373,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 16];
+    let mut sent = [0; 25];
     let mut moved = 0;
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
@@ -353,13 +383,26 @@ fn a_hostile_page_changes_nothing() {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..150 {
+        for _ in 0..230 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(16) {
+            let e = match rng.below(25) {
+                19 => Event::Down(any(&mut rng), any(&mut rng)),
+                20 => Event::Up(any(&mut rng), any(&mut rng)),
+                21 => Event::Touch(any(&mut rng), any(&mut rng)),
+                22 => Event::Back,
+                what @ 23.. => {
+                    let i = rng.below(p.m().words().len() as u64 + 1) as usize;
+                    let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
+                    let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
+                    if what == 23 { Event::Choose(i, said) } else { Event::Stand(i, said) }
+                }
+                16 => Event::Sharp(any(&mut rng)),
+                17 => Event::Hover(any(&mut rng), any(&mut rng)),
+                18 => Event::Calm(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
                 10 => Event::CanConnect,
                 11 => Event::Connected(rng.below(2) == 0),
@@ -368,6 +411,10 @@ fn a_hostile_page_changes_nothing() {
                 1 => {
                     // Back to the page, or the conversation may be in front of it.
                     p.event(Event::Key("Escape".into()), b"").unwrap();
+                    if rng.below(2) == 0 {
+                        // Large enough that what the agent says isn't in front of the box.
+                        p.event(Event::Size(900, 900), b"").unwrap();
+                    }
                     p.step().unwrap();
                     // The columns with inputs in the box are 162 wide. Only the box itself can
                     // move them by something else, and they may all be out of sight.

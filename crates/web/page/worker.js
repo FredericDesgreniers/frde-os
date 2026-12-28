@@ -45,9 +45,31 @@ function run(f) {
   }
 }
 
+/** How sharp the picture should be, is, and can be while it moves. How often drawing it took too long lately, and since when nothing moved. */
+let wanted = 1, sharp = 1, moving = 3, slow = 0, still = 0;
+
+function sharpen(to) {
+  slow = 0;
+  if (to !== sharp) send({ sharp: (sharp = to) });
+}
+
+/** A smooth picture matters more than a sharp one while it moves, so a computer that can't keep up gets fewer pixels until it's still again. */
 const step = () => run(() => {
   stepped = performance.now();
   wasm.step(Date.now(), stepped);
+  const now = performance.now(), took = now - stepped;
+  // Most steps draw nothing, and say nothing about how fast it is.
+  if (took < 2) {
+    if (now - still > 250) sharpen(wanted);
+    return;
+  }
+  still = now;
+  if (sharp < 2) return;
+  slow = Math.max(0, slow + (took > 14 ? 1 : -0.5));
+  // Once it's known, a few are enough.
+  if (slow < (moving < sharp ? 3 : 30)) return;
+  moving = Math.min(moving, sharp - 1);
+  sharpen(moving);
 });
 
 /** Goes around once for every picture that the display shows, so that everything moves evenly. */
@@ -87,6 +109,8 @@ const page = {
     shown = true;
   },
   texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
+  words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
+  depth: (depth) => postMessage({ depth }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
   power(reboot) {
     others.postMessage({ power: reboot === 1 });
@@ -214,6 +238,7 @@ others.onmessage = ({ data }) => {
 
 onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
+  if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
   if (!data.canvas) return send(data);
   context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;

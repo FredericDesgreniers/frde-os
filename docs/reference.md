@@ -203,8 +203,33 @@ The page fills the screen, and the agent is a layer on top of it.
 
 - You talk to it in the pill at the bottom. The f in it opens into an
   amber ring and the room lights up while it works. Your request stays above the pill until it
-  answers. What it says shows there for a moment, and problems stay until you press Esc.
-- A page comes in from a little below, and what the agent just made or changed glows.
+  answers. The button at the end of the pill stops it. What it says shows there for a moment,
+  or as long as you point at it, and problems stay until you press Esc or their ×.
+- The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
+  that lie on top, and never leaves a page. A page remembers how far it was scrolled.
+- A page comes in from a little below while the one before it fades, and going back comes from
+  above. What the agent just made or changed glows. If you asked your system for less motion,
+  everything in a browser only fades. Your browser's Back does the same as the way back.
+- In a browser, a screen reader hears what the picture shows, and can press all of it. What the
+  agent says is read out (`shell/src/words.rs`). A `label` that isn't drawn is heard too, and so is
+  the rest of a text that is cut.
+- On a touch screen, everything you can press is at least 44 pixels for a finger, however
+  small it's drawn. A page that is at its end gives a little and comes back.
+- What you press lights up at once, and it counts when you let go on the same thing. Let go
+  elsewhere to change your mind. In an app it also doesn't count if a word or an icon on the
+  page changed or moved in the meantime, since the button may be for something else by then. A number may be
+  a clock, and drawings and colours move all the time in some apps, so those don't count.
+  A `label`, what is cut from a text, and what there is no room for at all count like what is drawn. A finger on a page that still moves only stops it.
+- Space and Enter press what has the focus. The only button of its name, such as "Next", keeps it
+  whatever the page around it says, also if only that one says something else then. One of several with the same name keeps it only while all else that
+  is written on the page stays the same and exactly where it was, as for a press. Otherwise nothing has it, and Tab goes on from
+  there. If buttons are the items themselves and only one of them says something else, that's taken for
+  a switch. Enter for a
+  button that is gone, also with its page, does nothing, even if there is something in the prompt. Other letters go to the agent, unless you are in an input.
+- Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
+  Enter in an input goes to the next one, and from the last one it presses the main button.
+  If what had the focus is gone, Tab goes on from there.
+- Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
@@ -236,7 +261,11 @@ The page fills the screen, and the agent is a layer on top of it.
   text on it stays readable over any picture, and the tests check that.
 
 Everything is drawn by the processor. While only the agent moves, only its part
-of the screen is drawn again.
+of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
+times in a browser, where a computer that can't keep up gets fewer while things move, and twice on our own
+kernel from 1600 lines on, if the firmware starts the screen that way. Everything is laid out in the same pixels, so sizes don't change.
+
+`./os gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.
 
 ## What an agent can do
 
@@ -449,9 +478,10 @@ does the same without it. Both only read: Google itself refuses anything else.
 When the log is compacted, old events move to history, and
 any moment in it can be looked at and brought back:
 
-- The **History** page (F3) has a line to press, arrow keys to step through time,
+- The **History** page (F3) has a line to drag, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
-  file, an app or everything.
+  file, an app or everything. It says who did what: you, the agent, an app or the system,
+  and never takes an app's own name for who it was.
 - `/undo` takes back what the agent changed in its last request, and again the one
   before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
   `history.read` and `history.find`.
@@ -520,5 +550,10 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in
   to. Nothing can reach the system from outside, so apps have to look for news.
+- **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as
+  Japanese, Arabic or emoji, is kept and sent as it is, but shows as an empty box. A browser
+  shows it while it's being put together.
+- **Larger text.** In a browser, zoom the page, on a phone with two fingers. There is no setting
+  of our own yet.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks
   were joined, the moments between them can't be seen any more.

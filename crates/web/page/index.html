@@ -14,11 +14,16 @@
   button:hover { background: #25282f; }
   button[hidden] { display: none; }
   :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
-  #screen { position: relative; height: 100%; background: #000; touch-action: none; user-select: none; }
+  #screen { position: relative; height: 100%; background: #000; touch-action: pinch-zoom; user-select: none; }
   canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; transform: translateY(var(--lift, 0)); transition: transform 0.2s ease-out; }
   #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
   #off[hidden] { display: none; }
+  #words { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); overflow: hidden; opacity: 0; pointer-events: none; }
+  #words > * { position: absolute; margin: 0; padding: 0; border: 0; min-height: 0; overflow: hidden; font-size: 13px; }
+  .heard { position: absolute; margin: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
   #typed { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  /* What is still being put together, such as Japanese. The browser has the letters for it. */
+  #typed.composing { z-index: 1; opacity: 1; width: auto; min-width: 8.5em; height: 26px; margin-top: -3px; padding: 0 6px; border-radius: 6px; outline: none; background: #2a2e35; color: #fff; field-sizing: content; transform: translateY(var(--lift, 0)); }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
   #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
@@ -29,7 +34,11 @@
 <body>
 <div id="screen">
   <div id="off"><p role="status">Starting…</p><button hidden>Turn on</button><button hidden>Start over</button></div>
-  <input id="typed" aria-label="Type to the machine" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+  <input id="typed" aria-label="Ask for anything" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+  <!-- What the picture shows, for who can't see it. -->
+  <div id="words"></div>
+  <p id="here" class="heard" aria-live="polite"></p>
+  <p id="said" class="heard" aria-live="polite"></p>
 </div>
 <dialog id="warning" aria-labelledby="careful">
   <h2 id="careful">Before you connect Google</h2>
@@ -64,6 +73,8 @@ const size = () => {
   const scale = Math.max(1, w / LARGEST[0], h / LARGEST[1]);
   return [Math.round(w / scale), Math.round(h / scale)];
 };
+// A display with more pixels gets a sharper picture. The machine decides whether it can.
+const sharp = () => Math.min(3, Math.round(devicePixelRatio + 0.2));
 let warmed = -Infinity;
 const send = (event) => {
   worker?.postMessage(event);
@@ -87,14 +98,19 @@ async function start() {
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
+  canvas.ariaHidden = "true";
   screen.prepend(canvas);
   const drawing = canvas.transferControlToOffscreen();
   worker = new Worker("/os/worker.js?v=VERSION");
   const mine = worker;
+  stood = 0;
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
+      send({ sharp: sharp() });
       send({ covered });
+      calm();
+      if (!PHONE && document.activeElement === document.body) typeAt();
       if (canConnect) send({ can_connect: null });
       signIn();
     } else if (data.shown) off.hidden = true;
@@ -105,7 +121,13 @@ async function start() {
       on.hidden = over.hidden = true;
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
-    else if (data.texts) texts = data.texts;
+    else if (data.texts) {
+      ({ at: texts, caret, ends } = data.texts);
+      placeField();
+      reach();
+    }
+    else if (data.words) describe(data.words);
+    else if (data.depth !== undefined) deepen(data.depth);
     else if (data.open) open(data.open, "_blank", "noopener");
     else if (data.startOver) startOver();
     else if (data.connect) warn();
@@ -277,7 +299,16 @@ let alone = false; // Super counts only when nothing was pressed with it.
 addEventListener("keydown", (e) => {
   alone = e.key === "Meta";
   // What is typed in the warning isn't for the machine.
-  if (warning.open || e.isComposing || e.target.closest("button")) return;
+  if (warning.open || e.isComposing || e.target.closest("#off button")) return;
+  // A screen reader is on something to press, and the browser presses it.
+  const on = e.target.closest("#words button"), types = on?.ariaRoleDescription;
+  if (on && !types && (e.key === "Enter" || e.key === " ")) return;
+  if (on && e.key === "Tab") {
+    // The machine goes on from there, and from now on the keys are for what it's on.
+    stands("stand", on);
+    heard = on.textContent;
+    typeAt();
+  } else if (types && !e.ctrlKey && !e.metaKey && e.key !== "Escape") on.click();
   const does = edit(e);
   if (does) {
     if (does === "Copy" || does === "Cut") copy();
@@ -289,7 +320,7 @@ addEventListener("keydown", (e) => {
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
   // That was sent, and a phone's keyboard would only cover what comes of it.
-  if (e.key === "Enter") typed.blur();
+  if (e.key === "Enter" && PHONE) typed.blur();
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
@@ -298,7 +329,11 @@ addEventListener("keyup", (e) => {
 const type = (text) => {
   for (const c of text.replace(/\s+/g, " ")) send({ key: c });
 };
-addEventListener("paste", (e) => warning.open || type(e.clipboardData.getData("text")));
+addEventListener("paste", (e) => {
+  if (warning.open) return;
+  type(e.clipboardData.getData("text"));
+  e.preventDefault();
+});
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
 typed.value = " ";
 typed.addEventListener("input", (e) => {
@@ -307,58 +342,234 @@ typed.addEventListener("input", (e) => {
   else type(typed.value.slice(1));
   typed.value = " ";
 });
+typed.addEventListener("compositionstart", () => {
+  typed.classList.add("composing");
+  placeField();
+});
 typed.addEventListener("compositionend", () => {
+  typed.classList.remove("composing");
   type(typed.value.slice(1));
   typed.value = " ";
 });
 
 addEventListener("blur", () => alone = false);
 
-// Pointer. The browser's own pointer is the pointer, so only clicks and drags count.
+// The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
+const words = $("#words"), said = $("#said");
+const TAGS = { heading: "h2", text: "p", button: "button", input: "button", prompt: "button", picture: "button", timeline: "button", said: "p", saying: "p" };
+const here = $("#here");
+let heard = "", told = "", titled, news = [];
+const name = (text, value) => value ? text.slice(0, -value.length - 2) : text;
+let prompt = ["", "", ""];
+// How often we said where someone is. The page's words say how much of that the machine had heard.
+let stood = 0;
+const stands = (how, one) => {
+  stood++;
+  send({ [how]: [[...words.children].indexOf(one), one.key] });
+};
+function describe(all) {
+  const [, title, , , count] = all.pop(), knows = +count === stood, turned = titled !== undefined && titled !== title;
+  titled = title;
+  const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
+  all = all.filter(([role]) => role !== "news");
+  document.title = `${title} – frde_os`;
+  const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
+  // The machine knows what is still the same: that has the same key, or still has the focus there.
+  // Anything else is another one, or someone would press what they never heard.
+  const was = [...words.children].find((one) => one === document.activeElement);
+  const old = Map.groupBy([...words.children].filter((one) => one.key), (one) => one.key);
+  const goes = knows && was?.here && !all.some(([, , , , , key]) => key === was.key);
+  all.forEach(([role, text, [x, y, wide, high], on, value, key, part], i) => {
+    const there = words.children[i];
+    let one = key ? old.get(key)?.shift() ?? (on && goes ? was : undefined) : there?.key ? undefined : there;
+    if (one?.localName !== TAGS[role]) {
+      one = document.createElement(TAGS[role]);
+      one.tabIndex = -1;
+    }
+    if (one !== there) words.insertBefore(one, there ?? null);
+    // Only what changed, or a screen reader would begin again.
+    if (one.textContent !== text) one.textContent = text;
+    [one.key, one.here] = [key, on];
+    if (role === "input" || role === "prompt") one.ariaRoleDescription = "text field";
+    else one.removeAttribute("aria-roledescription");
+    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueNow, one.ariaValueText] = ["slider", name(text, value), part, value];
+    else for (const name of ["role", "aria-label", "aria-valuenow", "aria-valuetext"]) one.removeAttribute(name);
+    const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
+    if (one.getAttribute("style") !== style) one.setAttribute("style", style);
+  });
+  while (words.children.length > all.length) words.lastChild.remove();
+  // What the prompt holds. If a press or a letter changed that, whoever is in the words goes there.
+  const asks = all.find(([role]) => role === "prompt"), filled = asks[4] && asks[4] !== prompt[1];
+  prompt = [name(asks[1], asks[4]), asks[4], asks[1]];
+  if (was && filled) {
+    typed.ariaLabel = prompt[2];
+    typed.focus({ preventScroll: true });
+    heard = "";
+  } else if (was) {
+    // Where the machine has the focus. Otherwise, begin at the top.
+    const on = knows ? words.children[all.findIndex(([, , , on]) => on)] : undefined;
+    const next = on ?? (!turned && was.isConnected ? was : words.querySelector("h2") ?? words.firstChild);
+    if (next !== document.activeElement) next?.focus({ preventScroll: true });
+  }
+  // Say where someone gets to, and apart from that what the agent says, once all of it is there.
+  const [, text = "", , , value] = all.find(([, , , on]) => on) ?? [];
+  // Not again for each letter that is typed in it.
+  const input = all.some(([role, , , on]) => on && role === "input"), now = input ? name(text, value) : text;
+  const moved = now !== heard && (text || (!turned && document.activeElement === typed ? prompt[0] : ""));
+  const say = [turned && title, moved || fresh.filter((text) => !news.includes(text)).join(". ")].filter(Boolean).join(". ");
+  if (say) here.textContent = say;
+  [heard, news] = [now, fresh];
+  if (all.some(([role]) => role === "saying")) return;
+  const says = all.filter(([role]) => role === "said").map(([, text]) => text).join(". ");
+  if (says !== told) said.textContent = told = says;
+}
+// Whoever is on something to press is on it in the machine too, which knows where it goes from there.
+words.addEventListener("focusin", ({ target }) => {
+  if (!target.key) return;
+  heard = target.textContent;
+  // It has the focus from here on, whatever words are still on their way.
+  for (const one of words.children) one.here = one === target;
+  stands("stand", target);
+});
+words.addEventListener("click", (e) => {
+  const n = [...words.children].indexOf(e.target.closest("#words > *"));
+  if (n < 0) return;
+  e.stopPropagation();
+  stands("choose", words.children[n]);
+  const { ariaRoleDescription, textContent } = words.children[n], again = prompt[1] === textContent;
+  if (!ariaRoleDescription && !again) return;
+  typed.ariaLabel = again ? prompt[2] : textContent;
+  typed.focus({ preventScroll: true });
+});
+
+// The browser's way back is also the machine's. For each step back there, there's an entry in the history here.
+let entries = history.state?.entries ?? 0, steps = 0;
+function deepen(depth = steps) {
+  steps = depth;
+  while (entries < steps) history.pushState({ entries: ++entries }, "");
+  if (entries > steps) history.go(steps - entries), entries = steps;
+}
+addEventListener("popstate", (e) => {
+  const now = e.state?.entries ?? 0, back = entries - now;
+  entries = now;
+  // What we did ourselves changes nothing, and forward leads nowhere.
+  if (back > 0) for (let i = 0; i < back; i++) send({ back: null });
+  else if (back < 0) deepen();
+});
+
+// Pointer. The browser's own pointer is the pointer, so only presses and drags count.
 const place = (e) => {
   const r = canvas.getBoundingClientRect(), [w, h] = size();
   return [Math.round((e.clientX - r.left) * w / r.width), Math.round((e.clientY - r.top) * h / r.height)];
 };
 // Where the machine has texts to type in. It works elsewhere, and a phone only
 // shows its keyboard if we ask during the tap, so we have to know this before.
-let texts = [];
-let touch;
+let texts = [], caret = [0, 0, 0, 0], ends = [true, true];
+const isText = (x, y) => texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
+screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
+let touch, flung;
+/** After a finger lets go, what it moved goes on at that speed, ever slower. */
+function fling({ at, across, trail }) {
+  const now = performance.now(), recent = trail.filter(([t]) => now - t < 80);
+  if (recent.length < 2) return;
+  // Pixels in a millisecond.
+  let speed = recent.reduce((sum, [, d]) => sum + d, 0) / Math.max(16, now - recent[0][0]);
+  let last = now, left = 0;
+  const step = (time) => {
+    const ms = Math.min(50, Math.max(0, time - last));
+    last = time;
+    left += speed * ms;
+    speed *= 0.998 ** ms;
+    const whole = Math.trunc(left);
+    left -= whole;
+    if (whole) send({ pan: [...at, across ? whole : 0, across ? 0 : whole] });
+    flung = Math.abs(speed) > 0.03 ? requestAnimationFrame(step) : undefined;
+  };
+  if (Math.abs(speed) > 0.15) flung = requestAnimationFrame(step);
+}
+const NOWHERE = [-1, -1];
+for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
+  const gone = end === "pointercancel";
+  if (e.pointerType !== "touch") {
+    if (e.button <= 0) send({ up: gone ? NOWHERE : place(e) });
+    return PHONE || typeAt();
+  }
+  if (!e.isPrimary) return;
+  send({ touch: NOWHERE });
+  if (gone || !touch) return touch = undefined;
+  if (touch.moved) return fling(touch);
+  // Not at the browser's click, because after a flick it keeps the next one to itself.
+  const at = place(e);
+  send({ click: at });
+  if (!MAC) typeAt(at);
+});
 screen.addEventListener("pointerdown", (e) => {
+  // The first finger is the one that counts.
+  if (e.pointerType === "touch" && !e.isPrimary) return;
   alone = false;
+  cancelAnimationFrame(flung);
   touch = undefined;
   if (!off.hidden) return;
-  if (e.pointerType === "touch") touch = { x: e.clientX, y: e.clientY, moved: false };
-  else if (e.button === 0) {
+  if (e.pointerType === "touch") {
+    touch = { x: e.clientX, y: e.clientY, moved: false };
+    send({ touch: place(e) });
+  } else if (e.button === 0) {
     screen.setPointerCapture(e.pointerId);
-    send({ click: place(e) });
+    send({ down: place(e) });
   }
 });
 screen.addEventListener("pointermove", (e) => {
   if (e.pointerType !== "touch" && e.buttons & 1 && screen.hasPointerCapture(e.pointerId)) send({ drag: place(e) });
-  if (e.pointerType !== "touch" || !touch) return;
+  else if (e.pointerType !== "touch") {
+    const [x, y] = place(e);
+    send({ hover: [x, y] });
+    screen.style.cursor = isText(x, y) ? "text" : "";
+  }
+  if (e.pointerType !== "touch" || !e.isPrimary || !touch) return;
   const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
   if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
   // A finger is never quite straight, so the way it starts is the way it scrolls.
   const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
   const at = touch.at ?? place(e);
-  touch = { x: e.clientX, y: e.clientY, moved: true, across, at };
+  const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), across ? dx : dy]];
+  touch = { x: e.clientX, y: e.clientY, moved: true, across, at, trail };
   if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
-screen.addEventListener("click", (e) => {
-  // Not every browser says in a click that it was a touch.
-  if (!touch || !off.hidden || touch.moved) return;
-  const [x, y] = place(e);
-  send({ click: [x, y] });
+// After a tap, the browser would take the focus from what we just gave it to.
+screen.addEventListener("mousedown", (e) => off.hidden && e.preventDefault());
+// An iPhone only shows its keyboard for a click.
+screen.addEventListener("click", (e) => MAC && touch && !touch.moved && off.hidden && typeAt(place(e)));
+/** What a keyboard offers to choose from shows up next to the field, so that is where the caret is. */
+function placeField() {
+  const [x, y, wide, high] = caret;
+  if (!high || PHONE && !typed.classList.contains("composing")) return;
+  const [w, h] = size(), scale = screen.clientWidth / w;
+  // Near the end of a line, it needs more room than is left there.
+  const least = Math.min(140, screen.clientWidth - 32), room = Math.max(least, wide * scale);
+  typed.style.left = `${Math.max(16, (x + wide) * scale - room)}px`;
+  typed.style.top = `${y * screen.clientHeight / h}px`;
+  typed.style.maxWidth = `${room}px`;
+}
+function typeAt(at) {
+  if (prompt[0]) typed.ariaLabel = prompt[0];
+  // With a real keyboard, the field always has the focus, because accents and other scripts are put together in it.
+  if (!at) return typed.focus({ preventScroll: true });
+  const [x, y] = at;
   // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
   // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
-  if (texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) {
+  if (isText(x, y)) {
     typed.focus({ preventScroll: true });
     expect(Number(localStorage.getItem(usual())) || undefined);
   }
-});
+}
+const less = matchMedia("(prefers-reduced-motion: reduce)");
+const calm = () => send({ calm: less.matches });
+less.addEventListener("change", calm);
 let turned = [0, 0];
 screen.addEventListener("wheel", (e) => {
+  // Two fingers that spread on a trackpad are for the browser.
+  if (e.ctrlKey) return;
   const step = [1, 20, 400][e.deltaMode];
   turned = [turned[0] + e.deltaX * step, turned[1] + e.deltaY * step];
   const whole = turned.map(Math.trunc);
@@ -366,7 +577,18 @@ screen.addEventListener("wheel", (e) => {
   if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
 }, { passive: true });
 
-new ResizeObserver(() => send({ size: size() })).observe(screen);
+/** Who zoomed in moves along a line with one finger, as everywhere else, and past the end of the page to what is below. */
+function reach() {
+  const way = `pan-x pinch-zoom${ends[0] ? " pan-up" : ""}${ends[1] ? " pan-down" : ""}`;
+  screen.style.touchAction = visualViewport?.scale > 1.01 ? way : "";
+}
+visualViewport?.addEventListener("resize", reach);
+
+new ResizeObserver(() => {
+  send({ size: size() });
+  send({ sharp: sharp() });
+  calm();
+}).observe(screen);
 
 // The keyboard of a phone. Browsers only say how high it is once it's there, or make the page
 // smaller in one step. So the screen keeps its height, and the machine moves what is on it, from the

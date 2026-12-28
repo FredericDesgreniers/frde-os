@@ -66,12 +66,12 @@ impl Shown {
         let button = |label: &str, primary, action| Node::Button { label: label.into(), primary, action };
         let restart = |fresh: bool| json!({"do": "app.restart", "name": self.name, "fresh": fresh});
         let buttons = vec![
-            button("Ask the agent to fix it", true, json!({"do": "prompt", "text": ask})),
-            button("Start again", false, restart(false)),
-            button("Start over without its data", false, restart(true)),
+            button("Fix it", true, json!({"do": "prompt", "text": ask})),
+            button("Try again", false, restart(false)),
+            button("Erase its data and restart", false, restart(true)),
         ];
-        let text = Node::text(why, Tone::Bad);
-        let card = Node::Card { title: "This app stopped".into(), children: vec![text, Node::Row { children: buttons }] };
+        let words = vec![Node::text("Your data is safe.", Tone::Normal), crate::pages::small(why, Tone::Muted), Node::Row { children: buttons }];
+        let card = Node::Card { title: format!("{} stopped working", self.name), children: words };
         Node::Column { children: vec![Node::Heading { text: self.name.clone() }, card] }
     }
 

@@ -16,7 +16,7 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
     let mut height = if width < 600 { 800 } else { 720 };
     let mut pixels = vec![];
     // The first pass opens the page and says how high it is, and then it comes in.
-    for _ in 0..3 {
+    for _ in 0..6 {
         pixels = vec![0; (width * height) as usize];
         let mut c = Canvas::new(&mut pixels, width, height, width as usize);
         shell.forget();
@@ -25,6 +25,21 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
         height = shell.full_height().clamp(height, 4000);
     }
     Ok(Photo { width, height, pixels })
+}
+
+/// This screen as it is, at a fixed size and with `scale` pixels to a unit, once everything on it
+/// has stopped moving.
+pub fn snap(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32, i32), saying: Option<&str>, fonts: &mut Fonts) -> Photo {
+    let (wide, high) = (width * scale, height * scale);
+    let mut pixels = vec![0; (wide * high) as usize];
+    for _ in 0..6 {
+        let mut c = Canvas::sharp(&mut pixels, width, height, wide as usize, scale);
+        shell.forget();
+        shell.draw(state, state.now, Status { durable: true, saying }, &mut c, fonts);
+        // The ring never stops while the agent works.
+        (0..40).take_while(|_| shell.glide(40)).count();
+    }
+    Photo { width: wide, height: high, pixels }
 }
 
 impl Photo {

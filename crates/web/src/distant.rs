@@ -20,8 +20,7 @@ pub enum Answer {
     State(Option<Box<State>>),
     Oldest(Option<(u64, u64)>),
     After(Option<u64>),
-    /// The number, time and words of each.
-    Found(Vec<(u64, u64, String)>, Option<u64>),
+    Found(Vec<Hit>, Option<u64>),
 }
 
 impl About {
@@ -33,7 +32,7 @@ impl About {
             About::After(n) => Answer::After(all.after(*n)),
             About::Find { text, before, most } => {
                 let (hits, more) = all.find(text, *before, (*most).min(100));
-                Answer::Found(hits.into_iter().map(|h| (h.event, h.at, h.line)).collect(), more)
+                Answer::Found(hits, more)
             }
         }
     }
@@ -114,7 +113,7 @@ impl Past for View<'_> {
     }
     fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
         let Some(Answer::Found(hits, more)) = self.ask(About::Find { text: text.into(), before, most }) else { return (vec![], None) };
-        (hits.into_iter().map(|(event, at, line)| Hit { event, at, line }).collect(), more)
+        (hits, more)
     }
     fn waiting(&self) -> bool {
         self.missing

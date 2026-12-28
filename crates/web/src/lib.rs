@@ -16,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, Outside, Status, To};
+use fos_shell::{Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
@@ -37,11 +37,30 @@ pub enum Event {
     /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
     Key(String),
     Click(i32, i32),
+    /// The mouse's button went down here, and came up again there. A press counts if both are on
+    /// the same thing.
+    Down(i32, i32),
+    Up(i32, i32),
+    /// A finger is on the glass here. Outside the page, it's on nothing anymore.
+    Touch(i32, i32),
+    /// One step back, by the browser's button or a phone's gesture for that.
+    Back,
+    /// Someone who hears the screen presses the one with this number and this `key`.
+    Choose(usize, String),
+    /// They are on it, and what comes next is a key.
+    Stand(usize, String),
     /// The pointer moved with its button down.
     Drag(i32, i32),
     /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
     Pan(i32, i32, i32, i32),
+    /// How large the page is, in its own units.
     Size(i32, i32),
+    /// How many pixels of the display there are to a unit, across and down.
+    Sharp(i32),
+    /// The pointer is here, with no button down. Outside the page, it's nowhere.
+    Hover(i32, i32),
+    /// Whether this person asked for less motion.
+    Calm(bool),
     /// How many pixels a phone's keyboard covers at the bottom, or is about to.
     Covered(i32),
     Online(bool),
@@ -119,6 +138,14 @@ pub struct Step {
     pub drawn: Option<Rect>,
     /// Where the texts are that can be typed in, if that changed.
     pub texts: Option<Vec<Rect>>,
+    /// Where the caret is, with the room after it.
+    pub caret: Rect,
+    /// Whether the page is at its top, and at its end.
+    pub ends: (bool, bool),
+    /// The screen in words, if that changed.
+    pub words: Option<Vec<Read>>,
+    /// How many steps back there are now, if that changed.
+    pub depth: Option<usize>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
     /// What only the page can do for someone who asks for it.
@@ -195,6 +222,10 @@ impl<D: BlockDevice> Machine<D> {
     /// Where the texts are that can be typed in.
     pub fn texts(&self) -> &[Rect] {
         &self.surface.texts
+    }
+    /// The screen in words, as the page last heard it.
+    pub fn words(&self) -> &[Read] {
+        &self.surface.words
     }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
@@ -394,7 +425,8 @@ impl<D: BlockDevice> Machine<D> {
             let status = Status { durable: self.durable, saying: self.rt.saying() };
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
-        out.texts = self.surface.take_texts();
+        (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
+        (out.words, out.depth) = self.surface.take_words(up);
         Ok(out)
     }
 }
