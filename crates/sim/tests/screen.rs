@@ -2164,6 +2164,13 @@ fn asking_closes_the_conversation() {
     "/theme dark".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
     assert!(look(&mut d) == closed);
+    for (typed, millionths) in [("/budget 2", 2_000_000), ("/budget $0.5", 500_000), ("/budget much", 500_000), ("/budget 0", 500_000)] {
+        d.key(Key::Agent);
+        typed.chars().for_each(|c| d.key(Key::Char(c)));
+        d.key(Key::Enter);
+        assert_eq!(d.rt.state().budget, millionths, "{typed}");
+        d.key(Key::Esc);
+    }
 }
 
 /// The prompt and an app's input behave like text anywhere else.

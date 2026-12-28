@@ -4,7 +4,7 @@ use crate::{
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{
-        clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, request_size, view_size, whole_or_start, Changed, Effect, EffectState,
+        clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
     },
     quoted::Quoted,
@@ -431,7 +431,9 @@ impl<D: BlockDevice> Runtime<D> {
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
         let size = |s: &State| files.iter().map(|p| s.kept_file(p)).sum::<usize>() + views.iter().map(|n| s.kept_view(n)).sum::<usize>();
-        self.room(size(&self.state), size(then)).map_err(|_| "storage is too full for that")?;
+        // Timers only come back with everything else.
+        let timers = |s: &State| if wanted_files.is_none() && wanted_views.is_none() { s.timer_bytes } else { 0 };
+        self.room(size(&self.state) + timers(&self.state), size(then) + timers(then)).map_err(|_| "storage is too full for that")?;
         let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
         let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
         for path in &files {
@@ -472,6 +474,9 @@ impl<D: BlockDevice> Runtime<D> {
             let restored = self.restore(by, &then, None, None)?;
             if self.state.theme != then.theme {
                 self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
+            }
+            if self.state.budget != then.budget {
+                self.emit(by, Body::BudgetChanged { millionths: then.budget });
             }
             let timers: Vec<u64> = self.state.timers.keys().filter(|id| !then.timers.contains_key(id)).copied().collect();
             for id in timers {
@@ -649,6 +654,7 @@ impl<D: BlockDevice> Runtime<D> {
         let work = match &command {
             Command::HistoryRead { .. } | Command::HistoryFind { .. } | Command::Rewind { .. } | Command::Undo { .. } => LOOKING_BACK,
             Command::FileFind { .. } => COMMAND + self.state.stored_bytes() as u64,
+            Command::TimerFind { .. } => COMMAND + self.state.timer_bytes as u64,
             _ => COMMAND,
         };
         self.steps.set(self.steps.get() + work);
@@ -1178,14 +1184,14 @@ impl<D: BlockDevice> Runtime<D> {
         match c {
             Command::Prompt { text } => {
                 need(!text.trim().is_empty(), "nothing to ask")?;
-                need(text.len() <= MAX_PROMPT, "that prompt is too long")?;
-                need(s.turns.len() < 8, "too many requests are running already")
+                let long = if text.len() > MAX_PROMPT { file_size(MAX_PATH, text.len(), &[]) } else { 0 };
+                self.room(0, s.turn_size() + long)
             }
             Command::CancelTurn { turn } => need(s.turns.contains_key(turn), "that request isn't running"),
             Command::FileWrite { path, content } => {
                 check_name(path)?;
                 need(clean(content), "files can only hold text")?;
-                self.room(s.kept_file(path), file_size(path.len(), content.len()))
+                self.room(s.kept_file(path), file_size(path.len(), content.len(), &[]))
             }
             Command::FileEdit { path, old, new, all } => {
                 let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
@@ -1211,10 +1217,10 @@ impl<D: BlockDevice> Runtime<D> {
                 need(s.files.contains_key(path), &format!("{} doesn't exist", clip(path)))?;
                 check_name(to)?;
                 need(!s.files.contains_key(to), &format!("{} already exists", clip(to)))?;
-                let size = s.files.get(path).map_or(0, |f| f.content.len());
-                self.room(s.kept_file(path), file_size(to.len(), size))
+                let size = s.files.get(path).map_or(0, |f| file_size(to.len(), f.content.len(), &f.of));
+                self.room(s.kept_file(path), size)
             }
-            Command::FileFind { text, .. } | Command::HistoryFind { text, .. } => {
+            Command::FileFind { text, .. } | Command::HistoryFind { text, .. } | Command::TimerFind { text } => {
                 need(!text.trim().is_empty() && text.len() <= 200, "say what to look for")
             }
             Command::FileErase { path } => {
@@ -1228,8 +1234,8 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Undo { .. } => Ok(()),
             Command::TimerSet { secs, label } => {
                 need((1..=31_536_000).contains(secs), "timers run from 1 second to 1 year")?;
-                need(label.len() <= 200 && clean(label), "that label can't be used")?;
-                need(s.timers.len() < MAX_TIMERS, "too many timers")
+                need(clean(label), "that label can't be used")?;
+                self.room(0, timer_size(label))
             }
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
@@ -1290,6 +1296,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let write = |path: &String| self.check(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
                 save.as_ref().map_or(Ok(()), write)
             }
+            Command::BudgetSet { dollars } => need(millionths(*dollars) >= STEP_GUESS, "a budget is at least a cent"),
             Command::ThemeSet { name } => {
                 need(Theme::NAMES.contains(&name.as_str()), "themes are dark and light")
             }
@@ -1297,8 +1304,8 @@ impl<D: BlockDevice> Runtime<D> {
             Command::MessageSend { to, body } => {
                 need(!to.trim().is_empty() && to.len() <= 200 && clean(to), "who is it to?")?;
                 need(!to.contains('\n'), "who is it to?")?;
-                need(!body.is_empty() && body.len() <= MAX_PROMPT && clean(body), "that message can't be sent")?;
-                need(s.effects.len() < MAX_EFFECTS, "too much is in progress")
+                need(!body.is_empty() && clean(body), "that message can't be sent")?;
+                self.room(0, s.effect_size(&EffectKind::Send { to: to.clone(), body: body.clone() }, &self.quotes(false)))
             }
             Command::Web(w) => {
                 let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
@@ -1307,7 +1314,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(w.headers.len() <= 50, "too many headers")?;
                 need(w.headers.iter().all(|(n, v)| token(n) && v.len() <= 8000 && !v.chars().any(char::is_control)), "those headers can't be sent")?;
                 // What is on its way is kept too, until it's gone.
-                self.room(0, request_size(&EffectKind::Web(w.clone())))?;
+                self.room(0, s.effect_size(&EffectKind::Web(w.clone()), &self.quotes(false)))?;
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
@@ -1316,7 +1323,7 @@ impl<D: BlockDevice> Runtime<D> {
                     need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
                     need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
                 }
-                need(s.effects.len() < MAX_EFFECTS, "too much is in progress")
+                Ok(())
             }
             Command::Power { .. } => {
                 let already = s.effects.values().any(|e| matches!(e.kind, EffectKind::Power { .. }));
@@ -1352,7 +1359,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut text = answer.as_str().map_or_else(|| answer.to_string(), String::from);
         text.retain(printable);
         let all = text.len();
-        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0))));
+        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of))));
         let path = format!("web/app {}", self.state.events);
         let told = filed(&what, &path, &text, text.len() < all);
         self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: true, of });
@@ -1360,12 +1367,63 @@ impl<D: BlockDevice> Runtime<D> {
         told
     }
 
+    /// What stays of a text in the conversation. All of a long one goes to a file. What a person
+    /// asks stays there, and what an agent or an app says can make way for something else.
+    fn start_of(&mut self, by: &Actor, mut text: String, what: &str) -> String {
+        text.retain(printable);
+        if text.len() <= MAX_PROMPT {
+            return text;
+        }
+        let (start, all) = (cut(&text, MAX_PROMPT / 2), text.chars().count());
+        let personal = matches!(by, Actor::User | Actor::Press { .. });
+        let turn = if let Actor::Agent { turn } = by { Some(*turn) } else { self.asker };
+        let mut of = vec![];
+        if !personal {
+            // It can have words of all that was seen. The conversation keeps those that are in it, but a file doesn't.
+            if let Some(t) = turn.and_then(|t| self.state.turns.get(&t)) {
+                self.named.list(&t.seen);
+            }
+            of = self.quotes(true);
+            if turn.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.stale(&of)) {
+                return format!("{start}\n(This is only the start. The rest isn't kept, because it may repeat a file that was erased.)");
+            }
+        }
+        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of))));
+        let path = format!("{what}/{}", self.state.events);
+        let left = if text.chars().count() < all { ", as far as there was room" } else { "" };
+        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: !personal, of });
+        format!("{start}\n(This is only the start. All {all} characters are in {path}{left}.)")
+    }
+
+    fn find_timers(&self, text: &str) -> String {
+        let wanted = text.to_lowercase();
+        let found = self.state.timers.iter().filter(|(_, t)| t.label.to_lowercase().contains(&wanted));
+        let mut out = String::new();
+        for (n, (id, t)) in found.enumerate() {
+            let line = format!("{id}: {} in {} seconds\n", clip(&t.label), t.due.saturating_sub(self.now) / 1000);
+            if out.len() + line.len() > SHOWN {
+                return out + &format!("(These are the first {n}. Say more of the label to see others.)");
+            }
+            out += &line;
+        }
+        if out.is_empty() { format!("no timer is called {text}") } else { out }
+    }
+
     /// Carry out a command that has been checked.
     fn perform(&mut self, by: &Actor, command: Command) -> Outcome {
         let id = self.state.next_id();
         let mut done = command.describe();
         match command {
-            Command::Prompt { text } => self.emit(by, Body::TurnStarted { id, prompt: text }),
+            Command::Prompt { text } => {
+                let prompt = self.start_of(by, text, "asked");
+                let before = self.state.turns.len();
+                self.emit(by, Body::TurnStarted { id, prompt });
+                if before >= TURNS_AT_ONCE && matches!(by, Actor::User | Actor::Press { .. }) {
+                    self.emit(&Actor::System, Body::Noticed { text: format!("That has to wait, because {before} other requests aren't done yet.") });
+                }
+            }
+            Command::TimerFind { text } => return Outcome::Done(self.find_timers(&text)),
+            Command::BudgetSet { dollars } => self.emit(by, Body::BudgetChanged { millionths: millionths(dollars) }),
             Command::CancelTurn { turn } => {
                 // What an app asked for by itself or for someone else goes on, also if this turn waited for it too.
                 let its = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn, e.asker) == (Some(turn), Some(turn));
@@ -1578,6 +1636,10 @@ impl<D: BlockDevice> Runtime<D> {
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
+                // Only here, where what it watched before is gone and what is watched already was found.
+                if w.watch && self.state.effects.values().filter(|e| e.kind.watches()).count() >= WATCHES_AT_ONCE {
+                    return self.reject(by, &done, "too much is being watched already".into());
+                }
                 self.request(by, kind)
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
@@ -1690,6 +1752,10 @@ impl<D: BlockDevice> Runtime<D> {
             return;
         }
         if let Some(reason) = retry {
+            if let EffectKind::Model { turn } = effect.kind {
+                // Nobody knows whether it was paid for.
+                self.emit(&Actor::System, Body::Spent { turn, millionths: STEP_GUESS });
+            }
             if effect.attempts < MAX_ATTEMPTS {
                 let not_before = self.now + (1000 << effect.attempts.min(5));
                 self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason });
@@ -1710,13 +1776,14 @@ impl<D: BlockDevice> Runtime<D> {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
                 self.finished(id, EffectResult::Ok(String::new()));
+                self.emit(&Actor::System, Body::Spent { turn, millionths: crate::model::cost(&text) });
                 self.take_step(turn, parse_reply(&text));
             }
             (EffectKind::Web(w), EffectResult::Answer { status, body, truncated }) => {
                 let mut body: String = body.chars().filter(|c| printable(*c)).collect();
                 // Only what the computer can't hold is left out, and then whoever asked hears so.
                 let whole = body.len();
-                let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0));
+                let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &effect.of));
                 let room = match (&listener, &w.save) {
                     (Some(_), _) => self.budget,
                     (_, Some(path)) => room + self.state.kept_file(path),
@@ -1833,7 +1900,7 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.remark(&by, turn, why),
             Ok(reply) => {
-                let text = speakable(&reply.say);
+                let text = self.start_of(&by, reply.say.trim().into(), "said");
                 if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
@@ -1933,12 +2000,13 @@ impl<D: BlockDevice> Runtime<D> {
             }
             self.finish(id, EffectResult::Unknown);
         }
-        // A turn with nothing left in progress is ready for its next step.
-        let idle: Vec<(u64, u32)> =
-            self.state.turns.iter().filter(|(id, _)| !self.state.busy(**id)).map(|(id, t)| (*id, t.steps)).collect();
-        for (turn, steps) in idle {
-            if steps >= MAX_STEPS {
-                let error = Some("Stopped: this was taking too many steps.".to_string());
+        // A turn with nothing left in progress is ready for its next step. The first ones go first.
+        let first = self.state.turns.iter().take(TURNS_AT_ONCE);
+        let idle: Vec<(u64, u64)> = first.filter(|(id, _)| !self.state.busy(**id)).map(|(id, t)| (*id, t.spent)).collect();
+        for (turn, spent) in idle {
+            if spent >= self.state.budget {
+                let all = crate::state::dollars(self.state.budget);
+                let error = Some(format!("Stopped: this used its budget of {all}. Ask to go on, and it gets as much again. /budget 5 gives every request 5 dollars."));
                 self.emit(&Actor::System, Body::TurnEnded { turn, error });
             } else {
                 self.request(&Actor::System, EffectKind::Model { turn });
@@ -1947,10 +2015,15 @@ impl<D: BlockDevice> Runtime<D> {
         // Without a network, whatever needs one waits for it.
         let online = self.state.network.is_some();
         let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
+        let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. });
+        let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         for (id, e) in &self.state.effects {
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);
-            if due && (online || !e.kind.needs_network()) && !held.contains(id) {
+            // The agent never waits for what others get from the web.
+            let place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. });
+            if due && place && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
+                free = free.saturating_sub(1);
             }
         }
         // What the model has to see of apps takes running them, so it may have to wait. All

@@ -79,6 +79,7 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),
         Body::AppRestarted { name, .. } => format!("{name} started again"),
         Body::ThemeChanged { name } => format!("Switched to the {name} theme"),
+        Body::BudgetChanged { millionths } => format!("Let each request cost up to {}", crate::state::dollars(*millionths)),
         Body::NetworkChanged { address: Some(_) } => "Connected".into(),
         Body::NetworkChanged { address: None } => "Lost the network".into(),
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),

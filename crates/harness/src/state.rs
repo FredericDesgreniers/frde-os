@@ -135,14 +135,24 @@ const ERASING: usize = 160;
 /// This much of each request and this many files to erase are always possible, also when storage is full.
 const SMALL_REQUEST: usize = 4096;
 const FEW_TO_ERASE: usize = 100;
+/// The same for a request to the agent that waits for others, with a prompt of nothing but quotes.
+const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
+/// The same for each timer.
+const AROUND_TIMER: usize = 80;
+/// How much of a timer's label apps hear when it goes off.
+const LABEL_TOLD: usize = 2000;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
 pub(crate) const ERROR_KEPT: usize = 1000;
 
-/// Bytes it takes to keep a file with a name and a content of so many bytes.
-pub(crate) fn file_size(name: usize, content: usize) -> usize {
-    AROUND_FILE + name + content
+/// Bytes it takes to keep a file with a name and a content of so many bytes, made from these.
+pub(crate) fn file_size(name: usize, content: usize, of: &[String]) -> usize {
+    AROUND_FILE + name + content + list_size(of)
+}
+/// The same for a list of files.
+fn list_size(of: &[String]) -> usize {
+    of.iter().map(|p| written(p) + 3).sum()
 }
 /// The same for a view, with so much code and so much of anything else.
 pub(crate) fn view_size(code: &str, data: usize) -> usize {
@@ -152,9 +162,17 @@ pub(crate) fn view_size(code: &str, data: usize) -> usize {
 pub(crate) fn map_size(name: &str) -> usize {
     AROUND_MAP + written(name)
 }
+pub(crate) fn timer_size(label: &str) -> usize {
+    AROUND_TIMER + written(label)
+}
 /// The same for something that is on its way, as far as it's more than a small request.
-pub(crate) fn request_size(kind: &EffectKind) -> usize {
-    fos_json::to_string(kind).len().saturating_sub(SMALL_REQUEST)
+fn request_size(kind: &EffectKind, of: &[String]) -> usize {
+    (fos_json::to_string(kind).len() + list_size(of)).saturating_sub(SMALL_REQUEST)
+}
+/// A sum for people and models, of millionths.
+pub fn dollars(millionths: u64) -> String {
+    let cents = millionths.saturating_add(9999) / 10_000;
+    format!("${}.{:02}", cents / 100, cents % 100)
 }
 /// What is kept of a text that an app or a site can say anything in.
 pub(crate) fn kept(text: &str, most: usize) -> String {
@@ -227,6 +245,13 @@ pub struct Turn {
     /// that it writes can have words of any of them, whether it says so or not.
     #[json(default, skip_serializing_if = "Vec::is_empty")]
     pub seen: Vec<String>,
+    /// What its steps cost so far, in millionths of a dollar, together with those of all that it
+    /// started and that started it. Or an agent could go on forever by asking itself to.
+    #[json(default)]
+    pub spent: u64,
+    /// The first of these.
+    #[json(default)]
+    pub root: u64,
     /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
     #[json(default = "yes")]
     pub wanted: bool,
@@ -326,6 +351,11 @@ pub struct Finished {
     pub last: u64,
     #[json(default)]
     pub did: Did,
+    /// As in the turn, for what it still starts. An app that it asked something can go on after it.
+    #[json(default)]
+    spent: u64,
+    #[json(default)]
+    root: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -391,6 +421,10 @@ impl Effect {
 
 fn yes() -> bool {
     true
+}
+
+fn budget() -> u64 {
+    BUDGET
 }
 
 fn system() -> Actor {
@@ -476,6 +510,9 @@ pub struct State {
     #[json(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
     pub theme: String,
+    /// What each request may cost, in millionths of a dollar.
+    #[json(default = "budget")]
+    pub budget: u64,
     /// While someone new is shown around: what comes next.
     pub tour: Option<Tour>,
     /// Our address, while there is a network.
@@ -511,7 +548,10 @@ pub struct State {
     /// Bytes of files and views.
     #[json(skip)]
     bytes: usize,
-    /// Of those, what can make way.
+    /// The same for timers.
+    #[json(skip)]
+    pub(crate) timer_bytes: usize,
+    /// Of the first, what can make way.
     #[json(skip)]
     fetched_bytes: usize,
 }
@@ -531,6 +571,7 @@ impl Default for State {
             pressed: 0,
             open_view: None,
             theme: "dark".into(),
+            budget: BUDGET,
             tour: None,
             network: None,
             turns: BTreeMap::new(),
@@ -546,6 +587,7 @@ impl Default for State {
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
+            timer_bytes: 0,
             fetched_bytes: 0,
         }
     }
@@ -558,8 +600,17 @@ impl State {
 
     /// Bytes of all that can grow, for enforcing the storage budget.
     pub fn stored_bytes(&self) -> usize {
-        let moving: usize = self.effects.values().map(|e| e.size).sum();
-        self.bytes + moving + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+        let moving = self.effects.values().map(|e| e.size).sum::<usize>() + self.effects.len().saturating_sub(EFFECTS_AT_ONCE) * SMALL_REQUEST;
+        let turns = self.turns.len().saturating_sub(TURNS_AT_ONCE) * WAITING_TURN;
+        self.bytes + self.timer_bytes + moving + turns + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+    }
+
+    /// What one more effect adds to that, and one more request to the agent.
+    pub(crate) fn effect_size(&self, kind: &EffectKind, of: &[String]) -> usize {
+        request_size(kind, of) + if self.effects.len() < EFFECTS_AT_ONCE { 0 } else { SMALL_REQUEST }
+    }
+    pub(crate) fn turn_size(&self) -> usize {
+        if self.turns.len() < TURNS_AT_ONCE { 0 } else { WAITING_TURN }
     }
 
     /// What one more file to erase adds to that.
@@ -574,7 +625,7 @@ impl State {
 
     /// Bytes of a file that can't make way for something else.
     pub(crate) fn kept_file(&self, path: &str) -> usize {
-        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len()))
+        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len(), &f.of))
     }
 
     /// Bytes of a view that make way for a new version of it. Where its maps are stays.
@@ -588,7 +639,7 @@ impl State {
     }
 
     fn set_file(&mut self, path: &str, file: Option<File>) {
-        let size = |f: &File| file_size(path.len(), f.content.len());
+        let size = |f: &File| file_size(path.len(), f.content.len(), &f.of);
         let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
         file.iter().for_each(|f| counted(&(path, f), size(f)));
         self.bytes += file.as_ref().map_or(0, size);
@@ -599,6 +650,22 @@ impl State {
         };
         self.bytes -= old.as_ref().map_or(0, size);
         self.fetched_bytes -= old.as_ref().map_or(0, can_go);
+    }
+
+    /// Requests that the agent began to work on. The others have seen nothing yet.
+    fn asked(&mut self) -> impl Iterator<Item = &mut Turn> {
+        self.turns.values_mut().filter(|t| t.steps > 0)
+    }
+
+    /// Gives back the one that was there.
+    fn set_timer(&mut self, id: u64, timer: Option<Timer>) -> Option<Timer> {
+        self.timer_bytes += timer.as_ref().map_or(0, |t| timer_size(&t.label));
+        let old = match timer {
+            Some(t) => self.timers.insert(id, t),
+            None => self.timers.remove(&id),
+        };
+        self.timer_bytes -= old.as_ref().map_or(0, |t| timer_size(&t.label));
+        old
     }
 
     fn set_view(&mut self, name: &str, view: Option<View>) {
@@ -633,8 +700,11 @@ impl State {
             }
             v.measure();
         }
-        self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind));
-        let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len());
+        self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind, &e.of));
+        // One from before they had a root is its own.
+        self.turns.iter_mut().filter(|(_, t)| t.root == 0).for_each(|(id, t)| t.root = *id);
+        self.timer_bytes = self.timers.values().map(|t| timer_size(&t.label)).sum();
+        let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len(), &f.of);
         self.fetched_bytes = self.fetched().map(size).sum();
         self.bytes = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
         let first = self.events.saturating_add(1) - (self.recent.len() as u64).min(self.events);
@@ -873,7 +943,10 @@ impl State {
                 // One that a turn starts is wanted as much as that turn is.
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
                 let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new(), wanted };
+                let over = ev.for_turn().and_then(|t| self.finished.iter().find(|f| f.turn == t && f.root > 0));
+                let paid = by.map(|t| (t.root, t.spent)).or(over.map(|f| (f.root, f.spent)));
+                let (root, spent) = paid.unwrap_or((*id, 0));
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new(), spent, root, wanted };
                 self.turns.insert(*id, turn);
                 self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
@@ -895,7 +968,7 @@ impl State {
                         // It's done, and the person still wants what it asked for last.
                         self.effects.values_mut().filter(|e| e.waiter() == Some(*turn)).for_each(|e| e.wanted = true);
                     }
-                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did });
+                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did, spent: t.spent, root: t.root });
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();
                     }
@@ -933,20 +1006,20 @@ impl State {
             Body::FileDeleted { path } => {
                 self.set_file(path, None);
                 // Nobody can tell from the files that there was one with this name.
-                self.turns.values_mut().for_each(|t| remember(&mut t.seen, path));
+                self.asked().for_each(|t| remember(&mut t.seen, path));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::TimerSet { id, due, label } => {
                 used(*id);
-                self.timers.insert(*id, Timer { due: *due, label: label.clone() });
+                self.set_timer(*id, Some(Timer { due: *due, label: label.clone() }));
             }
             Body::TimerCancelled { id } => {
-                self.timers.remove(id);
+                self.set_timer(*id, None);
             }
             Body::TimerFired { id } => {
-                if let Some(t) = self.timers.remove(id) {
-                    self.signal(json!({"type": "timer", "label": t.label}));
-                    self.say(Chat::System, format!("Timer finished: {}", t.label));
+                if let Some(t) = self.set_timer(*id, None) {
+                    self.signal(json!({"type": "timer", "label": cut(&t.label, LABEL_TOLD)}));
+                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
                 }
             }
             Body::ViewSaved { name, tree, code, vars, data, source } => {
@@ -1063,6 +1136,13 @@ impl State {
                 self.theme = name.clone();
                 self.signal(json!({"type": "theme", "name": name}));
             }
+            Body::BudgetChanged { millionths } => self.budget = *millionths,
+            Body::Spent { turn, millionths } => {
+                let root = self.turns.get(turn).map(|t| t.root);
+                let turns = self.turns.values_mut().map(|t| (t.root, &mut t.spent));
+                let all = turns.chain(self.finished.iter_mut().map(|f| (f.root, &mut f.spent)));
+                all.filter(|(r, _)| Some(*r) == root).for_each(|(_, spent)| *spent = spent.saturating_add(*millionths));
+            }
             Body::Tour { on } => {
                 let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
                 if !on && before == Some(Tour::Look) {
@@ -1089,7 +1169,7 @@ impl State {
                 }
                 let state = EffectState::Waiting { not_before: ev.at + if effect.watches() { WATCH_GAP_MS } else { 0 } };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect) };
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
@@ -1143,11 +1223,11 @@ impl State {
                 // There will be nothing to bring back.
                 let over = self.finished.iter_mut().map(|f| &mut f.did);
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
-                self.turns.values_mut().for_each(|t| t.forget(path));
+                self.asked().for_each(|t| t.forget(path));
                 // Nor does anyone need an answer that may repeat it.
                 for made in self.made_from(path) {
                     self.set_file(&made, None);
-                    self.turns.values_mut().for_each(|t| t.forget(&made));
+                    self.asked().for_each(|t| t.forget(&made));
                 }
                 self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
             }
@@ -1615,6 +1695,8 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),
+        Body::BudgetChanged { millionths } => format!("each request may cost {}", dollars(*millionths)),
+        Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
@@ -1809,7 +1891,8 @@ impl Data for Live<'_> {
             .iter()
             .map(|(id, t)| TimerRow {
                 id: *id,
-                label: t.label.clone(),
+                // It has one line on a page.
+                label: cut(&t.label, 300),
                 secs_left: t.due.saturating_sub(self.1).div_ceil(1000),
             })
             .collect();

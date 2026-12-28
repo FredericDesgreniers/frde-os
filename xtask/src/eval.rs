@@ -502,7 +502,7 @@ impl<'a> Player<'a> {
         let mut out = String::new();
         self.tree().walk(&mut |n| match n {
             Node::Text(t) => out += &format!("{}\n", t.plain()),
-            Node::Heading { text } | Node::Badge { text, .. } => out += &format!("{text}\n"),
+            Node::Heading { text } | Node::Badge { text, .. } | Node::Markdown { text, .. } => out += &format!("{text}\n"),
             Node::Card { title, .. } => out += &format!("{title}\n"),
             Node::Stat { value, .. } => out += &format!("{value}\n"),
             Node::List { items } => items.iter().for_each(|i| out += &format!("{}\n", i.title)),
@@ -698,7 +698,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     Ok(a) => {
                         story += &format!("    > {}\n", a.text.replace('\n', " "));
                         calls.push(a);
-                        EffectResult::Ok(calls.last().unwrap().text.clone())
+                        EffectResult::Ok(calls.last().unwrap().told())
                     }
                     Err(why) => {
                         story += &format!("    ! {why}\n");
@@ -761,7 +761,7 @@ fn score(name: &str, detail: bool) {
     let runs = runs.into_inner().unwrap();
     let mut secs: Vec<f64> = runs.iter().flat_map(|(_, r)| &r.calls).map(|a| a.secs).collect();
     secs.sort_by(f64::total_cmp);
-    let cost: f64 = runs.iter().flat_map(|(_, r)| &r.calls).map(|a| a.cost).sum();
+    let cost: f64 = runs.iter().flat_map(|(_, r)| &r.calls).filter_map(|a| a.cost).sum();
     let passed = runs.iter().filter(|(_, r)| r.passed).count();
     let mut out = format!(
         "{name:<40} {:>7} {:>9.1} {:>9.1} {:>6.1} {:>10.5}\n",

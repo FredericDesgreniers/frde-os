@@ -426,7 +426,7 @@ test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_
 [[rule]]
 rule = "What comes late doesn't quote what went with an erased file"
 file = "crates/harness/src/state.rs"
-code = "self.turns.values_mut().for_each(|t| t.forget(&made));"
+code = "self.asked().for_each(|t| t.forget(&made));"
 without = ""
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
@@ -443,6 +443,20 @@ file = "crates/harness/src/runtime.rs"
 code = "self.quoted.add(&known.of);"
 without = "known.read.iter().flatten().for_each(|p| self.quoted.file(&self.state, p));"
 test = "crates/sim/tests/tools.rs what_an_app_said_before_leaves_with_the_file"
+
+[[rule]]
+rule = "A long text of an agent can be from any file that it has seen"
+file = "crates/harness/src/runtime.rs"
+code = "of = self.quotes(true);"
+without = ""
+test = "crates/sim/tests/tools.rs long_words_leave_with_the_file"
+
+[[rule]]
+rule = "A long text that may repeat an erased file isn't kept"
+file = "crates/harness/src/runtime.rs"
+code = "turn.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.stale(&of))"
+without = "false"
+test = "crates/sim/tests/tools.rs long_words_leave_with_the_file"
 
 [[rule]]
 rule = "Every request that knew a deleted file counts, not only the first"
@@ -496,7 +510,7 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "A turn remembers which files were deleted while it runs"
 file = "crates/harness/src/state.rs"
-code = 'self.turns.values_mut().for_each(|t| remember(&mut t.seen, path));'
+code = 'self.asked().for_each(|t| remember(&mut t.seen, path));'
 without = ''
 test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
@@ -806,7 +820,7 @@ test = "crates/sim/tests/extensions.rs nothing_grows_past_the_storage"
 [[rule]]
 rule = "Going back can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "self.room(size(&self.state), size(then))"
+code = "self.room(size(&self.state) + timers(&self.state), size(then) + timers(then))"
 without = "Ok::<(), String>(())"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
 
@@ -1652,6 +1666,48 @@ file = "crates/harness/src/state.rs"
 code = "t.asked = t.asked.saturating_add(1)"
 without = "()"
 test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever_for_what_it_shares"
+
+[[rule]]
+rule = "A request stops when it has cost what it may"
+file = "crates/harness/src/runtime.rs"
+code = "spent >= self.state.budget"
+without = "false"
+test = "crates/sim/tests/extensions.rs a_request_stops_at_its_budget"
+
+[[rule]]
+rule = "A step always costs something, or a free model would never stop"
+file = "crates/harness/src/model.rs"
+code = "millionths(d).max(STEP_LEAST)"
+without = "millionths(d)"
+test = "crates/sim/tests/extensions.rs a_request_stops_at_its_budget"
+
+[[rule]]
+rule = "What is too much at once waits"
+file = "crates/harness/src/runtime.rs"
+code = "free > 0"
+without = "true"
+test = "crates/sim/tests/extensions.rs what_is_too_much_at_once_waits"
+
+[[rule]]
+rule = "The agent works on few requests at the same time"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.turns.iter().take(TURNS_AT_ONCE)"
+without = "self.state.turns.iter().take(99)"
+test = "crates/sim/tests/extensions.rs what_is_too_much_at_once_waits"
+
+[[rule]]
+rule = "What a request starts is paid from the same budget"
+file = "crates/harness/src/state.rs"
+code = "paid.unwrap_or((*id, 0))"
+without = "(*id, 0)"
+test = "crates/sim/tests/extensions.rs an_agent_that_asks_itself_stops_too"
+
+[[rule]]
+rule = "Requests that wait count for what they take"
+file = "crates/harness/src/state.rs"
+code = "self.turns.len() < TURNS_AT_ONCE"
+without = "true"
+test = "crates/sim/tests/extensions.rs what_waits_fits_in_a_snapshot"
 
 # JSON
 

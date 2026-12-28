@@ -650,7 +650,7 @@ Files and results:
 
 Work:
 
-- A request can take up to 100 steps. All commands in a reply run, however many there are.
+- All commands in a reply run, however many there are.
 - `run` runs a script once, in the language of the apps. The commands that it gives run after it ends, and
   none do if it fails. `app.try` uses an app without anything happening, and tells what each input does.
 - Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
@@ -661,6 +661,17 @@ Work:
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
   Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
   million values from it in one run takes too long.
+- A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
+  agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
+  request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last
+  line after the answer: `cost 0.0012`. A step that nobody knows the price of, or that failed, counts for a cent, and none for less than a twentieth of one.
+  What a request starts by asking the agent again is paid from the same budget.
+- However many requests there are, the agent works on 8 at once, and 64 messages and web requests are on their way at once. The rest wait,
+  and a person is told so. All apps together can watch for news of 32 things at once.
+- There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
+- What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
+  asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room
+  or a file that it may repeat is erased. Of a timer's label, apps hear the first 2000 bytes.
 - When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
 - Events that are too large for the log at once are saved in a snapshot. If they don't
   fit there either, their result is saved, and history has a gap.

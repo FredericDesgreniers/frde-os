@@ -921,6 +921,42 @@ fn leaves_with_the_file(cases: &[&str]) {
     }
 }
 
+/// Of what an agent says or asks, the conversation keeps the start. The rest is in a file.
+#[test]
+fn long_words_leave_with_the_file() {
+    for late in [false, true] {
+        for way in ["say", "ask", "ask with a script"] {
+            let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 131_072);
+            d.give(json!({"do": "file.read", "path": "diary"}));
+            let text = format!("{} xyzzy", "well ".repeat(3000));
+            let reply = match way {
+                "say" => json!({"say": text, "commands": [{"do": "plan", "text": "go on"}]}),
+                "ask" => json!({"commands": [{"do": "prompt", "text": text}]}),
+                _ => json!({"commands": [{"do": "run", "code": "os({do: 'prompt', text: 'well '.repeat(3000) + read('diary') + 'xyzzy'})"}]}),
+            };
+            let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+            if late {
+                erase(&mut d);
+            }
+            d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
+            let kept = d.rt.state().files.values().any(|f| f.content.contains("well well"));
+            assert_eq!(kept, !late, "{way}");
+            let chat = &d.rt.state().chat.back().unwrap().text;
+            assert!(chat.contains("well well") && chat.contains(if late { "may repeat a file that was erased" } else { "characters are in" }), "{chat}");
+            if !late {
+                erase(&mut d);
+            }
+            let mut now = 1000;
+            while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                now += 10;
+                assert!(now < 2_000_000, "erasing never ends");
+                drop(d.rt.pump(now).unwrap());
+            }
+            assert!(!d.rt.into_device().holds("xyzzy"), "{way}, late: {late}: it's still on the disk");
+        }
+    }
+}
+
 /// An agent would think that its app stops after those that it hears of.
 #[test]
 fn trying_out_leaves_nothing_out_in_silence() {

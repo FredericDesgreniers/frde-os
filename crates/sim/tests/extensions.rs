@@ -915,6 +915,180 @@ fn many_tiny_things_fit_in_a_snapshot() {
     assert_eq!((rt.state().files.len(), rt.state().views.len()), there);
 }
 
+/// A request goes on for as long as it takes, and only stops when it has cost what it may.
+#[test]
+fn a_request_stops_at_its_budget() {
+    // How many steps it takes, if someone changes the budget after the second.
+    let steps = |last: &str, then: Option<f64>| {
+        let mut rt = runtime();
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+        let mut n = 0;
+        while !rt.state().turns.is_empty() {
+            let start = rt.pump(NOW).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. }));
+            let Some(start) = start else { continue };
+            assert_eq!(start.request["budget"]["of"], if n < 2 { "$1.00".to_string() } else { format!("${:.2}", then.unwrap_or(1.0)) });
+            rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": [{"do": "file.read", "path": "a"}]}).to_string() + last)).unwrap();
+            n += 1;
+            if let (2, Some(dollars)) = (n, then) {
+                user(&mut rt, NOW, json!({"do": "budget.set", "dollars": dollars}));
+            }
+            assert!(n < 3000, "it never stops");
+        }
+        let said = &rt.state().chat.back().unwrap().text;
+        assert!(said.contains("used its budget"), "{said}");
+        n
+    };
+    assert_eq!(steps("\ncost 0.3", None), 4);
+    assert_eq!(steps("\ncost 0.3", Some(2.0)), 7);
+    assert_eq!(steps("\ncost 0.3", Some(0.5)), 2);
+    // Many more than the 50 that it once had.
+    assert_eq!(steps("\ncost 0.005", None), 200);
+    // What nobody knows the price of, what is free, and a model that says so itself.
+    for (last, n) in [("", 100), ("\ncost NaN", 100), ("\ncost -1", 100), ("\ncost 0", 2000), ("\ncost 0\ncost 0.3", 4)] {
+        assert_eq!(steps(last, None), n, "{last}");
+    }
+}
+
+/// Whoever asks itself to go on doesn't get a new budget with that, however many it starts.
+#[test]
+fn an_agent_that_asks_itself_stops_too() {
+    let mut rt = runtime();
+    for stops in ["never", "last", "first"] {
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+        let mut n = 0;
+        while !rt.state().turns.is_empty() {
+            for s in rt.pump(NOW).unwrap() {
+                n += 1;
+                assert!(n < 100, "it goes on forever");
+                let again = json!({"do": "prompt", "text": "go on"});
+                let stop = json!({"do": "turn.cancel", "turn": s.request["turn"]});
+                let commands = match stops {
+                    "never" => json!([again, again]),
+                    "last" => json!([again, again, stop]),
+                    _ => json!([stop, again, again]),
+                };
+                rt.effect_done(NOW, s.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string() + "\ncost 0.1")).unwrap();
+            }
+        }
+        // After it stopped itself, nothing else that it said is done.
+        assert!(if stops == "first" { n == 1 } else { n >= 10 }, "{stops}: {n}");
+    }
+    // What the person asks next does.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    assert_eq!(rt.pump(NOW).unwrap()[0].request["budget"]["spent"], "$0.00");
+}
+
+/// However much an agent starts at once, all of it happens, only not all at the same time.
+#[test]
+fn what_is_too_much_at_once_waits() {
+    let mut rt = big();
+    for n in 0..30 {
+        assert!(matches!(user(&mut rt, NOW, json!({"do": "prompt", "text": format!("{n}")})), Outcome::Done(_)));
+        assert_eq!(rt.state().chat.back().unwrap().text.contains("has to wait"), n >= 8);
+    }
+    let (mut asked, mut sent, mut now) = (vec![], 0, NOW);
+    let mut waiting: Vec<u64> = vec![];
+    while !rt.state().turns.is_empty() || !rt.state().effects.is_empty() {
+        let mut models = 0;
+        for s in rt.pump(now).unwrap() {
+            match s.kind {
+                EffectKind::Model { .. } => {
+                    models += 1;
+                    asked.push(s.request["prompt"].as_str().unwrap().to_string());
+                    let mut commands: Vec<Value> = vec![];
+                    if asked.len() == 1 {
+                        commands.extend((0..300).map(|n| json!({"do": "message.send", "to": "amy", "body": format!("{n}")})));
+                        commands.extend((0..300).map(|n| json!({"do": "timer.set", "secs": 9000 + n, "label": format!("Egg {n}")})));
+                    }
+                    rt.effect_done(now, s.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string())).unwrap();
+                }
+                _ => waiting.push(s.id),
+            }
+        }
+        assert!(models <= 8 && waiting.len() <= 64, "{models} {}", waiting.len());
+        // Half of them take longer.
+        for id in waiting.split_off(waiting.len() / 2) {
+            rt.effect_done(now, id, EffectResult::Ok("sent".into())).unwrap();
+            sent += 1;
+        }
+        now += 10;
+        assert!(now < NOW + 10_000, "something waits forever");
+    }
+    assert_eq!((asked, sent, rt.state().timers.len()), ((0..30).map(|n| n.to_string()).collect(), 300, 300));
+    // The agent sees some of the timers, and can find the others.
+    user(&mut rt, now, json!({"do": "prompt", "text": "eggs"}));
+    let seen = step(&mut rt, now, json!([{"do": "timer.find", "text": "egg 299"}, {"do": "nothing"}]));
+    assert_eq!((seen["timers"].as_array().unwrap().len(), &seen["timers"][0]["label"], &seen["timers_in_total"]), (60, &json!("Egg 0"), &json!(300)));
+    let found = step(&mut rt, now, json!([]))["results"][0].to_string();
+    assert!(found.contains("Egg 299 in 9") && !found.contains("Egg 298"), "{found}");
+}
+
+/// What a person asks and what an agent says or sends can be as long as a book.
+#[test]
+fn long_words_are_kept_whole() {
+    let book = |n: usize| (0..n).map(|n| format!("Line {n}\n")).collect::<String>() + "The end";
+    let mut rt = big();
+    user(&mut rt, NOW, json!({"do": "prompt", "text": book(9000)}));
+    let commands = json!([{"do": "message.send", "to": "amy", "body": book(8000)}, {"do": "nothing"}]);
+    let start = rt.pump(NOW).unwrap().remove(0);
+    let prompt = start.request["prompt"].as_str().unwrap();
+    let path = rt.state().files.keys().next().unwrap().clone();
+    assert!(prompt.starts_with("Line 0\nLine 1\n") && prompt.contains(&path) && prompt.len() < 8192, "{prompt}");
+    assert_eq!(&*rt.state().files[&path].content, book(9000));
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"say": book(7000), "commands": commands}).to_string())).unwrap();
+    let said = rt.state().chat.iter().find(|c| c.from == fos_harness::Chat::Agent).unwrap().text.clone();
+    let all = rt.state().files.iter().find(|(p, _)| said.contains(*p)).expect("it says where the rest is").1;
+    assert_eq!(&*all.content, book(7000));
+    let sent = rt.pump(NOW).unwrap().into_iter().find_map(|s| match s.kind { EffectKind::Send { body, .. } => Some(body), _ => None });
+    assert_eq!(sent, Some(book(8000)));
+    // When something else needs the room, only what the agent said goes. And its start stays, also when there's no room at all.
+    let mut n = 0;
+    while matches!(user(&mut rt, NOW, json!({"do": "file.write", "path": format!("f{n}"), "content": "x".repeat(60_000)})), Outcome::Done(_)) {
+        n += 1;
+    }
+    let long: Vec<&String> = rt.state().files.keys().filter(|p| p.contains('/')).collect();
+    assert_eq!(long, [&path]);
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().into_iter().find(|s| s.request["prompt"] == "go").unwrap();
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"say": book(9000)}).to_string())).unwrap();
+    let said = &rt.state().chat.back().unwrap().text;
+    assert!(said.starts_with("Line 0\n") && said.contains("as far as there was room"), "{said}");
+}
+
+/// What waits, and timers, count for what they take, so that they can always be saved.
+#[test]
+fn what_waits_fits_in_a_snapshot() {
+    // What everyone hears when a timer goes off isn't as long as its label.
+    let mut rt = big();
+    for n in 0..60 {
+        assert!(matches!(user(&mut rt, NOW + n * 2000, json!({"do": "timer.set", "secs": 1, "label": "x".repeat(1_900_000)})), Outcome::Done(_)));
+        rt.pump(NOW + n * 2000 + 1500).unwrap();
+    }
+    assert!(rt.state().timers.is_empty() && fos_json::to_vec(rt.state()).len() < 1 << 20);
+    for command in [
+        json!({"do": "prompt", "text": "\"".repeat(8000)}),
+        json!({"do": "prompt", "text": format!("go{}", "\u{1}".repeat(8000))}),
+        json!({"do": "timer.set", "secs": 9000, "label": "t"}),
+        json!({"do": "timer.set", "secs": 9000, "label": "\n".repeat(5000)}),
+        json!({"do": "message.send", "to": "amy", "body": "\"".repeat(1900)}),
+    ] {
+        let mut rt = big();
+        rt.network(NOW, None).unwrap();
+        let before = fos_json::to_vec(rt.state()).len();
+        let mut n = 0;
+        while matches!(user(&mut rt, NOW, command.clone()), Outcome::Done(_)) {
+            n += 1;
+            assert!(n < 50_000, "there is no end to it");
+        }
+        let size = fos_json::to_vec(rt.state()).len() - before;
+        let area = 8 << 20;
+        assert!(n > 100 && size < area / 2, "{n} take {size}: {}", &command.to_string()[..40]);
+        let disk = rt.into_device();
+        let rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        assert_eq!(rt.state().turns.len() + rt.state().timers.len() + rt.state().effects.len(), n);
+    }
+}
+
 /// An app that always asks for more, of a site that takes its time, doesn't keep a request going forever.
 #[test]
 fn a_request_doesnt_wait_forever() {
