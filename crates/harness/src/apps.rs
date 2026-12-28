@@ -16,7 +16,7 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
     if !v.is_app() {
         let mut out = json!({"tree": v.tree});
-        maps(v, &v.tree, &mut out);
+        maps(v, &v.tree, most, &mut out);
         return out;
     }
     let mut vars = v.vars.clone();
@@ -37,7 +37,7 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     match Program::new(&v.code, v.born, &host).and_then(|p| p.view(&v.vars, &host)) {
         Ok(tree) => {
             out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
-            maps(v, &tree, &mut out);
+            maps(v, &tree, most, &mut out);
             // So that an agent sees when all that a page says is that something went wrong.
             let mut said = Vec::new();
             words(&fos_json::to_value(&tree), &mut said);
@@ -51,12 +51,30 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// Where its maps look now, whoever moved them.
-pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
+/// Of more markers than this, only the closest are told of, and only this much of their names, unless all was asked for.
+const NEAR: usize = 20;
+const NAME: usize = 60;
+
+/// Where its maps look now, whoever moved them, and how far from there the markers are.
+pub(crate) fn maps(v: &View, tree: &Node, most: usize, out: &mut Value) {
+    let (near, name) = if most == usize::MAX { (most, most) } else { (NEAR, NAME) };
     tree.walk(&mut |n| {
-        if let Node::Map(m) = n {
-            let look = Look::from(v.moved(m).unwrap_or_else(|| m.says()));
-            out["maps"][m.id()] = json!(look);
+        let Node::Map(m) = n else { return };
+        let at = v.moved(m).unwrap_or_else(|| m.says());
+        let its = &mut out["maps"][m.id()];
+        *its = json!(Look::from(at));
+        if !m.markers.is_empty() {
+            its["markers_from_center"] = m.from(at).into_iter().take(near).map(|(km, m)| {
+                let name = if m.label.is_empty() { format!("{:.4}, {:.4}", m.at[0], m.at[1]) } else { cut(&m.label, name) };
+                match km {
+                    ..1.0 => format!("{name}: {:.0} m", km * 1000.0),
+                    ..10.0 => format!("{name}: {km:.1} km"),
+                    _ => format!("{name}: {km:.0} km"),
+                }
+            }).collect();
+            if m.markers.len() > near {
+                its["markers_left_out"] = format!("{} more, none of them closer: view.read shows them", m.markers.len() - near).into();
+            }
         }
     });
 }

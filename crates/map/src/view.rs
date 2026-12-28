@@ -38,6 +38,14 @@ fn around(lon: f64) -> f64 {
     if (-180.0..=180.0).contains(&lon) { lon } else { lon - 360.0 * libm::floor((lon + 180.0) / 360.0) }
 }
 
+/// How many kilometres it is from one place to another, straight over the round earth.
+pub fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let half = |a: f64, b: f64| libm::sin((b - a) * PI / 360.0);
+    let (up, aside) = (half(a.0, b.0), half(a.1, b.1));
+    let part = up * up + aside * aside * libm::cos(a.0 * PI / 180.0) * libm::cos(b.0 * PI / 180.0);
+    2.0 * 6371.0 * libm::asin(libm::sqrt(part.min(1.0)))
+}
+
 /// How long a line is that goes this far across and down.
 pub fn long(dx: f64, dy: f64) -> f64 {
     libm::sqrt(dx * dx + dy * dy)
@@ -229,6 +237,15 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_this_far_apart() {
+        let (paris, sydney) = ((48.8566, 2.3522), (-33.8688, 151.2093));
+        assert!((apart(paris, sydney) - 16_960.0).abs() < 20.0);
+        // Also where one day ends and the next begins, and to the other side of the world.
+        assert!((apart((0.0, 179.5), (0.0, -179.5)) - 111.2).abs() < 0.1);
+        assert!((apart((90.0, 0.0), (-90.0, 0.0)) - 20_015.0).abs() < 1.0 && apart(paris, paris) == 0.0);
+    }
     extern crate std;
 
     fn close(a: (f64, f64), b: (f64, f64), by: f64) {
