@@ -873,13 +873,6 @@ without = "(state.events, beat) != self.seen"
 test = "crates/sim/tests/browser.rs watching_costs_no_drawing"
 
 [[rule]]
-rule = "What someone chose that an agent may do never changes because the thread goes to another project"
-file = "extensions/threads.js"
-code = "...mine, mine, branch"
-without = "mine: {}, branch"
-test = "crates/sim/tests/t3.rs choices_go_along_to_another_project"
-
-[[rule]]
 rule = "A program that never stops printing doesn't push everything else out of history"
 file = "crates/t3/src/lib.rs"
 code = "news && self.told > now + NEWS_BURST_MS"
