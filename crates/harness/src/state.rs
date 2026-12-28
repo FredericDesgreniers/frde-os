@@ -96,8 +96,22 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { serde_json::to_vec(&self.tree).map_or(0, |t| t.len()) };
-        self.size = shown + self.code.len() + fos_app::size(&self.vars);
+        self.size = view_size(self.code.len(), shown + fos_app::size(&self.vars));
     }
+}
+
+/// What a snapshot holds around each file and each view, and the longest name of a view.
+/// Without it, very many tiny ones would seem to take almost nothing.
+const AROUND_FILE: usize = 128;
+const AROUND_VIEW: usize = 640;
+
+/// Bytes it takes to keep a file with a name and a content of so many bytes.
+pub(crate) fn file_size(name: usize, content: usize) -> usize {
+    AROUND_FILE + name + content
+}
+/// The same for a view, with so much code and so much of anything else.
+pub(crate) fn view_size(code: usize, data: usize) -> usize {
+    AROUND_VIEW + code + data
 }
 
 /// Tells variables apart without keeping them (FNV-1a).
@@ -329,6 +343,9 @@ pub struct State {
     /// Bytes of files and views.
     #[serde(skip)]
     bytes: usize,
+    /// Of those, what can make way.
+    #[serde(skip)]
+    fetched_bytes: usize,
 }
 
 impl Default for State {
@@ -360,6 +377,7 @@ impl Default for State {
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
+            fetched_bytes: 0,
         }
     }
 }
@@ -376,12 +394,12 @@ impl State {
 
     /// Those that can't make way for something else.
     pub(crate) fn kept_bytes(&self) -> usize {
-        self.bytes - self.fetched().map(|(p, f)| p.len() + f.content.len()).sum::<usize>()
+        self.bytes - self.fetched_bytes
     }
 
     /// Bytes of a file that can't make way for something else.
     pub(crate) fn kept_file(&self, path: &str) -> usize {
-        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| path.len() + f.content.len())
+        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len()))
     }
 
     /// Long answers from the web that nobody asked to keep.
@@ -390,13 +408,16 @@ impl State {
     }
 
     fn set_file(&mut self, path: &str, file: Option<File>) {
-        let size = |f: &File| path.len() + f.content.len();
+        let size = |f: &File| file_size(path.len(), f.content.len());
+        let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
         self.bytes += file.as_ref().map_or(0, size);
+        self.fetched_bytes += file.as_ref().map_or(0, can_go);
         let old = match file {
             Some(f) => self.files.insert(path.into(), f),
             None => self.files.remove(path),
         };
         self.bytes -= old.as_ref().map_or(0, size);
+        self.fetched_bytes -= old.as_ref().map_or(0, can_go);
     }
 
     fn set_view(&mut self, name: &str, view: Option<View>) {
@@ -429,8 +450,9 @@ impl State {
             }
             v.measure();
         }
-        let files: usize = self.files.iter().map(|(p, f)| p.len() + f.content.len()).sum();
-        self.bytes = files + self.views.values().map(|v| v.size).sum::<usize>();
+        let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len());
+        self.fetched_bytes = self.fetched().map(size).sum();
+        self.bytes = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
         let first = self.events.saturating_add(1) - (self.recent.len() as u64).min(self.events);
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();

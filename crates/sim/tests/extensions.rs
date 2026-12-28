@@ -651,7 +651,11 @@ fn nothing_grows_past_the_storage() {
     user(&mut rt, NOW, json!({"do": "view.save", "name": "C", "code": starts_large}));
     user(&mut rt, NOW, json!({"do": "app.set", "name": "C", "values": {"a": ""}}));
     user(&mut rt, NOW, json!({"do": "file.write", "path": "small", "content": "one"}));
-    let most = room(&rt) - "large".len() - 1000;
+    // A name and what is kept about a file count too.
+    let before = room(&rt);
+    user(&mut rt, NOW, write("empty", 0));
+    let around = before - room(&rt) - "empty".len();
+    let most = room(&rt) - "large".len() - around - 1000;
     assert!(full(user(&mut rt, NOW, write("large", most + 1001))));
     assert!(matches!(user(&mut rt, NOW, write("large", most)), Outcome::Done(_)));
     let long = "y".repeat(2000);
@@ -674,7 +678,7 @@ fn nothing_grows_past_the_storage() {
     assert!(full(user(&mut rt, NOW, post)));
     answer(&mut rt, NOW, String::new());
     // Something short that is only read is still read whole.
-    let rest = room(&rt) - "rest".len();
+    let rest = room(&rt) - "rest".len() - around;
     user(&mut rt, NOW, write("rest", rest));
     assert_eq!(room(&rt), 0);
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
@@ -689,6 +693,42 @@ fn nothing_grows_past_the_storage() {
     assert!(full(out));
     let rt = Runtime::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
     assert_eq!(room(&rt), 0);
+}
+
+/// Very many tiny things are too much at some point too, and before that all of them are saved.
+#[test]
+fn many_tiny_things_fit_in_a_snapshot() {
+    let mut rt = big();
+    let fill = |rt: &mut Runtime<SimDisk>, command: &dyn Fn(usize) -> Value| {
+        for round in 0..20 {
+            user(rt, NOW, json!({"do": "prompt", "text": "go"}));
+            let start = rt.pump(NOW).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).unwrap();
+            let commands: Vec<Value> = (0..2000).map(|n| command(round * 2000 + n)).collect();
+            rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string())).unwrap();
+            // It hears that some didn't fit.
+            if let Some(turn) = rt.state().turns.keys().next().copied() {
+                user(rt, NOW, json!({"do": "turn.cancel", "turn": turn}));
+                return;
+            }
+        }
+        panic!("there is no end to it");
+    };
+    fill(&mut rt, &|n| json!({"do": "view.save", "name": format!("v{n}"), "tree": {"type": "divider"}}));
+    assert!(rt.state().views.len() > 1000);
+    for n in 0..1500 {
+        user(&mut rt, NOW, json!({"do": "view.delete", "name": format!("v{n}")}));
+    }
+    fill(&mut rt, &|n| json!({"do": "file.write", "path": format!("f{n}"), "content": ""}));
+    let there = (rt.state().files.len(), rt.state().views.len());
+    assert!(there.0 > 5000, "{there:?}");
+    for n in 0..400 {
+        rt.pump(NOW + n).unwrap();
+    }
+    let opened = fos_log::Log::open(rt.into_device()).ok().unwrap();
+    let area = opened.log.capacity_bytes() as usize;
+    assert!(opened.snapshot.len() < area / 2, "{} of {area}", opened.snapshot.len());
+    let rt = Runtime::open(opened.log.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    assert_eq!((rt.state().files.len(), rt.state().views.len()), there);
 }
 
 /// An app that always asks for more, of a site that takes its time, doesn't keep a request going forever.

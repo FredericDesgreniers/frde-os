@@ -621,6 +621,13 @@ code = "take(PER_TOKEN, line)"
 without = "take(0, line)"
 test = "crates/app/tests/language.rs nothing_fills_the_memory"
 
+[[rule]]
+rule = "Very many tiny files count for what they take"
+file = "crates/harness/src/state.rs"
+code = "AROUND_FILE + name + content"
+without = "name + content"
+test = "crates/sim/tests/extensions.rs many_tiny_things_fit_in_a_snapshot"
+
 # What an agent sees
 
 [[rule]]

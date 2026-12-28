@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, date, filed, part, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
+    state::{clip, date, file_size, filed, part, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     types::*,
 };
 use alloc::{
@@ -707,7 +707,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + fos_app::size(n)).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.len(), fos_app::size(n))).saturating_sub(v.size);
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -841,7 +841,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::FileWrite { path, content } => {
                 check_name(path)?;
                 need(clean(content), "files can only hold text")?;
-                self.room(s.kept_file(path), path.len() + content.len())
+                self.room(s.kept_file(path), file_size(path.len(), content.len()))
             }
             Command::FileEdit { path, old, new } => {
                 let f = s.files.get(path).ok_or_else(|| format!("{} doesn't exist", clip(path)))?;
@@ -852,7 +852,7 @@ impl<D: BlockDevice> Runtime<D> {
                     1 => {}
                     n => return Err(format!("{} has that text {n} times: give more of what is around it", clip(path))),
                 }
-                self.room(s.kept_file(path), path.len() + f.content.len() + new.len() - old.len())
+                self.room(s.kept_file(path), file_size(path.len(), f.content.len() + new.len() - old.len()))
             }
             Command::FileRead { path, .. } | Command::FileDelete { path } => {
                 need(s.files.contains_key(path), &format!("{} doesn't exist", clip(path)))
@@ -862,7 +862,7 @@ impl<D: BlockDevice> Runtime<D> {
                 check_name(to)?;
                 need(!s.files.contains_key(to), &format!("{} already exists", clip(to)))?;
                 let size = s.files.get(path).map_or(0, |f| f.content.len());
-                self.room(s.kept_file(path), to.len() + size)
+                self.room(s.kept_file(path), file_size(to.len(), size))
             }
             Command::FileFind { path: Some(path), .. } if !s.files.contains_key(path) => Err(format!("{} doesn't exist", clip(path))),
             Command::FileFind { text, .. } | Command::HistoryFind { text, .. } => {
@@ -888,7 +888,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let tree = match (tree, code) {
                     (Some(tree), None) => tree,
                     (None, Some(code)) => {
-                        self.room(old, code.len())?;
+                        self.room(old, view_size(code.len(), 0))?;
                         let command = |c: &Value| parse_command(c).map(|_| ());
                         return fos_app::try_out(code, &Value::Null, &Live(s, self.now), &command)
                             .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"));
@@ -896,7 +896,7 @@ impl<D: BlockDevice> Runtime<D> {
                     _ => return Err("a view needs either a tree or code".into()),
                 };
                 let size = serde_json::to_vec(tree).map_or(usize::MAX, |v| v.len());
-                self.room(old, size)?;
+                self.room(old, view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -983,7 +983,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut text = answer.as_str().map_or_else(|| answer.to_string(), String::from);
         text.retain(printable);
         let all = text.len();
-        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + MAX_PATH)));
+        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0))));
         let path = format!("web/app {}", self.state.events);
         let told = filed(&what, &path, &text, text.len() < all);
         self.emit(&Actor::System, Body::FileWritten { path, content: text, fetched: true });
@@ -1061,7 +1061,7 @@ impl<D: BlockDevice> Runtime<D> {
                 match begun {
                     Ok((vars, did)) => {
                         let was = self.state.views.get(&name).map_or(0, |v| v.size);
-                        if let Err(why) = self.room(was, code.len() + fos_app::size(&vars)) {
+                        if let Err(why) = self.room(was, view_size(code.len(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         let tree = fos_ui::Node::Column { children: Vec::new() };
@@ -1099,7 +1099,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = Live(&self.state, self.now);
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(v.size, v.code.len() + fos_app::size(&vars)) {
+                        if let Err(why) = self.room(v.size, view_size(v.code.len(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });
@@ -1199,7 +1199,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let mut body: String = body.chars().filter(|c| printable(*c)).collect();
                 // Only what the computer can't hold is left out, and then whoever asked hears so.
                 let whole = body.len();
-                let room = self.budget.saturating_sub(self.state.kept_bytes() + MAX_PATH);
+                let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0));
                 let room = match (&listener, &w.save) {
                     (Some(_), _) => self.budget,
                     (_, Some(path)) => room + self.state.kept_file(path),
