@@ -12,6 +12,18 @@
 # its contract says it distrusts, as the file of the test program and the name of
 # the test, or "e2e" and a case. Every layer that distrusts something needs one.
 
+[fos-json-derive]
+uses = []
+
+[fos-json]
+pure = true
+uses = ["fos-json-derive"]
+attacks = [
+    "crates/json/tests/hostile.rs broken_text_is_an_error",
+    "crates/json/tests/hostile.rs keys_made_to_collide_are_not_slow",
+    "crates/json/tests/hostile.rs nothing_takes_forever",
+]
+
 [fos-log]
 pure = true
 uses = ["miniz_oxide"]
@@ -36,12 +48,12 @@ attacks = ["crates/sim/tests/screen.rs hostile_tiles_a", "crates/sim/tests/worst
 
 [fos-ui]
 pure = true
-uses = ["fontdue", "fos-map", "serde", "serde_json"]
+uses = ["fontdue", "fos-json", "fos-map"]
 attacks = ["crates/sim/tests/screen.rs fuzz_trees_a"]
 
 [fos-app]
 pure = true
-uses = ["fos-ui", "libm", "serde", "serde_json"]
+uses = ["fos-json", "fos-ui", "libm"]
 attacks = [
     "crates/app/tests/language.rs fuzz",
     "crates/app/tests/language.rs nothing_runs_away",
@@ -49,7 +61,7 @@ attacks = [
 
 [fos-harness]
 pure = true
-uses = ["fos-app", "fos-log", "fos-ui", "serde", "serde_json"]
+uses = ["fos-app", "fos-json", "fos-log", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs fuzz_replies",
     "crates/sim/tests/world_chaos.rs chaos_a",
@@ -57,12 +69,12 @@ attacks = [
 
 [fos-effects]
 pure = true
-uses = ["fos-harness", "fos-net", "serde_json"]
+uses = ["fos-harness", "fos-json", "fos-net"]
 attacks = ["crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.rs hostile_a"]
 
 [fos-shell]
 pure = true
-uses = ["fos-app", "fos-harness", "fos-ui", "serde_json"]
+uses = ["fos-app", "fos-harness", "fos-json", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs random_input_a",
     "crates/sim/tests/screen.rs field_values_stay_data",
@@ -74,17 +86,15 @@ attacks = ["e2e bad-disk", "e2e bad-net"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = [
-    "fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "serde", "serde_json",
-]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-log", "fos-net", "fos-shell", "fos-ui"]
 attacks = ["crates/sim/tests/browser.rs a_hostile_page_changes_nothing"]
 
 [fos-sim]
 uses = [
-    "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-log", "fos-net", "fos-shell", "fos-ui",
-    "fos-web", "rcgen", "rustls", "serde_json", "smoltcp",
+    "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-json", "fos-log", "fos-net", "fos-shell",
+    "fos-ui", "fos-web", "rcgen", "rustls", "smoltcp",
 ]
 
 [xtask]
-uses = ["fos-app", "fos-harness", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "serde", "serde_json", "sha1", "toml", "ureq"]
+uses = ["fos-app", "fos-harness", "fos-json", "fos-log", "fos-sim", "fos-ui", "lz4_flex", "sha1", "toml", "ureq"]
 attacks = ["xtask/src/main.rs web::junk_from_visitors_is_harmless"]

@@ -4,8 +4,7 @@ use crate::{
 };
 use crate::library::Extension;
 use alloc::{string::{String, ToString}, vec::Vec};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use fos_json::{json, FromJson, Value};
 
 const PREVIEW: usize = 400;
 /// Files to show the model. Of more, those that changed last.
@@ -20,13 +19,13 @@ pub const IN_A_PAGE: &str = include_str!("in_a_page.md");
 
 /// What a model answers with: something to say, and commands to run. A turn
 /// ends when it sends no commands, or sets `done` and none is rejected.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, FromJson)]
 pub struct Reply {
-    #[serde(default)]
+    #[json(default)]
     pub say: String,
-    #[serde(default)]
+    #[json(default)]
     pub commands: Vec<Value>,
-    #[serde(default)]
+    #[json(default)]
     pub done: bool,
 }
 
@@ -44,7 +43,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
     let here = state.place(turn.map_or(0, |t| t.screen));
     let open_view = state.open_on(here);
     let open = open_view.and_then(|v| state.views.get(v));
-    let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
+    let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
     let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
     let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
     let mut shown = json!({
@@ -99,7 +98,7 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         (Some(a), Some(b)) if a < b => &text[a..=b],
         _ => return Err("the reply wasn't a JSON object".into()),
     };
-    serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+    fos_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
 }
 
 /// What an answer says, as far as it has come. Only if that is the first thing
@@ -115,10 +114,10 @@ pub(crate) fn said_so_far(text: &str) -> Option<String> {
     });
     let said = &said[..end.unwrap_or(said.len())];
     // It may break off inside an escape. The longest is a pair of `\u1234`.
-    (0..12).find_map(|cut| serde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
+    (0..12).find_map(|cut| fos_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
 }
 
 /// Check a command from an untrusted source.
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
-    serde_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))
+    fos_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))
 }

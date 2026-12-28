@@ -2,7 +2,7 @@
 //! its own, because all of it runs on the kernel's own heap, as in a machine.
 use fos_harness::{Live, State};
 use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Op, Rect, Scene, Theme};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
@@ -132,7 +132,7 @@ fn maps_only_take_so_much_memory() {
         json!({"type": "row", "children": four(&shapes)}),
     ];
     for view in &views {
-        let node: Node = serde_json::from_value(view.clone()).unwrap();
+        let node: Node = fos_json::from_value(view.clone()).unwrap();
         node.validate(&mut |_| Ok(())).unwrap();
         for tile in &tiles {
             let mut fonts = Fonts::new();
@@ -172,7 +172,7 @@ fn maps_only_take_so_much_memory() {
         let tile = tile("water", "lake", 3, &line, 1);
         let mut came = 0;
         for step in 0..60 {
-            let node: Node = serde_json::from_value(json!({"type": "map", "height": 900, "center": [i * 5, step], "zoom": 14})).unwrap();
+            let node: Node = fos_json::from_value(json!({"type": "map", "height": 900, "center": [i * 5, step], "zoom": 14})).unwrap();
             layout_scrolled(&node, 900, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
             while let Some(id) = fonts.maps().wanted() {
                 fonts.maps().put(id, Some(&tile));
@@ -188,7 +188,7 @@ fn maps_only_take_so_much_memory() {
 
 /// A page of this width with only this map on it. All tiles that it asks for are these.
 fn page(map: &Value, width: i32, fonts: &mut Fonts, tile: Option<&[u8]>) -> Scene {
-    let (node, state): (Node, _) = (serde_json::from_value(map.clone()).unwrap(), State::default());
+    let (node, state): (Node, _) = (fos_json::from_value(map.clone()).unwrap(), State::default());
     loop {
         let scene = layout_scrolled(&node, width, fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
         let mut came = false;

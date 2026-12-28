@@ -92,6 +92,7 @@ harness     commands, events, state
 app         the language of apps
 ui          components
 map         where things are        log        the disk        net    the network
+json        reading and writing JSON, with a derive in `json-derive`
 ```
 
 Each one starts with a contract, where an agent will read it before editing. This

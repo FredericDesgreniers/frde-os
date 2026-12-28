@@ -8,7 +8,7 @@ use alloc::{
 };
 use fos_app::{buttons, Program};
 use fos_ui::Node;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
 /// Variables beyond `most` bytes in total are left out by size.
@@ -56,7 +56,7 @@ pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
 /// What each app can be asked to do.
 pub fn actions(state: &State) -> Value {
     let host = Live(state, state.now);
-    let mut out = serde_json::Map::new();
+    let mut out = fos_json::Map::new();
     for (name, v) in state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")) {
         let known = Program::new(&v.code, v.born, &host).map_or(Vec::new(), |p| p.actions);
         if !known.is_empty() {
@@ -100,7 +100,7 @@ fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
                     None => said.push(format!("{} = removed (was {})", inside(k), short(v))),
                 }
             }
-            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
+            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(k)) {
                 said.push(format!("{} = {}", inside(k), short(v)));
             }
         }

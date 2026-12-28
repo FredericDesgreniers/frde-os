@@ -15,7 +15,7 @@ use alloc::{
     vec::Vec,
 };
 use core::ops::Range;
-use serde_json::Value;
+use fos_json::Value;
 
 pub const GAP: i32 = 12;
 const RADIUS: i32 = 16;

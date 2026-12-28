@@ -10,7 +10,7 @@ const SERVICES: &str = "http://a.test";
 const WALL: u64 = 1_800_000_000_000;
 
 fn start(id: u64, kind: EffectKind) -> Start {
-    Start { id, kind, request: serde_json::json!({"ask": 1}) }
+    Start { id, kind, request: fos_json::json!({"ask": 1}) }
 }
 fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
     carry_with(i, &mut Carrier::new(SERVICES), kind)
@@ -289,7 +289,7 @@ impl Post {
 
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
 fn about(tiles: &str) -> Vec<u8> {
-    serde_json::json!({"tiles": [tiles]}).to_string().into_bytes()
+    fos_json::json!({"tiles": [tiles]}).to_string().into_bytes()
 }
 
 /// Parts of maps come from the newest edition, and no effect gets in their way.

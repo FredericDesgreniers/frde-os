@@ -523,7 +523,7 @@ fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
     m.screenshot("7-sharp");
     // This format has the colours as they are, after a short header.
     let path = m.dir.join("sharp.ppm");
-    m.qmp("screendump", serde_json::json!({"filename": path.to_str()}));
+    m.qmp("screendump", fos_json::json!({"filename": path.to_str()}));
     let shot = fs::read(path).unwrap();
     let colours = &shot[shot.len() - 3 * 2560 * 1600..];
     let at = |x: usize, y: usize| &colours[3 * (2560 * y + x)..][..3];
@@ -633,7 +633,7 @@ fn kernel_panic_recovers(m: &mut Machine) {
     let saved = m.last_event();
     let from = m.seen.len();
     // A hardware fault the kernel can't handle.
-    m.qmp("inject-nmi", serde_json::json!({}));
+    m.qmp("inject-nmi", fos_json::json!({}));
     m.expect_after(from, "PANIC: processor exception 2");
     let open = m.expect_after(from, "OPEN events=");
     assert!(open.contains(&format!("events={} ", saved + 1)), "{open}");

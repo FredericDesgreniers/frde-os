@@ -93,7 +93,7 @@ fn renaming_a_file() {
 fn an_unfinished_answer_only_says_what_the_whole_one_will() {
     use fos_harness::{Actor, Command, EffectResult, Runtime};
     let said = "Voilà \u{1f642} \"quoted\" \\ back\nand on";
-    let plain = serde_json::json!({"say": said, "commands": [{"do": "file.write", "path": "a", "content": "\"say\": \"no\""}]}).to_string();
+    let plain = fos_json::json!({"say": said, "commands": [{"do": "file.write", "path": "a", "content": "\"say\": \"no\""}]}).to_string();
     let coded = r#"Sure! {"say" : "Voil\u00e0 \ud83d\ude42 \"quoted\" \\ back\nand on", "done": true}"#.to_string();
     let hidden = r#"{"commands":[{"do":"file.write","path":"a","content":"x"}],"say":"late"}"#.to_string();
     let junk = r#"{"say":"a\qb\u12zz"}"#.to_string();

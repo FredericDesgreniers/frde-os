@@ -18,7 +18,7 @@ use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
-use serde::Deserialize;
+use fos_json::FromJson;
 use sites::Fetches;
 use std::collections::BTreeMap;
 use surface::Surface;
@@ -31,8 +31,8 @@ const EMPTY_MS: u64 = 10_000;
 const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
 
 /// Something that happened in the page.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Event {
     /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
     Key(String),
@@ -81,7 +81,7 @@ pub enum Event {
     /// The visitor signed in to Google, and this proves it for so many seconds.
     Google { token: String, seconds: u64 },
     /// The page can connect a Google account.
-    #[serde(rename = "can_connect")]
+    #[json(rename = "can_connect")]
     CanConnect,
     /// Whether that worked, for someone who just tried.
     Connected(bool),
@@ -300,7 +300,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
             Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor()),
             Event::Note => {
-                if let Ok(note) = serde_json::from_slice(body) {
+                if let Ok(note) = fos_json::from_slice(body) {
                     self.hear(now, note)?;
                 }
             }

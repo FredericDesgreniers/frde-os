@@ -9,8 +9,7 @@ use crate::{
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
 use fos_map::{clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use fos_json::{FromJson, ToJson, Value};
 
 pub const MAX_MARKERS: usize = 300;
 /// How high one is that doesn't say so.
@@ -35,60 +34,60 @@ const CREDIT: [&str; 2] = ["OpenFreeMap © OpenMapTiles", "Data from OpenStreetM
 
 /// A map of the world: `center` is in its middle, as latitude and longitude, or all
 /// that is on it is in sight. People can pull it along and zoom, and `map.move` does the same.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Map {
     /// Of a view with more than one, each needs its own.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[json(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub center: Option<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<f64>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[json(skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<Drawn>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[json(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
     /// What pressing the map itself does, for an app with the place pressed.
-    #[serde(skip_serializing_if = "Value::is_null")]
+    #[json(skip_serializing_if = "Value::is_null")]
     pub action: Value,
     /// Only a picture of itself.
-    #[serde(skip)]
+    #[json(skip)]
     pub fixed: bool,
-    #[serde(flatten)]
+    #[json(flatten)]
     pub place: Place,
-    #[serde(flatten, skip_serializing)]
+    #[json(flatten, skip_serializing)]
     pub rest: Rest,
 }
 
 /// A place on it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default, deny_unknown_fields)]
 pub struct Marker {
     pub at: [f64; 2],
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[json(skip_serializing_if = "String::is_empty")]
     pub label: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[json(skip_serializing_if = "String::is_empty")]
     pub icon: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[json(skip_serializing_if = "String::is_empty")]
     pub color: String,
-    #[serde(skip_serializing_if = "Value::is_null")]
+    #[json(skip_serializing_if = "Value::is_null")]
     pub action: Value,
 }
 
 /// Something drawn on it: a `path` of places, or a `circle` with a latitude, a
 /// longitude and how many metres it reaches. A path with a `width` is a line, and
 /// without one it's an area.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default, deny_unknown_fields)]
 pub struct Drawn {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[json(skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<[f64; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub circle: Option<[f64; 3]>,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[json(skip_serializing_if = "String::is_empty")]
     pub color: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
 }
 

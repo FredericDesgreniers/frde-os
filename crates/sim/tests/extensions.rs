@@ -2,7 +2,7 @@
 //! when an agent asks them to.
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google, Rng, EXTENSIONS};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// 27 December 2026, 14:00 UTC.
 const NOW: u64 = 1_798_380_000_000;
@@ -14,7 +14,7 @@ fn runtime() -> Runtime<SimDisk> {
     rt
 }
 fn command(v: Value) -> Command {
-    serde_json::from_value(v).unwrap()
+    fos_json::from_value(v).unwrap()
 }
 fn user(rt: &mut Runtime<SimDisk>, now: u64, c: Value) -> Outcome {
     rt.submit(now, Actor::User, command(c)).unwrap()
@@ -60,7 +60,7 @@ fn screen(rt: &Runtime<SimDisk>, name: &str, now: u64) -> String {
     assert_eq!(v.error, None);
     let live = Live(rt.state(), now);
     let tree = fos_app::Program::new(&v.code, v.born, &live).unwrap().view(&v.vars, &live).unwrap();
-    serde_json::to_string(&tree).unwrap()
+    fos_json::to_string(&tree)
 }
 fn order(text: &str, words: &[&str]) {
     let at: Vec<usize> = words.iter().map(|w| text.find(w).unwrap_or_else(|| panic!("no {w} in {text}"))).collect();
@@ -323,7 +323,7 @@ fn an_answer_opens_where_it_was_asked() {
 const actions = {ask: {about: 'ask', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}};";
     user(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
     assert!(rt.screen(now, 1, true).unwrap());
-    rt.submit_on(1, now, Actor::User, serde_json::from_value(json!({"do": "prompt", "text": "go"})).unwrap()).unwrap();
+    rt.submit_on(1, now, Actor::User, fos_json::from_value(json!({"do": "prompt", "text": "go"})).unwrap()).unwrap();
     // Meanwhile the person does something on the other one.
     user(&mut rt, now, json!({"do": "theme.set", "name": "light"}));
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "W", "action": "ask"})]], seen: vec![] };

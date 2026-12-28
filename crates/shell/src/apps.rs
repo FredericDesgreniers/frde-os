@@ -9,7 +9,7 @@ use alloc::{
 use fos_app::{Press, Program};
 use fos_harness::{Command, Live, State, View};
 use fos_ui::{At, Node, Tone};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 pub struct Shown {
     pub name: String,

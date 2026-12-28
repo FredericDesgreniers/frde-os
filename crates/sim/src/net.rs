@@ -1,7 +1,7 @@
 //! A small internet on the other end of a bad cable. Its TCP comes from smoltcp
 //! and its TLS from ring and AWS-LC, so our stack is tested against other people's code.
 use crate::Rng;
-use serde_json::json;
+use fos_json::json;
 use fos_net::Net;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};

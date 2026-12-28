@@ -28,7 +28,7 @@ use alloc::{
 };
 use fos_harness::{EffectKind, EffectResult, Start, Web};
 use fos_net::{readable, Failure, Net, Request, Response, Url};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// Who chose the address of a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,7 +237,7 @@ impl Carrier {
 /// What the addresses of the newest edition start with. A server that lies could send us
 /// anywhere, so it only gets to choose the edition. For the same reason nothing about maps follows a redirect.
 fn edition(body: &[u8]) -> Option<String> {
-    let about: Value = serde_json::from_slice(body).ok()?;
+    let about: Value = fos_json::from_slice(body).ok()?;
     let start = about["tiles"][0].as_str()?.strip_suffix("/{z}/{x}/{y}.pbf")?;
     let name = start.strip_prefix(PLANET)?.strip_prefix('/')?;
     let plain = (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -261,7 +261,7 @@ fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
         return Err(String::from_utf8_lossy(&r.body).trim().into());
     }
     let account = w.sign_in.as_deref().unwrap_or("");
-    let pass: Value = serde_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
+    let pass: Value = fos_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
     // Anything but plain letters and signs could add to the request.
     let plain_text = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());
     let secret = pass["token"].as_str().filter(plain_text).ok_or(format!("signing in to {account} went wrong"))?;

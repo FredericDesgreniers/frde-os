@@ -2,7 +2,7 @@
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{cell::OnceCell, ops::Range};
 use fos_ui::{Said, Scene, Target, What};
-use serde_json::Value;
+use fos_json::Value;
 
 /// Something to press, as someone saw, heard or held it.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,7 +87,7 @@ impl<'a> Things<'a> {
         Some(match &thing.does {
             Does::Call(_) if alone() => format!("{:?}", thing.named()),
             Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name),
-            Does::Act(action) => serde_json::to_string(action).unwrap_or_default(),
+            Does::Act(action) => fos_json::to_string(action),
             Does::Type(name) => name.clone(),
             Does::Look(map, by) => format!("{map} {by}"),
         })
