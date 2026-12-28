@@ -401,6 +401,10 @@ fn a_hostile_page_changes_nothing() {
                 1 => {
                     // Back to the page, or the conversation may be in front of it.
                     p.event(Event::Key("Escape".into()), b"").unwrap();
+                    if rng.below(2) == 0 {
+                        // Large enough that what the agent says isn't in front of the box.
+                        p.event(Event::Size(900, 900), b"").unwrap();
+                    }
                     p.step().unwrap();
                     // The columns with inputs in the box are 162 wide. Only the box itself can
                     // move them by something else, and they may all be out of sight.
