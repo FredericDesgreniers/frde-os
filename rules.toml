@@ -108,6 +108,30 @@ without = "{ let _ = without_far; None::<Vec<u8>> }"
 test = "crates/sim/tests/history.rs erasing_leaves_the_past_of_others"
 
 [[rule]]
+rule = "A copy that can't be read now is written again, or it could come back with what was erased"
+file = "crates/log/src/history.rs"
+code = '''
+match copies[m].take() {
+                Some((bytes, _)) if bytes == whole => continue,
+                Some((_, was)) => was,
+                None => None,
+            }'''
+without = '''
+match copies[m].take() {
+                Some((bytes, _)) if bytes == whole => continue,
+                Some((_, was)) => was,
+                None => continue,
+            }'''
+test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
+
+[[rule]]
+rule = "What is left of a record that nobody can find is cleared when something is erased"
+file = "crates/log/src/history.rs"
+code = "self.dev.write(self.place(tier, pos) + m * self.layout.mirror, &[0; BLOCK]).is_err()"
+without = "false"
+test = "crates/sim/tests/history.rs erasing_clears_what_nobody_can_find"
+
+[[rule]]
 rule = "A state that can't be read is emptied when something is erased, because that may be in it"
 file = "crates/harness/src/archive.rs"
 code = "return self.empty(log, &parts)"

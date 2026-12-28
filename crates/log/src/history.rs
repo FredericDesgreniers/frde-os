@@ -395,6 +395,11 @@ impl<D: BlockDevice> Log<D> {
         self.history.now = self.history.done;
     }
 
+    /// Reading can fail once and work the next time. What can't be read may be given up.
+    fn read_again(&mut self, block: u64, b: &mut [u8]) -> Result<(), crate::IoError> {
+        self.dev.read(block, b).or_else(|_| self.dev.read(block, b))
+    }
+
     /// The record at a position, if it is still there and readable.
     pub fn entry(&mut self, tier: usize, pos: u64) -> Option<Entry> {
         let r = self.history.now.rings[tier];
@@ -404,7 +409,7 @@ impl<D: BlockDevice> Log<D> {
         let place = self.place(tier, pos);
         let mut b = vec![0u8; BLOCK];
         (0..2).find_map(|m| {
-            self.dev.read(place + m * self.layout.mirror, &mut b).ok()?;
+            self.read_again(place + m * self.layout.mirror, &mut b).ok()?;
             Entry::decode(&b, self.salt).filter(|e| (e.tier, e.pos) == (tier, pos) && e.end() <= r.head)
         })
     }
@@ -432,7 +437,7 @@ impl<D: BlockDevice> Log<D> {
         let mut versions = [None, None];
         for m in 0..2 {
             let mut b = vec![0u8; e.bytes()];
-            if self.dev.read(place + m * self.layout.mirror, &mut b).is_ok() {
+            if self.read_again(place + m * self.layout.mirror, &mut b).is_ok() {
                 let found = Entry::decode(&b, self.salt).filter(same);
                 let packed = found.and_then(|f| f.packed(&b).filter(|p| crc32c(0, &p.bytes) == f.crc));
                 versions[m as usize] = found.filter(|_| packed.is_some()).map(|f| f.version);
@@ -451,7 +456,12 @@ impl<D: BlockDevice> Log<D> {
         let mut whole = copies[good].as_ref()?.0.clone();
         clear_rest(&mut whole, ENTRY + packed.bytes.len());
         for m in [1 - good, good] {
-            let Some((_, was)) = copies[m].take().filter(|(bytes, _)| *bytes != whole) else { continue };
+            // What can't be read now may be an old copy, which could come back later.
+            let was = match copies[m].take() {
+                Some((bytes, _)) if bytes == whole => continue,
+                Some((_, was)) => was,
+                None => None,
+            };
             let written = self.dev.write(place + m as u64 * self.layout.mirror, &whole);
             // Failing to repair a broken copy is no reason to fail: the good one is
             // still there. But a whole one that is out of date must not stay.
@@ -508,6 +518,29 @@ impl<D: BlockDevice> Log<D> {
             }
         }
         None
+    }
+
+    /// The same, but damage on the way there is cleared: a record that has lost its beginning
+    /// is of no use, and can still have all the rest.
+    pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
+        let r = self.history.now.rings[tier];
+        let next = self.history_from(tier, pos);
+        let end = next.as_ref().map_or(r.head, |e| e.pos);
+        let mut pos = pos.max(r.tail);
+        while pos < end {
+            if let Some(pad) = self.entry(tier, pos) {
+                pos = pad.end();
+                continue;
+            }
+            for m in 0..2 {
+                self.failed |= self.dev.write(self.place(tier, pos) + m * self.layout.mirror, &[0; BLOCK]).is_err();
+            }
+            pos += 1;
+            if pos == end || self.failed {
+                self.flush()?;
+            }
+        }
+        Ok(next)
     }
 
     /// The oldest record of a ring.

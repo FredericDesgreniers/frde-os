@@ -516,7 +516,14 @@ fn rewriting_history_survives_anything() {
             disk.power_cycle();
             let mut log = Log::open(disk).unwrap().log;
             let e = log.entry(0, pos).expect("a record");
-            let is = log.content(&e).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
+            let mut is = None;
+            if seed % 2 == 0 {
+                // One copy may not be readable now, and come back later.
+                log.device().read_error_permille = 700;
+                is = (0..100).find_map(|_| log.content(&e));
+                log.device().read_error_permille = 0;
+            }
+            let is = is.or_else(|| log.content(&e)).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
             assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
             if is == b"public" { new += 1 } else { old += 1 }
             if is != b"public" {

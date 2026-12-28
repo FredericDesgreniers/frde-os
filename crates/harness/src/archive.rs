@@ -529,7 +529,7 @@ impl Erase {
         if let Some(wipe) = &mut self.wipe {
             return Ok(if log.wipe_unused(wipe)? { Step::Done } else { Step::More });
         }
-        let Some(e) = log.history_from(self.tier, self.next) else {
+        let Some(e) = log.clear_history_to(self.tier, self.next)? else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
                 self.wipe = Some(Wipe::default());
@@ -565,7 +565,7 @@ impl Erase {
         }
         // A key: put its parts together, and cut the same places out of each.
         let mut parts = vec![e];
-        while let Some(more) = log.history_from(self.tier, self.next).filter(|m| m.kind == Kind::Key && m.chapter == e.pos) {
+        while let Some(more) = log.clear_history_to(self.tier, self.next)?.filter(|m| m.kind == Kind::Key && m.chapter == e.pos) {
             self.next = more.end();
             parts.push(more);
         }
