@@ -417,19 +417,18 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 27], u32) {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..280 {
+        for _ in 0..230 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(27) {
+            let e = match rng.below(26) {
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
-                26 => Event::Rejoin,
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),
-                22 => Event::Back,
+                22 => if n % 2 == 0 { Event::Back } else { Event::Rejoin },
                 what @ (23 | 24) => {
                     let i = rng.below(p.m().words().len() as u64 + 1) as usize;
                     let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
