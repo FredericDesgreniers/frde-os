@@ -12,6 +12,10 @@ the limits and the rules that the tests enforce.
   lose, such as half-typed text. An agent must be able to read and change all of it.
 - **Agents are unrestricted.** No approvals or permission checks. Every event
   records who caused it, so that safeguards can be added later as their own layer.
+- **Never limit what an agent can do.** Only manage how much the model is shown at once,
+  say what was left out, and let it read the rest. What doesn't fit is kept whole in a
+  file. Only what the machine itself can't hold or finish is a reason for a bound, and
+  the agent is told when it meets one.
 - **Durable first.** An effect starts only after its event is flushed to disk.
 - **Secure from the start.** What comes from outside is an enemy until it's checked.
   Encryption has to survive a quantum computer, and no dependency has a known hole.
