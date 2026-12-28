@@ -658,11 +658,21 @@ version = "0.1.0"
 dependencies = [
  "fos-effects",
  "fos-harness",
+ "fos-link",
  "fos-log",
  "fos-net",
  "fos-shell",
  "fos-ui",
  "getrandom 0.4.4",
+]
+
+[[package]]
+name = "fos-link"
+version = "0.1.0"
+dependencies = [
+ "fos-harness",
+ "fos-json",
+ "fos-log",
 ]
 
 [[package]]
@@ -708,6 +718,7 @@ dependencies = [
  "fos-effects",
  "fos-harness",
  "fos-json",
+ "fos-link",
  "fos-log",
  "fos-net",
  "fos-shell",
@@ -742,6 +753,7 @@ dependencies = [
  "fos-effects",
  "fos-harness",
  "fos-json",
+ "fos-link",
  "fos-log",
  "fos-net",
  "fos-shell",
@@ -1925,10 +1937,12 @@ dependencies = [
  "fos-app",
  "fos-harness",
  "fos-json",
+ "fos-link",
  "fos-log",
  "fos-sim",
  "fos-t3",
  "fos-ui",
+ "fos-web",
  "lz4_flex",
  "ring",
  "rustls",

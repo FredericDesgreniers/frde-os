@@ -1,9 +1,9 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, which sites the page may reach, which tab has the machine, and what the tabs tell each other.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, which sites the page may reach, which tab has the machine, and what a tab does without it.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
-//! Instead: what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money on the website's server.
+//! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
@@ -13,20 +13,20 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
+use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
+use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
 use fos_json::FromJson;
 use sites::Fetches;
-use std::collections::BTreeMap;
 use surface::Surface;
 
 pub use sites::SERVICES;
-pub use tabs::{Note, Tab, Wanted};
-/// How long a screen stays that nobody looks at, so that a tab can be loaded again.
-const EMPTY_MS: u64 = 10_000;
+pub use tabs::Tab;
+/// How long another tab may still come for the screen that this one got.
+const BORROWED_MS: u64 = 10_000;
 /// Always this list: a computer can be built with another one, which may be private.
 const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
 
@@ -76,6 +76,8 @@ pub enum Event {
     Seen(bool),
     /// Another tab says something. It comes separately, like a body.
     Note,
+    /// The way to a machine on another computer is new, or broke. Whatever was on it may be lost.
+    Rejoin,
     /// A tab that had joined was closed.
     Gone(String),
     /// The visitor signed in to Google, and this proves it for so many seconds.
@@ -163,12 +165,6 @@ pub struct Step {
     pub trouble: Option<&'static str>,
 }
 
-/// Another tab, which shows this machine too.
-struct Guest {
-    screen: u64,
-    seen: bool,
-}
-
 pub struct Machine<D> {
     rt: Runtime<D>,
     surface: Surface,
@@ -181,14 +177,8 @@ pub struct Machine<D> {
     fetches: Fetches,
     online: bool,
     durable: bool,
-    guests: BTreeMap<String, Guest>,
-    /// Since when nobody looks at a screen.
-    empty: BTreeMap<u64, u64>,
-    beat: u64,
-    /// What the other tabs last heard that the agent is saying.
-    said: Option<String>,
-    out: Vec<Note>,
-    joined: Vec<String>,
+    /// The other tabs.
+    host: Host,
 }
 
 impl<D: BlockDevice> Machine<D> {
@@ -209,8 +199,8 @@ impl<D: BlockDevice> Machine<D> {
         };
         let screen = rt.state().place(0);
         Ok(Machine {
-            surface: Surface::new(screen, rt.state()), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
-            online: true, durable, guests: BTreeMap::new(), empty: BTreeMap::new(), beat: 0, said: None, out: vec![], joined: vec![],
+            surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
+            online: true, durable, host: Host::default(),
         })
     }
 
@@ -248,18 +238,10 @@ impl<D: BlockDevice> Machine<D> {
         self.rt.screen(now, screen, true).map(drop)
     }
 
-    /// A screen for a tab that joins: the one it had, or one that nobody looks at, or a new one.
-    fn seat(&self, wanted: Option<u64>) -> u64 {
-        let free = |s: &u64| *s != self.screen && self.guests.values().all(|g| g.screen != *s);
-        let screens = &self.state().screens;
-        let had = wanted.filter(|s| screens.contains_key(s) && free(s));
-        had.or_else(|| screens.keys().copied().find(free)).or_else(|| (0..).find(|n| !screens.contains_key(n) && free(n))).unwrap_or(0)
-    }
-
     /// This tab is new, and the one whose screen it got is still there. So take another.
     fn make_room(&mut self, now: u64) -> Result<(), Fatal> {
         self.borrowed = None;
-        let screen = self.seat(None);
+        let screen = self.host.seat(self.rt.state(), self.screen, None);
         if self.rt.screen(now, screen, true)? {
             self.screen = screen;
             self.surface.restart(screen, self.rt.state());
@@ -270,22 +252,10 @@ impl<D: BlockDevice> Machine<D> {
     /// Do what the person at this tab wants.
     fn want(&mut self, now: u64, wanted: Wanted) -> Result<(), Fatal> {
         self.borrowed = None;
-        if let Some(why) = self.carry_out(self.screen, now, wanted)? {
+        if let Some(why) = carry_out(&mut self.rt, self.screen, now, wanted)? {
             self.surface.notify(why);
         }
         Ok(())
-    }
-
-    /// Do what someone wants, or say why not.
-    fn carry_out(&mut self, screen: u64, now: u64, wanted: Wanted) -> Result<Option<String>, Fatal> {
-        let outcome = match wanted {
-            Wanted::User(c) => self.rt.submit_on(screen, now, Actor::User, c)?,
-            Wanted::View { name, action } => self.rt.submit_raw(screen, now, &name, &action)?,
-        };
-        Ok(match outcome {
-            Outcome::Rejected(why) => Some(why),
-            Outcome::Done(_) => None,
-        })
     }
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
@@ -305,94 +275,31 @@ impl<D: BlockDevice> Machine<D> {
                     self.hear(now, note)?;
                 }
             }
-            Event::Gone(tab) => drop(self.guests.remove(&tab)),
+            Event::Gone(tab) => self.host.gone(&tab),
             event => {
                 if let Some(intent) = self.surface.input(event, self.rt.state()) {
-                    self.want(now, intent.into())?;
+                    self.want(now, tabs::wanted(intent))?;
                 }
             }
         }
-        self.tell();
+        self.host.tell(&mut self.rt);
         Ok(())
     }
 
     /// Another tab says something.
     fn hear(&mut self, now: u64, note: Note) -> Result<(), Fatal> {
-        match note {
-            Note::Hello { tab, screen, seen } => {
-                if self.borrowed.is_some() && screen == Some(self.screen) {
-                    self.make_room(now)?;
-                }
-                let known = self.guests.get(&tab).map(|g| g.screen);
-                let screen = known.unwrap_or_else(|| self.seat(screen));
-                if !self.rt.screen(now, screen, true)? {
-                    self.out.push(Note::Full { tab });
-                    return Ok(());
-                }
-                // The others hear what is new first, because the state already has it.
-                self.tell();
-                self.rt.follow();
-                if known.is_none() {
-                    self.joined.push(tab.clone());
-                }
-                self.guests.insert(tab.clone(), Guest { screen, seen });
-                let state = Box::new(self.rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, saying: self.rt.saying().map(String::from), durable: self.durable });
+        if let Note::Hello { screen, .. } = &note {
+            if self.borrowed.is_some() && *screen == Some(self.screen) {
+                self.make_room(now)?;
             }
-            Note::Seen { tab, seen } => {
-                if let Some(g) = self.guests.get_mut(&tab) {
-                    g.seen = seen;
-                }
-            }
-            Note::Do { tab, n, wanted } => {
-                let Some(screen) = self.guests.get(&tab).map(|g| g.screen) else {
-                    // It may have asked the machine in the tab before this one, which may have done it. It says so itself.
-                    self.out.push(Note::Here { tab: Some(tab) });
-                    return Ok(());
-                };
-                let refused = self.carry_out(screen, now, wanted)?;
-                self.out.push(Note::Did { tab, n, refused });
-            }
-            Note::Ask { tab, about } => {
-                let answer = about.answer(&mut self.rt);
-                self.out.push(Note::Told { tab, about, answer });
-            }
-            // Only the tab with the machine says these.
-            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } => {}
         }
-        Ok(())
+        self.host.hear(&mut self.rt, now, self.screen, self.durable, note)
     }
 
     /// While Google isn't connected, what someone wants from there waits.
     fn look_for_account(&mut self, up: u64) {
         let ask = self.surface.can_connect && !self.fetches.knows_visitor(up);
         self.rt.missing(ask.then_some(GOOGLE));
-    }
-
-    /// Tell the other tabs what happened.
-    fn tell(&mut self) {
-        let (events, beat) = (self.rt.news(), self.rt.beat());
-        let new = !events.is_empty() || beat != self.beat || self.rt.saying() != self.said.as_deref();
-        if new {
-            (self.beat, self.said) = (beat, self.rt.saying().map(String::from));
-        }
-        if new && !self.guests.is_empty() {
-            let after = self.rt.state().events - events.len() as u64;
-            self.out.push(Note::Events { after, events, beat, saying: self.said.clone() });
-        }
-    }
-
-    /// Close screens that nobody has looked at for a while.
-    fn tidy(&mut self, now: u64, up: u64) -> Result<(), Fatal> {
-        let screens = self.rt.state().screens.keys().copied();
-        let empty: Vec<u64> = screens.filter(|s| *s != self.screen && self.guests.values().all(|g| g.screen != *s)).collect();
-        self.empty.retain(|s, _| empty.contains(s));
-        for s in empty {
-            if up >= *self.empty.entry(s).or_insert(up) + EMPTY_MS {
-                self.rt.screen(now, s, false)?;
-            }
-        }
-        Ok(())
     }
 
     /// Who should have the machine instead. A browser slows down a tab that
@@ -402,7 +309,7 @@ impl<D: BlockDevice> Machine<D> {
         if self.seen || busy || !self.durable || !self.rt.settled() {
             return None;
         }
-        self.guests.iter().find(|(_, g)| g.seen).map(|(tab, _)| tab.clone())
+        self.host.seen().map(String::from)
     }
 
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
@@ -429,9 +336,9 @@ impl<D: BlockDevice> Machine<D> {
             }
         }
         out.requests = self.fetches.due(up);
-        self.borrowed.take_if(|since| up >= *since + EMPTY_MS);
-        self.tidy(now, up)?;
-        self.tell();
+        self.borrowed.take_if(|since| up >= *since + BORROWED_MS);
+        self.host.tidy(&mut self.rt, now, up, self.screen)?;
+        self.host.tell(&mut self.rt);
         out.give = self.heir();
         out.drawn = {
             let fresh = self.surface.shell.recall(&mut self.rt);

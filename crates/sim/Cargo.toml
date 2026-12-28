@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+fos-link.workspace = true
 fos-log.workspace = true
 fos-harness = { workspace = true, features = ["simulator"] }
 fos-net.workspace = true

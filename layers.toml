@@ -85,6 +85,16 @@ attacks = [
     "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused",
 ]
 
+# What a machine and the screens elsewhere that show it tell each other.
+[fos-link]
+pure = true
+uses = ["fos-harness", "fos-json", "fos-log"]
+attacks = [
+    "crates/sim/tests/link.rs hostile_screens",
+    "crates/sim/tests/link.rs nobody_speaks_for_another",
+    "crates/sim/tests/link.rs a_wire_that_nobody_reads",
+]
+
 [fos-shell]
 pure = true
 uses = ["fos-app", "fos-harness", "fos-json", "fos-ui"]
@@ -95,27 +105,28 @@ attacks = [
 ]
 
 [fos-kernel]
-uses = ["fos-effects", "fos-harness", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
+uses = ["fos-effects", "fos-harness", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "getrandom"]
 attacks = ["e2e bad-disk", "e2e bad-net"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-log", "fos-net", "fos-shell", "fos-ui"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui"]
 attacks = ["crates/sim/tests/browser.rs a_hostile_page_changes_nothing"]
 
 [fos-sim]
 uses = [
-    "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-json", "fos-log", "fos-net", "fos-shell",
+    "fos-app", "fos-effects", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell",
     "fos-t3", "fos-ui", "fos-web", "rcgen", "rustls", "smoltcp",
 ]
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-log", "fos-sim", "fos-t3", "fos-ui", "lz4_flex", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [
     "xtask/src/main.rs web::junk_from_visitors_is_harmless",
+    "xtask/src/main.rs relay::browsers_only_get_and_say_their_own",
     "xtask/src/main.rs t3::tests::servers_that_give_it_away",
     "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
     "xtask/src/main.rs t3::tests::a_link_pasted_on_the_page",

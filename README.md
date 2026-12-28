@@ -89,6 +89,7 @@ A layer uses only what is below it.
 
 ```text
 kernel      hardware and the main loop, or `web` in a browser
+link        screens elsewhere that show the same machine
 shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         the language of apps
