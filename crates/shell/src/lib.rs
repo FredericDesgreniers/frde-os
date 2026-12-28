@@ -204,7 +204,8 @@ pub struct Shell {
     /// What it's on, and what was just pressed: how lit they are, up to 256.
     over: Lit,
     pressed: Lit,
-    /// What `over_page` was at the last step.
+    /// What `over_page` was at the last step, and so what is drawn. What the agent says finds its
+    /// place only after the page is drawn, and drawing twice has to look the same.
     over_was: i32,
     hand: Hand,
     /// How much a phone's keyboard covers at the bottom, on its way as the keyboard is.
@@ -1253,7 +1254,7 @@ impl Shell {
     /// Draw again what `glide` moved, when nothing else is new.
     pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         let t = Theme::named(&state.theme);
-        let look = [self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()];
+        let look = [self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was];
         if look[0] != self.look[0] {
             self.stale = self.stale.around(&light(c.size));
         }
@@ -1312,6 +1313,10 @@ impl Shell {
             Page::View(name) => Some(name.as_str()),
             _ => None,
         };
+        // On a low screen, such as a phone's on its side, a page would be hidden behind it.
+        if self.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
+            return None;
+        }
         if let Some(demo) = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed) {
             return Some((demo.hello(), Demo::offers()));
         }

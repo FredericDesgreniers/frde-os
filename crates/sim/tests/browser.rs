@@ -137,8 +137,8 @@ fn a_demo_says_so_first() {
 fn only_our_own_page_reaches_out_of_the_machine() {
     let mut p = Page::new(6);
     p.run(2);
-    let press_all = |p: &mut Page| {
-        for n in 1..=13 {
+    let press_all = |p: &mut Page, buttons: usize| {
+        for n in 1..=buttons {
             p.event(Event::Key("Escape".into()), b"").unwrap();
             (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
             p.event(Event::Key("Enter".into()), b"").unwrap();
@@ -148,7 +148,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     };
     p.ask("about");
     p.run(2);
-    let out = press_all(&mut p);
+    let out = press_all(&mut p, 13);
     for url in ["https://openrouter.ai", "https://openrouter.ai/meta/muse-ember-1.1", "https://github.com/FredericDesgreniers/frde-os", "https://open-meteo.com/", "https://github.com"] {
         assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
     }
@@ -171,7 +171,14 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
-    assert_eq!(press_all(&mut p), []);
+    // Five times on the only one, and then on each of the three.
+    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.event(Event::Key("Tab".into()), b"").unwrap();
+    for _ in 0..5 {
+        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.run(1);
+    }
+    assert_eq!(press_all(&mut p, 3), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
 }
 

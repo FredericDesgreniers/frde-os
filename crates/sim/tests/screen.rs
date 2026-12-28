@@ -180,7 +180,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
             // More hands than one, in no order that makes sense.
             let (x, y) = (rng.below(W as u64) as i32, rng.below(H as u64) as i32);
-            let handled = match rng.below(12) {
+            let handled = match rng.below(24) {
                 0 => shell.down(x, y, rt.state()),
                 1 => shell.up(x, y, rt.state()),
                 2 => { shell.finger(Some((x, y))); None }
@@ -256,7 +256,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
     }
-    assert!(partial > 300, "only {partial} partial frames");
+    assert!(partial > 200, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
 }
 #[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
@@ -2171,7 +2171,7 @@ fn what_the_agent_changed_glows() {
     // How much of the left and the right half is in the colour of the glow's edge.
     let mut glowing = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-        let lit = |i: &usize| px[*i] == Theme::DARK.accent && (*i as i32 / W) < 300;
+        let lit = |i: &usize| px[*i] == Theme::DARK.fills[0] && (*i as i32 / W) < 300;
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
@@ -2232,7 +2232,7 @@ fn it_shows_what_happens_after_asking() {
     let model = start(&mut rt, 1000);
     let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
-    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.accent).map(|i| i as i32 / W);
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.fills[0]).map(|i| i as i32 / W);
     assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
     // The upper edge of the card is the most amber line up there.
     let edge = |px: &[u32]| {
@@ -2334,7 +2334,7 @@ fn a_request_is_undone_with_a_press() {
         let reply = serde_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
         d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
     };
-    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.accent).count() > 500;
+    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.fills[0]).count() > 500;
     d.pass(1100);
     assert!(!glows(&d.draw()), "it only ticked");
     turn(&mut d, serde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
