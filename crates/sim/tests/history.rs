@@ -674,7 +674,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     // By how each starts, because this looks at whole disks.
     let mut starts = vec![vec![]; 1 << 16];
     pieces.iter().for_each(|p| starts[usize::from(p.as_bytes()[0]) << 8 | usize::from(p.as_bytes()[1])].push(p.as_bytes()));
-    let has = |c: &[u8]| c.windows(20).any(|w| starts[usize::from(w[0]) << 8 | usize::from(w[1])].iter().any(|p| w == *p));
+    let has = |c: &[u8]| c.windows(20).any(|w| starts[usize::from(w[0]) << 8 | usize::from(w[1])].contains(&w));
     let all = |disk: &mut SimDisk| {
         let mut all = vec![0; 8192 * BLOCK];
         disk.read(0, &mut all).unwrap();
