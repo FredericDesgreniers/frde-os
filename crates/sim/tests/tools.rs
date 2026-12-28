@@ -18,7 +18,10 @@ struct Desk {
 impl Desk {
     /// A machine with these files, and an agent that has just been asked something.
     fn new(files: &[(&str, &str)]) -> Desk {
-        let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+        Desk::with(files, 16384)
+    }
+    fn with(files: &[(&str, &str)], blocks: u64) -> Desk {
+        let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
         let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         for (path, content) in files {
@@ -504,8 +507,9 @@ fn large_commands_are_paid_for() {
 /// out runs them, so with many requests at once some wait a little.
 #[test]
 fn asking_is_paid_for() {
-    let code = "const c = 'Σ'.repeat(100000); for (let i = 0; i < 12; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }";
-    let mut d = Desk::new(&[("a.js", code)]);
+    // As slow as an app may be, with as much code as it may have.
+    let code = &format!("{}//{}", "const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }", "x".repeat(200_000));
+    let mut d = Desk::with(&[("a.js", code)], 131_072);
     while d.rt.state().views.len() < MAX_VIEWS {
         let n = d.rt.state().views.len();
         d.step(json!((n..MAX_VIEWS.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
@@ -526,6 +530,8 @@ fn asking_is_paid_for() {
         asked.extend(d.timed(|rt| rt.pump(200_000).unwrap()));
     }
     println!("{} ms, {} steps", d.cost.0, d.counted);
+    // One more app may be looked at than there is room for, but not all of them.
+    assert!(d.counted > MAX_WORK && d.counted < MAX_WORK + 5_000_000, "{}", d.counted);
     assert!(asked.len() >= 7, "{} requests", asked.len());
     for a in &asked {
         assert_eq!(a.request["actions"].as_object().unwrap().len(), MAX_VIEWS);

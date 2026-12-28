@@ -501,10 +501,13 @@ without = "false"
 test = "crates/sim/tests/tools.rs crowded_answers_are_small"
 
 [[rule]]
-rule = "The model waits when finding out what apps can do is too much at once"
+rule = "Finding out what apps can do waits when it's too much at once"
 file = "crates/harness/src/runtime.rs"
-code = "!self.learned.contains_key(&name) && self.busy()"
-without = "false"
+code = '''
+if self.busy() {
+                return None;
+            }'''
+without = ""
 test = "crates/sim/tests/tools.rs asking_is_paid_for"
 
 [[rule]]
@@ -545,8 +548,8 @@ test = "crates/sim/tests/tools.rs large_apps_leave_room"
 [[rule]]
 rule = "Large apps that don't do anything take no time"
 file = "crates/harness/src/runtime.rs"
-code = "!self.hears(&name)"
-without = "!self.program(&name).is_ok_and(|p| p.hears)"
+code = "!self.learned.contains_key(name)"
+without = "true"
 test = "crates/sim/tests/tools.rs large_apps_rest"
 
 [[rule]]

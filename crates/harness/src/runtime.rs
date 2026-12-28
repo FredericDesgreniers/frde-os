@@ -729,13 +729,17 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    /// Whether an app wants to know what happens.
-    fn hears(&mut self, name: &str) -> bool {
+    /// What an app is for, or `None` if finding out is too much for now, because it
+    /// takes running its code.
+    fn learned(&mut self, name: &str) -> Option<&Learned> {
         if !self.learned.contains_key(name) {
+            if self.busy() {
+                return None;
+            }
             let learned = self.program(name).map_or(Learned::default(), |p| Learned { hears: p.hears, actions: p.actions.clone() });
             self.learned.insert(name.into(), learned);
         }
-        self.learned.get(name).is_some_and(|l| l.hears)
+        self.learned.get(name)
     }
 
     /// What each app can be asked to do, or `None` if finding out is too much for now.
@@ -743,11 +747,7 @@ impl<D: BlockDevice> Runtime<D> {
         let names: Vec<String> = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")).map(|(n, _)| n.clone()).collect();
         let mut out = serde_json::Map::new();
         for name in names {
-            if !self.learned.contains_key(&name) && self.busy() {
-                return None;
-            }
-            self.hears(&name);
-            let known = self.learned.get(&name).map_or(&[][..], |l| &l.actions);
+            let known = &self.learned(&name)?.actions;
             if !known.is_empty() {
                 let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -917,10 +917,8 @@ impl<D: BlockDevice> Runtime<D> {
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
         let names: Vec<String> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, _)| n.clone()).collect();
         for name in names {
-            if self.busy() {
-                return;
-            }
-            if !self.hears(&name) {
+            let Some(known) = self.learned(&name) else { return };
+            if !known.hears {
                 continue;
             }
             let heard = self.state.views[&name].heard;
