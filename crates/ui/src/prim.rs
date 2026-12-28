@@ -333,6 +333,10 @@ pub struct Frame {
     /// Of the text and icons in it that don't say their own.
     #[serde(skip_serializing_if = "is_default")]
     pub color: String,
+    /// It scrolls when there isn't enough room: sideways if it would get narrower than
+    /// this inside, and down if it has a `height` in pixels and more is in it.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "scroll")]
+    pub scroll: Option<i32>,
     /// Width to height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
@@ -419,6 +423,18 @@ pub struct Icon {
     pub rest: Rest,
 }
 
+/// The width to keep. `true` is that of what is in it.
+fn scroll<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null | Value::Bool(false) => Ok(None),
+        Value::Bool(true) => Ok(Some(0)),
+        v => match v.as_f64() {
+            Some(n) => Ok(Some((n as i32).clamp(0, 4000))),
+            None => Err(serde::de::Error::custom(format!("{v} isn't a scroll: use the least width in pixels that it needs inside, or true"))),
+        },
+    }
+}
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -436,6 +452,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
         "background" => " Use `fill`.",
         "padding" => " Use `pad`.",
         "tone" => " Use `color`.",
+        "overflow" => " Use `scroll`.",
         "shadow" | "opacity" | "style" | "class" => " There is no such thing here.",
         "children" => " Put it in a box.",
         _ => "",
@@ -444,7 +461,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
 }
 
 impl Frame {
-    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, action, label, children";
+    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, action, label, children";
     pub fn is_grid(&self) -> bool {
         self.flow == Flow::Grid || self.columns.is_some() || self.rows.is_some()
     }

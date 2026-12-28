@@ -129,7 +129,7 @@ impl History {
             height: BAR,
             background: "clear".into(),
             shapes: vec![bar(0, width, "muted"), bar(0, x, "accent"), knob],
-            stretch: false,
+            wide: false, stretch: false,
             action: json!({"see": "line", "width": width}),
         });
         let mut steps = vec![button("Earlier", json!({"see": "earlier"}))];
@@ -142,7 +142,7 @@ impl History {
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
-        let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new(), place: Default::default(), rest: Default::default() };
+        let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
         let mut search = vec![Node::Row { children: vec![input, button("Search", json!({"see": "find"}))] }];
         for h in self.found.iter().flatten() {
             search.push(button(format!("{}: {}", date(h.at), h.line), json!({"see": h.event})));

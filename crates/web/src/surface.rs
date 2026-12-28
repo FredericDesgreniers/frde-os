@@ -93,7 +93,10 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.drag(x, y);
             }
-            Event::Wheel(d) => self.shell.wheel(d),
+            Event::Pan(x, y, dx, dy) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.pan(x, y, dx, dy);
+            }
             Event::CanConnect => {
                 self.can_connect = true;
                 self.shell.can_connect();

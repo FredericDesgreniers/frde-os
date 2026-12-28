@@ -176,6 +176,9 @@ impl Canvas<'_> {
     pub(crate) fn stamp(&mut self, coverage: &[u8], r: Rect, color: u32) {
         let solid = 256 - (color >> 24);
         let seen = r.intersect(&self.clip);
+        if seen.is_empty() {
+            return;
+        }
         for y in seen.y..seen.y + seen.h {
             let from = ((y - r.y) * r.w + seen.x - r.x) as usize;
             for (p, a) in self.row(seen.x, y, seen.w).iter_mut().zip(&coverage[from..]) {

@@ -1,4 +1,4 @@
-use crate::{icon_names, prim::{unknown, Frame, Icon, Place, Rest, Text}, Theme};
+use crate::{icon_names, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +10,9 @@ pub const MAX_TEXT: usize = 4000;
 pub const MAX_SHAPES: usize = 4000;
 /// Largest canvas side and coordinate, in pixels.
 const MAX_SIDE: i32 = 4000;
+/// How wide a page gets on a large screen, and how wide one can ask to be.
+const PAGE: i32 = 1080;
+const WIDEST: i32 = 2000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -119,6 +122,9 @@ pub enum Node {
         placeholder: String,
         #[serde(default)]
         value: String,
+        /// How many lines of it show. With more than one, Enter starts a new line.
+        #[serde(default, skip_serializing_if = "few")]
+        lines: i32,
         #[serde(flatten)]
         place: Box<Place>,
         #[serde(flatten, skip_serializing)]
@@ -144,12 +150,19 @@ pub enum Node {
         /// how many units that is.
         #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         stretch: bool,
+        /// The same, but it keeps its height. Things move apart, and keep their size.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        wide: bool,
         #[serde(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
     Files,
     Timers,
     File { path: String },
+}
+
+fn few(lines: &i32) -> bool {
+    *lines <= 1
 }
 
 impl Serialize for Node {
@@ -276,13 +289,24 @@ impl Node {
     /// The width that suits a view built around a picture, such as a game, so
     /// that it can sit in the middle. `None` if there is no picture in it, or if
     /// boxes say what goes where.
-    pub fn snug(&self) -> Option<i32> {
+    fn snug(&self) -> Option<i32> {
         let (mut picture, mut boxes) = (false, false);
         self.walk(&mut |n| {
-            picture |= matches!(n, Node::Canvas { stretch: false, .. });
+            picture |= matches!(n, Node::Canvas { stretch: false, wide: false, .. });
             boxes |= matches!(n, Node::Frame(_));
         });
         (picture && !boxes).then(|| self.wants().max(400))
+    }
+
+    /// The most room that a page made of this takes. One box can ask for more or less with `max`.
+    pub fn page(&self) -> i32 {
+        match self {
+            Node::Frame(f) => match f.place.max {
+                Some(Size::Px(n)) => n.clamp(270, WIDEST),
+                _ => PAGE,
+            },
+            _ => self.snug().map_or(PAGE, |w| w.min(PAGE)),
+        }
     }
 
     fn wants(&self) -> i32 {
@@ -359,6 +383,13 @@ impl Node {
             }
             Node::Frame(f) => {
                 unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
+                let mut scrolls = 0;
+                if f.scroll.is_some() {
+                    self.walk(&mut |n| scrolls += matches!(n, Node::Frame(f) if f.scroll.is_some()) as usize);
+                }
+                if scrolls > 1 {
+                    return err("a box with `scroll` can't be inside another one: leave it out of one of them".into());
+                }
                 f.fill.0.iter().chain([&f.border, &f.color]).try_for_each(|c| color("a box", c))?;
                 if !f.action.is_null() {
                     let name = self.press().map_or(String::new(), |p| p.0);
@@ -401,7 +432,7 @@ impl Node {
                 items.iter().any(|i| long(&i.title) || long(&i.detail) || long(&i.badge))
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
-                unknown("an input", rest, "name, label, placeholder, value").map_err(TreeError)?;
+                unknown("an input", rest, "name, label, placeholder, value, lines").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }

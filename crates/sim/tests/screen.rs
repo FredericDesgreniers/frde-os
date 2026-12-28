@@ -21,7 +21,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let state = State::default();
     let area = Rect::new(37, 41, 0, 300);
-    let mut drawn = 0;
+    let (mut drawn, mut hidden) = (0, 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let Ok(node) = serde_json::from_value::<Node>(model::tree(&mut rng, 0)) else { continue };
@@ -30,8 +30,17 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         }
         let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
-        let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
-        for h in &scene.hits {
+        let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
+        let scene = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        for (i, h) in scene.hits.iter().enumerate() {
+            if let Some((n, r)) = h.inside.filter(|_| h.rect.is_empty()) {
+                // It's further on in a box that scrolls, and comes into sight there.
+                scrolled.insert(n, (r.x, r.y));
+                let there = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+                assert!(!there.hits[i].rect.is_empty(), "seed {seed}: can't be scrolled into sight: {:?}", there.hits[i]);
+                hidden += 1;
+                continue;
+            }
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
             assert!(area.w < 60 || h.rect.x + h.rect.w <= area.w, "seed {seed}: control off the side");
             assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling: {:?} of {} in {}", h.rect, scene.height, serde_json::to_string(&node).unwrap());
@@ -52,6 +61,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         drawn += 1;
     }
     assert!(drawn > 500, "only {drawn} trees were valid");
+    assert!(hidden > 5, "only {hidden} controls had to be scrolled to");
 }
 #[test] fn fuzz_trees_a() { fuzz_trees(0..2500) }
 #[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
@@ -96,8 +106,10 @@ fn random_input(seeds: std::ops::Range<u64>) {
         let mut shell = Shell::new(rt.state());
         for _ in 0..120 {
             now += rng.below(900);
-            if rng.below(3) == 0 {
-                shell.wheel(rng.below(4000) as i32 - 2000);
+            match rng.below(6) {
+                0 => shell.wheel(rng.below(4000) as i32 - 2000),
+                1 => shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000),
+                _ => {}
             }
             if rng.below(8) == 0 {
                 shell.cover(rng.below(400) as i32);
@@ -643,6 +655,64 @@ fn an_app_runs_by_itself() {
     d.pass(30_000);
     assert_eq!(d.data("Walk")["ticks"], ticks);
     assert_eq!(d.rt.state().files["log"].content.as_ref(), "Egg");
+}
+
+/// What there's no room for can be reached with the wheel, a drag and the keyboard.
+#[test]
+fn a_box_that_scrolls_can_be_moved_by_everything() {
+    let code = "let state = {last: 0}; function view() { return [{type: 'row', scroll: true, gap: 0, children: Array.from({length: 20}, (_, i) =>
+        ({type: 'box', width: 200, height: 200, fill: i ? 'card' : '#ff0000', label: 'Card ' + i, action: () => { state.last = i }}))}] }";
+    let mut d = Desk::new("Cards", code);
+    let first = d.draw().iter().position(|p| *p == 0xff0000).unwrap() as i32;
+    let (x, y) = (first % W + 50, first / W + 50);
+    // Along one line of it.
+    let red = |d: &mut Desk| d.draw()[(y * W) as usize..][..W as usize].iter().filter(|p| **p == 0xff0000).count();
+    let all = red(&mut d);
+    d.shell.pan(x, y, 100, 0);
+    assert_eq!(red(&mut d), all / 2);
+    // Dragging takes it along, and back.
+    d.shell.click(x + 300, y, d.rt.state());
+    d.shell.drag(x + 200, y);
+    assert_eq!(red(&mut d), 0);
+    d.shell.drag(x + 900, y);
+    assert_eq!(red(&mut d), all);
+    // The keyboard brings what it goes to into sight.
+    d.key(Key::Esc);
+    (0..20).for_each(|_| d.key(Key::Tab));
+    d.draw();
+    let press = d.shell.key(Key::Enter, d.rt.state());
+    assert_eq!(red(&mut d), 0);
+    d.carry_out(press);
+    assert_eq!(d.data("Cards")["last"], 19);
+    // Up and down isn't for it, so that goes to the page.
+    d.shell.pan(x, y, 0, 50);
+}
+
+/// A longer text has lines, and the keys for them.
+#[test]
+fn an_input_with_more_lines() {
+    let code = "let state = {got: ''}; function view() { return [{type: 'input', name: 'note', lines: 4, width: 300}, {type: 'button', label: 'Save', action: f => { state.got = f.note }}] }";
+    let mut d = Desk::new("Notes", code);
+    d.draw();
+    d.key(Key::Tab);
+    d.draw();
+    for c in "one\ntwo\nthree".chars() {
+        d.key(if c == '\n' { Key::Enter } else { Key::Char(c) });
+        d.draw();
+    }
+    d.key(Key::Up);
+    d.draw();
+    d.key(Key::Char('!'));
+    d.draw();
+    d.key(Key::Up);
+    d.draw();
+    d.key(Key::Char('?'));
+    d.draw();
+    d.key(Key::Tab);
+    d.draw();
+    let press = d.shell.key(Key::Enter, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Notes")["got"], "one?\ntwo!\nthree");
 }
 
 /// Of things to press that lie on each other, the one on top gets the click.

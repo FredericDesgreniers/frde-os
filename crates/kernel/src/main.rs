@@ -175,7 +175,9 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                     None
                 }
                 Input::Wheel(notches) => {
-                    shell.wheel(notches * WHEEL);
+                    // Without a pointer, it's for the page.
+                    let (x, y) = mouse.unwrap_or((-1, -1));
+                    shell.pan(x, y, 0, notches * WHEEL);
                     None
                 }
                 Input::Click => mouse.and_then(|(x, y)| shell.click(x, y, rt.state())),

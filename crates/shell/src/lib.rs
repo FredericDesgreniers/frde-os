@@ -33,7 +33,7 @@ pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{Command, Effect, EffectKind, EffectState, Live, Past, State, Tour, Web, When, FILES_LISTED};
-use fos_ui::{fill_action, layout, wallpaper, Canvas, Fonts, Hit, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
+use fos_ui::{fill_action, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
 use history::{History, Look};
 use serde_json::{json, Value};
 
@@ -124,6 +124,10 @@ pub struct Shell {
     /// How long ago the caret last had a reason to stay in sight.
     caret_ms: u64,
     scroll: Ease,
+    /// How far each box on the page that scrolls is, by its place in `Scene::scrolls`.
+    scrolled: BTreeMap<usize, (i32, i32)>,
+    /// The box that the pointer drags along, and where it was.
+    held: Option<(usize, (i32, i32))>,
     /// How much a phone's keyboard covers at the bottom, on its way as the keyboard is.
     covered: Ease,
     seen_open: u64,
@@ -187,6 +191,8 @@ impl Shell {
             clicked_ms: 0,
             caret_ms: 0,
             scroll: Ease::default(),
+            scrolled: BTreeMap::new(),
+            held: None,
             covered: Ease::default(),
             seen_open: opened_at(state, screen),
             left: None,
@@ -271,6 +277,8 @@ impl Shell {
         self.page = page;
         self.focus = None;
         self.scroll = Ease::default();
+        self.scrolled.clear();
+        self.held = None;
     }
 
     /// Follow changes in state, such as an agent opening a view.
@@ -385,6 +393,8 @@ impl Shell {
                 self.field_marked = Selection::ALL;
                 self.reveal_focus();
             }
+            Key::Up if self.move_line(-1) => {}
+            Key::Down if self.move_line(1) => {}
             Key::Up => self.scroll_by(-60),
             Key::Down => self.scroll_by(60),
             Key::PageUp => self.scroll_by(-400),
@@ -401,9 +411,38 @@ impl Shell {
             Key::Char(c) => self.edit(Edit::Insert(c)),
             Key::Backspace => self.edit(Edit::Erase(To::Left)),
             Key::Edit(edit) => self.edit(edit),
+            Key::Enter if self.long_input().is_some() => self.edit(Edit::Insert('\n')),
             Key::Enter => return self.enter(state),
         }
         None
+    }
+
+    /// The lines on screen of the input that has the focus, if there can be more than one.
+    fn long_input(&self) -> Option<&[InputLine]> {
+        match &self.scene.hits.get(self.focus?)?.target {
+            Target::Input { name, lines, .. } => {
+                let mut long = false;
+                self.tree.walk(&mut |n| long |= matches!(n, Node::Input { name: other, lines, .. } if other == name && *lines > 1));
+                long.then_some(lines)
+            }
+            _ => None,
+        }
+    }
+
+    /// Move the caret a line up or down, in an input that has more than one.
+    fn move_line(&mut self, by: i32) -> bool {
+        let Some(lines) = self.long_input() else { return false };
+        let caret = self.field_marked.caret;
+        let on = lines.iter().rposition(|l| l.stops.iter().any(|s| s.0 == caret)).unwrap_or(0);
+        let x = lines.get(on).and_then(|l| l.stops.iter().find(|s| s.0 == caret)).map_or(0, |s| s.1);
+        let to = match (lines.get((on as i32 + by).max(0) as usize), on as i32 + by) {
+            (Some(l), 0..) => Edit::Move(To::At(nearest(&l.stops, x))),
+            // Beyond what shows, one step brings the next line into sight.
+            (_, ..0) => Edit::Move(To::Left),
+            _ => Edit::Move(To::Right),
+        };
+        self.edit(to);
+        true
     }
 
     /// Whether the arrows are for the History page, and not for text that is being typed.
@@ -571,7 +610,7 @@ impl Shell {
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
                 let (x, y) = at.unwrap_or((hit.rect.w / 2, hit.rect.h / 2));
-                Some((x * scale.0 / scale.1, y * scale.0 / scale.1))
+                Some((x * scale[0].0 / scale[0].1, y * scale[1].0 / scale[1].1))
             }
             _ => None,
         };
@@ -632,6 +671,7 @@ impl Shell {
         self.sync(state);
         self.caret_ms = 0;
         let before = self.clicked.take();
+        self.held = None;
         match self.agent.click(x, y) {
             Touch::Page(page) => return self.go(page),
             Touch::Undo(turn) => {
@@ -677,6 +717,7 @@ impl Shell {
         }
         if self.content.contains(x, y) {
             let (px, py) = (x - self.content.x, y - self.content.y + self.scroll.get());
+            self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y)));
             // What is drawn last is on top.
             let Some(i) = self.scene.hits.iter().rposition(|h| h.rect.contains(px, py)) else {
                 self.playing = self.app.as_ref().is_some_and(|a| a.wants_keys());
@@ -696,8 +737,42 @@ impl Shell {
         None
     }
 
-    /// The pointer moved with its button down. If that began in a text, select up to here.
+    /// The boxes that scroll here, from the outer to the inner one.
+    fn scrolls_at(&self, x: i32, y: i32) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let (x, y) = (x - self.content.x, y - self.content.y + self.scroll.get());
+        self.scene.scrolls.iter().enumerate().filter(move |(_, s)| s.rect.contains(x, y) && s.most != (0, 0)).map(|(n, _)| n)
+    }
+
+    /// Scroll one of them. Returns whether it moved.
+    fn scroll_box(&mut self, n: usize, (dx, dy): (i32, i32)) -> bool {
+        let Some(s) = self.scene.scrolls.get(n) else { return false };
+        // More than once between two pictures, it adds up.
+        let now = self.scrolled.get(&n).copied().unwrap_or(s.at);
+        let to = ((now.0.saturating_add(dx)).clamp(0, s.most.0), (now.1.saturating_add(dy)).clamp(0, s.most.1));
+        self.scrolled.insert(n, to);
+        to != now
+    }
+
+    /// A wheel, a touchpad or a finger moves what is here by this many pixels. What
+    /// can't go any further leaves it to what is around it.
+    pub fn pan(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
+        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
+        let boxes: Vec<usize> = if on_page { self.scrolls_at(x, y).rev().collect() } else { Vec::new() };
+        if dx != 0 {
+            boxes.iter().any(|n| self.scroll_box(*n, (dx, 0)));
+        }
+        if dy != 0 && !boxes.iter().any(|n| self.scroll_box(*n, (0, dy))) {
+            self.scroll_by(dy);
+        }
+    }
+
+    /// The pointer moved with its button down. If that began in a text, select up to
+    /// here, and in a box that scrolls, take it along.
     pub fn drag(&mut self, x: i32, y: i32) {
+        if let (None, Some((n, at))) = (self.clicked, self.held) {
+            self.scroll_box(n, (at.0 - x, at.1 - y));
+            self.held = Some((n, (x, y)));
+        }
         if self.clicked.is_some() {
             let caret = self.place(x, y);
             self.marked_mut().caret = caret;
@@ -733,7 +808,11 @@ impl Shell {
     fn place(&self, x: i32, y: i32) -> usize {
         let Some(i) = self.focus else { return self.agent.place(x, y) };
         match self.scene.hits.get(i) {
-            Some(Hit { rect, target: Target::Input { stops, .. } }) => nearest(stops, x - self.content.x - rect.x),
+            Some(Hit { rect, target: Target::Input { lines, .. }, .. }) => {
+                let y = y - self.content.y + self.scroll.get() - rect.y;
+                let line = lines.iter().rev().find(|l| l.y <= y).or(lines.first());
+                line.map_or(0, |l| nearest(&l.stops, x - self.content.x - rect.x))
+            }
             _ => 0,
         }
     }
@@ -824,7 +903,17 @@ impl Shell {
     }
 
     fn reveal_focus(&mut self) {
-        if let Some(h) = self.focus.and_then(|i| self.scene.hits.get(i)) {
+        if let Some(h) = self.focus.and_then(|i| self.scene.hits.get(i)).cloned() {
+            let mut rect = h.rect;
+            if let Some((n, r, s)) = h.inside.and_then(|(n, r)| Some((n, r, *self.scene.scrolls.get(n)?))) {
+                let to = |at: i32, room: i32, from: i32, size: i32| if from < at { from - 12 } else if from + size > at + room { (from + size + 12 - room).min(from) } else { at };
+                let now = self.scrolled.get(&n).copied().unwrap_or(s.at);
+                self.scroll_box(n, (to(now.0, s.rect.w, r.x, r.w) - now.0, to(now.1, s.rect.h, r.y, r.h) - now.1));
+                if rect.is_empty() {
+                    rect = s.rect;
+                }
+            }
+            let h = Hit { rect, ..h };
             let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - FOOT);
             if h.rect.y < at {
                 self.scroll.aim((h.rect.y - 12).max(0));
@@ -926,7 +1015,7 @@ impl Shell {
 
     /// Work out what the page shows now, and which part of it that changes.
     fn lay_out(&mut self, state: &State, now: u64, full: Rect, fonts: &mut Fonts, t: &Theme) {
-        let widest = (full.w - 2 * PAD).min(WIDEST);
+        let widest = full.w - 2 * PAD;
         let live = Live(state, now);
         let tree = match &self.page {
             Page::View(name) => match (&self.app, state.views.get(name)) {
@@ -934,7 +1023,7 @@ impl Shell {
                 (None, Some(v)) => v.tree.clone(),
                 _ => Node::Column { children: Vec::new() },
             },
-            Page::History => self.history.page(state, widest),
+            Page::History => self.history.page(state, widest.min(WIDEST)),
             page => built_in_page(page, state, self.demo.as_ref()),
         };
         // The past shows its own files and timers.
@@ -943,10 +1032,10 @@ impl Shell {
             None => live,
         };
         let old = core::mem::replace(&mut self.tree, tree);
-        let w = widest.min(self.tree.snug().unwrap_or(widest));
+        let w = widest.min(self.tree.page());
         let before = (self.content, self.around_content());
         self.content = Rect::new((full.w - w) / 2, TOP, w, full.h - TOP);
-        let mut scene = layout(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)));
+        let mut scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);
         scene.show_caret(self.caret_shown(), t);
         let old_scene = core::mem::replace(&mut self.scene, scene);
         let changed = self.scene.changed(&old_scene);

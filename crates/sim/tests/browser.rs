@@ -108,7 +108,7 @@ fn any_window_and_any_key_works() {
             p.run(1);
         }
         p.event(Event::Click(w / 2, h - 40), b"").unwrap();
-        p.event(Event::Wheel(-300), b"").unwrap();
+        p.event(Event::Pan(500, 300, 0, -300), b"").unwrap();
         p.run(3);
     }
 }
@@ -315,7 +315,7 @@ fn number(e: &Event) -> usize {
         Event::Key(_) => 0,
         Event::Click(..) => 1,
         Event::Drag(..) => 2,
-        Event::Wheel(_) => 3,
+        Event::Pan(..) => 3,
         Event::Size(..) => 4,
         Event::Online(_) => 5,
         Event::Answer { .. } => 6,
@@ -355,7 +355,7 @@ fn a_hostile_page_changes_nothing() {
                 11 => Event::Connected(rng.below(2) == 0),
                 9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
-                1 => Event::Wheel(n),
+                1 => Event::Pan(400, 300, n, n),
                 2 => Event::Size(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
@@ -1050,7 +1050,7 @@ fn the_page_knows_where_texts_are() {
     texts(&mut p);
     let mut next_to = 0;
     for scroll in 0..12 {
-        p.event(Event::Wheel(if scroll == 0 { 0 } else { 9 }), b"").unwrap();
+        p.event(Event::Pan(400, 300, 0, if scroll == 0 { 0 } else { 9 }), b"").unwrap();
         texts(&mut p);
         let places = p.m().texts().to_vec();
         for r in places.iter().filter(|r| r.y + r.h > places[0].y && **r != places[0]) {

@@ -366,8 +366,9 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(3) {
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
-            1 => json!({"type": "input", "name": "c", "label": w(rng)}),
-            _ => json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "shapes": [
+            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
+            _ => json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": [
+                {"text": w(rng), "at": [rng.below(900), 9]}, {"text": w(rng), "at": [rng.below(900), 9]},
                 {"path": [[0, 0], [rng.below(900), 50], [i32::MAX, i32::MIN]], "width": rng.below(9), "color": "blue/50"},
                 {"arc": [50, 50, rng.below(5000), rng.next() as i32, rng.next() as i32], "width": rng.below(30)}
             ]}),
@@ -378,7 +379,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
-                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")])] {
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)])] {
                 if rng.below(4) == 0 {
                     f[key] = any(rng, all);
                 }

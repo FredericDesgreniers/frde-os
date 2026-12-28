@@ -261,15 +261,21 @@ will be familiar.
   `preset.rs` writes each one in the primitives.
 - A component of an app's own is a function that returns a box.
 - **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
-  a row that doesn't fit breaks, on any screen.
+  a row that doesn't fit breaks, on any screen. Where that makes no sense, as in a week, a box has a
+  `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
+  With a fixed `height` it scrolls down too. One can't be inside another.
+- **A word that has no room is cut**, and ends in an ellipsis.
+- **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
+- An `input` can have several `lines`. Enter then starts a new one.
+- A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
 - A property, colour or icon that doesn't exist is an error that says which ones do, so that
   a model can correct itself.
 - A view has at most 1200 components, 14 deep.
 
-What is missing: photos, a box that scrolls by itself, dragging, more than one line in an input,
-and anything that moves by itself, other than by drawing it again.
+What is missing: photos, dragging one thing onto another, and anything that moves by itself,
+other than by drawing it again.
 
 `./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the

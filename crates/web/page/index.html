@@ -327,7 +327,7 @@ screen.addEventListener("pointerdown", (e) => {
   alone = false;
   touch = undefined;
   if (!off.hidden) return;
-  if (e.pointerType === "touch") touch = { y: e.clientY, moved: false };
+  if (e.pointerType === "touch") touch = { x: e.clientX, y: e.clientY, moved: false };
   else if (e.button === 0) {
     screen.setPointerCapture(e.pointerId);
     send({ click: place(e) });
@@ -336,10 +336,13 @@ screen.addEventListener("pointerdown", (e) => {
 screen.addEventListener("pointermove", (e) => {
   if (e.pointerType !== "touch" && e.buttons & 1 && screen.hasPointerCapture(e.pointerId)) send({ drag: place(e) });
   if (e.pointerType !== "touch" || !touch) return;
-  const d = Math.round(touch.y - e.clientY);
-  if (!touch.moved && Math.abs(d) < 8) return;
-  touch = { y: e.clientY, moved: true };
-  if (d) send({ wheel: d });
+  const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
+  if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+  // A finger is never quite straight, so the way it starts is the way it scrolls.
+  const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
+  const at = touch.at ?? place(e);
+  touch = { x: e.clientX, y: e.clientY, moved: true, across, at };
+  if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
 screen.addEventListener("click", (e) => {
   // Not every browser says in a click that it was a touch.
@@ -354,12 +357,13 @@ screen.addEventListener("click", (e) => {
     expect(Number(localStorage.getItem(usual())) || undefined);
   }
 });
-let turned = 0;
+let turned = [0, 0];
 screen.addEventListener("wheel", (e) => {
-  turned += e.deltaY * [1, 20, 400][e.deltaMode];
-  const whole = Math.trunc(turned);
-  turned -= whole;
-  if (whole) send({ wheel: whole });
+  const step = [1, 20, 400][e.deltaMode];
+  turned = [turned[0] + e.deltaX * step, turned[1] + e.deltaY * step];
+  const whole = turned.map(Math.trunc);
+  turned = turned.map((t, i) => t - whole[i]);
+  if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
 }, { passive: true });
 
 new ResizeObserver(() => send({ size: size() })).observe(screen);

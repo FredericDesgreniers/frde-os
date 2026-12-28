@@ -356,6 +356,11 @@ impl Agent {
         around(r, self.panel).into_iter().flat_map(|part| around(part, bubble)).collect()
     }
 
+    /// Whether it's what the pointer is on, and not the page.
+    pub fn covers(&self, x: i32, y: i32) -> bool {
+        self.panel.contains(x, y) || self.bubble.target() > 0 && self.bubble_at.contains(x, y)
+    }
+
     /// The place in the prompt that is nearest to this one on screen.
     pub fn place(&self, x: i32, y: i32) -> usize {
         let line = self.lines.iter().rev().find(|l| y >= l.y).or(self.lines.first());

@@ -18,7 +18,7 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
         true => fos_app::Program::new(&view.code, view.born, &live)?.view(&view.vars, &live)?,
         false => view.tree.clone(),
     };
-    let page = (width - 48).min(1080);
+    let page = (width - 48).min(tree.page());
     let long = layout(&tree, page, fonts, &Theme::named(&state.theme), &live, &BTreeMap::new(), None).height;
     let height = (long + 48 + 110).clamp(if width < 600 { 800 } else { 720 }, 4000);
     let mut pixels = vec![0; (width * height) as usize];
