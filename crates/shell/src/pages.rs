@@ -7,8 +7,8 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Effect, EffectKind, EffectState, Live, State, Tour, View, FILES_LISTED};
-use fos_ui::{amount, clock, Align, Data, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
+use fos_harness::{Effect, EffectKind, EffectState, Live, Tour, View, FILES_LISTED};
+use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use serde_json::{json, Value};
 
 pub fn text(s: impl Into<String>, tone: Tone) -> Node {
@@ -40,20 +40,9 @@ fn line() -> Node {
     boxed(Frame { fill: Fill(vec!["edge".into()]), place: Place { height: Some(Size::Px(1)), ..wide() }, ..Default::default() })
 }
 
-/// Deep enough for white on them, and as strong as each other, so that none stands out.
-const COLORS: [(&str, &str); 7] = [
-    ("#3f7cf0", "#2c62d2"),
-    ("#178f7e", "#0f7466"),
-    ("#8a5fee", "#7046d2"),
-    ("#cc4a76", "#b33a61"),
-    ("#bf5f1c", "#a34d10"),
-    ("#368d52", "#277241"),
-    ("#58788f", "#446177"),
-];
-
 /// A small picture for a screen, a file or an idea.
 fn face(name: &str, color: usize, size: i32) -> Node {
-    let (from, to) = COLORS[color % COLORS.len()];
+    let (from, to) = FACES[color % FACES.len()];
     let place = Place { width: Some(Size::Px(size)), height: Some(Size::Px(size)), ..Default::default() };
     let mut sign = Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), ..Default::default() };
     (sign.place.x, sign.place.y) = (Some(Pos::Center), Some(Pos::Center));
@@ -103,7 +92,7 @@ fn color_of(name: &str) -> usize {
 }
 
 fn panel(flow: Flow, pad: i32, children: Vec<Node>) -> Frame {
-    Frame { flow, gap: Gap(12, 12), pad: Pad([pad; 4]), radius: 16, fill: Fill(vec!["card".into()]), border: "edge".into(), children, ..Default::default() }
+    Frame { flow, gap: Gap(12, 12), pad: Pad([pad; 4]), children, ..fos_ui::card(false) }
 }
 
 /// A title and what it is about, below each other.
@@ -159,7 +148,7 @@ fn rows(all: Vec<Node>, roomy: bool) -> Node {
         }
         children.push(row);
     }
-    boxed(Frame { pad: Pad([4, ROW_EDGE, 4, ROW_EDGE]), radius: 16, fill: Fill(vec!["card".into()]), border: "edge".into(), children, ..Default::default() })
+    boxed(Frame { pad: Pad([4, ROW_EDGE, 4, ROW_EDGE]), children, ..fos_ui::card(roomy) })
 }
 
 fn heading(text: &str) -> Node {
@@ -173,17 +162,12 @@ const IDEAS: [(&str, &str, &str, &str, usize); 3] = [
     ("Your day", "A plan, and a timer to focus.", "Plan my day", "calendar", 0),
 ];
 
-fn files(s: &State, roomy: bool) -> Vec<Node> {
-    let mut all: Vec<_> = s.files.iter().collect();
-    if all.len() > FILES_LISTED {
-        all.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
-        all.truncate(FILES_LISTED);
-        all.sort_by_key(|(p, _)| *p);
-    }
-    let row = |(path, f): (&String, &fos_harness::File)| {
+fn files(live: &Live, roomy: bool) -> Vec<Node> {
+    let all = Data::files(live);
+    let row = |FileRow { path, bytes }: FileRow| {
         let mut name = Text { text: path.clone(), lines: 1, ..Default::default() };
         name.place = wide();
-        let both = vec![Node::Text(Box::new(name)), small(amount(f.content.len()), Tone::Muted)];
+        let both = vec![Node::Text(Box::new(name)), small(amount(bytes), Tone::Muted)];
         let both = boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: wide(), children: both, ..Default::default() });
         boxed(Frame {
             flow: Flow::Row,
@@ -302,9 +286,9 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                 let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
                 children.push(text(note, Tone::Muted));
             }
-            children.extend(files(s, width >= 560));
+            children.extend(files(live, roomy(width)));
         }
-        Page::Help => children.extend(help(s.theme == "light", width >= 560)),
+        Page::Help => children.extend(help(s.theme == "light", roomy(width))),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
@@ -387,7 +371,7 @@ mod tests {
     #[test]
     fn every_face_has_a_white_sign() {
         use fos_ui::Theme;
-        for (from, to) in COLORS {
+        for (from, to) in FACES {
             let [from, to] = [from, to].map(|c| Theme::DARK.color(c).unwrap());
             let middle = (0..3).map(|i| ((((from >> (8 * i)) & 255) + ((to >> (8 * i)) & 255)) / 2) << (8 * i)).sum();
             assert_eq!(Theme::DARK.readable(0xffffff, middle), 0xffffff, "{middle:06x}");

@@ -21,6 +21,7 @@ mod edit;
 mod hand;
 mod history;
 mod pages;
+mod thing;
 mod words;
 
 use alloc::{
@@ -39,6 +40,7 @@ use fos_ui::{fill_action, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputL
 use hand::{Glow, Hand, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
+use thing::Things;
 pub use words::{Read, Role};
 use serde_json::Value;
 
@@ -978,11 +980,15 @@ impl Shell {
         (x - self.content.x, y - self.content.y + self.scroll.get() + self.pull.get())
     }
 
-    /// How wide History's timeline is, if that is here.
+    /// Whether this is History's timeline. A view can have a canvas that calls itself that, but not there.
+    pub(crate) fn is_timeline(&self, target: &Target) -> bool {
+        self.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
+    }
+
+    /// How wide the timeline is, if that is here.
     fn line_at(&self, x: i32, y: i32) -> Option<i64> {
         let (x, y) = self.on_page(x, y);
-        let line = |h: &&Hit| matches!(&h.target, Target::Canvas { action, .. } if action["see"] == "line") && h.rect.contains(x, y);
-        self.scene.hits.iter().find(line).filter(|_| self.scene_page == Page::History).map(|h| h.rect.w as i64)
+        self.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(x, y)).map(|h| h.rect.w as i64)
     }
 
     /// Press something of the agent's.
@@ -1075,7 +1081,7 @@ impl Shell {
             return;
         }
         if let Some(from) = self.sliding {
-            let width = self.scene.hits.iter().find_map(|h| matches!(&h.target, Target::Canvas { action, .. } if action["see"] == "line").then_some(h.rect.w as i64));
+            let width = self.scene.hits.iter().find(|h| self.is_timeline(&h.target)).map(|h| h.rect.w as i64);
             self.slid = width.map(|w| (x.saturating_sub(from).saturating_add(self.slid.map_or(0, |s| s.0)), w));
             self.sliding = Some(x);
             return;
@@ -1476,10 +1482,11 @@ impl Shell {
         if self.scene_page != self.page {
             self.gone = None;
         } else if let Some(i) = self.focus {
-            self.focus = follow(&self.scene, i, &scene);
+            let (old, new) = (Things::of(&self.scene), Things::of(&scene));
+            self.focus = follow(&old, i, &new);
             if self.focus.is_none() {
                 // After the nearest one before it that is still there.
-                let before = (0..i).rev().take(8).find_map(|j| follow(&self.scene, j, &scene));
+                let before = (0..i).rev().take(8).find_map(|j| follow(&old, j, &new));
                 self.gone = Some(before.map_or(i.saturating_sub(8), |j| j + 1));
             }
             if self.focus != Some(i) {
@@ -1528,8 +1535,7 @@ impl Shell {
         c.clipped(self.around_content(), |c| self.scene.draw_ring(c, by, t));
         c.clipped(self.content, |c| {
             for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
-                let at = Rect { x: rect.x + self.content.x, y: rect.y + self.content.y - lower, ..*rect };
-                c.rounded(at, *radius, t.text | (255 - *much as u32) << 24);
+                self.scene.light(c, by, *rect, *radius, *much as u32, t);
             }
         });
         if touch > 0 {
@@ -1542,7 +1548,8 @@ impl Shell {
         c.melt(top, &above, (top.y + 24, top.y));
         c.melt(foot, &below, (end - 40, end));
         if bar > 0 {
-            self.draw_bar(c, scroll, covered, bar, t);
+            let side = Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP - covered);
+            self.scene.draw_bar(c, side, (scroll, self.content.h - covered, self.scene.height + FOOT), bar as u32, t);
         }
         // The old page is gone halfway, or two could be read at once.
         if arrived < 256 && self.before.len() == self.wall.2.len() {
@@ -1566,18 +1573,6 @@ impl Shell {
         for (x, style, color, text) in &self.line {
             c.text(fonts, *style, *x, if *style == Style::BODY { 13 } else { 16 }, *color, text);
         }
-    }
-
-    /// A bar at the side that says how far the page is scrolled.
-    fn draw_bar(&self, c: &mut Canvas, scroll: i32, covered: i32, shown: i32, t: &Theme) {
-        let (seen, all) = (c.size.h - TOP - covered - 12, self.scene.height + FOOT);
-        let room = self.content.h - covered;
-        if all <= room || seen < 80 {
-            return;
-        }
-        let long = (seen as i64 * room as i64 / all as i64).max(36) as i32;
-        let at = (scroll as i64 * (seen - long) as i64 / (all - room) as i64).clamp(0, (seen - long) as i64) as i32;
-        c.rounded(Rect::new(c.size.w - BAR_W + 2, TOP + 6 + at, 4, long), 2, t.muted | (255 - (shown * 140 / 256) as u32) << 24);
     }
 
     /// See which cards an agent has just changed.
@@ -1623,31 +1618,15 @@ fn large(r: Rect) -> Rect {
 
 /// Which thing to press in the `new` scene is the one that was at `i`, so that the focus stays on it
 /// when others come or go. Nothing, if it's gone: the next Enter would press something else.
-fn follow(old: &Scene, i: usize, new: &Scene) -> Option<usize> {
-    let was = old.hits.get(i)?;
-    // An app only numbers what can be pressed, so there it's known by what it says, and by what stands next to it.
-    let says = |s: &Scene, h: &Hit| -> String {
-        let (top, foot) = (h.rect.y, h.rect.y + h.rect.h);
-        let beside = |r: &Rect| r.y + r.h / 2 >= top && r.y + r.h / 2 < foot;
-        s.words().into_iter().filter(|(r, _, _)| beside(r)).map(|(_, _, text)| text + " ").collect::<String>() + s.sign(h.rect).unwrap_or("")
-    };
-    let said = says(old, was);
-    let same = |s: &Scene, h: &Hit| match (&h.target, &was.target) {
-        (Target::Input { name, .. }, Target::Input { name: other, .. }) => name == other,
-        (Target::Button { action, .. }, Target::Button { action: other, .. }) | (Target::Canvas { action, .. }, Target::Canvas { action: other, .. }) => {
-            if action["do"] == fos_app::CALL { other["do"] == fos_app::CALL && says(s, h) == said } else { action == other }
-        }
-        _ => false,
-    };
-    let stayed = |h: &Hit| old.hits.len() == new.hits.len() && (h.rect.x, h.rect.y) == (was.rect.x, was.rect.y) && core::mem::discriminant(&h.target) == core::mem::discriminant(&was.target);
-    let there = new.hits.get(i).filter(|h| stayed(h));
-    if there.is_some_and(|h| same(new, h)) {
+fn follow(old: &Things, i: usize, new: &Things) -> Option<usize> {
+    let was = old.get(i)?;
+    let there = new.get(i).filter(|t| t.stayed(&was));
+    if there.as_ref().is_some_and(|t| t.same(&was)) {
         return Some(i);
     }
-    let nth = old.hits[..i].iter().filter(|h| same(old, h)).count();
-    let found = new.hits.iter().enumerate().filter(|(_, h)| same(new, h)).nth(nth).map(|(i, _)| i);
+    let nth = (0..i).filter(|j| old.get(*j).is_some_and(|t| t.same(&was))).count();
     // One that stayed where it is can do or say something else now, such as a switch.
-    found.or(there.map(|_| i))
+    new.find(&was, nth).or(there.map(|_| i))
 }
 
 /// Where the agent's light falls into the room while it works.

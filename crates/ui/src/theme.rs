@@ -236,6 +236,17 @@ pub(crate) fn contrast(a: u32, b: u32) -> f32 {
     (if a > b { a } else { b } + 0.05) / (if a > b { b } else { a } + 0.05)
 }
 
+/// For small pictures of screens and the like. Deep enough for white on them, and as strong as each other, so that none stands out.
+pub const FACES: [(&str, &str); 7] = [
+    ("#3f7cf0", "#2c62d2"),
+    ("#178f7e", "#0f7466"),
+    ("#8a5fee", "#7046d2"),
+    ("#cc4a76", "#b33a61"),
+    ("#bf5f1c", "#a34d10"),
+    ("#368d52", "#277241"),
+    ("#58788f", "#446177"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

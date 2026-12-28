@@ -257,6 +257,7 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Text => "text",
                 Role::Button => "button",
                 Role::Input => "input",
+                Role::Prompt => "prompt",
                 Role::Picture => "picture",
                 Role::Timeline(_) => "timeline",
                 Role::News => "news",
@@ -264,7 +265,7 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Saying => "saying",
                 Role::Page => "page",
             };
-            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
+            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
         };
         let json = serde_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.

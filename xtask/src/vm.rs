@@ -125,6 +125,8 @@ pub struct Machine {
     pub failing_flush: bool,
     /// Keep the machine's memory where we can read it too.
     pub share_memory: bool,
+    /// Give it a screen with twice as many pixels each way.
+    pub sharp: bool,
     pub memory: Option<Arc<fs::File>>,
     pub picture: Arc<Mutex<Option<Picture>>>,
     child: Option<Child>,
@@ -165,6 +167,7 @@ impl Machine {
             tapped: false,
             failing_flush: false,
             share_memory: false,
+            sharp: false,
             memory: None,
             picture: Arc::default(),
             child: None,
@@ -179,7 +182,7 @@ impl Machine {
         let d = |f: &str| dir.join(f).display().to_string();
         let _ = fs::remove_file(d("qmp"));
         let mut c = Command::new("qemu-system-x86_64");
-        c.args(["-m", "512", "-vga", "std"]);
+        c.args(["-m", "512", "-vga", "none", "-device", if self.sharp { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
         let mut machine = String::from("q35");
         let shared = PathBuf::from(format!("/dev/shm/frde-os-{}", std::process::id()));
         if self.share_memory {

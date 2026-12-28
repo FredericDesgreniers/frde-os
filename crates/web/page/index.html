@@ -304,7 +304,7 @@ addEventListener("keydown", (e) => {
   if (on && !types && (e.key === "Enter" || e.key === " ")) return;
   if (on && e.key === "Tab") {
     // The machine goes on from there, and from now on the keys are for what it's on.
-    send({ stand: [[...words.children].indexOf(on), on.textContent] });
+    send({ stand: [[...words.children].indexOf(on), on.key] });
     heard = on.textContent;
     typeAt();
   } else if (types && !e.ctrlKey && !e.metaKey && e.key !== "Escape") on.click();
@@ -355,10 +355,11 @@ addEventListener("blur", () => alone = false);
 
 // The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
 const words = $("#words"), said = $("#said");
-const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", timeline: "button", said: "p", saying: "p" };
+const TAGS = { heading: "h2", text: "p", button: "button", input: "button", prompt: "button", picture: "button", timeline: "button", said: "p", saying: "p" };
 const here = $("#here");
-let heard = "", told = "", titled, asking = "", news = [];
-const PROMPT = "Ask for anything";
+let heard = "", told = "", titled, news = [];
+const name = (text, value) => value ? text.slice(0, -value.length - 2) : text;
+let prompt = ["", "", ""];
 const lastButton = () => [...words.querySelectorAll("button")].at(-1);
 function describe(all) {
   const title = all.pop()[1], turned = titled !== undefined && titled !== title;
@@ -370,7 +371,7 @@ function describe(all) {
   // What has the focus, so that it can have it again if it moves or leaves.
   const was = [...words.children].find((one) => one === document.activeElement), count = words.children.length;
   const before = was && { tag: was.localName, text: was.textContent, at: was.getAttribute("style"), last: was === lastButton(), line: was.role === "slider" };
-  all.forEach(([role, text, [x, y, wide, high], , part], i) => {
+  all.forEach(([role, text, [x, y, wide, high], , value, key, part], i) => {
     let one = words.children[i];
     if (one?.localName !== TAGS[role]) {
       const other = document.createElement(TAGS[role]);
@@ -380,19 +381,20 @@ function describe(all) {
     }
     // Only what changed, or a screen reader would begin again.
     if (one.textContent !== text) one.textContent = text;
-    if (role === "input") one.ariaRoleDescription = "text field";
+    one.key = key;
+    if (role === "input" || role === "prompt") one.ariaRoleDescription = "text field";
     else one.removeAttribute("aria-roledescription");
-    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueNow, one.ariaValueText] = ["slider", "Timeline", part, text.replace("Timeline, ", "")];
+    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueNow, one.ariaValueText] = ["slider", name(text, value), part, value];
     else for (const name of ["role", "aria-label", "aria-valuenow", "aria-valuetext"]) one.removeAttribute(name);
     const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
     if (one.getAttribute("style") !== style) one.setAttribute("style", style);
   });
   while (words.children.length > all.length) words.lastChild.remove();
   // What the prompt holds. If a press or a letter changed that, whoever is in the words goes there.
-  const asks = all.find(([role, text]) => role === "input" && text.startsWith(PROMPT))?.[1] ?? "", filled = asks !== asking && asks !== PROMPT;
-  asking = asks;
+  const asks = all.find(([role]) => role === "prompt"), filled = asks[4] && asks[4] !== prompt[1];
+  prompt = [name(asks[1], asks[4]), asks[4], asks[1]];
   if (was && filled) {
-    typed.ariaLabel = asks;
+    typed.ariaLabel = prompt[2];
     typed.focus({ preventScroll: true });
   } else if (was) {
     // One that stayed where it is can say something else now, such as a switch.
@@ -404,10 +406,10 @@ function describe(all) {
     if (next !== document.activeElement) next?.focus({ preventScroll: true });
   }
   // Say where someone gets to, and apart from that what the agent says, once all of it is there.
-  const [role, text = ""] = all.find(([, , , on]) => on) ?? [];
+  const [, text = "", , , value] = all.find(([, , , on]) => on) ?? [];
   // Not again for each letter that is typed in it.
-  const now = role === "input" ? text.split(": ")[0] : text;
-  const moved = now !== heard && (text || (!turned && document.activeElement === typed ? PROMPT : ""));
+  const input = all.some(([role, , , on]) => on && role === "input"), now = input ? name(text, value) : text;
+  const moved = now !== heard && (text || (!turned && document.activeElement === typed ? prompt[0] : ""));
   const say = [turned && title, moved || fresh.filter((text) => !news.includes(text)).join(". ")].filter(Boolean).join(". ");
   if (say) here.textContent = say;
   [heard, news] = [now, fresh];
@@ -419,10 +421,10 @@ words.addEventListener("click", (e) => {
   const n = [...words.children].indexOf(e.target.closest("#words > *"));
   if (n < 0) return;
   e.stopPropagation();
-  send({ choose: [n, words.children[n].textContent] });
-  const { ariaRoleDescription, textContent } = words.children[n], again = asking === `${PROMPT}: ${textContent}`;
+  send({ choose: [n, words.children[n].key] });
+  const { ariaRoleDescription, textContent } = words.children[n], again = prompt[1] === textContent;
   if (!ariaRoleDescription && !again) return;
-  typed.ariaLabel = again ? asking : textContent;
+  typed.ariaLabel = again ? prompt[2] : textContent;
   typed.focus({ preventScroll: true });
 });
 
@@ -535,7 +537,7 @@ function placeField() {
   typed.style.maxWidth = `${room}px`;
 }
 function typeAt(at) {
-  typed.ariaLabel = "Ask for anything";
+  if (prompt[0]) typed.ariaLabel = prompt[0];
   // With a real keyboard, the field always has the focus, because accents and other scripts are put together in it.
   if (!at) return typed.focus({ preventScroll: true });
   const [x, y] = at;

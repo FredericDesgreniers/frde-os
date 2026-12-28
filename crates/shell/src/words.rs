@@ -1,5 +1,5 @@
 //! The screen in words, for someone who can't see it, and a way to press what is on it.
-use crate::{Intent, Own, Shell};
+use crate::{thing::Things, Intent, Own, Shell};
 use alloc::{
     format,
     string::{String, ToString},
@@ -11,13 +11,16 @@ use fos_ui::{Rect, Selection, Target};
 /// More than anyone listens to.
 const MOST: usize = 400;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
     Heading,
+    #[default]
     Text,
     Button,
     /// Something to type in.
     Input,
+    /// Where to ask the agent.
+    Prompt,
     Picture,
     /// Where in time History is, from 0 to 100. The arrow keys move it.
     Timeline(u8),
@@ -31,10 +34,14 @@ pub enum Role {
     Page,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub role: Role,
     pub text: String,
+    /// What is in it, if `text` ends with that after its name: what was typed, or a moment.
+    pub value: String,
+    /// What tells it from others that say the same. Who chooses it has to know this.
+    pub key: String,
     /// Where it is on the screen, also if it first has to be scrolled there.
     pub rect: Rect,
     /// It has the focus.
@@ -55,23 +62,23 @@ impl Shell {
     }
 
     /// Press the one with this number in what was read. If another has taken its place since, nothing happens.
-    pub fn choose(&mut self, n: usize, text: &str, state: &State) -> Option<Intent> {
+    pub fn choose(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
         self.sync(state);
-        match self.find(n, text)? {
+        match self.find(n, key)? {
             // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
-            What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || is_timeline(&self.scene.hits[i].target) => {}
+            What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.scene.hits[i].target) => {}
             What::Hit(i) => return self.press(i, None, state),
             What::Own(own) => return self.press_own(own, state),
             What::Prompt => self.playing = false,
         }
-        self.stand(n, text, state);
+        self.stand(n, key, state);
         None
     }
 
     /// Give it the focus, but don't press it. The next Tab goes on from there.
-    pub fn stand(&mut self, n: usize, text: &str, state: &State) {
+    pub fn stand(&mut self, n: usize, key: &str, state: &State) {
         self.sync(state);
-        let Some(what) = self.find(n, text) else { return };
+        let Some(what) = self.find(n, key) else { return };
         (self.focus, self.pick, self.field_marked) = match what {
             What::Hit(i) => (Some(i), None, Selection::ALL),
             What::Own(own) => (None, Some(own), Selection::ALL),
@@ -80,14 +87,14 @@ impl Shell {
         self.reveal_focus();
     }
 
-    fn find(&self, n: usize, text: &str) -> Option<What> {
-        self.all().into_iter().nth(n).filter(|(read, _)| read.text == text)?.1
+    fn find(&self, n: usize, key: &str) -> Option<What> {
+        self.all().into_iter().nth(n).filter(|(read, _)| read.key == key)?.1
     }
 
     fn all(&self) -> Vec<(Read, Option<What>)> {
         let mut out: Vec<(Read, Option<What>)> = Vec::new();
         let own = |own: Own, text: String, rect: Rect| {
-            let read = Read { role: Role::Button, text, rect, here: self.pick == Some(own) };
+            let read = Read { role: Role::Button, key: text.clone(), text, rect, here: self.pick == Some(own), ..Default::default() };
             (read, Some(What::Own(own)))
         };
         // The conversation covers the page.
@@ -114,7 +121,7 @@ impl Shell {
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,
                         };
-                        out.push((Read { role, text: String::new(), rect: shift(hits[i].rect), here: self.focus == Some(i) }, Some(What::Hit(i))));
+                        out.push((Read { role, rect: shift(hits[i].rect), here: self.focus == Some(i), ..Default::default() }, Some(What::Hit(i))));
                     }
                     if !labels[i].is_empty() {
                         labels[i] += " ";
@@ -132,25 +139,36 @@ impl Shell {
                         o.text += &text;
                         o.rect = o.rect.around(&shift(r));
                     }
-                    None => out.push((Read { role, text, rect: shift(r), here: false }, None)),
+                    None => out.push((Read { role, text, rect: shift(r), ..Default::default() }, None)),
                 }
             }
+            let things = Things::of(&self.scene);
             for (i, hit) in hits.iter().enumerate() {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
                     Target::Input { called, value, .. } if value.is_empty() => called.clone(),
-                    line if is_timeline(line) => self.history.place(),
+                    line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
                     Target::Button { .. } if label.is_empty() => self.scene.sign(hit.rect).map_or("Button".into(), signed),
                     _ => label,
                 };
+                let value = match &hit.target {
+                    Target::Input { value, .. } => value.clone(),
+                    line if self.is_timeline(line) => self.history.when(),
+                    _ => String::new(),
+                };
+                // Of more than anyone listens to, nobody can choose one.
+                let key = if i < MOST { things.get(i).map_or(String::new(), |t| format!("{label}\n{}", t.key())) } else { String::new() };
                 match placed[i] {
                     // Those that were put in before it moved it on.
-                    Some(n) => out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0.text = label,
+                    Some(n) => {
+                        let read = &mut out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0;
+                        (read.text, read.value, read.key) = (label, value, key);
+                    }
                     None => {
                         let role = match hit.target {
-                            _ if is_timeline(&hit.target) => Role::Timeline(self.history.part()),
+                            _ if self.is_timeline(&hit.target) => Role::Timeline(self.history.part()),
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,
@@ -164,32 +182,28 @@ impl Shell {
                         let after = |(o, _): &(Read, Option<What>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
                         let at = out[low..high].iter().position(after).map_or(high, |at| low + at);
                         inserted.push(at);
-                        out.insert(at, (Read { role, text: label, rect, here: self.focus == Some(i) }, Some(What::Hit(i))));
+                        out.insert(at, (Read { role, text: label, value, key, rect, here: self.focus == Some(i) }, Some(What::Hit(i))));
                     }
                 }
             }
         }
         out.truncate(MOST);
         let prompt = if self.prompt.is_empty() { "Ask for anything".to_string() } else { format!("Ask for anything: {}", self.prompt) };
-        out.push((Read { role: Role::Input, text: prompt, rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
+        out.push((Read { role: Role::Prompt, key: prompt.clone(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
         for (role, text, rect) in self.agent.words() {
-            out.push((Read { role, text, rect, here: false }, None));
+            out.push((Read { role, text, rect, ..Default::default() }, None));
         }
         for (i, (rect, touch)) in self.agent.buttons().into_iter().enumerate() {
             out.push(own(Own::Agent(i), touch.name(self.agent.is_open()), rect));
         }
         if self.page == crate::Page::History && !self.agent.is_open() {
             for text in self.history.news() {
-                out.push((Read { role: Role::News, text, rect: Rect::default(), here: false }, None));
+                out.push((Read { role: Role::News, text, ..Default::default() }, None));
             }
         }
-        out.push((Read { role: Role::Page, text: self.page.name().into(), rect: Rect::default(), here: false }, None));
+        out.push((Read { role: Role::Page, text: self.page.name().into(), ..Default::default() }, None));
         out
     }
-}
-
-fn is_timeline(target: &Target) -> bool {
-    matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
 }
 
 /// What an icon says that has a button of its own.

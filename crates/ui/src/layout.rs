@@ -277,6 +277,23 @@ impl Scene {
         }
     }
 
+    /// Light up something to press that a pointer is on. `much` goes up to 255.
+    pub fn light(&self, c: &mut Canvas, by: (i32, i32), r: Rect, radius: i32, much: u32, t: &Theme) {
+        c.rounded(Rect { x: r.x + by.0, y: r.y + by.1, ..r }, radius, t.text | (255 - much.min(255)) << 24);
+    }
+
+    /// A bar in this place at the side, which says how far a page is scrolled: by how much, how much of it
+    /// can be seen, and how high all of it is. `shown` goes up to 256.
+    pub fn draw_bar(&self, c: &mut Canvas, side: Rect, (scroll, seen, all): (i32, i32, i32), shown: u32, t: &Theme) {
+        let room = side.h - 12;
+        if all <= seen || room < 80 {
+            return;
+        }
+        let long = (room as i64 * seen as i64 / all as i64).max(36) as i32;
+        let at = (scroll as i64 * (room - long) as i64 / (all - seen) as i64).clamp(0, (room - long) as i64) as i32;
+        c.rounded(Rect::new(side.x + 2, side.y + 6 + at, 4, long), 2, t.muted | (255 - (shown * 140 / 256).min(255)) << 24);
+    }
+
     /// Light up these cards, by their place in `cards`. `light` goes up to 256.
     pub fn light_cards(&self, c: &mut Canvas, by: (i32, i32), which: &[usize], light: u32, t: &Theme) {
         for (_, r) in self.cards().enumerate().filter(|(i, r)| which.contains(i) && !r.is_empty()) {
@@ -578,7 +595,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled, roomy: width >= 560 };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled, roomy: crate::roomy(width) };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();

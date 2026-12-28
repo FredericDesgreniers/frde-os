@@ -491,15 +491,15 @@ test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
 [[rule]]
 rule = "A press counts only if it ends on what it began on"
 file = "crates/shell/src/hand.rs"
-code = "*now == aim"
-without = "true || *now == aim"
+code = "now.still(&aim)"
+without = "true || now.still(&aim)"
 test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
 
 [[rule]]
 rule = "Who hears the screen presses what was read to them, or nothing"
 file = "crates/shell/src/words.rs"
-code = "read.text == text"
-without = "true || read.text == text"
+code = "read.key == key"
+without = "true || read.key == key"
 test = "crates/sim/tests/screen.rs the_screen_can_be_heard"
 
 [[rule]]

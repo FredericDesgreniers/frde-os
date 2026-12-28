@@ -7,11 +7,10 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Program;
-use fos_harness::{date, Chat, Hit, Live, Moment, Past, State};
+use fos_harness::{date, Hit, Live, Moment, Past, State, Told};
 use fos_ui::{Flow, Frame, Gap, Node, Pad, Shape, Size, Tone, Tracks};
 use serde_json::{json, Value};
 
-const LINES: usize = 40;
 pub const SEARCH: &str = "history search";
 /// Buttons for files that were different then.
 const OFFERED: usize = 6;
@@ -133,7 +132,10 @@ impl History {
 
     /// Where the timeline stands, for someone who can't see it.
     pub fn place(&self) -> String {
-        format!("Timeline, {}", self.past.as_ref().map_or("now".into(), |p| date(p.state.now)))
+        format!("Timeline, {}", self.when())
+    }
+    pub fn when(&self) -> String {
+        self.past.as_ref().map_or("now".into(), |p| date(p.state.now))
     }
 
     /// How far along the timeline this is, from 0 to 100.
@@ -171,7 +173,8 @@ impl History {
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
         let at = self.at(now.events);
-        let pad = if width >= 560 { 20 } else { 16 };
+        let look = fos_ui::card(fos_ui::roomy(width));
+        let pad = look.pad.0[1];
         let width = width - 2 * pad;
         let x = (at.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
@@ -203,7 +206,7 @@ impl History {
             let steps = vec![earlier, button("Later", json!({"see": "later"})), button("Back to now", json!({"see": "now"}))];
             vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([6, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
         };
-        children.push(boxed(Frame { gap: Gap(6, 0), pad: Pad([8, pad, pad, pad]), radius: 16, fill: fos_ui::Fill(vec!["card".into()]), border: "edge".into(), children: time, ..Default::default() }));
+        children.push(boxed(Frame { gap: Gap(6, 0), pad: Pad([8, pad, pad, pad]), children: time, ..look }));
 
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
@@ -212,9 +215,7 @@ impl History {
         children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
         let mut search = vec![];
         for h in self.found.iter().flatten() {
-            let (by, what) = h.line.split_once(' ').unwrap_or(("", &h.line));
-            let what = told(what.trim_start(), now).unwrap_or_else(|| what.trim().into());
-            search.push(found(&format!("{}: {what}", doer(by)), &date(h.at), json!({"see": h.event})));
+            search.push(found(&format!("{}: {}", h.told.who, h.told.what), &date(h.at), json!({"see": h.event})));
         }
         if self.found.as_ref().is_some_and(Vec::is_empty) {
             search.push(text("Nothing found.", Tone::Muted));
@@ -253,8 +254,8 @@ impl History {
 
 fn how_it_was(then: &State) -> String {
     // Many things can happen within a minute.
-    let last = then.recent.iter().rev().find_map(|l| told(l.split_once(' ')?.1.trim_start(), then));
-    format!("How it was on {}{}.", date(then.now), last.map_or(String::new(), |l| format!(", just after: {l}")))
+    let last = then.diary.back().map_or(String::new(), |t| format!(", just after: {}", t.what));
+    format!("How it was on {}{last}.", date(then.now))
 }
 
 /// Something that was found, to go to.
@@ -265,81 +266,15 @@ fn found(what: &str, when: &str, action: Value) -> Node {
     boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), pad: Pad([11, 0, 11, 0]), align: Some(fos_ui::Align::Baseline), action, children, ..Default::default() })
 }
 
-fn doer(by: &str) -> &str {
-    match by.split_once([':', '#']) {
-        Some(("press" | "view", name)) => name,
-        Some(_) => "Agent",
-        None if by == "user" => "You",
-        None => "System",
-    }
-}
-
-/// A line of the log in words for people. `None` for what only says how the system went
-/// about it, since what came of that has a line of its own. Searching finds those too.
-fn told(line: &str, s: &State) -> Option<String> {
-    let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
-    // The size of a file or the number of a screen says little here.
-    let bare = |s: &str| s.rsplit_once(" (").filter(|(_, end)| end.ends_with(" B)")).map_or(s, |(s, _)| s).to_string();
-    let line = line.split(" on screen ").next().unwrap_or(line);
-    Some(match first {
-        "result:" | "screen" | "agent" | "the" | "what" | "erasing" => return None,
-        "booted" => "Started up".into(),
-        "turn" => {
-            let (id, how) = rest.split_once(' ')?;
-            match how.split_once(": ") {
-                Some(("failed", why)) => format!("Couldn't finish: {why}"),
-                _ if how.starts_with("started") => {
-                    let asked = s.chat.iter().find(|c| c.from == Chat::User && c.turn == id.parse().ok())?;
-                    format!("Asked: {}", asked.text)
-                }
-                _ => return None,
-            }
-        }
-        "wrote" => format!("Saved {}", bare(rest)),
-        "deleted" => format!("Deleted {rest}"),
-        "erased" => format!("Erased {} for good", rest.trim_end_matches(" from history")),
-        "theme" => format!("Switched to the {rest} theme"),
-        "network" => if rest.starts_with("up") { "Connected" } else { "Lost the network" }.into(),
-        "rejected:" => format!("Couldn't do that: {rest}"),
-        "timer" => match rest.split_once(' ')?.1 {
-            how if how.starts_with("set: ") => format!("Set a timer: {}", &how[5..]),
-            "cancelled" => "Stopped a timer".into(),
-            _ => "A timer rang".into(),
-        },
-        "view" => match rest.split(" on screen ").next()?.rsplit_once(' ')? {
-            (name, "saved") => format!("Saved the screen {name}"),
-            (name, "deleted") => format!("Deleted the screen {name}"),
-            _ => return None,
-        },
-        "effect" => {
-            let (_, how) = rest.split_once(' ')?;
-            match how.split_once(": ") {
-                Some(("finished", how)) if how.starts_with("failed, ") => format!("Didn't go through: {}", &how[8..]),
-                Some(("finished", "outcome unknown")) => "Was interrupted".into(),
-                Some(("finished", how)) if !how.starts_with("ok") && how != "answered 200" => format!("A website {how}"),
-                _ if how == "repeated" => "Sent it again".into(),
-                _ => return None,
-            }
-        }
-        _ if line.ends_with(" ticked") => return None,
-        _ => match line.split_once(" went back to event ") {
-            Some(("everything", _)) => "Put everything back".into(),
-            Some((what, _)) => format!("Put {what} back"),
-            None => line.into(),
-        },
-    })
-}
-
 /// What happened last, newest first, with who did it.
 fn happened(s: &State) -> Vec<Node> {
-    let lines = s.recent.iter().rev().filter_map(|l| l.split_once(' '));
     let mut out: Vec<Node> = vec![];
     let mut last = "";
-    for (by, what) in lines.filter_map(|(by, what)| Some((doer(by), told(what.trim_start(), s)?))).take(LINES) {
+    for Told { who: by, what } in s.diary.iter().rev() {
         // Said once for all that it did in a row.
         let who = if by == core::mem::replace(&mut last, by) { "" } else { by };
         let who = Node::Text(alloc::boxed::Box::new(fos_ui::Text { text: who.into(), bold: Some(true), lines: 1, ..Default::default() }));
-        out.extend([who, text(what, Tone::Normal)]);
+        out.extend([who, text(what.as_str(), Tone::Normal)]);
     }
     if out.is_empty() {
         return vec![text("Nothing yet.", Tone::Muted)];
@@ -360,33 +295,4 @@ fn screen(s: &State, view: &str) -> Option<Node> {
     };
     tree.still();
     Some(tree)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_log_reads_like_a_diary() {
-        let s = State::default();
-        for (line, says) in [
-            ("wrote packing (old).md (24 B)", Some("Saved packing (old).md")),
-            ("view Kyoto trip saved", Some("Saved the screen Kyoto trip")),
-            ("view Kyoto trip opened on screen 2", None),
-            ("timer 4 set: Tea", Some("Set a timer: Tea")),
-            ("turn 1 ended", None),
-            ("turn 1 failed: no model", Some("Couldn't finish: no model")),
-            ("effect 3 finished: failed, no route", Some("Didn't go through: no route")),
-            ("effect 3 started", None),
-            ("everything went back to event 9", Some("Put everything back")),
-            ("Budget: pressed \"Add\", changed items", Some("Budget: pressed \"Add\", changed items")),
-            ("network up, address 10.0.0.7", Some("Connected")),
-            // Cut off or not from us, it can say anything.
-            ("view", None),
-            ("turn", None),
-            ("timer é", None),
-        ] {
-            assert_eq!(told(line, &s).as_deref(), says, "{line}");
-        }
-    }
 }

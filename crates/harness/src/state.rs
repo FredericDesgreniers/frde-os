@@ -1,4 +1,4 @@
-use crate::{tour::Tour, types::*};
+use crate::{diary::{self, Told}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
+pub(crate) const DIARY_KEPT: usize = 40;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
 const ACTS_KEPT: usize = 30;
@@ -298,6 +299,9 @@ pub struct State {
     /// Which event each of them was.
     #[serde(default)]
     pub recent_at: VecDeque<u64>,
+    /// The latest of what is worth telling people.
+    #[serde(default)]
+    pub diary: VecDeque<Told>,
     /// How often each app has ticked since anything else happened.
     #[serde(default)]
     ticks: BTreeMap<String, u64>,
@@ -341,6 +345,7 @@ impl Default for State {
             chat: VecDeque::new(),
             recent: VecDeque::new(),
             recent_at: VecDeque::new(),
+            diary: VecDeque::new(),
             ticks: BTreeMap::new(),
             signals: VecDeque::new(),
             finished: VecDeque::new(),
@@ -408,6 +413,9 @@ impl State {
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
+        if self.diary.is_empty() {
+            self.diary = diary::from_lines(self);
+        }
     }
 
     /// The view that is open on a screen.
@@ -442,6 +450,10 @@ impl State {
 
     /// `first` is the number of the event, or of the first tick in it.
     fn note(&mut self, ev: &Event, first: u64) {
+        self.diary.extend(diary::told(ev));
+        while self.diary.len() > DIARY_KEPT {
+            self.diary.pop_front();
+        }
         let mut line = summary(ev, Some(self));
         if let Body::AppRan { name, input: Input::Tick, times, .. } = &ev.body {
             let apps = self.ticks.len();
@@ -1152,7 +1164,7 @@ fn wanted(effect: &EffectKind) -> String {
     }
 }
 
-fn describe(body: &Body, before: Option<&State>) -> String {
+pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
     match body {
         Body::Booted => "booted".to_string(),
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
@@ -1221,7 +1233,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
 }
 
 /// The names of the variables that changed.
-fn changed(changes: &[fos_app::Change]) -> String {
+pub(crate) fn changed(changes: &[fos_app::Change]) -> String {
     let mut names: Vec<&str> = changes.iter().filter_map(|c| c.at.first()?.as_str()).collect();
     names.dedup();
     if names.is_empty() { String::new() } else { clip(&format!(", changed {}", names.join(", "))) }

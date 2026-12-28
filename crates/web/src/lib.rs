@@ -45,7 +45,7 @@ pub enum Event {
     Touch(i32, i32),
     /// One step back, by the browser's button or a phone's gesture for that.
     Back,
-    /// Someone who hears the screen presses the one with this number, which said this.
+    /// Someone who hears the screen presses the one with this number and this `key`.
     Choose(usize, String),
     /// They are on it, and what comes next is a key.
     Stand(usize, String),

@@ -4,7 +4,7 @@ use fos_harness::{Actor, Command, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
-use fos_shell::Outside;
+use fos_shell::{Outside, Role};
 use fos_web::{Event, Machine, Note, Tab, SERVICES};
 use serde_json::{json, Value};
 
@@ -165,21 +165,29 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         {type: "button", label: "a", action: {open: "https://evil.example"}},
         {type: "button", label: "b", action: {start_over: true}},
         {type: "button", label: "c", action: {connect: true}},
+        {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
+        {type: "input", name: "x", label: "Ask for anything"},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
-    // Five times on the only one, and then on each of the three.
+    // Five times on the only one, and then on each of what came.
     p.event(Event::Key("Escape".into()), b"").unwrap();
     p.event(Event::Key("Tab".into()), b"").unwrap();
     for _ in 0..5 {
         p.event(Event::Key("Enter".into()), b"").unwrap();
         p.run(1);
     }
-    assert_eq!(press_all(&mut p, 3), []);
+    assert_eq!(press_all(&mut p, 5), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
+    // Nor does it pass for the timeline or the prompt, for someone who only hears it.
+    p.run(20);
+    let words = p.m().words();
+    assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
+    assert!(!words.iter().any(|w| matches!(w.role, Role::Timeline(_))));
+    assert_eq!(words.iter().filter(|w| w.text == "Ask for anything").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
 /// Home only offers to connect Google where the page can, and then only asks the page, which warns first.
@@ -388,7 +396,7 @@ fn a_hostile_page_changes_nothing() {
                 22 => Event::Back,
                 what @ 23.. => {
                     let i = rng.below(p.m().words().len() as u64 + 1) as usize;
-                    let said = p.m().words().get(i).map_or(String::new(), |w| w.text.clone());
+                    let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
                     let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
                     if what == 23 { Event::Choose(i, said) } else { Event::Stand(i, said) }
                 }
@@ -494,7 +502,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
-    assert!(moved > 5, "a box was only scrolled {moved} times");
+    assert!(moved > 10, "a box was only scrolled {moved} times");
     assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
     for seed in 0..20 {
         hostile_notes_to_a_follower(seed);

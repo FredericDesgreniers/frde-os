@@ -189,7 +189,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                 5 => {
                     let words = shell.read();
                     let n = rng.below(words.len() as u64 + 1) as usize;
-                    words.get(n).and_then(|w| shell.choose(n, &w.text, rt.state()))
+                    words.get(n).and_then(|w| shell.choose(n, &w.key, rt.state()))
                 }
                 _ => None,
             };
@@ -226,7 +226,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
             shell.recall(&mut rt);
             // Drawing only what is new must look like drawing everything.
-            for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
+            for moving in 0..if rng.below(4) == 0 { 4 } else { 0 } {
                 if moving == 0 && rng.below(4) == 0 {
                     // Sometimes a phone.
                     w = if rng.below(2) == 0 { 320 + rng.below(120) as i32 } else { W - rng.below(300) as i32 };
@@ -237,7 +237,8 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                 let mut c = Canvas::sharp(&mut px, w, h, (w * n) as usize, n);
                 let r = if moving == 0 {
                     shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
-                } else if shell.glide(rng.below(60)) {
+                } else if shell.glide(*rng.pick(&[10, 60, 600])) {
+                    // Sometimes long enough for a page to have come in, which takes most of the screen until then.
                     shell.draw_moved(rt.state(), &mut c, &mut fonts)
                 } else {
                     break;
@@ -256,7 +257,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
     }
-    assert!(partial > 200, "only {partial} partial frames");
+    assert!(partial > 500, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
 }
 #[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
@@ -348,6 +349,37 @@ fn a_turn_waits_for_the_web() {
     let next = start(&mut rt, 3000);
     assert_eq!(next.request["step"], 2);
     assert_eq!(next.request["results"][1], "GET a.test answered 200:\nthe news");
+}
+
+/// People read which site it was and what kind of problem. The agent gets the whole address and answer.
+#[test]
+fn answers_are_short_for_people_and_whole_for_the_agent() {
+    let url = "https://www.a.test/deep/page?q=1";
+    for (status, says) in [
+        (200, "a.test answered."), (204, "a.test answered."), (302, "a.test didn't accept that (302)."), (400, "a.test didn't accept that (400)."),
+        (401, "a.test doesn't allow that (401)."), (403, "a.test doesn't allow that (403)."), (404, "a.test couldn't find that page (404)."),
+        (410, "a.test couldn't find that page (410)."), (429, "a.test wants fewer requests. Try again later (429)."),
+        (500, "a.test has a problem of its own (500)."), (503, "a.test has a problem of its own (503)."),
+    ] {
+        let answer = || EffectResult::Answer { status, body: "the body".into(), truncated: false };
+        let mut rt = runtime();
+        rt.submit(1000, Actor::User, Command::Web(Web { method: "GET".into(), url: url.into(), ..Default::default() })).unwrap();
+        let id = start(&mut rt, 1000).id;
+        rt.effect_done(1000, id, answer()).unwrap();
+        let last = rt.state().chat.back().unwrap();
+        assert_eq!((last.text.as_str(), last.from == Chat::Error), (says, status >= 300));
+
+        rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let model = start(&mut rt, 1000);
+        let reply = serde_json::json!({"commands": [{"do": "web.request", "url": url}]}).to_string();
+        rt.effect_done(1000, model.id, EffectResult::Ok(reply)).unwrap();
+        let id = start(&mut rt, 1000).id;
+        rt.effect_done(1000, id, answer()).unwrap();
+        assert_eq!(start(&mut rt, 1000).request["results"][1], format!("GET {url} answered {status}:\nthe body"));
+    }
+    for (url, host) in [("a.test/x", "a.test"), ("http://a.test:81?x", "a.test:81"), ("https://good.test@evil.test/", "evil.test"), ("https://evil.test/@good.test", "evil.test"), ("", "")] {
+        assert_eq!(Web { url: url.into(), ..Default::default() }.host(), host);
+    }
 }
 
 /// A post that was cut off may have arrived, so only someone's decision repeats it.
@@ -2845,11 +2877,11 @@ fn the_screen_can_be_heard() {
     assert!(back < title && title < says && says < button);
     has(&all, Role::Input, "note");
     has(&all, Role::Button, "Open the conversation");
-    let press = d.shell.choose(button, "Again", d.rt.state());
+    let press = d.shell.choose(button, &all[button].key, d.rt.state());
     d.carry_out(press);
     has(&heard(&mut d), Role::Text, "Pressed 1");
     // What has changed since isn't what someone meant.
-    assert_eq!(d.shell.choose(button, "Delete", d.rt.state()), None);
+    assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
     for _ in 0..5 {
@@ -2965,7 +2997,7 @@ fn no_letter_is_lost() {
     d.key(Key::Char(' '));
     d.key(Key::Char('o'));
     d.draw();
-    assert!(d.shell.read().iter().any(|r| r.role == Role::Input && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
     assert_eq!(d.data("Count")["n"], 1);
 }
 
@@ -3175,7 +3207,7 @@ fn history_is_walked_with_the_keyboard() {
     let at = |d: &Desk, text: &str| d.shell.read().iter().position(|r| r.text.starts_with(text));
     let (line, search) = (at(&d, "Timeline").unwrap(), at(&d, "Search").unwrap());
     assert!(0 < line && line < search, "{:?}", d.shell.read());
-    let said = d.shell.read()[line].text.clone();
+    let said = d.shell.read()[line].key.clone();
     assert!(d.shell.choose(line, &said, d.rt.state()).is_none());
     d.draw();
     assert!(d.shell.read()[line].here && d.shell.moment().is_none());
@@ -3185,7 +3217,7 @@ fn history_is_walked_with_the_keyboard() {
     assert!(d.shell.moment().is_some());
     assert!(matches!(d.shell.read()[line].role, Role::Timeline(1..100)));
     let back = at(&d, "Back to now").unwrap();
-    let press = d.shell.choose(back, "Back to now", d.rt.state());
+    let press = d.shell.choose(back, &d.shell.read()[back].key, d.rt.state());
     d.carry_out(press);
     d.pass(50);
     d.draw();
@@ -3194,7 +3226,7 @@ fn history_is_walked_with_the_keyboard() {
 
     // Whoever hears it and then uses the keyboard goes on from what was heard.
     let earlier = at(&d, "Earlier").unwrap();
-    d.shell.stand(earlier, "Earlier", d.rt.state());
+    d.shell.stand(earlier, &d.shell.read()[earlier].key, d.rt.state());
     d.draw();
     assert!(d.shell.read()[earlier].here && d.shell.moment().is_none());
 
@@ -3249,4 +3281,46 @@ fn undo_has_room_beside_every_answer() {
         }
     }
     assert_eq!(shown, 12 * 7);
+}
+
+/// Every row has the same button. If the rows move while one is held, or after it was heard, the
+/// press isn't for the one that is there now. A clock that goes on beside it changes nothing.
+#[test]
+fn a_press_is_for_the_button_that_was_there() {
+    let code = "let state = {rows: ['a', 'b', 'c', 'd', 'e', 'f'], secs: 10, gone: []};
+        function view() { return [...state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r + ' ' + state.secs, width: 90}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})),
+            {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }},
+            {type: 'button', label: 'Swap', action: () => { state.rows = [...state.rows].reverse() }},
+            {type: 'button', label: 'Tick', action: () => { state.secs++ }}] }";
+    for (between, gone) in [("Tick", 1), ("New", 0), ("Swap", 0)] {
+        let find = |d: &mut Desk| {
+            d.draw();
+            while d.shell.glide(100) {}
+            d.draw();
+            d.shell.read().into_iter().enumerate().filter(|(_, r)| r.text == "Remove").nth(1).unwrap()
+        };
+        let change = |d: &mut Desk| {
+            let press = serde_json::from_value(serde_json::json!({"button": between})).unwrap();
+            d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press }).unwrap();
+            d.pass(50);
+            d.draw();
+        };
+        let mut d = Desk::new("Rows", code);
+        let (_, heard) = find(&mut d);
+        let (x, y) = (heard.rect.x + 9, heard.rect.y + 9);
+        assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+        change(&mut d);
+        let up = d.shell.up(x, y, d.rt.state());
+        d.carry_out(up);
+        assert_eq!(d.data("Rows")["gone"].as_array().unwrap().len(), gone, "{between}, with a mouse");
+
+        let mut d = Desk::new("Rows", code);
+        let (n, heard) = find(&mut d);
+        change(&mut d);
+        let chosen = d.shell.choose(n, &heard.key, d.rt.state());
+        assert_eq!(chosen, None, "{between}, by someone who hears it");
+        let (n, heard) = find(&mut d);
+        let chosen = d.shell.choose(n, &heard.key, d.rt.state());
+        assert!(chosen.is_some());
+    }
 }

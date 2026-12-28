@@ -40,9 +40,16 @@ fn wide(mut i: Item<'_>) -> Item<'_> {
     i.place.width = Some(Size::Fill(1));
     i
 }
+/// Whether there is so much room that cards can have more air in them.
+pub fn roomy(width: i32) -> bool {
+    width >= 560
+}
+/// What a card looks like, for one that isn't laid out like the others.
+pub fn card(roomy: bool) -> Frame {
+    Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), ..Default::default() }
+}
 fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
-    let look = Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), gap: Gap(gap, gap), ..Default::default() };
-    Item { card: true, ..frame(look, kids) }
+    Item { card: true, ..frame(Frame { gap: Gap(gap, gap), ..card(roomy) }, kids) }
 }
 fn line<'a>() -> Item<'a> {
     let place = Place { height: Some(Size::Px(1)), width: Some(Size::Fill(1)), ..Default::default() };

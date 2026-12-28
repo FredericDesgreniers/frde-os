@@ -1,9 +1,8 @@
 //! What a pointer or a finger does: what lies under it, how that lights up, and a
 //! press that only counts if it ends where it began.
-use crate::{agent::Touch, ease::Ease, large, Intent, Own, Shell, HELD, PAD, RING, TOP};
+use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Own, Shell, HELD, PAD, RING, TOP};
 use fos_harness::State;
 use fos_ui::{Rect, Target};
-use serde_json::Value;
 
 /// A finger that stays this long wants to press, and not to scroll.
 const STAYS_MS: u64 = 60;
@@ -56,10 +55,20 @@ impl Lit {
 /// What a press would do.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Aim {
-    Page(Value),
+    Page(Thing),
     Back,
     Settle,
     Agent(Touch),
+}
+
+impl Aim {
+    /// Whether it's the one that this began on.
+    fn still(&self, began: &Aim) -> bool {
+        match (self, began) {
+            (Aim::Page(a), Aim::Page(b)) => a.still(b),
+            _ => self == began,
+        }
+    }
 }
 
 /// What a hand is doing.
@@ -109,9 +118,10 @@ impl Shell {
             return None;
         }
         let (x, y) = self.on_page(x, y);
-        let hit = &self.scene.hits[self.hit_at(x, y)?];
+        let i = self.hit_at(x, y)?;
+        let hit = &self.scene.hits[i];
         match &hit.target {
-            Target::Button { action, .. } => Some((Aim::Page(action.clone()), lit(On::Page, hit.rect, hit.radius))),
+            Target::Button { .. } => Some((Aim::Page(Things::of(&self.scene).get(i)?), lit(On::Page, hit.rect, hit.radius))),
             _ => None,
         }
     }
@@ -140,7 +150,7 @@ impl Shell {
         let (aim, _) = self.hand.holds.take()?;
         self.pressed.much.aim(0);
         self.sync(state);
-        self.aim(x, y).filter(|(now, _)| *now == aim).and_then(|_| self.click(x, y, state))
+        self.aim(x, y).filter(|(now, _)| now.still(&aim)).and_then(|_| self.click(x, y, state))
     }
 
     /// The pointer moves while a button is held. True if that is all there is to it.
@@ -153,7 +163,7 @@ impl Shell {
             self.pressed.much.aim(0);
             return false;
         }
-        let still = self.aim(x, y).is_some_and(|(now, _)| now == *aim);
+        let still = self.aim(x, y).is_some_and(|(now, _)| now.still(aim));
         self.pressed.much.aim(if still { 256 } else { 0 });
         true
     }
