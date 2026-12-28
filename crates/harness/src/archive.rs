@@ -445,7 +445,7 @@ impl Erasing {
             return false;
         }
         match &mut ev.body {
-            Body::FileWritten { path, content } if self.has(path, n) && !content.is_empty() => content.clear(),
+            Body::FileWritten { path, content, .. } if self.has(path, n) && !content.is_empty() => content.clear(),
             Body::FileEdited { path, start, end, text } if self.has(path, n) && (*end > 0 || !text.is_empty()) => {
                 (*start, *end) = (0, 0);
                 text.clear();

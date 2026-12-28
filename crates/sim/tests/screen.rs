@@ -2367,7 +2367,7 @@ fn long_lists_of_files_end() {
     let mut s = State::default();
     for n in 0..500u64 {
         // The last ones by name are the oldest.
-        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into() };
+        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), fetched: false };
         s.apply(&Event { at: n, by: Actor::User, cause: None, asker: None, screen: 0, body });
     }
     let name = |n: usize| format!("{n:03}");
@@ -2598,6 +2598,10 @@ fn what_an_app_does_belongs_to_whoever_asked() {
     let turn = ask(&mut rt, serde_json::json!([press("Chain")]));
     for body in ["one", "two"] {
         let web = start(&mut rt, 4000).id;
+        // It waits to see what comes of it, until someone stops it.
+        if body == "one" {
+            rt.submit(4000, Actor::User, Command::CancelTurn { turn }).unwrap();
+        }
         assert!(rt.state().turns.is_empty());
         answer(&mut rt, web, body);
     }

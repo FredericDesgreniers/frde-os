@@ -76,6 +76,8 @@ The system checks every action of the model before carrying it out:
 
 - **Validation.** Every command and screen is checked before it does anything. What
   is rejected goes back to the model with the reason, so that it can correct itself.
+- **Seeing the result.** A request isn't over until the agent has seen what its app made of
+  the answers it waited for. What is too long to show at once is kept whole, and it can read on.
 - **Atomic steps.** Each step of the agent is saved whole or not at all.
 - **Sandboxed, metered code.** Apps run in our own interpreter, with limits on
   steps and memory. New code is tried on a copy first, and if it fails, the old

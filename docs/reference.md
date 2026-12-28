@@ -357,7 +357,7 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.
 - What's typed into a field becomes an event when a button is pressed, not letter by letter.
-- An app's variables hold at most 128 KiB together. Functions made while it runs
+- An app's variables and files can take all the storage there is. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
@@ -392,6 +392,9 @@ const actions = {
   once. If an agent's request led to it, that request waits, and gets what `event` returns.
   A POST that was cut off by a power failure is the exception: as with any other,
   you or the agent decide first.
+- **What an agent sees of it.** A request isn't over while an app still waits for an answer
+  that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
+  and sees what the page says, so that it notices an error that the app only shows.
 - **`sign_in: "google"`** uses your account. The log, the agent and the app only
   know that name. The part of the system that sends requests gets a token for each,
   shows it only to Google's own addresses, and takes it out of any answer.
@@ -479,6 +482,21 @@ Measured with Snake running all the time, on a PC:
 before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
+## Large things
+
+Nothing an agent may do has a limit on size, apart from the storage. Only what the model is
+shown at once is limited, and then it's told how much there is and how to see the rest.
+
+- `file.read` shows 32 thousand characters, or up to 64 with `length`, starting at `from`. `file.find` with a
+  `path` gives each place in that file, and `file.edit` changes one piece of it.
+- An answer from the web that is longer than that is kept whole in a file under `web/`, and the agent sees its start.
+  When something else needs the room, the oldest of these go first. One that is renamed or changed stays.
+- An app gets every answer whole. If there is really no room for one, it's told so in `error`.
+- When the results of a request are more than 128 KiB together, the oldest are shortened, and say so.
+- A page shows the first 64 thousand characters of a file.
+- Events that are too large for the log at once are saved in a snapshot. If they don't
+  fit there either, their result is saved, and history has a gap.
+
 ## Rules the tests enforce
 
 `rules.toml` names the most important of these, the code that sees to each and the
@@ -497,6 +515,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - The content of an erased file is gone from the disk once the system says so.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
+- An agent sees what its apps made of the answers they waited for, before its request is over.
+- What is left out of something for lack of room is said, to an agent and to an app.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
 - What proves who you are to a site never reaches the log, an app or the agent, and goes to no other site.
 - Work that needs the network waits for it, also across restarts.
@@ -511,8 +531,10 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 
 - **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
   PC needs NVMe, USB and its own network card driver.
-- **Network limits.** IPv4 only, and only outgoing connections. Files hold at
-  most 64 KiB, so longer pages are cut off.
+- **Network limits.** IPv4 only, and only outgoing connections. At most 8 MB of
+  an answer is downloaded.
+- **Large storage.** All files and apps are in memory and in each snapshot, so together
+  they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in

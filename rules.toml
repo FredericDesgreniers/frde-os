@@ -599,3 +599,40 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# What an agent sees
+
+[[rule]]
+rule = "A request isn't over while an app still waits for an answer"
+file = "crates/harness/src/runtime.rs"
+code = "!self.state.unseen(turn)"
+without = "true"
+test = "crates/sim/tests/extensions.rs an_agent_sees_what_its_app_shows"
+
+[[rule]]
+rule = "An answer too long to show at once is kept whole"
+file = "crates/harness/src/runtime.rs"
+code = "asked && body.chars().nth(SHOWN).is_some()"
+without = "false"
+test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
+
+[[rule]]
+rule = "Only what nobody asked to keep makes way for something else"
+file = "crates/harness/src/state.rs"
+code = "self.files.iter().filter(|(_, f)| f.fetched)"
+without = "self.files.iter().filter(|_| true)"
+test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
+
+[[rule]]
+rule = "What is left out for the model is said"
+file = "crates/harness/src/state.rs"
+code = "clip(old) + GONE"
+without = "clip(old)"
+test = "crates/sim/tests/extensions.rs nothing_is_left_out_in_silence"
+
+[[rule]]
+rule = "A batch that is too large for the log is still saved"
+file = "crates/log/src/lib.rs"
+code = "blocks_for(size) + self.layout.reserve() <= self.layout.area"
+without = "true"
+test = "crates/sim/tests/extensions.rs a_flood_from_an_app_is_saved"

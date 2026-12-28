@@ -5,8 +5,8 @@ use alloc::{
     vec::Vec,
 };
 
-/// Most of a response to download.
-pub const MAX_BODY: usize = 2 << 20;
+/// Most of a response to download, so that an endless one can't fill the memory. No machine has room to keep more.
+pub const MAX_BODY: usize = 8 << 20;
 const MAX_HEAD: usize = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

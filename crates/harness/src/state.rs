@@ -33,6 +33,9 @@ pub struct File {
     /// The event that made it what it is. When it's brought back, that is an old one.
     #[serde(default)]
     pub event: u64,
+    /// A long answer from the web, which nobody asked to keep. It goes when something else needs the room.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub fetched: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +95,8 @@ impl View {
         !self.code.is_empty()
     }
     fn measure(&mut self) {
-        self.size = self.code.len() + self.vars.to_string().len();
+        let shown = if self.is_app() { 0 } else { serde_json::to_vec(&self.tree).map_or(0, |t| t.len()) };
+        self.size = shown + self.code.len() + self.vars.to_string().len();
     }
 }
 
@@ -367,6 +371,21 @@ impl State {
         self.bytes
     }
 
+    /// Those that can't make way for something else.
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.bytes - self.fetched().map(|(p, f)| p.len() + f.content.len()).sum::<usize>()
+    }
+
+    /// Bytes of a file that can't make way for something else.
+    pub(crate) fn kept_file(&self, path: &str) -> usize {
+        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| path.len() + f.content.len())
+    }
+
+    /// Long answers from the web that nobody asked to keep.
+    pub(crate) fn fetched(&self) -> impl Iterator<Item = (&String, &File)> {
+        self.files.iter().filter(|(_, f)| f.fetched)
+    }
+
     fn set_file(&mut self, path: &str, file: Option<File>) {
         let size = |f: &File| path.len() + f.content.len();
         self.bytes += file.as_ref().map_or(0, size);
@@ -637,8 +656,8 @@ impl State {
                     self.say_in(Some(*turn), Chat::Error, e.clone());
                 }
             }
-            Body::FileWritten { path, content } => {
-                self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at, event: self.events }));
+            Body::FileWritten { path, content, fetched } => {
+                self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at, event: self.events, fetched: *fetched }));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileEdited { path, start, end, text } => {
@@ -648,7 +667,7 @@ impl State {
                     // While a file is being erased, what was edited can be gone already.
                     _ => old.into(),
                 };
-                self.set_file(path, Some(File { content: content.into(), changed: ev.at, event: self.events }));
+                self.set_file(path, Some(File { content: content.into(), changed: ev.at, event: self.events, fetched: false }));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileDeleted { path } => {
@@ -1014,12 +1033,24 @@ impl State {
     }
 
     /// Tell a turn how something it did turned out.
-    fn feed(&mut self, turn: u64, text: String) {
+    fn feed(&mut self, turn: u64, mut text: String) {
+        const GONE: &str = " (The rest made way for later results. Ask again if you need it.)";
         if let Some(t) = self.turns.get_mut(&turn) {
+            // Never leave anything out in silence. A bit more than a part of a file, because of what is said about it.
+            if let Some((at, _)) = text.char_indices().nth(MOST_SHOWN + 1000) {
+                let all = text.chars().count();
+                text.truncate(at);
+                text += &format!("\n(This is only the start: {} of {all} characters.)", MOST_SHOWN + 1000);
+            }
             t.feedback.push(text);
             let mut size: usize = t.feedback.iter().map(String::len).sum();
-            while size > MAX_FEEDBACK && t.feedback.len() > 1 {
-                size -= t.feedback.remove(0).len();
+            let last = t.feedback.len() - 1;
+            for old in &mut t.feedback[..last] {
+                if size > MAX_FEEDBACK && old.len() > 500 {
+                    size -= old.len();
+                    *old = clip(old) + GONE;
+                    size += old.len();
+                }
             }
         }
     }
@@ -1076,6 +1107,10 @@ impl State {
             EffectKind::Web(w) => format!("Your request to {}", w.host()),
             _ => what.clone(),
         };
+        let site = match &kind {
+            EffectKind::Web(w) => w.host(),
+            _ => "The other side",
+        };
         let (from, short, full) = match result {
             EffectResult::Unknown if e.state == EffectState::Unknown => return,
             EffectResult::Unknown => {
@@ -1089,21 +1124,17 @@ impl State {
             EffectResult::Ok(text) if sending => (Chat::System, format!("{what} was sent"), format!("{what} was sent. {text}")),
             EffectResult::Ok(text) => (Chat::System, format!("{what}: {text}"), format!("{what}: {text}")),
             EffectResult::Answer { status, body, truncated } => {
+                let (from, short) = answered(site, *status);
                 let cut = if *truncated { " (only the start)" } else { "" };
-                let from = if (200..300).contains(status) { Chat::System } else { Chat::Error };
-                let site = match &kind {
-                    EffectKind::Web(w) => w.host(),
-                    _ => "The other side",
-                };
-                let short = match status {
-                    200..300 => format!("{site} answered."),
-                    401 | 403 => format!("{site} doesn't allow that ({status})."),
-                    404 | 410 => format!("{site} couldn't find that page ({status})."),
-                    429 => format!("{site} wants fewer requests. Try again later ({status})."),
-                    500.. => format!("{site} has a problem of its own ({status})."),
-                    _ => format!("{site} didn't accept that ({status})."),
-                };
                 (from, short, format!("{what} answered {status}{cut}:\n{body}"))
+            }
+            EffectResult::Filed { status, path, truncated } => {
+                let (from, short) = answered(site, *status);
+                let cut = if *truncated { ", as far as there was room" } else { "" };
+                let content = self.files.get(path).map_or("", |f| &*f.content);
+                let (start, all) = (content.chars().take(SHOWN).collect::<String>(), content.chars().count());
+                let next = format!("(This is only the start. Read on with file.read from {SHOWN}, search it with file.find and its path, or let an app read it.)");
+                (from, short, format!("{what} answered {status} with {all} characters. They are{cut} in {path}, which starts with:\n{start}\n{next}"))
             }
         };
         if *result != EffectResult::Unknown {
@@ -1119,6 +1150,11 @@ impl State {
             }
             _ => self.say(from, short),
         }
+    }
+
+    /// Whether an app is still getting something for a turn, so that nobody knows yet what it will show.
+    pub(crate) fn unseen(&self, turn: u64) -> bool {
+        self.effects.values().any(|e| e.turn == Some(turn) && e.state != EffectState::Unknown)
     }
 
     /// The app that wants to hear how a request ended.
@@ -1139,6 +1175,20 @@ impl State {
             _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
         })
     }
+}
+
+/// What people read about an answer from the web.
+fn answered(site: &str, status: u16) -> (Chat, String) {
+    let from = if (200..300).contains(&status) { Chat::System } else { Chat::Error };
+    let short = match status {
+        200..300 => format!("{site} answered."),
+        401 | 403 => format!("{site} doesn't allow that ({status})."),
+        404 | 410 => format!("{site} couldn't find that page ({status})."),
+        429 => format!("{site} wants fewer requests. Try again later ({status})."),
+        500.. => format!("{site} has a problem of its own ({status})."),
+        _ => format!("{site} didn't accept that ({status})."),
+    };
+    (from, short)
 }
 
 /// An event in a line. The state before it says how large an edited file is now.
@@ -1172,7 +1222,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
         Body::TurnEnded { turn, error: Some(e) } => format!("turn {turn} failed: {}", clip(e)),
-        Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
+        Body::FileWritten { path, content, .. } => format!("wrote {path} ({} B)", content.len()),
         Body::FileEdited { path, start, end, text } => {
             match before.and_then(|s| s.files.get(path)) {
                 Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len()).saturating_add(*start).saturating_sub(*end)),
@@ -1215,7 +1265,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::EffectFinished { id, result } => {
             let r = match result {
                 EffectResult::Ok(_) => "ok".to_string(),
-                EffectResult::Answer { status, .. } => format!("answered {status}"),
+                EffectResult::Answer { status, .. } | EffectResult::Filed { status, .. } => format!("answered {status}"),
                 EffectResult::Failed(why) => format!("failed, {}", clip(why)),
                 EffectResult::Unknown => "outcome unknown".to_string(),
             };
@@ -1255,10 +1305,13 @@ pub fn date(at: u64) -> String {
 }
 
 /// Take what a file held out of the result of a command that quoted it, which
-/// is how `file.read`, `history.read` and `file.find` answer.
+/// is how `file.read`, `history.read`, `file.find` and long answers from the web say it.
 pub(crate) fn forget(text: &mut String, path: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
-    let read = first.strip_prefix(path).is_some_and(|l| l == " contains:" || l.starts_with(" at ") && l.ends_with(" contained:"));
+    let read = first.strip_prefix(path).is_some_and(|l| {
+        l.starts_with(" contains") || l.starts_with(" has \"") || l.starts_with(" at ") && l.contains(" contained")
+    });
+    let read = read || first.ends_with(&format!(" in {path}, which starts with:"));
     let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
     if read || found {
         *text = format!("(this quoted {path}, which was erased)");
@@ -1279,6 +1332,17 @@ pub(crate) fn clip(s: &str) -> String {
     }
 }
 
+/// A part of a text, and what to say about where it is. All of it needs no words.
+pub(crate) fn part(text: &str, Part { from, length }: Part) -> (String, String) {
+    let all = text.chars().count();
+    let shown: String = text.chars().skip(from).take(length.unwrap_or(SHOWN).min(MOST_SHOWN)).collect();
+    let to = from + shown.chars().count();
+    if from == 0 && to == all { (String::new(), shown) } else { (format!(" characters {from} to {to} of {all}"), shown) }
+}
+
+/// Characters of a file that a page shows.
+const ON_A_PAGE: usize = 64 * 1024;
+
 /// Of more files than this, a list shows the ones that changed last.
 pub const FILES_LISTED: usize = 200;
 
@@ -1289,7 +1353,7 @@ impl fos_app::Host for Live<'_> {
         self.1
     }
     fn read(&self, path: &str) -> Option<String> {
-        self.file(path)
+        self.0.files.get(path).map(|f| f.content.to_string())
     }
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
@@ -1320,6 +1384,10 @@ impl Data for Live<'_> {
         rows
     }
     fn file(&self, path: &str) -> Option<String> {
-        self.0.files.get(path).map(|f| f.content.to_string())
+        let all = &*self.0.files.get(path)?.content;
+        Some(match all.char_indices().nth(ON_A_PAGE) {
+            Some((at, _)) => format!("{}…\n\nThis is only the start: {} KB of {} KB.", &all[..at], at / 1024, all.len() / 1024),
+            None => all.into(),
+        })
     }
 }

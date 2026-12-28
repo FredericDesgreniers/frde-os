@@ -404,7 +404,7 @@ fn search_goes_through_all_of_history() {
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}") } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), fetched: false } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds
@@ -493,6 +493,20 @@ fn erasing_takes_what_an_agent_read() {
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
         assert_eq!(rt.state().turns.is_empty(), !still_working);
         assert!(rt.device().holds("hunter2 is it"));
+        // A long answer from the web is a file too, and the agent was shown its start.
+        user(&mut rt, Command::Prompt { text: "fetch".into() });
+        for n in 0..2 {
+            for s in rt.pump(3001 + n).unwrap() {
+                let reply = match s.kind {
+                    EffectKind::Web(_) => EffectResult::Answer { status: 200, body: format!("hunter2 {}", "page ".repeat(9000)), truncated: false },
+                    _ if s.request["prompt"] == "fetch" => EffectResult::Ok(r#"{"commands": [{"do": "web.request", "url": "a.test"}]}"#.into()),
+                    _ => continue,
+                };
+                rt.effect_done(3001 + n, s.id, reply).unwrap();
+            }
+        }
+        let fetched = rt.state().files.iter().find(|(_, f)| f.fetched).unwrap().0.clone();
+        assert!(rt.state().turns.values().any(|t| t.feedback.iter().any(|f| f.contains("hunter2 page"))));
         // Much happens meanwhile, so that whole states with all this in them move to history.
         let mut rng = Rng::new(1);
         for n in 0..3000 {
@@ -502,6 +516,7 @@ fn erasing_takes_what_an_agent_read() {
         }
         assert!(rt.log().generation() > 5 && rt.log().history().used()[0] > 0, "{} {:?}", rt.log().generation(), rt.log().history().used());
         user(&mut rt, Command::FileErase { path: "diary".into() });
+        user(&mut rt, Command::FileErase { path: fetched });
         for n in 0..20_000 {
             rt.pump(4000 + n).unwrap();
             if rt.state().erasing.is_empty() && rt.tidy() {

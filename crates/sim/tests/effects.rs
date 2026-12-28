@@ -226,6 +226,7 @@ fn hostile(seeds: std::ops::Range<u64>) {
                 *count.entry(match &r {
                     EffectResult::Ok(_) => "ok",
                     EffectResult::Answer { .. } => "answer",
+                    EffectResult::Filed { .. } => panic!("only the harness makes files"),
                     EffectResult::Failed(_) => "failed",
                     EffectResult::Unknown => "unknown",
                 }).or_default() += 1;

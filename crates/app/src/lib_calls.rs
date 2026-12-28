@@ -281,7 +281,8 @@ impl Machine<'_> {
             }
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
-                self.work(s.len())?;
+                // Much quicker for each letter than a step of an app.
+                self.work(s.len() / 8)?;
                 match serde_json::from_str::<Json>(&s) {
                     Ok(j) => self.value_of(&j)?,
                     Err(e) => return self.throw(&format!("that isn't JSON: {e}")),

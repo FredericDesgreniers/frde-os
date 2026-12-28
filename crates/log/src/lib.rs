@@ -550,10 +550,14 @@ impl<D: BlockDevice> Log<D> {
     // Checkpoints.
 
     /// Write a whole snapshot at once. `extra` are the events that it includes
-    /// but that didn't fit in the live area.
+    /// but that didn't fit in the live area. If they don't fit here either, only history misses them.
     pub fn checkpoint(&mut self, snapshot: &[u8], extra: &[Vec<u8>]) -> Result<(), AppendError> {
         self.abandon_checkpoint();
-        self.start_checkpoint(extra)?;
+        let size = prologue(&self.history, extra).len() + snapshot.len();
+        let fits = blocks_for(size) + self.layout.reserve() <= self.layout.area;
+        self.start_checkpoint(if fits { extra } else { &[] })?;
+        self.writing.iter_mut().filter(|_| !fits).for_each(|w| w.seq += extra.len() as u64);
+        self.next_seq += if fits { 0 } else { extra.len() as u64 };
         self.write_checkpoint(snapshot)?;
         self.finish_checkpoint()
     }

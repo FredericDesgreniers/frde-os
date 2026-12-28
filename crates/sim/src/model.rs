@@ -262,7 +262,10 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(49) {
+    match rng.below(52) {
+        49 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
+        50 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
+        51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
         48 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);

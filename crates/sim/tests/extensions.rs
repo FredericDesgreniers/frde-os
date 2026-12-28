@@ -451,3 +451,157 @@ fn the_first_line_of_an_extension_says_what_it_is() {
         assert!(std::panic::catch_unwind(|| Extension::new(bad)).is_err(), "{bad:?}");
     }
 }
+
+/// One step of an agent that thinks it's done, and what it was shown for it.
+fn step(rt: &mut Runtime<SimDisk>, now: u64, commands: Value) -> Value {
+    let start = rt.pump(now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).expect("the turn goes on");
+    let done = commands.as_array().is_some_and(|c| !c.is_empty());
+    rt.effect_done(now, start.id, EffectResult::Ok(json!({"say": "", "commands": commands, "done": done}).to_string())).unwrap();
+    start.request
+}
+/// Answer the only request that is on its way.
+fn answer(rt: &mut Runtime<SimDisk>, now: u64, body: String) {
+    let start = rt.pump(now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Web(_))).expect("a request");
+    rt.effect_done(now, start.id, EffectResult::Answer { status: 200, body, truncated: false }).unwrap();
+}
+/// A disk as large as the one in a browser.
+fn big() -> Runtime<SimDisk> {
+    let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    rt
+}
+const ARTICLE: &str = "let state = {text: '', error: ''};
+os({do: 'web.request', url: 'https://wiki.test/Canada', tag: 'a'});
+function event(e) {
+  if (e.type !== 'web') return;
+  try { state.text = JSON.parse(e.body).text; state.error = '' } catch (x) { state.error = 'Could not parse the article.' }
+}
+function view() { return [{type: 'heading', text: 'Canada'}, {type: 'text', text: state.error || state.text.length + ' letters'}] }";
+
+/// An agent that says it's done still gets to see what its app made of the answer, also
+/// when the app hides that something went wrong. If all is well, it has nothing to add.
+#[test]
+fn an_agent_sees_what_its_app_shows() {
+    let long = json!({"text": "Canada \"is\" large. ".repeat(20_000)}).to_string();
+    for (body, shows) in [("{\"text\": \"cut o", "Canada | Could not parse the article."), (&*long, "Canada | 380000 letters")] {
+        let mut rt = big();
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "canada"}));
+        step(&mut rt, NOW, json!([{"do": "view.save", "name": "Canada", "code": ARTICLE}, {"do": "view.open", "name": "Canada"}]));
+        assert_eq!(rt.state().turns.len(), 1, "it isn't over while the app waits");
+        answer(&mut rt, NOW, body.into());
+        let seen = step(&mut rt, NOW, json!([]));
+        assert_eq!(seen["open_app"]["shows"], shows);
+        let results = seen["results"].to_string();
+        assert!(results.contains(&format!("GET https://wiki.test/Canada answered 200 with {} characters", body.chars().count())), "{results}");
+        assert_eq!(results.contains("Could not parse"), shows.contains("Could not"));
+        assert!(rt.state().turns.is_empty());
+    }
+    // Without a request there is nothing to wait for.
+    let mut rt = big();
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "light"}));
+    step(&mut rt, NOW, json!([{"do": "theme.set", "name": "light"}]));
+    assert!(rt.state().turns.is_empty());
+}
+
+/// A long answer is kept whole, and an agent reads, searches and changes any part of it.
+#[test]
+fn a_long_answer_is_kept_whole() {
+    let mut rt = big();
+    let body: String = (0..40_000).map(|n| format!("é{n}\n")).collect();
+    let ask = json!([{"do": "web.request", "url": "https://wiki.test/all"}]);
+    let last = |v: &Value| v["results"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+    let next = |rt: &mut Runtime<SimDisk>, commands: Value| {
+        user(rt, NOW, json!({"do": "prompt", "text": "go"}));
+        let start = rt.pump(NOW).unwrap().remove(0);
+        rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": commands}).to_string())).unwrap();
+        if commands[0]["do"] == "web.request" {
+            answer(rt, NOW, body.clone());
+        }
+        last(&step(rt, NOW, json!([])))
+    };
+    let told = next(&mut rt, ask.clone());
+    let path = rt.state().files.keys().next().unwrap().clone();
+    assert!(path.starts_with("web/wiki.test ") && *rt.state().files[&path].content == *body);
+    assert!(told.contains(&format!("in {path}, which starts with:\né0\n")) && told.contains("from 32768") && told.len() < 50_000, "{told}");
+    assert!(!rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)), "reading isn't something to undo");
+
+    let found = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "É39999"}]));
+    let at: usize = found.lines().nth(1).unwrap().split(':').next().unwrap().parse().unwrap();
+    assert_eq!(body.chars().skip(at).take(6).collect::<String>(), "é39999");
+    let many = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "é399"}]));
+    assert!(many.contains("in 111 places") && many.lines().count() == 21, "{many}");
+    let rest: usize = many.split("the rest is from ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(next(&mut rt, json!([{"do": "file.find", "path": path, "text": "é399", "from": rest}])).contains("in 91 places"));
+    let read = next(&mut rt, json!([{"do": "file.read", "path": path, "from": at, "length": 6}]));
+    let all = body.chars().count();
+    assert_eq!(read, format!("{path} contains characters {at} to {} of {all}:\né39999", at + 6));
+    let edit = |old: &str| json!([{"do": "file.edit", "path": path, "old": old, "new": "the end"}]);
+    assert!(next(&mut rt, edit("é3999")).contains("11 times"));
+    assert!(next(&mut rt, edit("nowhere")).contains("doesn't have that text"));
+    next(&mut rt, edit("é39999\n"));
+    assert!(rt.state().files[&path].content.ends_with("é39998\nthe end"));
+
+    // It was changed, so now it's kept, and the others make way when something needs the room.
+    for _ in 0..30 {
+        next(&mut rt, ask.clone());
+    }
+    let left = rt.state().files.len();
+    assert!(left > 2 && left < 20 && rt.state().files.contains_key(&path), "{left}");
+    let note = "x".repeat(1_200_000);
+    assert!(matches!(user(&mut rt, NOW, json!({"do": "file.write", "path": "mine", "content": note})), Outcome::Done(_)));
+    assert!(rt.state().files.contains_key(&path) && rt.state().files["mine"].content.len() == note.len());
+    assert!(rt.state().stored_bytes() <= 2 << 20 && rt.state().files.len() < left);
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.state().files["mine"].content.len(), note.len());
+    // Nothing is cut in silence, even if it can't all be kept.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": ask}).to_string())).unwrap();
+    answer(&mut rt, NOW, "y".repeat(3 << 20));
+    assert!(last(&step(&mut rt, NOW, json!([]))).contains("as far as there was room"));
+}
+
+/// An app hears when its answer couldn't be kept whole, and an agent of what was left out for it.
+#[test]
+fn nothing_is_left_out_in_silence() {
+    let mut rt = big();
+    let code = "let state = {}; function event(e) { if (e.type === 'web') state = {error: e.error, cut: e.truncated, status: e.status} }
+const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}, all: {about: 'all', run() { return 'z'.repeat(200000) }}};";
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": code}));
+    user(&mut rt, NOW, json!({"do": "app.run", "name": "A", "action": "go"}));
+    answer(&mut rt, NOW, "y".repeat(3 << 20));
+    let state = &rt.state().views["A"].vars["state"];
+    assert!(state["cut"] == true && state["status"] == 200 && state["error"].as_str().unwrap().contains("larger than there is room for"), "{state}");
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let run = json!({"do": "app.run", "name": "A", "action": "all"});
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": [run, run, run]}).to_string())).unwrap();
+    let seen = step(&mut rt, NOW, json!([]));
+    let seen: Vec<&str> = seen["results"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].len() < 500 && seen[0].contains("made way") && seen[2].contains("only the start: 66536 of"), "{} {}", seen[0], seen[2].len());
+}
+
+/// What is too much for the log at once is still saved, even if history has to miss it.
+#[test]
+fn a_flood_from_an_app_is_saved() {
+    let mut rt = big();
+    let code = "function view() { return {type: 'button', label: 'Go', action: () => { for (const c of ['a', 'b', 'c', 'd', 'e', 'f', 'z']) os({do: 'file.write', path: 'f', content: c.repeat(1500000)}) }} }";
+    let saved = user(&mut rt, NOW, json!({"do": "view.save", "name": "Flood", "code": code}));
+    assert!(matches!(saved, Outcome::Done(_)), "{saved:?}");
+    for _ in 0..3 {
+        let out = user(&mut rt, NOW, json!({"do": "app.press", "name": "Flood", "button": "Go"}));
+        assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        assert_eq!(*rt.state().files["f"].content, *"z".repeat(1_500_000));
+        for n in 0..200 {
+            rt.pump(NOW + n).unwrap();
+        }
+    }
+}

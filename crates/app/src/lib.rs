@@ -45,9 +45,6 @@ use serde_json::{json, Map, Value as Json};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
-pub const MAX_CODE: usize = 64 * 1024;
-/// Most an app's variables may take, as JSON.
-pub const MAX_DATA: usize = 128 * 1024;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
 /// Steps for trying an app out before it's saved.
@@ -150,9 +147,6 @@ impl Host for AtBirth<'_> {
 
 impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
-        if code.len() > MAX_CODE {
-            return Err("an app can have at most 64 KiB of code".into());
-        }
         let mut names = parse::Names::default();
         let code = parse::parse(code, &mut names).map_err(|(line, why)| format!("line {line}: {why}"))?;
         let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
@@ -203,7 +197,6 @@ impl Program {
         let commands = core::mem::take(&mut m.commands);
         m.refill(STEPS);
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
-        fitting(&vars)?;
         let every = self.every_in(&mut m);
         Ok((vars, Did { commands, every, ..Default::default() }))
     }
@@ -279,7 +272,6 @@ impl Program {
         if m.changed() {
             m.refill(STEPS);
             let now = m.save(&initial, Some(&self.constants)).map_err(|e| broke(&mut m, e))?;
-            fitting(&now).map_err(Fault::Broke)?;
             new = Some(now);
         }
         m.refill(STEPS);
@@ -321,13 +313,6 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(out)
-}
-
-fn fitting(vars: &Json) -> Result<(), String> {
-    if vars.to_string().len() > MAX_DATA {
-        return Err("the app's variables hold more than 128 KiB".into());
-    }
-    Ok(())
 }
 
 fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, String> {
