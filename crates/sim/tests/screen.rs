@@ -3189,6 +3189,31 @@ fn history_is_walked_with_the_keyboard() {
     d.draw();
     assert!(d.shell.moment().is_none());
     assert!(at(&d, "Search").is_some_and(|i| !d.shell.read()[i].here));
+
+    // By keyboard, Tab goes on where the button was, and what a search finds is said.
+    let press = |d: &mut Desk, wanted: &str| {
+        for _ in 0..20 {
+            d.key(Key::Tab);
+            d.draw();
+            if d.shell.read().iter().any(|r| r.here && r.text == wanted) {
+                d.key(Key::Enter);
+                d.pass(50);
+                return drop(d.draw());
+            }
+        }
+        panic!("no {wanted}");
+    };
+    d.key(Key::Esc);
+    press(&mut d, "Earlier");
+    assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text.starts_with("How it was on")));
+    press(&mut d, "Back to now");
+    assert!(!d.shell.read().iter().any(|r| r.here || r.role == Role::News));
+    d.key(Key::Tab);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.here && r.text == "Search what happened"), "{:?}", d.shell.read());
+    "zzz".chars().for_each(|c| d.key(Key::Char(c)));
+    press(&mut d, "Search");
+    assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text == "Nothing found for zzz"));
 }
 
 /// Undo sits beside what the agent said, however long that is and however narrow the screen.

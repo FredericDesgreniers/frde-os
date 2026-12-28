@@ -22,7 +22,8 @@ extern "C" {
     fn request(json: *const u8, len: usize);
     /// Show part of the picture: its pixels, size, and the part.
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
-    /// Where the caret is, and then the texts that can be typed in, as a list of [x, y, w, h] in JSON.
+    /// Where the texts are that can be typed in, where the caret is, and whether the page is at its top and
+    /// at its end, in JSON. A place is [x, y, w, h].
     fn texts(json: *const u8, len: usize);
     /// The screen in words, for someone who can't see it, in JSON.
     fn words(json: *const u8, len: usize);
@@ -244,7 +245,8 @@ extern "C" fn step(now: f64, up: f64) {
         unsafe { request(json.as_ptr(), json.len()) }
     }
     if let Some(texts) = out.texts {
-        let json = serde_json::json!(core::iter::once(&out.caret).chain(&texts).map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
+        let four = |r: &fos_ui::Rect| [r.x, r.y, r.w, r.h];
+        let json = serde_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": out.ends}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::texts(json.as_ptr(), json.len()) }
     }
@@ -256,6 +258,8 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Button => "button",
                 Role::Input => "input",
                 Role::Picture => "picture",
+                Role::Timeline => "timeline",
+                Role::News => "news",
                 Role::Said => "said",
                 Role::Saying => "saying",
                 Role::Page => "page",

@@ -1210,6 +1210,14 @@ impl Shell {
         self.on_screen(Rect::new(rect.x + x, rect.y + line.y, (rect.w - x).max(0), Style::BODY.line_height()))
     }
 
+    /// Whether what a finger scrolls is at its top, and at its end.
+    pub fn ends(&self) -> (bool, bool) {
+        if self.agent.is_open() {
+            return self.agent.ends();
+        }
+        (self.scroll.target() <= 0, self.scroll.target() >= self.most_scroll(self.covered.target() + self.kept_free()))
+    }
+
     fn caret_shown(&self) -> bool {
         (self.caret_ms / BLINK_MS).is_multiple_of(2)
     }
@@ -1370,6 +1378,7 @@ impl Shell {
             lit: self.lit,
             caret: self.caret_shown(),
             playing: self.playing,
+            fading: self.fades.as_ref().is_some_and(|(_, there)| there.get() < 256),
             covered: (self.covered.get(), self.covered.target()),
             page: &self.page,
         };
@@ -1468,7 +1477,9 @@ impl Shell {
         } else if let Some(i) = self.focus {
             self.focus = follow(&self.scene, i, &scene);
             if self.focus.is_none() {
-                self.gone = Some(i);
+                // After the nearest one before it that is still there.
+                let before = (0..i).rev().take(8).find_map(|j| follow(&self.scene, j, &scene));
+                self.gone = Some(before.map_or(i.saturating_sub(8), |j| j + 1));
             }
             if self.focus != Some(i) {
                 scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);

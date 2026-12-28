@@ -19,10 +19,14 @@ pub enum Role {
     /// Something to type in.
     Input,
     Picture,
+    /// Where in time History is. The arrow keys move it.
+    Timeline,
     /// What the agent just said, or asks.
     Said,
     /// The same, while more of it is still coming.
     Saying,
+    /// What changed on the page and is worth saying. It's also on the page itself.
+    News,
     /// The name of the whole page. It comes last.
     Page,
 }
@@ -141,6 +145,7 @@ impl Shell {
                     Some(n) => out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0.text = label,
                     None => {
                         let role = match hit.target {
+                            _ if is_timeline(&hit.target) => Role::Timeline,
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,
@@ -167,6 +172,11 @@ impl Shell {
         }
         for (i, (rect, touch)) in self.agent.buttons().into_iter().enumerate() {
             out.push(own(Own::Agent(i), touch.name(self.agent.is_open()), rect));
+        }
+        if self.page == crate::Page::History && !self.agent.is_open() {
+            for text in self.history.news() {
+                out.push((Read { role: Role::News, text, rect: Rect::default(), here: false }, None));
+            }
         }
         out.push((Read { role: Role::Page, text: self.page.name().into(), rect: Rect::default(), here: false }, None));
         out

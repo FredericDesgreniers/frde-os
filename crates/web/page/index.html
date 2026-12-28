@@ -121,8 +121,9 @@ async function start() {
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.texts) {
-      [caret, ...texts] = data.texts;
+      ({ at: texts, caret, ends } = data.texts);
       placeField();
+      reach();
     }
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
@@ -347,18 +348,21 @@ addEventListener("blur", () => alone = false);
 
 // The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
 const words = $("#words"), said = $("#said");
-const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p", saying: "p" };
+const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", timeline: "button", said: "p", saying: "p" };
 const here = $("#here");
-let heard = "", told = "", titled;
+let heard = "", told = "", titled, asking = "", news = [];
+const PROMPT = "Ask for anything";
 const lastButton = () => [...words.querySelectorAll("button")].at(-1);
 function describe(all) {
   const title = all.pop()[1], turned = titled !== undefined && titled !== title;
   titled = title;
+  const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
+  all = all.filter(([role]) => role !== "news");
   document.title = `${title} – frde_os`;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
   // What has the focus, so that it can have it again if it moves or leaves.
   const was = [...words.children].find((one) => one === document.activeElement), count = words.children.length;
-  const before = was && { tag: was.localName, text: was.textContent, at: was.getAttribute("style"), last: was === lastButton() };
+  const before = was && { tag: was.localName, text: was.textContent, at: was.getAttribute("style"), last: was === lastButton(), line: was.role === "slider" };
   all.forEach(([role, text, [x, y, wide, high]], i) => {
     let one = words.children[i];
     if (one?.localName !== TAGS[role]) {
@@ -371,23 +375,35 @@ function describe(all) {
     if (one.textContent !== text) one.textContent = text;
     if (role === "input") one.ariaRoleDescription = "text field";
     else one.removeAttribute("aria-roledescription");
+    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueText] = ["slider", "Timeline", text.replace("Timeline, ", "")];
+    else for (const name of ["role", "aria-label", "aria-valuetext"]) one.removeAttribute(name);
     const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
     if (one.getAttribute("style") !== style) one.setAttribute("style", style);
   });
   while (words.children.length > all.length) words.lastChild.remove();
-  if (was) {
+  // What the prompt holds. If a press or a letter changed that, whoever is in the words goes there.
+  const asks = all.find(([role, text]) => role === "input" && text.startsWith(PROMPT))?.[1] ?? "", filled = asks !== asking && asks !== PROMPT;
+  asking = asks;
+  if (was && filled) {
+    typed.ariaLabel = asks;
+    typed.focus({ preventScroll: true });
+  } else if (was) {
     // One that stayed where it is can say something else now, such as a switch.
     const [now, then] = [was.getAttribute("style"), before.at].map((s) => s.split(";").slice(0, 2).join());
     const kept = !turned && was.isConnected && was.localName === before.tag && (was.textContent === before.text || (count === all.length && now === then));
-    const same = !turned && [...words.children].find((one) => one.localName === before.tag && one.textContent === before.text);
+    const same = !turned && [...words.children].find((one) => before.line ? one.role === "slider" : one.localName === before.tag && one.textContent === before.text);
     // The last button opens and closes the conversation. Otherwise, begin at the top.
     const next = kept ? was : same || (!turned && before.last && lastButton()) || words.querySelector("h2") || words.firstChild;
     if (next !== document.activeElement) next?.focus({ preventScroll: true });
   }
   // Say where someone gets to, and apart from that what the agent says, once all of it is there.
-  const now = [...(turned ? [title] : []), ...all.filter(([, , , on]) => on).map(([, text]) => text)].join(". ");
-  if (now !== heard) here.textContent = now || "Ask for anything";
-  heard = now;
+  const [role, text = ""] = all.find(([, , , on]) => on) ?? [];
+  // Not again for each letter that is typed in it.
+  const now = role === "input" ? text.split(": ")[0] : text;
+  const moved = now !== heard && (text || (!turned && document.activeElement === typed ? PROMPT : ""));
+  const say = [turned && title, moved || fresh.filter((text) => !news.includes(text)).join(". ")].filter(Boolean).join(". ");
+  if (say) here.textContent = say;
+  [heard, news] = [now, fresh];
   if (all.some(([role]) => role === "saying")) return;
   const says = all.filter(([role]) => role === "said").map(([, text]) => text).join(". ");
   if (says !== told) said.textContent = told = says;
@@ -424,7 +440,7 @@ const place = (e) => {
 };
 // Where the machine has texts to type in. It works elsewhere, and a phone only
 // shows its keyboard if we ask during the tap, so we have to know this before.
-let texts = [], caret = [0, 0, 0, 0];
+let texts = [], caret = [0, 0, 0, 0], ends = [true, true];
 const isText = (x, y) => texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch, flung;
@@ -504,9 +520,11 @@ function placeField() {
   const [x, y, wide, high] = caret;
   if (!high || PHONE && !typed.classList.contains("composing")) return;
   const [w, h] = size(), scale = screen.clientWidth / w;
-  typed.style.left = `${x * scale}px`;
+  // Near the end of a line, it needs more room than is left there.
+  const least = Math.min(140, screen.clientWidth - 32), room = Math.max(least, wide * scale);
+  typed.style.left = `${Math.max(16, (x + wide) * scale - room)}px`;
   typed.style.top = `${y * screen.clientHeight / h}px`;
-  typed.style.maxWidth = `${Math.max(80, wide * scale)}px`;
+  typed.style.maxWidth = `${room}px`;
 }
 function typeAt(at) {
   typed.ariaLabel = "Ask for anything";
@@ -535,10 +553,12 @@ screen.addEventListener("wheel", (e) => {
   if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
 }, { passive: true });
 
-// Who zoomed in moves sideways along a line with one finger, as everywhere else.
-visualViewport?.addEventListener("resize", () => {
-  screen.style.touchAction = visualViewport.scale > 1.01 ? "pan-x pinch-zoom" : "";
-});
+/** Who zoomed in moves along a line with one finger, as everywhere else, and past the end of the page to what is below. */
+function reach() {
+  const way = `pan-x pinch-zoom${ends[0] ? " pan-up" : ""}${ends[1] ? " pan-down" : ""}`;
+  screen.style.touchAction = visualViewport?.scale > 1.01 ? way : "";
+}
+visualViewport?.addEventListener("resize", reach);
 
 new ResizeObserver(() => {
   send({ size: size() });

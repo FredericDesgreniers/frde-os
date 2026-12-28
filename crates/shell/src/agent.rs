@@ -278,6 +278,8 @@ pub struct Talk<'a> {
     /// Whether the blinking caret is there right now.
     pub caret: bool,
     pub playing: bool,
+    /// The conversation still fades away, for someone who wants no motion.
+    pub fading: bool,
     pub page: &'a Page,
     /// What the tour says, and what can be pressed below that.
     pub hint: Option<(String, Vec<Offer>)>,
@@ -500,6 +502,11 @@ impl Agent {
         Rect::new(x, l.y, (self.panel.x + self.panel.w - PILL - x).max(0), Style::BODY.line_height())
     }
 
+    /// Whether the conversation is at its top, and at its end.
+    pub fn ends(&self) -> (bool, bool) {
+        (self.scroll.target() >= self.most, self.scroll.target() <= 0)
+    }
+
     /// The parts of `r` that neither the pill nor the bubble is in front of.
     pub fn uncovered(&self, r: Rect) -> Vec<Rect> {
         let bubble = if self.bubble.target() > 0 { self.bubble_at } else { Rect::default() };
@@ -671,7 +678,7 @@ impl Agent {
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let shown = !self.open && (text.is_some() || hint.is_some());
         // It waits until the words of the conversation are gone.
-        let shown = shown && self.opened.get() < 96;
+        let shown = shown && self.opened.get() < 96 && !talk.fading;
         self.bubble.aim(if shown { 256 } else { 0 });
         // Undo sits beside what was said.
         let undo_w = undo_width(fonts);

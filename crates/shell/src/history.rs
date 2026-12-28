@@ -39,6 +39,8 @@ pub struct History {
     /// When that was.
     since: u64,
     found: Option<Vec<Hit>>,
+    /// What was looked for.
+    sought: String,
 }
 
 struct Then {
@@ -73,6 +75,7 @@ impl History {
             }
             Look::Find(text) => {
                 let found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
+                self.sought = text;
                 if !all.waiting() {
                     (self.want, self.oldest, self.since, self.found) = (None, oldest, since, found);
                 }
@@ -131,16 +134,22 @@ impl History {
         format!("Timeline, {}", self.past.as_ref().map_or("now".into(), |p| date(p.state.now)))
     }
 
+    /// What someone who can't see it should hear when it changes: which moment this is, and what was found.
+    pub fn news(&self) -> Vec<String> {
+        let moment = self.past.as_ref().map(|p| how_it_was(&p.state));
+        let found = self.found.as_ref().map(|all| match all.len() {
+            0 => format!("Nothing found for {}", self.sought),
+            n => format!("{n} found for {}", self.sought),
+        });
+        moment.into_iter().chain(found).collect()
+    }
+
     pub fn page(&self, now: &State, width: i32) -> Node {
         let shown = self.state().unwrap_or(now);
         let mut children = vec![Node::Heading { text: "History".into() }];
         let place = match &self.past {
             None => "Drag to go back in time.".to_string(),
-            Some(p) => {
-                // Many things can happen within a minute.
-                let last = p.state.recent.iter().rev().find_map(|l| told(l.split_once(' ')?.1.trim_start(), &p.state));
-                format!("How it was on {}{}.", date(p.state.now), last.map_or(String::new(), |l| format!(", just after: {l}")))
-            }
+            Some(p) => how_it_was(&p.state),
         };
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
@@ -180,9 +189,9 @@ impl History {
             vec![line, ends(vec![start, earlier, end])]
         } else {
             let steps = vec![earlier, button("Later", json!({"see": "later"})), button("Back to now", json!({"see": "now"}))];
-            vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([12, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
+            vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([6, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
         };
-        children.push(boxed(Frame { gap: Gap(0, 0), pad: Pad([8, pad, pad, pad]), radius: 16, fill: fos_ui::Fill(vec!["card".into()]), border: "edge".into(), children: time, ..Default::default() }));
+        children.push(boxed(Frame { gap: Gap(6, 0), pad: Pad([8, pad, pad, pad]), radius: 16, fill: fos_ui::Fill(vec!["card".into()]), border: "edge".into(), children: time, ..Default::default() }));
 
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
@@ -228,6 +237,12 @@ impl History {
         out.extend(back.chunks(3).map(|c| Node::Row { children: c.to_vec() }));
         out
     }
+}
+
+fn how_it_was(then: &State) -> String {
+    // Many things can happen within a minute.
+    let last = then.recent.iter().rev().find_map(|l| told(l.split_once(' ')?.1.trim_start(), then));
+    format!("How it was on {}{}.", date(then.now), last.map_or(String::new(), |l| format!(", just after: {l}")))
 }
 
 /// Something that was found, to go to.
