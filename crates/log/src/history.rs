@@ -61,6 +61,8 @@ pub struct History {
     pub(crate) done: Heads,
     /// Events for the snapshot that is being written.
     pub(crate) extra: Vec<Vec<u8>>,
+    /// A record with a copy that could be neither read nor written again: its ring and place.
+    stale: Option<(usize, u64)>,
 }
 
 /// What a record holds, without its content.
@@ -186,14 +188,14 @@ impl History {
     pub(crate) fn new(salt: u64, through: u64) -> History {
         let ring = Ring { last: NOWHERE, ..Default::default() };
         let heads = Heads { through, rings: [ring; TIERS] };
-        History { salt, now: heads, done: heads, extra: vec![] }
+        History { salt, now: heads, done: heads, extra: vec![], stale: None }
     }
     pub(crate) fn encode(&self) -> [u8; HEADS] {
         self.now.encode()
     }
     pub(crate) fn decode(b: &[u8]) -> History {
         let heads = Heads::decode(b);
-        History { salt: 0, now: heads, done: heads, extra: vec![] }
+        History { salt: 0, now: heads, done: heads, extra: vec![], stale: None }
     }
     /// The last event that has moved here.
     pub fn through(&self) -> u64 {
@@ -490,6 +492,8 @@ impl<D: BlockDevice> Log<D> {
 
     /// Make both copies of a record like the good one.
     fn settle(&mut self, good: &Copy, copies: &[Option<Copy>; 2]) -> Option<()> {
+        let at = (good.entry.tier, good.entry.pos);
+        self.history.stale.take_if(|s| *s == at);
         // What can't be read now may be an old copy, which could come back later. Those that
         // aren't like it come first, so that there is always one that is.
         let like = |c: &Option<Copy>| c.as_ref().is_some_and(|c| c.entry == good.entry && c.content.bytes == good.content.bytes);
@@ -502,6 +506,9 @@ impl<D: BlockDevice> Log<D> {
                 // Failing to repair a broken copy is no reason to fail: the good one is
                 // still there. But a whole one that is out of date must not stay.
                 self.failed |= copy.is_some() && written.is_err();
+                if written.is_err() {
+                    self.history.stale = Some(at);
+                }
                 // One copy at a time, also when the caller goes on to rewrite this record.
                 self.flush().ok()?;
             }
@@ -558,9 +565,12 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// The same, but what is on the way there is cleared: gaps of older versions, and what is
-    /// left of damaged records. Those are of no use, and can still have all the rest.
+    /// left of damaged records. Those are of no use, and can still have all the rest. Fails if
+    /// a record before this has a copy that couldn't be repaired.
     pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
         let r = self.history.now.rings[tier];
+        // A copy that is broken now may work again later, with all that it had.
+        self.failed |= self.history.stale.is_some_and(|(t, at)| t == tier && at < pos);
         let mut pos = pos.max(r.tail);
         let (mut next, mut cleared) = (None, false);
         while pos < r.head && !self.failed {
@@ -578,7 +588,7 @@ impl<D: BlockDevice> Log<D> {
                 cleared |= self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start);
             }
         }
-        if cleared {
+        if cleared || self.failed {
             self.flush()?;
         }
         Ok(next)

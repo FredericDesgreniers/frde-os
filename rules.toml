@@ -122,6 +122,13 @@ without = "copy.as_ref().is_none_or(|c| alike && c.clean)"
 test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 
 [[rule]]
+rule = "Nothing counts as erased while a copy can be neither read nor written"
+file = "crates/log/src/history.rs"
+code = "self.history.stale.is_some_and(|(t, at)| t == tier && at < pos)"
+without = "false"
+test = "crates/sim/tests/history.rs erasing_is_for_good_a"
+
+[[rule]]
 rule = "What is left of a record that nobody can find is cleared when something is erased"
 file = "crates/log/src/history.rs"
 code = "self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start)"

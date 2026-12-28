@@ -21,6 +21,8 @@ pub struct SimDisk {
     pub io_error_permille: u64,
     /// Chance, out of 1000, that a read fails, and works the next time.
     pub read_error_permille: u64,
+    /// A block that can be neither read nor written.
+    pub broken: Option<u64>,
     pub ops: u64,
     /// Blocks that a power cut may have broken, until they're written again.
     torn: BTreeSet<u64>,
@@ -38,6 +40,7 @@ impl SimDisk {
             crashed: false,
             io_error_permille: 0,
             read_error_permille: 0,
+            broken: None,
             ops: 0,
             torn: BTreeSet::new(),
             rng: Rng::new(seed),
@@ -107,6 +110,10 @@ impl SimDisk {
         has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))
     }
 
+    fn is_broken(&self, block: u64, buf: &[u8]) -> bool {
+        self.broken.is_some_and(|b| (block..block + (buf.len() / BLOCK) as u64).contains(&b))
+    }
+
     fn op(&mut self) -> Result<(), IoError> {
         if self.crashed {
             return Err(IoError);
@@ -131,7 +138,7 @@ impl BlockDevice for SimDisk {
         self.blocks
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        if self.crashed || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
+        if self.crashed || self.is_broken(block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");
@@ -153,6 +160,9 @@ impl BlockDevice for SimDisk {
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "write out of range");
         let was_up = !self.crashed;
+        if self.is_broken(block, buf) {
+            return Err(IoError);
+        }
         let result = self.op();
         // Power can fail partway through a write, so the sectors are in flight either way.
         if was_up {

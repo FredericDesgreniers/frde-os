@@ -701,6 +701,26 @@ fn erasing_is_for_good(part: u64) {
         (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
         check(disk, &format!("no beginning at {pos}"));
     }
+    // A block that fails for as long as that takes, and then works again. Either the system
+    // doesn't say that the file is gone, or it is.
+    for at in places.iter().flat_map(|at| [*at, at + 1]).skip(part as usize).step_by(4) {
+        for cut in [None, Some(ops * 2 / 5)] {
+            let mut disk = disk.clone();
+            (disk.crash_in, disk.broken) = (cut, Some(at as u64));
+            // It starts again when that failed.
+            for _ in 0..3 {
+                let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                let done = erase(&mut rt);
+                disk = rt.into_device();
+                disk.cut_in_order(false);
+                if done {
+                    break;
+                }
+            }
+            disk.broken = None;
+            check(disk, &format!("{at} is broken, cut {cut:?}"));
+        }
+    }
     // And anything else.
     let (mut cuts, mut damaged) = (0, 0);
     for seed in part * 12..part * 12 + 12 {
