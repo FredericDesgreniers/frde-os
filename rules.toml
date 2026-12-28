@@ -545,8 +545,8 @@ test = "crates/app/tests/language.rs trying_out_stops"
 [[rule]]
 rule = "A step of an agent can only do so much work"
 file = "crates/harness/src/runtime.rs"
-code = "self.steps.get() > MAX_WORK"
-without = "false"
+code = "self.steps.get() > MAX_WORK || written > MAX_BATCH.min(self.budget / 2)"
+without = "written > MAX_BATCH.min(self.budget / 2)"
 test = "crates/sim/tests/tools.rs scripts_in_one_step_are_limited"
 
 # One machine in many tabs
