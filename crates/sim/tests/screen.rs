@@ -34,7 +34,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         for h in &scene.hits {
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
             assert!(area.w < 60 || h.rect.x + h.rect.w <= area.w, "seed {seed}: control off the side");
-            assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling");
+            assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling: {:?} of {} in {}", h.rect, scene.height, serde_json::to_string(&node).unwrap());
         }
         let mut px = vec![0xdead_beefu32; 1000 * 400];
         let mut c = Canvas::new(&mut px, 1000, 400, 1000);
@@ -643,6 +643,25 @@ fn an_app_runs_by_itself() {
     d.pass(30_000);
     assert_eq!(d.data("Walk")["ticks"], ticks);
     assert_eq!(d.rt.state().files["log"].content.as_ref(), "Egg");
+}
+
+/// Of things to press that lie on each other, the one on top gets the click.
+#[test]
+fn a_button_on_a_card_that_can_be_pressed() {
+    let code = "let state = {card: 0, button: 0}; function view() { return [{type: 'box', width: 200, height: 200, fill: '#ff0000', label: 'Card', action: () => { state.card++ },
+        children: [{type: 'box', width: 50, height: 50, fill: '#00ff00', label: 'Button', action: () => { state.button++ }}]}] }";
+    let mut d = Desk::new("Cards", code);
+    let px = d.draw();
+    let corner = px.iter().position(|p| *p == 0x00ff00).unwrap() as i32;
+    for (by, card, button) in [(20, 0, 1), (150, 1, 1)] {
+        let click = d.shell.click(corner % W + by, corner / W + by, d.rt.state());
+        d.carry_out(click);
+        assert_eq!(d.data("Cards"), serde_json::json!({"card": card, "button": button}));
+    }
+    // An agent uses them by name.
+    let press = serde_json::json!({"do": "app.press", "name": "Cards", "button": "Button"});
+    d.rt.submit(d.now, Actor::User, serde_json::from_value(press).unwrap()).unwrap();
+    assert_eq!(d.data("Cards")["button"], 2);
 }
 
 /// An app's input, what it changed and the commands it gave are one: after a

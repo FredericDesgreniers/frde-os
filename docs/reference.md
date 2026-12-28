@@ -242,6 +242,39 @@ to the answers that these get later. What the agent does has the number of its r
 `Runtime::run` in `crates/harness` is the one place every command passes, so
 that is where a later layer could judge them.
 
+## What screens are made of
+
+Five primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+will be familiar.
+
+| | |
+|---|---|
+| `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
+| `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
+| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
+| `input` | A line to type in. |
+| `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
+
+- Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
+  `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
+- The other components, such as `card`, `list`, `chart` and `button`, are short forms.
+  `preset.rs` writes each one in the primitives.
+- A component of an app's own is a function that returns a box.
+- **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
+  a row that doesn't fit breaks, on any screen.
+- **Text can be read on any fill.** A colour that contrasts too little with what is behind it
+  is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
+- A property, colour or icon that doesn't exist is an error that says which ones do, so that
+  a model can correct itself.
+- A view has at most 1200 components, 14 deep.
+
+What is missing: photos, a box that scrolls by itself, dragging, more than one line in an input,
+and anything that moves by itself, other than by drawing it again.
+
+`./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
+pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
+default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
+
 ## Apps
 
 A view is either a fixed tree of components or code that returns one. The code

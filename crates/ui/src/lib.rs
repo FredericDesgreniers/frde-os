@@ -9,14 +9,20 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod arrange;
 mod canvas;
+mod draw;
 mod glass;
 mod layout;
 mod node;
+mod preset;
+mod prim;
 mod theme;
 
 pub use canvas::{see_through, Canvas, Font, Fonts, Rect, Style};
 pub use glass::{unfocus, wallpaper, REACH};
 pub use layout::{fill_action, breaks, layout, span, stops, wrap, Data, FileRow, Hit, Op, Scene, Selection, Target, TimerRow};
 pub use node::{Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_TEXT};
+pub use draw::icon_names;
+pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use theme::Theme;

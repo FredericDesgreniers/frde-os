@@ -441,7 +441,7 @@ test = "crates/sim/tests/screen.rs random_input_a"
 
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
-file = "crates/ui/src/layout.rs"
-code = "cx.fitted(&p.value.to_string(), Style::CAPTION, w - name_w - GAP)"
-without = "p.value.to_string()"
+file = "crates/ui/src/arrange.rs"
+code = "width > r.w << 6"
+without = "false"
 test = "crates/sim/tests/screen.rs fuzz_trees_c"

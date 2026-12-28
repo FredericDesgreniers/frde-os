@@ -11,6 +11,8 @@ const TIMEOUT: Duration = Duration::from_secs(55);
 pub struct Model {
     /// As on OpenRouter, with how hard to think after an `@`, as in `x/y@low`.
     pub name: String,
+    /// What it's told before every request.
+    pub instructions: String,
     key: String,
     agent: ureq::Agent,
 }
@@ -43,12 +45,12 @@ impl Model {
         let path = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/frde-os/openrouter-key");
         let key = std::fs::read_to_string(&path).map_err(|e| format!("No OpenRouter key in {}: {e}", path.display()))?;
         let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build();
-        Ok(Model { name: name.into(), key: key.trim().into(), agent: config.into() })
+        Ok(Model { name: name.into(), instructions: fos_harness::INSTRUCTIONS.into(), key: key.trim().into(), agent: config.into() })
     }
 
     pub fn ask(&self, request: &Value) -> Result<Answer, String> {
         let (name, effort) = self.name.split_once('@').unwrap_or((&self.name, ""));
-        let body = question(name, effort, request);
+        let body = question(name, effort, &self.instructions, request);
         let start = Instant::now();
         let sent = self
             .agent
@@ -86,11 +88,11 @@ impl Model {
 }
 
 /// What OpenRouter is asked.
-fn question(name: &str, effort: &str, request: &Value) -> Value {
+fn question(name: &str, effort: &str, instructions: &str, request: &Value) -> Value {
     let mut body = json!({
         "model": name,
         "messages": [
-            {"role": "system", "content": fos_harness::INSTRUCTIONS},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": request.to_string()},
         ],
         "response_format": {"type": "json_object"},
@@ -108,6 +110,6 @@ fn question(name: &str, effort: &str, request: &Value) -> Value {
 #[cfg(test)]
 #[test]
 fn nobody_keeps_what_the_model_is_asked() {
-    let asked = question("a/b", "", &json!({}));
+    let asked = question("a/b", "", "", &json!({}));
     assert_eq!((&asked["provider"]["zdr"], &asked["provider"]["data_collection"]), (&json!(true), &json!("deny")));
 }

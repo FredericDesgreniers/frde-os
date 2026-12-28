@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 const NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
     "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "read", "structuredClone",
-    "Array.from", "Array.isArray", "Array.of", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
+    "Array.from", "Array.isArray", "Array.of", "Date.UTC", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
     "Math.sin", "Math.sqrt", "Math.tan", "Math.trunc", "Number.isFinite", "Number.isInteger", "Number.isNaN",
@@ -178,6 +178,11 @@ impl Machine<'_> {
                 let all = self.host.files().iter().map(|f| self.string(f)).collect::<Res<_>>()?;
                 self.array(all)?
             }
+            // All dates are in UTC here, so this is what `new Date` does with parts.
+            "Date.UTC" => match self.construct("Date", args)? {
+                Value::Date(t) => Value::Num(t),
+                v => v,
+            },
             "now" | "Date.now" => Value::Num(self.host.now() as f64),
             "parseInt" | "Number.parseInt" => {
                 let s = self.text(&arg(0))?;

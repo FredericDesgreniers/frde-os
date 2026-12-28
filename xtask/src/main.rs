@@ -3,6 +3,7 @@
 //!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless]   boot it
 //!   cargo xtask connect google [file]        let the system read your calendar and mail
 //!   cargo xtask eval [model...]              score real models on everyday requests
+//!   cargo xtask gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
 //!   cargo xtask e2e [name...]                boot real VMs and break them
 //!   cargo xtask build [--edition=file]       just build the EFI file
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
@@ -21,6 +22,7 @@ mod rules;
 mod connect;
 mod e2e;
 mod eval;
+mod gallery;
 mod land;
 mod migrate;
 mod model;
@@ -72,8 +74,9 @@ fn main() {
         Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
         Some("e2e") => e2e::run(&args[1..]),
         Some("eval") => eval::run(&args[1..]),
+        Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
             std::process::exit(2);
         }
     }

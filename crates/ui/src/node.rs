@@ -1,9 +1,11 @@
-use alloc::{format, string::String, vec::Vec};
+use crate::{icon_names, prim::{unknown, Frame, Icon, Place, Rest, Text}, Theme};
+use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const MAX_NODES: usize = 300;
-pub const MAX_DEPTH: usize = 8;
+/// Enough for a month of days with something in each, or a year of squares.
+pub const MAX_NODES: usize = 1200;
+pub const MAX_DEPTH: usize = 14;
 pub const MAX_TEXT: usize = 4000;
 pub const MAX_SHAPES: usize = 4000;
 /// Largest canvas side and coordinate, in pixels.
@@ -39,7 +41,9 @@ pub struct Point {
 }
 
 /// Something drawn on a canvas. One of `rect` (x, y, width, height), `circle`
-/// (x, y, radius), `line` (from x, y to x, y) or `text` (with `at`) is set.
+/// (x, y, radius), `line` (from x, y to x, y), `path` (a list of x, y), `arc` (x,
+/// y, radius, and from and to in degrees, clockwise from the top) or `text`
+/// (with `at`) is set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shape {
@@ -50,25 +54,37 @@ pub struct Shape {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<[i32; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<[i32; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc: Option<[i32; 5]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub at: [i32; 2],
     /// A tone, a common colour name, or `#rrggbb`.
     pub color: String,
     /// Of a rectangle's corners.
     pub radius: i32,
-    /// Of a line.
+    /// Of a line, a path or an arc. Without one, a path or an arc is filled in.
     pub width: i32,
+    /// Whether a path is a curve through its points.
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub smooth: bool,
     /// Of text.
     pub size: i32,
     /// Whether text is centred on `at`, instead of starting there.
     pub center: bool,
 }
 
-/// The whole component vocabulary. `files`, `timers` and `file` show live
+/// The whole component vocabulary. A box, text, an icon, an input and a canvas are
+/// what everything is made of. The others are shorter ways to write a common use
+/// of those, and `preset.rs` says which. `files`, `timers` and `file` show live
 /// system state, so a saved view stays current without asking a model again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase", remote = "Self")]
 pub enum Node {
+    #[serde(rename = "box")]
+    Frame(Box<Frame>),
+    Icon(Icon),
     Column { children: Vec<Node> },
     Row { children: Vec<Node> },
     Card {
@@ -77,13 +93,7 @@ pub enum Node {
         children: Vec<Node>,
     },
     Heading { text: String },
-    Text {
-        text: String,
-        #[serde(default)]
-        tone: Tone,
-        #[serde(default)]
-        mono: bool,
-    },
+    Text(Box<Text>),
     Stat {
         label: String,
         value: String,
@@ -109,6 +119,10 @@ pub enum Node {
         placeholder: String,
         #[serde(default)]
         value: String,
+        #[serde(flatten)]
+        place: Box<Place>,
+        #[serde(flatten, skip_serializing)]
+        rest: Rest,
     },
     Button {
         label: String,
@@ -126,6 +140,10 @@ pub enum Node {
         background: String,
         #[serde(default)]
         shapes: Vec<Shape>,
+        /// As wide as there is room for, instead of `width`, which then only says
+        /// how many units that is.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        stretch: bool,
         #[serde(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
@@ -134,6 +152,54 @@ pub enum Node {
     File { path: String },
 }
 
+impl Serialize for Node {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Node::serialize(self, s)
+    }
+}
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Node::deserialize(in_full(Value::deserialize(d)?)).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Two shorter ways to write a box: by the name of its flow, and as the look of a
+/// single text or icon, which then has a box around it.
+fn in_full(mut v: Value) -> Value {
+    let Some(o) = v.as_object_mut() else { return v };
+    let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+    // Without anything else they are the older components of that name.
+    let plain = o.keys().all(|k| matches!(k.as_str(), "type" | "children" | "title"));
+    match kind.as_str() {
+        "grid" | "wrap" | "layers" => {}
+        "row" | "column" if !plain => {}
+        "text" | "icon" if LOOK.iter().any(|k| o.contains_key(*k)) => {
+            let mut around = serde_json::Map::new();
+            around.insert("type".into(), "box".into());
+            around.insert("justify".into(), "center".into());
+            if kind == "text" && o.contains_key("action") && !o.contains_key("align") {
+                o.insert("align".into(), "center".into());
+            }
+            if kind == "icon" {
+                around.insert("align".into(), "center".into());
+            }
+            for k in LOOK.iter().chain(&["width", "height", "min", "max", "x", "y", "col", "row"]) {
+                if let Some(v) = o.shift_remove(*k) {
+                    around.insert((*k).into(), v);
+                }
+            }
+            around.insert("children".into(), Value::Array(alloc::vec![v]));
+            return Value::Object(around);
+        }
+        _ => return v,
+    }
+    o.insert("type".into(), "box".into());
+    o.insert("flow".into(), kind.into());
+    v
+}
+/// What only a box has, but a text or an icon is often given.
+const LOOK: [&str; 7] = ["pad", "fill", "border", "radius", "action", "label", "ratio"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeError(pub String);
 
@@ -141,6 +207,45 @@ pub struct TreeError(pub String);
 type Press<'a> = &'a mut dyn FnMut(&Value, Value, Option<(i32, i32)>);
 
 impl Node {
+    pub fn text(text: impl Into<String>, tone: Tone) -> Node {
+        Node::Text(Box::new(Text { text: text.into(), tone, ..Default::default() }))
+    }
+
+    pub fn children(&self) -> &[Node] {
+        match self {
+            Node::Frame(f) => &f.children,
+            Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children,
+            _ => &[],
+        }
+    }
+
+    /// What pressing this does, and what that is called. A canvas isn't one of
+    /// these, since there it matters where.
+    pub fn press(&self) -> Option<(String, &Value)> {
+        match self {
+            Node::Button { label, action, .. } => Some((label.clone(), action)),
+            Node::Frame(f) if !f.action.is_null() => Some((if f.label.is_empty() { self.says() } else { f.label.clone() }, &f.action)),
+            _ => None,
+        }
+    }
+
+    /// The text in it, or without any, its first icon.
+    fn says(&self) -> String {
+        let (mut out, mut icon) = (String::new(), "");
+        self.walk(&mut |n| match n {
+            Node::Text(t) => {
+                let plain = t.plain();
+                if !plain.is_empty() {
+                    out.push_str(if out.is_empty() { "" } else { " " });
+                    out.push_str(&plain);
+                }
+            }
+            Node::Icon(i) if icon.is_empty() => icon = &i.name,
+            _ => {}
+        });
+        if out.is_empty() { icon.to_string() } else { out }
+    }
+
     /// Check limits and visit every button action.
     pub fn validate(&self, action_ok: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), TreeError> {
         let mut count = 0;
@@ -157,20 +262,27 @@ impl Node {
             }
         });
         self.walk(&mut |n| match n {
-            Node::Button { action, .. } => visit(action, Value::Object(form.clone()), None),
             Node::Canvas { action, width, height, .. } if !action.is_null() => {
                 visit(action, Value::Null, Some((width / 2, height / 2)))
             }
-            _ => {}
+            n => {
+                if let Some((_, action)) = n.press() {
+                    visit(action, Value::Object(form.clone()), None)
+                }
+            }
         });
     }
 
     /// The width that suits a view built around a picture, such as a game, so
-    /// that it can sit in the middle. `None` if there is no picture in it.
+    /// that it can sit in the middle. `None` if there is no picture in it, or if
+    /// boxes say what goes where.
     pub fn snug(&self) -> Option<i32> {
-        let mut picture = false;
-        self.walk(&mut |n| picture |= matches!(n, Node::Canvas { .. }));
-        picture.then(|| self.wants().max(400))
+        let (mut picture, mut boxes) = (false, false);
+        self.walk(&mut |n| {
+            picture |= matches!(n, Node::Canvas { stretch: false, .. });
+            boxes |= matches!(n, Node::Frame(_));
+        });
+        (picture && !boxes).then(|| self.wants().max(400))
     }
 
     fn wants(&self) -> i32 {
@@ -187,27 +299,34 @@ impl Node {
 
     /// Whether it's drawn as a panel of its own.
     pub fn is_card(&self) -> bool {
-        matches!(self, Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. })
+        match self {
+            Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. } => true,
+            // The small ones, such as a dot or a cell, would only flicker.
+            Node::Frame(f) => !f.children.is_empty() && (!f.fill.0.is_empty() || !f.border.is_empty()),
+            _ => false,
+        }
     }
 
     pub fn walk<'a>(&'a self, visit: &mut dyn FnMut(&'a Node)) {
         visit(self);
-        if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = self {
-            children.iter().for_each(|c| c.walk(visit));
-        }
+        self.children().iter().for_each(|c| c.walk(visit));
     }
 
     /// Turn this into a picture of itself, with nothing to press or fill in.
     pub fn still(&mut self) {
         match self {
             Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children.iter_mut().for_each(Node::still),
+            Node::Frame(f) => {
+                f.action = Value::Null;
+                f.children.iter_mut().for_each(Node::still)
+            }
             Node::Button { label, .. } => *self = Node::Badge { text: core::mem::take(label), tone: Tone::Muted },
             Node::Input { label, value, .. } => {
-                *self = Node::Text { text: format!("{label} {value}"), tone: Tone::Muted, mono: false }
+                *self = Node::text(format!("{label} {value}"), Tone::Muted)
             }
             Node::Canvas { action, .. } => *action = Value::Null,
             // By name, so that a new component has to be thought about here.
-            Node::Heading { .. } | Node::Text { .. } | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
+            Node::Heading { .. } | Node::Text(_) | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
         }
     }
@@ -227,6 +346,10 @@ impl Node {
             return err(format!("nested deeper than {MAX_DEPTH}"));
         }
         let long = |s: &String| s.len() > MAX_TEXT;
+        let color = |what: &str, c: &String| match c.is_empty() || Theme::DARK.color(c).is_some() {
+            true => Ok(()),
+            false => Err(TreeError(format!("{what}: there is no colour \"{c}\". Use a tone, a common name or #rrggbb, with /20 behind it for 20% of it"))),
+        };
         let too_long = match self {
             Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => {
                 for c in children {
@@ -234,7 +357,37 @@ impl Node {
                 }
                 matches!(self, Node::Card { title, .. } if long(title))
             }
-            Node::Heading { text } | Node::Text { text, .. } | Node::Badge { text, .. } => long(text),
+            Node::Frame(f) => {
+                unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
+                f.fill.0.iter().chain([&f.border, &f.color]).try_for_each(|c| color("a box", c))?;
+                if !f.action.is_null() {
+                    let name = self.press().map_or(String::new(), |p| p.0);
+                    if name.is_empty() {
+                        return err("a box with an `action` needs text in it, or a `label` that says what it does".into());
+                    }
+                    action_ok(&f.action).map_err(|e| TreeError(format!("box \"{name}\": {e}")))?;
+                }
+                for c in &f.children {
+                    c.check(depth + 1, count, action_ok)?;
+                }
+                long(&f.label)
+            }
+            Node::Text(t) => {
+                unknown("text", &t.rest, Text::HAS).map_err(TreeError)?;
+                color("text", &t.color)?;
+                t.spans.iter().try_for_each(|s| color("text", &s.color))?;
+                *count += t.spans.len();
+                long(&t.text) || t.spans.iter().any(|s| long(&s.text))
+            }
+            Node::Icon(i) => {
+                unknown("an icon", &i.rest, Icon::HAS).map_err(TreeError)?;
+                color("an icon", &i.color)?;
+                if !icon_names().any(|n| n == i.name) {
+                    return err(format!("there is no icon \"{}\", only: {}", i.name, icon_names().collect::<Vec<_>>().join(" ")));
+                }
+                false
+            }
+            Node::Heading { text } | Node::Badge { text, .. } => long(text),
             Node::Stat { label, value, detail, .. } => long(label) || long(value) || long(detail),
             Node::Progress { label, .. } => long(label),
             Node::Chart { label, points } => {
@@ -247,7 +400,8 @@ impl Node {
                 *count += items.len();
                 items.iter().any(|i| long(&i.title) || long(&i.detail) || long(&i.badge))
             }
-            Node::Input { name, label, placeholder, value } => {
+            Node::Input { name, label, placeholder, value, rest, .. } => {
+                unknown("an input", rest, "name, label, placeholder, value").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }
@@ -266,6 +420,9 @@ impl Node {
                 }
                 if !action.is_null() {
                     action_ok(action).map_err(|e| TreeError(format!("canvas: {e}")))?;
+                }
+                if shapes.iter().filter_map(|s| s.path.as_ref()).map(Vec::len).sum::<usize>() > MAX_SHAPES {
+                    return err(format!("the paths of a canvas can have at most {MAX_SHAPES} points"));
                 }
                 shapes.iter().any(|s| s.text.as_ref().is_some_and(long))
             }

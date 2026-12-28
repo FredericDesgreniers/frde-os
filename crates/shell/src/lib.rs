@@ -677,7 +677,8 @@ impl Shell {
         }
         if self.content.contains(x, y) {
             let (px, py) = (x - self.content.x, y - self.content.y + self.scroll.get());
-            let Some(i) = self.scene.hits.iter().position(|h| h.rect.contains(px, py)) else {
+            // What is drawn last is on top.
+            let Some(i) = self.scene.hits.iter().rposition(|h| h.rect.contains(px, py)) else {
                 self.playing = self.app.as_ref().is_some_and(|a| a.wants_keys());
                 self.focus = self.focus.filter(|_| !self.playing);
                 return None;
@@ -1082,7 +1083,7 @@ fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Font
 }
 
 fn text(s: impl Into<String>, tone: Tone) -> Node {
-    Node::Text { text: s.into(), tone, mono: false }
+    Node::text(s, tone)
 }
 fn button(label: impl Into<String>, action: Value) -> Node {
     Node::Button { label: label.into(), primary: false, action }

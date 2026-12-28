@@ -59,7 +59,7 @@ impl Shown {
             button("Start again", false, restart(false)),
             button("Start over without its data", false, restart(true)),
         ];
-        let text = Node::Text { text: why.into(), tone: Tone::Bad, mono: false };
+        let text = Node::text(why, Tone::Bad);
         let card = Node::Card { title: "This app stopped".into(), children: vec![text, Node::Row { children: buttons }] };
         Node::Column { children: vec![Node::Heading { text: self.name.clone() }, card] }
     }

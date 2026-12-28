@@ -1,6 +1,7 @@
 //! The History page: any moment that is kept, as it was, and a way to bring it back.
 use crate::{button, card, text};
 use alloc::{
+    boxed::Box,
     format,
     string::{String, ToString},
     vec,
@@ -8,7 +9,7 @@ use alloc::{
 };
 use fos_app::Program;
 use fos_harness::{date, Hit, Live, Moment, Past, State};
-use fos_ui::{Node, Shape, Tone};
+use fos_ui::{Node, Shape, Text, Tone};
 use serde_json::{json, Value};
 
 const LINES: usize = 40;
@@ -128,6 +129,7 @@ impl History {
             height: BAR,
             background: "clear".into(),
             shapes: vec![bar(0, width, "muted"), bar(0, x, "accent"), knob],
+            stretch: false,
             action: json!({"see": "line", "width": width}),
         });
         let mut steps = vec![button("Earlier", json!({"see": "earlier"}))];
@@ -140,7 +142,7 @@ impl History {
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
-        let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new() };
+        let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new(), place: Default::default(), rest: Default::default() };
         let mut search = vec![Node::Row { children: vec![input, button("Search", json!({"see": "find"}))] }];
         for h in self.found.iter().flatten() {
             search.push(button(format!("{}: {}", date(h.at), h.line), json!({"see": h.event})));
@@ -151,7 +153,7 @@ impl History {
         children.push(card("", search));
         let lines: Vec<&str> = shown.recent.iter().rev().take(LINES).map(String::as_str).collect();
         let title = if self.past.is_some() { "What had just happened, newest first" } else { "What just happened, newest first" };
-        children.push(card(title, vec![Node::Text { text: lines.join("\n"), tone: Tone::Normal, mono: true }]));
+        children.push(card(title, vec![Node::Text(Box::new(Text { text: lines.join("\n"), mono: true, ..Default::default() }))]));
         Node::Column { children }
     }
 

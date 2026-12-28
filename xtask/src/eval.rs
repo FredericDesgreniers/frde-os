@@ -378,14 +378,15 @@ impl<'a> Player<'a> {
     /// Whether it shows this, also as a button, such as one that ticks it off.
     fn names(&mut self, what: &str) -> bool {
         let mut found = self.text().contains(what);
-        self.tree().walk(&mut |n| found |= matches!(n, Node::Button { label, .. } if label.contains(what)));
+        self.tree().walk(&mut |n| found |= n.press().is_some_and(|(label, _)| label.contains(what)));
         found
     }
     /// Everything it says, except on buttons.
     fn text(&mut self) -> String {
         let mut out = String::new();
         self.tree().walk(&mut |n| match n {
-            Node::Heading { text } | Node::Text { text, .. } | Node::Badge { text, .. } => out += &format!("{text}\n"),
+            Node::Text(t) => out += &format!("{}\n", t.plain()),
+            Node::Heading { text } | Node::Badge { text, .. } => out += &format!("{text}\n"),
             Node::Card { title, .. } => out += &format!("{title}\n"),
             Node::Stat { value, .. } => out += &format!("{value}\n"),
             Node::List { items } => items.iter().for_each(|i| out += &format!("{}\n", i.title)),
@@ -414,8 +415,11 @@ impl<'a> Player<'a> {
         let (mut form, mut hit) = (serde_json::Map::new(), None);
         self.tree().walk(&mut |n| match n {
             Node::Input { name, .. } => drop(form.insert(name.clone(), json!(self.typed))),
-            Node::Button { label: l, action, .. } if hit.is_none() && same(l) => hit = Some(action.clone()),
-            _ => {}
+            n => {
+                if let Some((_, action)) = n.press().filter(|(l, _)| hit.is_none() && same(l)) {
+                    hit = Some(action.clone())
+                }
+            }
         });
         let Some(action) = hit else { return false };
         self.act(&action, &[Value::Object(form)]);
@@ -428,8 +432,7 @@ impl<'a> Player<'a> {
             Node::Canvas { width, height, action, .. } if !action.is_null() => {
                 canvas = Some((action.clone(), vec![json!((*width as f64 * x) as i32), json!((*height as f64 * y) as i32)]))
             }
-            Node::Button { action, .. } => cells.push(action.clone()),
-            _ => {}
+            n => cells.extend(n.press().map(|(_, action)| action.clone())),
         });
         let cell = (y * 3.0) as usize * 3 + (x * 3.0) as usize;
         match canvas {
@@ -503,16 +506,14 @@ fn shown<'a>(a: &After<'a>) -> Vec<&'a Node> {
     let mut out = vec![];
     let mut left: Vec<&Node> = a.state.open_on(0).iter().filter_map(|v| Some(&a.state.views.get(*v)?.tree)).collect();
     while let Some(n) = left.pop() {
-        if let Node::Column { children } | Node::Row { children } | Node::Card { children, .. } = n {
-            left.extend(children);
-        }
+        left.extend(n.children());
         out.push(n);
     }
     out
 }
 
 fn actions(a: &After) -> Vec<Command> {
-    let action = |n: &&Node| if let Node::Button { action, .. } = n { serde_json::from_value(action.clone()).ok() } else { None };
+    let action = |n: &&Node| serde_json::from_value(n.press()?.1.clone()).ok();
     shown(a).iter().filter_map(action).collect()
 }
 

@@ -130,6 +130,7 @@ fn texts_numbers_and_time() {
         json!(["1.01", "3.0", "1,234,567.891", "ff", 42, 3.5, 0, true]));
     is("[Math.max(1, 5, 3), Math.floor(-1.5), Math.round(2.5), Math.sign(-3), Math.hypot(3, 4), Math.abs(-2), Math.trunc(2.7)]", json!([5, -2, 3, -1, 5, 2, 2]));
     is("const r = Math.random(); out = r >= 0 && r < 1 && r !== Math.random()", json!(true));
+    is("Date.UTC(2024, 1, 29) === new Date(2024, 1, 29).getTime()", json!(true));
     is("const d = new Date(0); const e = new Date('2024-02-29T13:05:09'); out = [d.getFullYear(), d.getDay(), e.getMonth(), e.getDate(), e.getHours(), e.getTime(), new Date(2024, 1, 29).getTime(), e.toISOString()]",
         json!([1970, 4, 1, 29, 13, 1709211909000u64, 1709164800000u64, "2024-02-29T13:05:09.000Z"]));
     is("[JSON.stringify({b: [1, 'x\"', null], a: undefined}), JSON.parse('{\"a\": [1.5]}').a[0]]", json!(["{\"b\":[1,\"x\\\"\",null]}", 1.5]));
@@ -216,7 +217,7 @@ fn an_app_works_and_keeps_its_data() {
     press(&mut app, "Add", json!({"who": ""}));
     let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
     assert_eq!(children[0], Node::Heading { text: "2".into() });
-    assert!(matches!(&children[1], Node::Text { text, .. } if text == "many"));
+    assert!(matches!(&children[1], Node::Text(t) if t.text == "many"));
     assert!(matches!(&children[4], Node::Canvas { width: 100, shapes, .. } if shapes.len() == 2 && shapes[1].rect == Some([21, 0, 5, 5])));
     let data = app.vars["state"].clone();
     assert_eq!(data, json!({"n": 2, "names": ["Kim"]}));

@@ -8,6 +8,7 @@ pub mod disk;
 pub mod google;
 pub mod model;
 pub mod net;
+pub mod photo;
 pub mod world;
 
 /// What a computer offers to install.

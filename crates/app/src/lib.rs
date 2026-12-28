@@ -361,8 +361,8 @@ fn without_a_screen(m: &mut Machine) -> Node {
 pub fn buttons(tree: &Node) -> Vec<(String, Json)> {
     let mut out = vec![];
     tree.walk(&mut |n| {
-        if let Node::Button { label, action, .. } = n {
-            out.push((label.clone(), action.clone()));
+        if let Some((label, action)) = n.press() {
+            out.push((label, action.clone()));
         }
     });
     out
@@ -490,7 +490,6 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
         }
         Json::Object(mut o) => {
             let kind = o.get("type").and_then(Json::as_str).unwrap_or("").to_string();
-            let canvas = pixels || kind == "canvas";
             for (k, v) in o.iter_mut() {
                 let old = core::mem::take(v);
                 *v = match (k.as_str(), old) {
@@ -499,20 +498,25 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
                     ("text" | "label" | "title" | "detail" | "badge" | "placeholder", Json::Null) => Json::String(String::new()),
                     ("value", Json::Number(n)) if kind == "stat" || kind == "input" => Json::String(n.to_string()),
                     ("value", Json::Number(n)) => whole(&n),
-                    ("primary" | "mono", v) => Json::Bool(!matches!(v, Json::Null | Json::Bool(false))),
-                    (_, Json::Number(n)) if canvas => whole(&n),
+                    ("primary" | "mono" | "bold" | "strike" | "stretch" | "smooth" | "center", v) => Json::Bool(!matches!(v, Json::Null | Json::Bool(false))),
+                    (_, Json::Number(n)) => whole(&n),
+                    // What is left of `chosen && "accent"`.
+                    (_, Json::Bool(false)) => Json::Null,
+                    // A list of components, and not of numbers or parts of a text.
+                    ("children" | "items" | "points", v @ Json::Array(_)) => tidy(v, false).unwrap_or(Json::Null),
                     ("shapes", v) => {
                         let mut out = vec![];
                         shapes(v, &mut out);
                         Json::Array(out)
                     }
-                    (_, v @ (Json::Array(_) | Json::Object(_))) => tidy(v, canvas).unwrap_or(Json::Null),
+                    (_, v @ (Json::Array(_) | Json::Object(_))) => tidy(v, true).unwrap_or(Json::Null),
                     (_, v) => v,
                 };
             }
             o.retain(|_, v| !v.is_null());
             Some(Json::Object(o))
         }
+        // Only what is measured in pixels: `"50%"` stays a text.
         Json::Number(n) if pixels => Some(whole(&n)),
         v => Some(v),
     }
