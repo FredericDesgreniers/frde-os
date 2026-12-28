@@ -271,18 +271,21 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
             ident,
         };
         a.done(&format!("the field {}", f.ident))?;
-        if f.flat && (named || !f.aliases.is_empty() || f.default.is_some() || f.with.is_some() || f.write_with.is_some()) {
-            return Err(format!("the field {} is flat, so only its own fields have names and values", f.ident));
-        }
-        let changed = named || !f.aliases.is_empty() || f.with.is_some() || f.write_with.is_some() || f.skip_if.is_some();
-        if f.skip && (changed || f.flat || f.silent) {
-            return Err(format!("the field {} is skipped, so nothing else can be said of it but its `default`", f.ident));
+        // All pairs of words of which one leaves nothing for the other to do.
+        let (read, written) = (!f.aliases.is_empty() || f.with.is_some(), f.write_with.is_some());
+        let useless = match () {
+            _ if f.skip => named || read || written || f.skip_if.is_some() || f.silent || f.flat,
+            _ if f.flat => named || read || written || f.default.is_some() || f.silent && f.skip_if.is_some(),
+            _ => f.silent && (written || f.skip_if.is_some()),
+        };
+        if useless {
+            return Err(format!("the field {} is skipped or flat, so some of what is said of it means nothing", f.ident));
         }
         out.push(f);
     }
 }
 
-fn variants(s: TokenStream, how: Option<&str>) -> Res<Vec<Variant>> {
+fn variants(s: TokenStream, how: Option<&str>, untagged: bool) -> Res<Vec<Variant>> {
     let mut t = s.into_iter().peekable();
     let mut out = vec![];
     loop {
@@ -301,6 +304,9 @@ fn variants(s: TokenStream, how: Option<&str>) -> Res<Vec<Variant>> {
         }
         if t.next().is_some_and(|c| c.to_string() != ",") {
             return Err(format!("{ident} can't have a number"));
+        }
+        if untagged && (how.is_some() || ["rename", "alias", "other"].iter().any(|word| a.0.contains_key(*word))) {
+            return Err(format!("the name of {ident} is never there without a tag, so nothing can be said of it"));
         }
         let name = match (a.one("rename"), how) {
             (Some(name), _) => name,
@@ -345,7 +351,7 @@ fn parse(s: TokenStream) -> Res<Type> {
         ("struct", Some(body), _) => Kind::Struct(fields(body, how.as_deref())?),
         ("struct", None, Some((n, all))) => Kind::Tuple(n, all),
         ("struct", None, None) => Kind::Unit,
-        ("enum", Some(body), _) => Kind::Enum(variants(body, how.as_deref())?),
+        ("enum", Some(body), _) => Kind::Enum(variants(body, how.as_deref(), a.0.contains_key("untagged"))?),
         _ => return Err(format!("{ident} has to be a struct or an enum")),
     };
     if how.is_some() && matches!(kind, Kind::Tuple(..) | Kind::Unit) {
