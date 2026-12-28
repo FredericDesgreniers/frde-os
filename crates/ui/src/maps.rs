@@ -13,7 +13,7 @@ const SPRITE_ROOM: usize = 16 << 20;
 /// No map needs more names, and no more are looked at to find them.
 const NAMES: usize = 160;
 const TRIED: usize = 3000;
-/// How much work all tiles in one picture may take together, as `Ink` counts it. A large screen full
+/// How much work all tiles of all maps on a page may take together each time it's drawn, as `Ink` counts it. A large screen full
 /// of the densest city takes less than half.
 const PICTURE_WORK: u32 = 64_000_000;
 /// Between two names.
@@ -34,6 +34,8 @@ pub struct Maps {
     sheets: BTreeMap<String, Sheet>,
     sprites: BTreeMap<(Box<str>, Style, i32, i32), Sprite>,
     sprite_room: usize,
+    /// Which maps of the page being drawn have a picture. The others are only land.
+    pictured: Vec<String>,
     /// The maps of the page that was laid out last.
     shown: Vec<View>,
     /// Goes up when a map would look different.
@@ -86,15 +88,34 @@ impl Maps {
         self.version
     }
 
+    /// A page is drawn, on a screen of this size, with these maps in sight. There is room for two screens,
+    /// which is enough for all that aren't on top of each other. Who comes first stays, or a page
+    /// with too many would draw them all again each time.
+    pub(crate) fn picture<'a>(&mut self, maps: impl Iterator<Item = (&'a str, Rect)>, screen: Rect) {
+        self.pictured.clear();
+        let mut room = 2 * screen.w as i64 * screen.h as i64;
+        for (name, r) in maps {
+            let part = in_sight(r, screen);
+            let takes = part.w as i64 * part.h as i64;
+            if takes <= room {
+                room -= takes;
+                self.pictured.push(name.into());
+            }
+        }
+        // What was in sight before stays while there is room, for when it comes back.
+        let before = self.sheets.iter().filter(|(n, _)| !self.pictured.contains(n)).map(|(_, s)| s.px.len() as i64);
+        if before.sum::<i64>() > room || self.sheets.len() > 8 {
+            self.sheets.retain(|n, _| self.pictured.contains(n));
+        }
+    }
+
     fn ground(&mut self, name: &str, view: &View, still: bool, c: &mut Canvas, r: Rect, look: &MapLook) {
         let scale = c.scale();
         let at = r.times(scale);
         let screen = c.size.times(scale);
         let part = in_sight(at, screen);
-        // Maps that aren't in sight together take turns.
-        let kept: usize = self.sheets.iter().filter(|(n, _)| *n != name).map(|(_, s)| s.px.len()).sum();
-        if kept + (part.w * part.h) as usize > 2 * (screen.w * screen.h) as usize || self.sheets.len() > 4 {
-            self.sheets.retain(|n, _| n == name);
+        if !self.pictured.iter().any(|n| n == name) {
+            return c.fill(r, look.land);
         }
         let sheet = self.sheets.entry(name.into()).or_default();
         let old = sheet.world > 0.0 && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
@@ -103,13 +124,16 @@ impl Maps {
             sheet.grown(view, c, r, look);
             return;
         }
-        sheet.follow(view, part, scale, &mut self.atlas, look);
+        sheet.follow(view, part, scale, &mut self.atlas, look, PICTURE_WORK / self.pictured.len() as u32);
         for y in 0..sheet.h {
             c.copy(at.x + part.x, at.y + part.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
         }
     }
 
     fn names(&mut self, name: &str, view: &View, fonts: &mut Fonts, c: &mut Canvas, r: Rect, look: &MapLook) {
+        if !self.pictured.iter().any(|n| n == name) {
+            return;
+        }
         let key = Some((*view, self.version, c.scale()));
         let known = self.sheets.get_mut(name).filter(|s| s.named == key).map(|s| core::mem::take(&mut s.names));
         let names = known.unwrap_or_else(|| self.find_names(view, fonts));
@@ -402,7 +426,7 @@ struct Sheet {
 
 impl Sheet {
     /// Show this now, with as little work as possible.
-    fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook) {
+    fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook, mut work: u32) {
         let world = view.world() * scale as f64;
         let (w, h) = (part.w, part.h);
         // Down to a whole pixel, so that what is there can stay.
@@ -431,7 +455,6 @@ impl Sheet {
             }
         }
         self.from = from;
-        let mut work = PICTURE_WORK;
         for r in stale.into_iter().filter(|r| !r.is_empty()) {
             self.render(r, view.depth(), scale, atlas, look, &mut work);
         }
@@ -695,6 +718,7 @@ mod tests {
 
     fn drawn(fonts: &mut Fonts, r: Rect, view: &View) -> Vec<u32> {
         let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+        fonts.maps().picture([("map", r)].into_iter(), SCREEN);
         draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), fonts, r, "map", view, true, false);
         px
     }
@@ -738,38 +762,5 @@ mod tests {
         let mut all: Vec<_> = (0..50_000).map(|i| (first(i), alloc::format!("{i}"))).collect();
         all.sort_by_key(|a| a.0);
         assert!(wanted.best().into_iter().map(|(f, n)| (f, String::from(n.text))).eq(all.into_iter().take(TRIED)), "the same as if all were kept");
-    }
-
-    /// A street with a long name at a slant takes a large picture, and a tile can have thousands.
-    #[test]
-    fn pictures_of_names_only_take_so_much() {
-        let mut fonts = Fonts::new();
-        let view = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 2.0 }, 300, 200);
-        let style = Style { font: Font::Regular, size: 13, even: false };
-        let around = Rect::new(0, 0, 100, 100);
-        let names = (0..60).map(|i| Name { text: alloc::format!("{i} {}", "Long ".repeat(15)).into(), style, color: 0, on: (50, 50), at: (50, 50), slant: 45, dot: false, room: 0, around }).collect();
-        fonts.maps().sheets.insert("map".into(), Sheet { names, named: Some((view, 0, 2)), ..Default::default() });
-        let mut px = vec![0; (4 * SCREEN.w * SCREEN.h) as usize];
-        draw_names(&mut Canvas::sharp(&mut px, SCREEN.w, SCREEN.h, 2 * SCREEN.w as usize, 2), &mut fonts, SCREEN, "map", &view, true);
-        assert!(px.iter().any(|p| *p != 0));
-        let m = fonts.maps();
-        let size = |s: &Sprite| s.ink.len() + s.halo.len();
-        let (kept, one) = (m.sprites.values().map(size).sum::<usize>(), m.sprites.values().map(size).max().unwrap());
-        assert!(one * 60 > 2 * SPRITE_ROOM && kept <= SPRITE_ROOM + one, "{kept} and {one}");
-    }
-
-    /// Many large maps on one page take no more than two screens together.
-    #[test]
-    fn pictures_of_many_maps_are_not_all_kept() {
-        let mut fonts = Fonts::new();
-        fonts.maps();
-        let view = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 2.0 }, 300, 4000);
-        for name in ["a", "b", "c", "d"] {
-            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
-            draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, Rect::new(0, 0, 300, 4000), name, &view, true, false);
-            assert!(px.iter().all(|p| *p != 0));
-            let kept: usize = fonts.maps().sheets.values().map(|s| s.px.len()).sum();
-            assert!(kept <= 2 * px.len());
-        }
     }
 }

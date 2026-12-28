@@ -534,7 +534,7 @@ impl<'a> Ctx<'a> {
                 Kind::Canvas(n)
             }
             Kind::Map(m) => {
-                h = crate::geo::HEIGHT;
+                h = px(place.height).unwrap_or(crate::geo::HEIGHT);
                 base = h;
                 Kind::Map(m)
             }

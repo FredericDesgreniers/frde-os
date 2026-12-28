@@ -182,33 +182,6 @@ mod tests {
         assert_eq!(a.source(id(9, 5, 5)), None);
     }
 
-    /// If what is on the screen is too much, some of it stays away instead of being asked for forever.
-    #[test]
-    fn what_is_on_the_screen_does_not_push_itself_out() {
-        let mut a = Atlas::default();
-        let all: Vec<TileId> = (0..30).map(|i| id(9, i, 0)).collect();
-        let mut asked = 0;
-        for _ in 0..200 {
-            let Some(id) = a.next(all.iter().copied()) else { break };
-            asked += 1;
-            // As if each took a tenth of the room.
-            a.weight += ROOM / 10;
-            if !a.put(id, Some(b"")) {
-                a.weight -= ROOM / 10;
-            } else if let Some(k) = a.kept.get_mut(&id) {
-                k.weight += ROOM / 10;
-            }
-            assert!(a.weight <= ROOM);
-        }
-        assert_eq!(asked, 30, "once each");
-        assert!((8..=10).contains(&(a.kept.len() - 1)));
-        // What is elsewhere makes room.
-        a.pass(WAIT.1);
-        assert_eq!(a.next([id(9, 100, 0)].into_iter()), Some(id(9, 100, 0)));
-        a.weight += ROOM / 10;
-        assert!(a.put(id(9, 100, 0), Some(b"")));
-    }
-
     #[test]
     fn only_so_much_is_kept_and_the_world_always() {
         let mut a = Atlas::default();

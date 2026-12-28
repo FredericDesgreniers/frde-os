@@ -363,19 +363,18 @@ fn a_map_follows_nobody() {
     let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
     i.online();
     let mut c = Carrier::new(SERVICES);
-    let now = i.now();
-    c.part(&mut i.net, now, (1, 0, 0));
-    for _ in 0..50_000 {
-        i.step(4);
+    // The first is there, so all of the way to it works, and the second has moved.
+    for (part, comes) in [((2, 0, 0), Some(b"a tile".to_vec())), ((1, 0, 0), None)] {
         let now = i.now();
-        c.finished(&mut i.net, now);
-        let came = c.parts();
-        if !came.is_empty() {
-            assert_eq!(came, [((1, 0, 0), None)]);
-            return;
-        }
+        c.part(&mut i.net, now, part);
+        let came = (0..50_000).find_map(|_| {
+            i.step(4);
+            let now = i.now();
+            c.finished(&mut i.net, now);
+            c.parts().pop()
+        });
+        assert_eq!(came, Some((part, comes)));
     }
-    panic!("it never finished");
 }
 
 #[test]

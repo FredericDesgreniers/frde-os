@@ -584,7 +584,6 @@ impl<'a> Fields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
 
     /// It's built in, so it has to be good.
     #[test]
@@ -604,74 +603,6 @@ mod tests {
         }
         assert_eq!(Tile::read(b"<html>Too many requests</html>"), Err(Damaged));
         assert_eq!(Tile::read(b""), Ok(Tile::default()));
-    }
-
-    /// A tile with one area that zigzags this often, in two bytes each time.
-    fn zigzag(times: u32) -> Vec<u8> {
-        let number = |mut n: u32, out: &mut Vec<u8>| {
-            while n > 127 {
-                out.push(n as u8 | 128);
-                n >>= 7;
-            }
-            out.push(n as u8);
-        };
-        let field = |n: u8, value: &[u8], out: &mut Vec<u8>| {
-            out.push(n << 3 | 2);
-            number(value.len() as u32, out);
-            out.extend(value);
-        };
-        let (mut line, mut feature, mut layer, mut tile) = (vec![9, 0, 0], vec![3 << 3, 3], vec![], vec![]);
-        number(times << 3 | 2, &mut line);
-        (0..times).for_each(|i| line.extend([i as u8 % 2 + 1, 2]));
-        field(4, &line, &mut feature);
-        field(1, b"water", &mut layer);
-        field(2, &feature, &mut layer);
-        field(3, &layer, &mut tile);
-        tile
-    }
-
-    #[test]
-    fn a_tile_can_only_cost_so_much() {
-        assert_eq!(Tile::read(&zigzag(1000)).unwrap().points.len(), 1001);
-        assert_eq!(Tile::read(&zigzag(MOST_POINTS as u32 + 1)), Err(Damaged));
-    }
-
-    /// What it takes to keep is what it says, also after most of its names were left out.
-    #[test]
-    fn a_tile_weighs_what_it_keeps() {
-        let field = |n: u8, value: &[u8]| {
-            let mut out = vec![n << 3 | 2];
-            let mut long = value.len();
-            while long > 127 {
-                out.push(long as u8 | 128);
-                long >>= 7;
-            }
-            out.push(long as u8);
-            out.extend(value);
-            out
-        };
-        let place = field(2, &[field(2, &[0, 0, 1, 0]), vec![3 << 3, 1], field(4, &[9, 2, 2])].concat());
-        let layer = [field(1, b"place"), place.repeat(100_000), field(3, b"class"), field(3, b"name"), field(4, &field(1, b"city"))].concat();
-        let tile = Tile::read(&field(3, &layer)).unwrap();
-        assert_eq!((tile.labels.len(), tile.labels.capacity()), (MOST_LABELS, MOST_LABELS));
-        assert!(tile.weight() < MOST_LABELS * 100);
-    }
-
-    /// Everything in a tile can share one value, which is read again for each.
-    #[test]
-    fn what_many_things_share_is_short() {
-        let named = |name: &str| {
-            let field = |n: u8, value: &[u8]| {
-                let mut out = vec![n << 3 | 2, value.len() as u8 & 127 | 128, (value.len() >> 7) as u8];
-                out.extend(value);
-                out
-            };
-            let place = [field(2, &[0, 0, 1, 1]), vec![3 << 3, 1], field(4, &[9, 2, 2])].concat();
-            let says = |text: &str| field(4, &field(1, text.as_bytes()));
-            let layer = [field(1, b"place"), field(2, &place), field(3, b"class"), field(3, b"name"), says("city"), says(name)].concat();
-            Tile::read(&field(3, &layer)).unwrap().labels.len()
-        };
-        assert_eq!((named("Paris"), named(&"a ".repeat(120)), named(&"a ".repeat(LONGEST_VALUE / 2))), (1, 1, 0));
     }
 
     #[test]

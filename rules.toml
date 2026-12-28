@@ -612,79 +612,93 @@ test = "crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere"
 [[rule]]
 rule = "Nothing about maps follows a redirect"
 file = "crates/effects/src/lib.rs"
-code = "only_here: true"
-without = "only_here: false"
+code = "Request { only_here: true, ..Request::get(&url) }"
+without = "Request::get(&url)"
 test = "crates/sim/tests/effects.rs a_map_follows_nobody"
 
 [[rule]]
 rule = "How much work it is to draw a tile of a map is limited, whatever is in it"
 file = "crates/ui/src/ink.rs"
-code = "if self.work == 0 {"
-without = "if self.work == 0 && false {"
-test = "crates/ui/src/lib.rs ink::tests::it_only_does_so_much"
+code = "self.work == 0"
+without = "false"
+test = "crates/sim/tests/worst.rs a_tile_only_takes_so_much_work"
+
+[[rule]]
+rule = "All tiles of all maps on a page only take so much work together"
+file = "crates/ui/src/maps.rs"
+code = "*work -= most - ink.work"
+without = "()"
+test = "crates/sim/tests/worst.rs a_picture_only_takes_so_much_work"
+
+[[rule]]
+rule = "What is kept of all maps on a page together is at most two screens"
+file = "crates/ui/src/maps.rs"
+code = "takes <= room"
+without = "true"
+test = "crates/sim/tests/worst.rs maps_on_top_of_each_other_share_the_room"
 
 [[rule]]
 rule = "What is kept of a map is never larger than the screen, however large a view makes it"
 file = "crates/ui/src/maps.rs"
-code = "let size = long.min(room);"
-without = "let size = long;"
-test = "crates/ui/src/lib.rs maps::tests::a_picture_is_never_larger_than_the_screen"
+code = "long.min(room)"
+without = "long"
+test = "crates/sim/tests/worst.rs a_picture_is_never_larger_than_the_screen"
 
 [[rule]]
 rule = "The shapes on a map only take so much work to draw, whatever way they go"
 file = "crates/ui/src/geo.rs"
-code = "if takes > *work {"
-without = "if false {"
-test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
+code = "takes > *work"
+without = "false"
+test = "crates/sim/tests/worst.rs shapes_only_take_so_much_work"
 
 [[rule]]
 rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
 file = "crates/ui/src/geo.rs"
-code = "let takes = ((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS;"
-without = "let takes = 0.0;"
-test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
+code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS"
+without = "0.0"
+test = "crates/sim/tests/worst.rs shapes_only_take_so_much_work"
 
 [[rule]]
 rule = "Of thousands of names on a map, only the first are ever kept"
 file = "crates/ui/src/maps.rs"
 code = "self.names.len() >= 2 * TRIED"
-without = "self.names.len() >= 2 * TRIED && false"
-test = "crates/ui/src/lib.rs maps::tests::only_the_first_names_are_kept"
+without = "false"
+test = "crates/sim/tests/worst.rs only_the_first_names_are_kept"
 
 [[rule]]
 rule = "The pictures of names on maps only take so much memory together"
 file = "crates/ui/src/maps.rs"
-code = "|| self.sprite_room > SPRITE_ROOM"
-without = ""
-test = "crates/ui/src/lib.rs maps::tests::pictures_of_names_only_take_so_much"
+code = "self.sprite_room > SPRITE_ROOM"
+without = "false"
+test = "crates/sim/tests/worst.rs pictures_of_names_only_take_so_much"
 
 [[rule]]
 rule = "What is left out of a tile of a map doesn't keep its memory"
 file = "crates/map/src/tile.rs"
-code = "tile.labels.shrink_to_fit();"
-without = ""
-test = "crates/map/src/lib.rs tile::tests::a_tile_weighs_what_it_keeps"
+code = "tile.labels.shrink_to_fit()"
+without = "()"
+test = "crates/map/tests/tiles.rs a_tile_weighs_what_it_keeps"
 
 [[rule]]
 rule = "Tiles that are on the screen don't push each other out, or they would be asked for forever"
 file = "crates/map/src/atlas.rs"
-code = "&& !self.wanted.contains(k)"
-without = ""
-test = "crates/map/src/lib.rs atlas::tests::what_is_on_the_screen_does_not_push_itself_out"
+code = "!self.wanted.contains(k)"
+without = "true"
+test = "crates/map/tests/tiles.rs what_is_on_the_screen_does_not_push_itself_out"
 
 [[rule]]
 rule = "Long values in a tile of a map aren't read, because everything in it can share them"
 file = "crates/map/src/tile.rs"
 code = "v.len() <= LONGEST_VALUE"
-without = "v.len() <= LONGEST_VALUE || true"
-test = "crates/map/src/lib.rs tile::tests::what_many_things_share_is_short"
+without = "true"
+test = "crates/map/tests/tiles.rs what_many_things_share_is_short"
 
 [[rule]]
 rule = "How many points a tile of a map can have is limited"
 file = "crates/map/src/tile.rs"
 code = "self.points.len() > MOST_POINTS"
-without = "self.points.len() > MOST_POINTS && false"
-test = "crates/map/src/lib.rs tile::tests::a_tile_can_only_cost_so_much"
+without = "false"
+test = "crates/map/tests/tiles.rs a_tile_can_only_cost_so_much"
 
 [[rule]]
 rule = "Where a map is goes into the log once a hand lets go of it, not all the way there"

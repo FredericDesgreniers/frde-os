@@ -316,7 +316,13 @@ impl Scene {
 
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
-        canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, (area.x, area.y - scroll)))
+        let (by, screen) = ((area.x, area.y - scroll), canvas.size);
+        let mut maps = vec![];
+        maps_in_sight(&self.ops, area.intersect(&screen), by, &mut maps);
+        if let Some(m) = &mut fonts.maps {
+            m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), screen.times(canvas.scale()));
+        }
+        canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, by))
     }
 
     /// The shadows of the cards, from before they are drawn. They fall past the sides of the page.
@@ -345,6 +351,21 @@ impl Scene {
     pub fn draw_ring(&self, c: &mut Canvas, by: (i32, i32), t: &Theme) {
         if let Some((r, radius)) = self.ring {
             c.ring(Rect { x: r.x + by.0, y: r.y + by.1, ..r }, radius, RING, t.accent);
+        }
+    }
+}
+
+/// The maps that show in this part of the screen, and where they are.
+fn maps_in_sight<'a>(ops: &'a [Op], seen: Rect, by: (i32, i32), out: &mut Vec<(&'a str, Rect)>) {
+    for op in ops {
+        let (Op::Map { rect, .. } | Op::Group { rect, .. }) = op else { continue };
+        let r = Rect { x: rect.x + by.0, y: rect.y + by.1, ..*rect };
+        let part = r.intersect(&seen);
+        match op {
+            _ if part.is_empty() => {}
+            Op::Map { name, names: false, .. } => out.push((name, r)),
+            Op::Group { ops, .. } => maps_in_sight(ops, part, (r.x, r.y), out),
+            _ => {}
         }
     }
 }

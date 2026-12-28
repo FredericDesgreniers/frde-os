@@ -457,7 +457,10 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         return Some(evil(rng));
     }
     let r = if head.contains("Host: tiles.openfreemap.org\r\n") && path != "/planet" {
-        // Someone else has it now.
+        // Someone else has it now, except for a few.
+        if path.contains("/2/") {
+            return Some(plain("200 OK", "a tile").into());
+        }
         "HTTP/1.1 302 Found\r\nLocation: http://a.test/page\r\nContent-Length: 0\r\n\r\n".into()
     } else if path == "/planet" {
         plain("200 OK", r#"{"tiles": ["https://tiles.openfreemap.org/planet/new/{z}/{x}/{y}.pbf"]}"#)
@@ -582,7 +585,7 @@ fn dns_answer(q: &[u8]) -> Option<Vec<u8>> {
         at += 1 + len;
     }
     let name = name.join(".");
-    let exists = name.ends_with(".test") && name != "missing.test";
+    let exists = (name.ends_with(".test") && name != "missing.test") || SITES.contains(&name.as_str());
     let mut a = q[..at + 5].to_vec();
     a[2] = 0x81;
     a[3] = if exists { 0x80 } else { 0x83 };
