@@ -333,11 +333,12 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - `map` (`crates/map`) reads tiles and knows where things are, `ui` draws them, and `effects` gets them, at
   most 4 at a time, without following a redirect. In a browser each tab gets its own. A tile is refused if it's
   damaged or has more than 600 000 points, and values longer than 256 bytes are left out. Drawing a tile stops after
-  8 million steps for each 512 pixels, about ten times what the densest city takes.
+  8 million steps for each 512 pixels, about ten times what the densest city takes, and all maps on a page together after 64 million.
 - Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
 - Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
 - A map has at most 300 markers, and a view 4 maps. It's at most 4000 units wide and high, and of its picture only as
-  much is kept as fits on the screen, for all maps together at most twice that. If the shapes on a map are too much
+  much is kept as fits on the screen, for all maps together at most twice that. Maps on top of
+  each other that don't fit in there are plain. If the shapes on a map are too much
   work to draw, they lose their fine corners, and then some are left out.
 - `assets/map/world.pbf` is the map that is built in. It's made from
   [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
