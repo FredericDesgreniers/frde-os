@@ -10,7 +10,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_effects::Carrier;
+use fos_effects::{Carrier, Part};
 use fos_harness::{EffectResult, Start};
 use fos_net::{Mac, Net};
 
@@ -157,5 +157,13 @@ impl Network {
 
     pub fn finished(&mut self, now: u64) -> Vec<(u64, EffectResult)> {
         self.carrier.finished(&mut self.net, now)
+    }
+
+    /// Get part of a map. What came of it is in `parts` later.
+    pub fn part(&mut self, now: u64, part: Part) {
+        self.carrier.part(&mut self.net, now, part);
+    }
+    pub fn parts(&mut self) -> Vec<(Part, Option<Vec<u8>>)> {
+        self.carrier.parts()
     }
 }

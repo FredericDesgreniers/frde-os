@@ -1,7 +1,8 @@
 //! From a command to a server and back, over a network that misbehaves: the
 //! real harness, the code that carries out its effects, and our network stack.
-use fos_effects::Carrier;
+use fos_effects::{Carrier, Part, To, Wire, STREETS};
 use fos_harness::*;
+use fos_net::{Failure, Request, Response};
 use fos_sim::{disk::SimDisk, net::*, Rng};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,6 +257,99 @@ fn hostile(seeds: std::ops::Range<u64>) {
 }
 #[test] fn hostile_a() { hostile(0..150) }
 #[test] fn hostile_b() { hostile(1000..1150) }
+
+/// A way out where the test is the server.
+#[derive(Default)]
+struct Post {
+    asked: Vec<(u64, To, Request)>,
+    came: Vec<(u64, Result<Response, Failure>)>,
+}
+impl Wire for Post {
+    fn start(&mut self, _: u64, id: u64, to: To, request: Request) {
+        self.asked.push((id, to, request));
+    }
+    fn keep(&mut self, _: u64, wanted: impl Fn(u64) -> bool) {
+        self.asked.retain(|a| wanted(a.0));
+    }
+    fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
+        std::mem::take(&mut self.came)
+    }
+}
+impl Post {
+    /// Answer all that was asked, and return the addresses.
+    fn serve(&mut self, answer: impl Fn(&str) -> (u16, Vec<u8>)) -> Vec<String> {
+        std::mem::take(&mut self.asked).into_iter().map(|(id, to, r)| {
+            assert!((STREETS..1 << 53).contains(&id) && to == To::Streets && r.method == "GET" && r.headers.is_empty() && r.body.is_empty());
+            let (status, body) = answer(&r.url);
+            self.came.push((id, Ok(Response { status, headers: vec![], body, truncated: false })));
+            r.url
+        }).collect()
+    }
+}
+
+const PLANET: &str = "https://tiles.openfreemap.org/planet";
+fn about(tiles: &str) -> Vec<u8> {
+    serde_json::json!({"tiles": [tiles]}).to_string().into_bytes()
+}
+
+/// Parts of maps come from the newest edition, and no effect gets in their way.
+#[test]
+fn streets_come_from_the_newest_edition() {
+    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let newest = |url: &str| (200, if url == PLANET { about(&format!("{PLANET}/2026_a/{{z}}/{{x}}/{{y}}.pbf")) } else { url.into() });
+    let parts: [Part; 2] = [(1, 0, 1), (14, 8000, 5000)];
+    parts.iter().for_each(|p| c.part(&mut net, 0, *p));
+    assert_eq!(net.serve(newest), [PLANET], "it asks once");
+    // No effect waits for these, and they go on all the same.
+    assert_eq!(c.finished(&mut net, 0), []);
+    c.keep(&mut net, 0, |_| false);
+    assert_eq!(net.serve(newest), [format!("{PLANET}/2026_a/1/0/1.pbf"), format!("{PLANET}/2026_a/14/8000/5000.pbf")]);
+    assert_eq!(c.finished(&mut net, 0), []);
+    assert_eq!(c.parts(), parts.map(|(z, x, y)| ((z, x, y), Some(format!("{PLANET}/2026_a/{z}/{x}/{y}.pbf").into_bytes()))));
+    assert_eq!(c.parts(), []);
+    // It knows the edition for a day.
+    c.part(&mut net, 86_000_000, (2, 1, 1));
+    assert_eq!(net.serve(newest).len(), 1);
+    c.finished(&mut net, 86_000_000);
+    c.parts();
+    c.part(&mut net, 86_400_000, (2, 1, 1));
+    assert_eq!(net.serve(|_| (500, vec![])), [PLANET]);
+    c.finished(&mut net, 86_400_000);
+    assert_eq!(c.parts(), [((2, 1, 1), None)], "whoever waits hears that it went wrong");
+    // Or until that is gone.
+    c.part(&mut net, 86_400_000, (2, 1, 1));
+    net.serve(newest);
+    c.finished(&mut net, 86_400_000);
+    net.serve(|_| (404, b"no".to_vec()));
+    c.finished(&mut net, 86_400_000);
+    assert_eq!(c.parts(), [((2, 1, 1), None)]);
+    c.part(&mut net, 86_400_000, (2, 1, 1));
+    assert_eq!(net.serve(newest), [PLANET]);
+}
+
+/// The server that says where the map is can't send us anywhere else.
+#[test]
+fn a_map_can_not_lead_elsewhere() {
+    for tiles in [
+        "https://evil.test/planet/a/{z}/{x}/{y}.pbf", "http://tiles.openfreemap.org/planet/a/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/../x/{z}/{x}/{y}.pbf", "https://tiles.openfreemap.org/planet@evil.test/a/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/a?x=/{z}/{x}/{y}.pbf", "https://tiles.openfreemap.org/planet//{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/a", "", "{z}",
+    ] {
+        let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+        c.part(&mut net, 0, (1, 0, 0));
+        net.serve(|_| (200, about(tiles)));
+        c.finished(&mut net, 0);
+        assert_eq!((net.asked.len(), c.parts()), (0, vec![((1, 0, 0), None)]), "{tiles}");
+    }
+    for junk in ["[]", "{\"tiles\": 7}", "{\"tiles\": []}", "\u{0}"] {
+        let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+        c.part(&mut net, 0, (1, 0, 0));
+        net.serve(|_| (200, junk.into()));
+        c.finished(&mut net, 0);
+        assert_eq!(c.parts(), [((1, 0, 0), None)], "{junk}");
+    }
+}
 
 #[test]
 fn replay() {

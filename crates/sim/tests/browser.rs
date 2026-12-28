@@ -366,6 +366,7 @@ fn number(e: &Event) -> usize {
         Event::Back => 22,
         Event::Choose(..) => 23,
         Event::Stand(..) => 24,
+        Event::Zoom(..) => 25,
     }
 }
 
@@ -373,7 +374,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 25];
+    let mut sent = [0; 26];
     let mut moved = 0;
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
@@ -389,12 +390,13 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(25) {
+            let e = match rng.below(26) {
+                25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),
                 22 => Event::Back,
-                what @ 23.. => {
+                what @ (23 | 24) => {
                     let i = rng.below(p.m().words().len() as u64 + 1) as usize;
                     let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
                     let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
@@ -1150,4 +1152,62 @@ fn the_page_knows_where_texts_are() {
     assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
     tap(&mut p, left[0]);
     assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "it went to an input");
+}
+
+const WORLD: &[u8] = include_bytes!("../../../assets/map/world.pbf");
+
+/// The page gets the streets of a map, and hands in what came.
+#[test]
+fn a_map_gets_its_streets_through_the_page() {
+    let mut p = Page::new(1);
+    p.show(json!({"type": "map", "center": [48.86, 2.35], "zoom": 6}));
+    p.run(1);
+    assert!(p.m().state().effects.is_empty(), "nothing in the log waits for them");
+    let step = |p: &mut Page| {
+        p.step().unwrap();
+        std::mem::take(&mut p.waiting)
+    };
+    // The page of the test says that nothing exists, so it asks again after a while.
+    p.up += 60_000;
+    let asked = step(&mut p);
+    let [(id, r)] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(r.url, "https://tiles.openfreemap.org/planet");
+    let ok = |id: u64| Event::Answer { id, status: 200, headers: vec![], truncated: false };
+    let about = json!({"tiles": ["https://tiles.openfreemap.org/planet/2026/{z}/{x}/{y}.pbf"]}).to_string();
+    p.event(ok(*id), about.as_bytes()).unwrap();
+    let asked = step(&mut p);
+    assert_eq!(asked.len(), 4, "a few at a time");
+    assert!(asked.iter().all(|(_, r)| r.url.starts_with("https://tiles.openfreemap.org/planet/2026/5/")), "{asked:?}");
+    let before = p.m().frame().0.to_vec();
+    let events = p.m().state().events;
+    p.event(ok(asked[0].0), WORLD).unwrap();
+    p.event(ok(asked[1].0), b"junk").unwrap();
+    p.event(Event::Failed { id: asked[2].0, reason: "it can't be reached".into() }, b"").unwrap();
+    // Nobody asked for this one, and this one twice.
+    p.event(ok((1 << 52) + 4000), WORLD).unwrap();
+    p.event(ok(asked[0].0), b"junk").unwrap();
+    assert!(!step(&mut p).is_empty(), "it asks for more");
+    assert!(p.m().frame().0 != before);
+    assert_eq!(p.m().state().events, events);
+}
+
+/// Two fingers and a wheel with Ctrl held come closer, and the page knows where the maps are.
+#[test]
+fn two_fingers_zoom_a_map() {
+    let mut p = Page::new(1);
+    p.show(json!({"type": "column", "children": [{"type": "map", "center": [10, 10], "zoom": 4}, {"type": "text", "text": "x"}]}));
+    p.up += 16;
+    let (now, up) = (NOW + p.up, p.up);
+    let maps = p.m().step(now, up).unwrap().maps.expect("they are new");
+    let [r] = maps[..] else { panic!("{maps:?}") };
+    let (x, y) = (r.x + r.w / 3, r.y + r.h / 3);
+    p.event(Event::Zoom(x, y, 60), b"").unwrap();
+    p.event(Event::Zoom(x, y, 40), b"").unwrap();
+    p.event(Event::Zoom(-50, i32::MAX, i32::MIN), b"").unwrap();
+    p.run(60);
+    let (to, _) = &p.m().state().views["Box"].maps["map"];
+    assert!((to.zoom - 5.0).abs() < 0.001, "{to:?}");
+    let now = p.m().state().events;
+    p.run(60);
+    assert_eq!(p.m().state().events, now);
 }

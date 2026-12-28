@@ -130,7 +130,7 @@ impl Shell {
         let i = self.hit_at(x, y)?;
         let hit = &self.scene.hits[i];
         match &hit.target {
-            Target::Button { .. } => Some((Aim::Page(Things::of(&self.scene).get(i)?), lit(On::Page, hit.rect, hit.radius))),
+            Target::Button { .. } | Target::Zoom { .. } => Some((Aim::Page(Things::of(&self.scene).get(i)?), lit(On::Page, hit.rect, hit.radius))),
             _ => None,
         }
     }
@@ -146,7 +146,9 @@ impl Shell {
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
         (self.hand.caught, self.hand.began) = (false, None);
-        let Some((aim, lit)) = self.aim(x, y) else { return self.land(x, y, state) };
+        let Some((aim, lit)) = self.aim(x, y) else {
+            return if self.takes_map(x, y) { None } else { self.land(x, y, state) };
+        };
         self.clicked = None;
         self.let_go();
         self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y))).filter(|_| lit.on == On::Page);
@@ -158,6 +160,10 @@ impl Shell {
     /// It came up again. Elsewhere, nothing happens, because someone thought better of it.
     pub fn up(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.let_go();
+        // A map that wasn't pulled along was pressed.
+        if let Some(pulled) = self.drops_map() {
+            return if pulled { None } else { self.click(x, y, state) };
+        }
         let (aim, _) = self.hand.holds.take()?;
         self.pressed.much.aim(0);
         self.sync(state);
@@ -183,6 +189,7 @@ impl Shell {
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
         self.let_go();
         self.hand.finger = at.map(|at| (at, 0));
+        self.stops_map(at.is_some());
         if at.is_some() {
             self.hand.caught = self.hand.moving_ms > 0;
             self.hand.began = at.map(|(x, y)| self.under(x, y));
@@ -328,7 +335,7 @@ impl Shell {
         let hits = &self.scene.hits;
         hits.iter().rposition(|h| h.rect.contains(x, y)).or_else(|| {
             let far = |r: &Rect| (r.x - x).max(x - r.x - r.w + 1).max(0) + (r.y - y).max(y - r.y - r.h + 1).max(0);
-            let near = hits.iter().enumerate().filter(|(_, h)| !h.rect.is_empty() && large(h.rect).contains(x, y) && !matches!(h.target, Target::Canvas { .. }));
+            let near = hits.iter().enumerate().filter(|(_, h)| !h.rect.is_empty() && large(h.rect).contains(x, y) && !matches!(h.target, Target::Canvas { .. } | Target::Map { .. }));
             near.min_by_key(|(_, h)| far(&h.rect)).map(|(i, _)| i)
         })
     }

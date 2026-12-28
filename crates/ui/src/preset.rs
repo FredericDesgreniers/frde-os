@@ -156,6 +156,7 @@ impl<'a> Ctx<'a> {
             Node::Icon(i) => Item::new(Kind::Icon(i), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
+            Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
 
             Node::Column { children } => stack(GAP, all(children)),
             Node::Row { children } => {

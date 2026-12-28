@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use fos_app::{Change, Input, Press};
-use fos_ui::Node;
+use fos_ui::{Node, Spot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -145,6 +145,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
+    /// Move a map that is on a view. Without a `zoom` it stays as close as it is.
+    #[serde(rename = "map.move")]
+    MapMove {
+        name: String,
+        #[serde(default = "map", skip_serializing_if = "is_map")]
+        map: String,
+        center: (f64, f64),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zoom: Option<f64>,
+    },
     #[serde(rename = "view.delete")]
     ViewDelete { name: String },
     /// Press a key in an app.
@@ -257,6 +267,7 @@ impl Command {
             AppInstall { name } => format!("Install {name}"),
             ViewOpen { name, .. } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
+            MapMove { name, center, .. } => format!("{name}: move the map to {}, {}", center.0, center.1),
             ThemeSet { name } => format!("Use the {name} theme"),
             Tour { on: true } => "Start the tour".into(),
             Tour { on: false } => "End the tour".into(),
@@ -403,6 +414,14 @@ pub enum Body {
     ScreenOpened,
     ScreenClosed,
     ViewDeleted { name: String },
+    /// Where a map on a view looks now, and where it did by itself.
+    MapMoved {
+        name: String,
+        #[serde(default = "map", skip_serializing_if = "is_map")]
+        map: String,
+        to: Look,
+        home: Look,
+    },
     ThemeChanged { name: String },
     /// Someone new is shown around from the start, or that is over.
     Tour { on: bool },
@@ -442,6 +461,32 @@ pub enum Body {
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     Erased { path: String },
+}
+
+/// What is in the middle of a map, and how close it is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    pub center: (f64, f64),
+    pub zoom: f64,
+}
+
+impl From<Spot> for Look {
+    fn from(s: Spot) -> Look {
+        Look { center: (s.lat, s.lon), zoom: s.zoom }
+    }
+}
+impl From<Look> for Spot {
+    fn from(l: Look) -> Spot {
+        Spot { lat: l.center.0, lon: l.center.1, zoom: l.zoom }.tidy()
+    }
+}
+
+/// What a map is called that has no name.
+fn map() -> String {
+    "map".into()
+}
+fn is_map(name: &str) -> bool {
+    name == "map"
 }
 
 impl Event {

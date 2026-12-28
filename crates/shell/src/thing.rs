@@ -23,6 +23,8 @@ pub(crate) struct Thing {
 enum Does {
     Type(String),
     Act(Value),
+    /// A map by its name, or its buttons.
+    Look(String, i32),
     /// An app only numbers what can be pressed, and the next number may be another one's tomorrow.
     /// So it's known by what it and the page around it say.
     Call(Value),
@@ -61,6 +63,8 @@ impl<'a> Things<'a> {
         let hit = self.scene.hits.get(i)?;
         let does = match &hit.target {
             Target::Input { name, .. } => Does::Type(name.clone()),
+            Target::Map { name, .. } => Does::Look(name.clone(), 0),
+            Target::Zoom { map, by } => Does::Look(map.clone(), *by),
             Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL => Does::Call(action.clone()),
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
@@ -85,6 +89,7 @@ impl<'a> Things<'a> {
             Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name),
             Does::Act(action) => serde_json::to_string(action).unwrap_or_default(),
             Does::Type(name) => name.clone(),
+            Does::Look(map, by) => format!("{map} {by}"),
         })
     }
 

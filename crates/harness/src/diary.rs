@@ -84,6 +84,8 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
             EffectResult::Answer { status, .. } if *status != 200 => format!("A website answered {status}"),
             _ => return None,
         },
+        // Moving a map is looking around.
+        Body::MapMoved { .. } => return None,
         Body::EffectResolved { again: true, .. } => "Sent it again".into(),
         Body::Rewound { what: Some(what), .. } => format!("Put {what} back"),
         Body::Rewound { what: None, .. } => "Put everything back".into(),

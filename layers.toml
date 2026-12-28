@@ -29,9 +29,14 @@ attacks = [
     "crates/sim/tests/net.rs https_resists_quantum_computers",
 ]
 
+[fos-map]
+pure = true
+uses = ["libm"]
+attacks = ["crates/sim/tests/screen.rs hostile_tiles_a"]
+
 [fos-ui]
 pure = true
-uses = ["fontdue", "serde", "serde_json"]
+uses = ["fontdue", "fos-map", "serde", "serde_json"]
 attacks = ["crates/sim/tests/screen.rs fuzz_trees_a"]
 
 [fos-app]
@@ -53,7 +58,7 @@ attacks = [
 [fos-effects]
 pure = true
 uses = ["fos-harness", "fos-net", "serde_json"]
-attacks = ["crates/sim/tests/effects.rs hostile_a"]
+attacks = ["crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.rs hostile_a"]
 
 [fos-shell]
 pure = true

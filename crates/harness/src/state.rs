@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Input;
-use fos_ui::{Data, FileRow, Node, TimerRow};
+use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -22,6 +22,8 @@ const ACT_SIZE: usize = 600;
 /// Keys this soon after each other are one act.
 const TYPING_MS: u64 = 60_000;
 const DID_KEPT: usize = 20;
+/// Maps of one view.
+const MAPS_KEPT: usize = 16;
 /// Files and views that can be brought back, of one request and of all that are over.
 const UNDO_KEPT: usize = 500;
 const UNDO_KEPT_OVER: usize = 1000;
@@ -75,6 +77,9 @@ pub struct View {
     /// Bytes it takes to keep.
     #[serde(default)]
     pub size: usize,
+    /// Where its maps were moved to, and where each looked by itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub maps: BTreeMap<String, (Look, Look)>,
     /// Only in old snapshots: what became `vars`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub data: Value,
@@ -90,6 +95,12 @@ pub const APP_REGAIN_MS: u64 = 5000;
 impl View {
     pub fn is_app(&self) -> bool {
         !self.code.is_empty()
+    }
+
+    /// Where someone moved this map of it to. That holds until the view itself looks elsewhere.
+    pub fn moved(&self, map: &Map) -> Option<Spot> {
+        let (to, home) = self.maps.get(map.id())?;
+        (*home == Look::from(map.says())).then(|| Spot::from(*to))
     }
     fn measure(&mut self) {
         self.size = self.code.len() + self.vars.to_string().len();
@@ -543,6 +554,15 @@ impl State {
             Actor::Press { view } => format!("{view}: pressed a button: {what}"),
             _ => what,
         };
+        // Pulling a map along takes many steps, and only where it ends matters.
+        if let (Body::MapMoved { name, map, .. }, Some(last)) = (&ev.body, self.acts.back_mut()) {
+            let same = |what: &str| what.split_once(" moved to ").map(|w| w.0) == Some(&*format!("{name}: {}", if map == "map" { "the map" } else { map }));
+            if same(&last.what) && last.changed.is_empty() {
+                (last.at, last.what) = (ev.at, what);
+                last.events = [self.events].into();
+                return;
+            }
+        }
         let mut act = Act { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
         act.add(changed);
         self.acts.push_back(act);
@@ -682,6 +702,7 @@ impl State {
                     event: self.events,
                     ticked: ev.at,
                     size: 0,
+                    maps: self.views.get(name).map(|v| v.maps.clone()).unwrap_or_default(),
                     data: Value::Null,
                 };
                 view.measure();
@@ -760,6 +781,16 @@ impl State {
                 for s in self.screens.values_mut().filter(|s| s.open.as_ref() == Some(name)) {
                     s.open = None;
                 }
+            }
+            Body::MapMoved { name, map, to, home } => {
+                self.change_view(name, |v| {
+                    // The names of maps that are gone don't pile up.
+                    if v.maps.len() >= MAPS_KEPT && !v.maps.contains_key(map) {
+                        v.maps.clear();
+                    }
+                    v.maps.insert(map.clone(), (*to, *home));
+                });
+                self.signal(json!({"type": "map", "name": name, "map": map, "center": to.center, "zoom": to.zoom}));
             }
             Body::ThemeChanged { name } => {
                 self.theme = name.clone();
@@ -1195,6 +1226,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),

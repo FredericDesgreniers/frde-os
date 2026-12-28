@@ -22,6 +22,7 @@ mod hand;
 mod history;
 mod pages;
 mod thing;
+mod travel;
 mod words;
 
 use alloc::{
@@ -36,11 +37,12 @@ pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When};
-use fos_ui::{fill_action, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme};
+use fos_ui::{fill_action, At, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme};
 use hand::{Glow, Hand, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
+use travel::{Here, Travel};
 pub use words::{Read, Role};
 use serde_json::Value;
 
@@ -280,6 +282,10 @@ pub struct Shell {
     /// Whether someone new has seen that it's a demo.
     welcomed: bool,
     outside: Option<Outside>,
+    /// What hands do to the maps on the page.
+    travel: Travel,
+    /// The time that the page was drawn for.
+    seen_now: u64,
 }
 
 impl Shell {
@@ -352,6 +358,8 @@ impl Shell {
             demo: None,
             welcomed: true,
             outside: None,
+            travel: Travel::default(),
+            seen_now: 0,
         }
     }
 
@@ -397,8 +405,8 @@ impl Shell {
     /// What pressing Enter would do, if a button has the focus.
     pub fn focused(&self) -> Option<&Value> {
         match &self.scene.hits.get(self.keys.page()?)?.target {
-            Target::Button { action, .. } | Target::Canvas { action, .. } => Some(action),
-            Target::Input { .. } => None,
+            Target::Button { action, .. } | Target::Canvas { action, .. } | Target::Map { action, .. } => Some(action),
+            Target::Input { .. } | Target::Zoom { .. } => None,
         }
     }
 
@@ -418,6 +426,7 @@ impl Shell {
         }
         self.scroll.arrive();
         if self.page != page {
+            self.travel = Travel::default();
             self.fields.clear();
             let deep = |p: &Page| match p {
                 Page::Home => 0,
@@ -553,6 +562,9 @@ impl Shell {
             self.toured = true;
             return Some(Command::Tour { on: false });
         }
+        if let Some(command) = self.rested(state) {
+            return Some(command);
+        }
         let away = state.open_on(self.screen).is_some() && !matches!(self.page, Page::View(_));
         if !away || self.left == Some(self.seen_open) {
             return None;
@@ -598,6 +610,9 @@ impl Shell {
         }
         if let Some(i) = self.play(key) {
             return Some(i);
+        }
+        if !self.agent.is_open() && self.steers_map(key) {
+            return None;
         }
         match key {
             Key::Agent if self.keys == Keys::Prompt => self.agent.set_open(!self.agent.is_open()),
@@ -921,14 +936,19 @@ impl Shell {
     /// `at` is where on the control the pointer was.
     fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
         let hit = self.scene.hits.get(i)?;
-        if matches!(hit.target, Target::Button { .. }) {
+        if matches!(hit.target, Target::Button { .. } | Target::Zoom { .. }) {
             self.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
             self.pressed.much.aim(0);
         }
         let place = match &hit.target {
             Target::Canvas { scale, .. } => {
                 let (x, y) = at.unwrap_or((hit.rect.w / 2, hit.rect.h / 2));
-                Some((x * scale[0].0 / scale[0].1, y * scale[1].0 / scale[1].1))
+                Some(At::Canvas(x * scale[0].0 / scale[0].1, y * scale[1].0 / scale[1].1))
+            }
+            Target::Map { view, corner, .. } => {
+                let (x, y) = at.map_or((view.w / 2, view.h / 2), |(x, y)| (x + corner.0, y + corner.1));
+                let (lat, lon) = view.place(x as f64, y as f64);
+                Some(At::Map(lat, lon))
             }
             _ => None,
         };
@@ -937,7 +957,14 @@ impl Shell {
                 self.keys = Keys::Page(i);
                 None
             }
-            Target::Button { action, .. } | Target::Canvas { action, .. } => {
+            Target::Zoom { map, by } => {
+                let (map, by) = (map.clone(), *by);
+                self.zoom_step(&map, by);
+                None
+            }
+            // There is nothing to press. It can only be moved.
+            Target::Map { action, .. } if action.is_null() => None,
+            Target::Button { action, .. } | Target::Canvas { action, .. } | Target::Map { action, .. } => {
                 self.led = match action["do"].as_str() {
                     Some("view.open") => action["name"].as_str().map(|n| Page::View(n.into())),
                     Some("view.close") => Some(Page::Home),
@@ -982,6 +1009,10 @@ impl Shell {
                         return None;
                     }
                     _ => {}
+                }
+                if let Some(At::Map(lat, lon)) = place {
+                    self.fields.insert("lat".into(), lat.to_string());
+                    self.fields.insert("lon".into(), lon.to_string());
                 }
                 let action = fill_action(action, &self.fields);
                 self.fields.clear();
@@ -1054,6 +1085,10 @@ impl Shell {
             let r = self.scene.hits[i].rect;
             self.grab(x, y);
             let intent = self.press(i, Some((px - r.x, py - r.y)), state);
+            if matches!(self.scene.hits.get(i).map(|h| &h.target), Some(Target::Map { .. })) {
+                self.twice(before, i, (px - r.x, py - r.y));
+                return intent;
+            }
             if matches!(self.scene.hits[i].target, Target::Input { .. }) {
                 self.point(x, y);
                 self.double(before);
@@ -1163,6 +1198,9 @@ impl Shell {
     /// can't go any further leaves it to what is around it.
     pub fn pan(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
         self.slides();
+        if self.pans_map(x, y, dx, dy) {
+            return;
+        }
         // Only a finger that came down on the timeline moves it. What goes on after it let go doesn't.
         if let Some(from) = self.finger_at().filter(|_| dx != 0) {
             if self.sliding.is_some() || self.grab(from.0, from.1) {
@@ -1183,7 +1221,7 @@ impl Shell {
     /// The pointer moved with its button down. If that began in a text, select up to
     /// here, and in a box that scrolls, take it along.
     pub fn drag(&mut self, x: i32, y: i32) {
-        if self.holding(x, y) {
+        if self.holding(x, y) || self.drags_map(x, y) {
             return;
         }
         if let Some(from) = self.sliding {
@@ -1222,6 +1260,17 @@ impl Shell {
         self.clicked = None;
     }
 
+    /// The same for a map, which comes closer. Where is only known to about a finger's width.
+    fn twice(&mut self, before: Option<(Option<usize>, usize)>, i: usize, at: (i32, i32)) {
+        let since = core::mem::take(&mut self.clicked_ms);
+        let place = (at.0 / 12) as usize * 10_000 + (at.1 / 12) as usize;
+        if since < DOUBLE_MS && before == Some((Some(i), place)) {
+            self.closer(i, at);
+        } else {
+            self.clicked = Some((Some(i), place));
+        }
+    }
+
     fn marked_mut(&mut self) -> &mut Selection {
         if self.keys.page().is_some() { &mut self.field_marked } else { &mut self.marked }
     }
@@ -1251,6 +1300,7 @@ impl Shell {
                 self.notice_ms = self.notice_ms.max(LINGER_MS).saturating_add(ms);
             }
         }
+        let travelled = self.travel.step(ms, self.calm);
         let shown = self.caret_shown();
         self.caret_ms = self.caret_ms.saturating_add(ms);
         let blinked = self.typing() && shown != self.caret_shown();
@@ -1278,7 +1328,7 @@ impl Shell {
         }
         let lit = self.over.much.step(ms, HOVER_MS) | self.pressed.much.step(ms, PRESS_MS) | self.bar.step(ms, HOVER_MS);
         let waits = self.wait(ms);
-        agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+        travelled | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
     }
 
     /// Whether there is a caret: keys go to the prompt or to an input.
@@ -1299,7 +1349,7 @@ impl Shell {
             let types = |h: &&Hit| match &h.target {
                 Target::Input { .. } => true,
                 Target::Button { action, .. } => self.suggested(action).is_some(),
-                Target::Canvas { .. } => false,
+                Target::Canvas { .. } | Target::Map { .. } | Target::Zoom { .. } => false,
             };
             texts.extend(self.scene.hits.iter().filter(types).flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
         }
@@ -1335,6 +1385,11 @@ impl Shell {
 
     /// The mouse wheel turned, by this many pixels.
     pub fn wheel(&mut self, d: i32) {
+        if let Some((x, y)) = self.pointer {
+            if self.pans_map(x, y, 0, d) {
+                return;
+            }
+        }
         self.scroll_by(d);
     }
 
@@ -1369,6 +1424,20 @@ impl Shell {
     /// How far the page scrolls when this much of it is covered.
     fn most_scroll(&self, covered: i32) -> i32 {
         (self.scene.height + FOOT + covered - self.content.h).max(0)
+    }
+
+    /// Whether all of the page can be seen at once.
+    fn fits(&self) -> bool {
+        self.most_scroll(self.covered.target()) == 0
+    }
+
+    /// Where the maps on the page are, as it was last drawn. Whoever knows how fingers move leaves these to go any way.
+    pub fn maps(&self) -> Vec<Rect> {
+        if self.agent.is_open() {
+            return Vec::new();
+        }
+        let maps = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Map { .. }));
+        maps.flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))).filter(|r| !r.is_empty()).collect()
     }
 
     /// How high a screen has to be to show all of the page that was drawn last.
@@ -1408,6 +1477,7 @@ impl Shell {
     /// part of the screen that may have changed.
     pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         self.sync(state);
+        self.seen_now = now;
         let t = Theme::named(&state.theme);
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
@@ -1435,6 +1505,10 @@ impl Shell {
     /// Draw again what `glide` moved, when nothing else is new.
     pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         let t = Theme::named(&state.theme);
+        // Where a map looks is a part of the page.
+        if core::mem::take(&mut self.travel.moved) {
+            self.lay_out(state, self.seen_now, c.size, fonts, &t);
+        }
         let open = self.agent.is_open();
         if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
             let mut there = Ease::rest(0);
@@ -1575,6 +1649,8 @@ impl Shell {
             Some(then) => Live(then, then.now),
             None => live,
         };
+        let shown = if let Page::View(name) = &self.page { state.views.get(name).map(|v| &**v) } else { None };
+        let live = Here { live: &live, view: shown, travel: &self.travel };
         let old = core::mem::replace(&mut self.tree, tree);
         let most = match self.page {
             Page::Home | Page::View(_) => self.tree.page(),

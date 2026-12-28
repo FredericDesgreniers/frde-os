@@ -54,6 +54,8 @@ fn kit() -> Value {
                 {"title": "Milk", "detail": "2 litres", "badge": "Soon", "tone": "warn"},
                 {"title": "Bread", "detail": "From the corner", "badge": "Done", "tone": "good"},
                 {"title": "Eggs", "badge": "12"}, {"title": "Coffee"}]}]}]},
+        {"type": "row", "children": [
+            {"type": "map", "height": 300, "center": [48, 12], "zoom": 3, "markers": [{"at": [48.86, 2.35], "label": "Paris", "icon": "house"}, {"at": [41.9, 12.5], "label": "Rome", "icon": "flag", "color": "red"}, {"at": [59.33, 18.07], "label": "Stockholm", "color": "green"}], "shapes": [{"path": [[48.86, 2.35], [45.76, 4.84], [41.9, 12.5]], "width": 4, "color": "blue"}, {"circle": [59.33, 18.07, 300000], "color": "green/30"}]}]},
         {"type": "divider"},
         {"type": "box", "flow": "row", "gap": 12, "pad": 16, "radius": 16, "fill": "card", "border": "edge", "children": [
             {"type": "icon", "name": "train-front", "size": 20}, {"type": "box", "width": "fill", "children": [{"type": "text", "text": "Train to Lyon", "bold": true}, quiet("Platform 4")]}, {"type": "text", "text": "14:02", "size": 20}]},

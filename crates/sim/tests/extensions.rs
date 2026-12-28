@@ -395,7 +395,7 @@ const actions = {post: {about: 'post', run() { for (const n of [1, 2]) os({do: '
     let no = |rt: &mut Runtime<SimDisk>, c: Value, why: &str| {
         assert!(matches!(user(rt, now, c), Outcome::Rejected(w) if w.contains(why)), "{why}");
     };
-    no(&mut rt, json!({"do": "app.install", "name": "Doom"}), "only Calendar and Mail can be");
+    no(&mut rt, json!({"do": "app.install", "name": "Doom"}), "only Calendar, Mail and Maps can be");
     no(&mut rt, json!({"do": "web.request", "url": "http://a.test", "sign_in": "google"}), "https://");
     no(&mut rt, json!({"do": "web.request", "url": "https://a.test", "save": "a", "tag": "b"}), "not both");
 }
@@ -449,5 +449,87 @@ fn the_first_line_of_an_extension_says_what_it_is() {
     assert_eq!((e.name, e.about, e.code), ("Été", "it's: warm", "// Été: it's: warm\nlet a = 1;\n"));
     for bad in ["", "// ", "let a = 1;", "// Name\n// b: c", "// : about", "// Name: ", "// Name:\nabout", "// Name: \nabout"] {
         assert!(std::panic::catch_unwind(|| Extension::new(bad)).is_err(), "{bad:?}");
+    }
+}
+
+/// Places as Photon has them, and the way from one to another as OSRM does.
+fn atlas(w: &Web) -> EffectResult {
+    assert_eq!((w.method.as_str(), w.sign_in.as_deref(), w.headers["User-Agent"].as_str()), ("GET", None, "frde_os"));
+    let one = |name: &str, kind: &str, lat: f64, lon: f64| json!({"type": "Feature", "properties": {"type": kind, "name": name, "street": "Avenue Anatole France", "housenumber": "5", "city": "Paris", "country": "France"}, "geometry": {"type": "Point", "coordinates": [lon, lat]}});
+    let body = if let Some(route) = w.url.strip_prefix("https://routing.openstreetmap.de/routed-bike/route/v1/driving/") {
+        assert!(route == "2.2945,48.8584;2.3376,48.8606?overview=full&geometries=geojson", "{route}");
+        let line: Vec<_> = (0..200).map(|i| json!([2.2945 + i as f64 * 0.0002, 48.8584 + i as f64 * 0.00001])).collect();
+        json!({"code": "Ok", "routes": [{"distance": 3962.7, "duration": 1214.5, "geometry": {"type": "LineString", "coordinates": line}}]})
+    } else if w.url.contains("/routed-") {
+        return EffectResult::Answer { status: 400, body: json!({"code": "NoRoute", "message": "Impossible route between points"}).to_string(), truncated: false };
+    } else {
+        let words = w.url.strip_prefix("https://photon.komoot.io/api/?q=").unwrap().split('&').next().unwrap();
+        let all = [("Eiffel%20Tower", one("Eiffel Tower", "house", 48.8584, 2.2945)), ("Louvre", one("Louvre", "house", 48.8606, 2.3376)), ("museum", one("Louvre", "house", 48.8606, 2.3376))];
+        let mut found: Vec<Value> = all.into_iter().filter(|(w, _)| *w == words).map(|(_, f)| f).collect();
+        if words == "museum" {
+            found.push(one("Musée d'Orsay", "house", 48.86, 2.3265));
+        }
+        json!({"type": "FeatureCollection", "features": found})
+    };
+    EffectResult::Answer { status: 200, body: body.to_string(), truncated: false }
+}
+
+/// An agent asks for a place and a route, gets what it can use elsewhere, and the
+/// person sees both on the map.
+#[test]
+fn maps_find_places_and_the_way() {
+    let (mut rt, mut now) = (runtime(), NOW);
+    user(&mut rt, now, json!({"do": "prompt", "text": "how do I cycle from the Eiffel Tower to the Louvre?"}));
+    let run = |action: &str, with: Value| vec![json!({"do": "app.run", "name": "Maps", "action": action, "with": with})];
+    let mut agent = Agent {
+        steps: vec![
+            vec![json!({"do": "app.install", "name": "Maps"})], run("find", json!({"words": "museum"})),
+            run("route", json!({"from": "Eiffel Tower", "to": "48.8606, 2.3376", "by": "bike"})),
+            run("route", json!({"from": "Eiffel Tower", "to": "Louvre", "by": "car"})), run("route", json!({"from": "Nowhere", "to": "Louvre"})),
+            run("route", json!({"from": "Louvre"})), run("find", json!({})),
+        ],
+        seen: vec![],
+    };
+    let mut web = |w: &Web| atlas(w);
+    live(&mut rt, &mut now, 5000, &mut agent, &mut web);
+    let seen: Vec<String> = agent.seen.iter().map(Value::to_string).collect();
+    assert!(seen[2].contains("Musée d'Orsay") && seen[2].contains("Avenue Anatole France 5, Paris, France"), "{}", seen[2]);
+    assert!(seen[3].contains("\\\"km\\\":4,") || seen[3].contains("\"km\":4,"), "{}", seen[3]);
+    // A model reads that, so it isn't all 200 points of it.
+    assert!(seen[3].matches("[48.").count() < 70, "{}", seen[3]);
+    for (n, why) in [(4, "no way to go there"), (5, "can't find Nowhere"), (6, "needs a place"), (7, "say what to look for")] {
+        assert!(seen[n].contains(why), "{}", seen[n]);
+    }
+
+    // And by hand.
+    user(&mut rt, now, json!({"do": "view.open", "name": "Maps"}));
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Find", "form": {"words": "museum"}}));
+    live(&mut rt, &mut now, 100, &mut nobody(), &mut web);
+    order(&screen(&rt, "Maps", now), &["Louvre", "Musée d'Orsay", "Directions"]);
+    // Two are called that, on the map and in the list, and either will do.
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Musée d'Orsay"}));
+    assert!(screen(&rt, "Maps", now).contains("Go to Musée d'Orsay"));
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Go to Musée d'Orsay"}));
+    assert_eq!(rt.state().views["Maps"].vars["state"]["to"], "48.86000, 2.32650");
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Cycle", "form": {"from": "Eiffel Tower", "to": "Louvre"}}));
+    live(&mut rt, &mut now, 100, &mut nobody(), &mut web);
+    let shown = screen(&rt, "Maps", now);
+    order(&shown, &["20 min, 4.0 km: cycle from Eiffel Tower to Louvre", "\"type\":\"map\""]);
+    assert!(shown.contains("\"path\"") && !shown.contains("no way"));
+    // Then it finds what is near where the map is now.
+    user(&mut rt, now, json!({"do": "map.move", "name": "Maps", "map": "Maps", "center": [48.85, 2.35], "zoom": 14}));
+    live(&mut rt, &mut now, 100, &mut nobody(), &mut web);
+    user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Find", "form": {"words": "museum"}}));
+    let mut near = |w: &Web| {
+        assert!(w.url.ends_with("&lat=48.85&lon=2.35&zoom=14"), "{}", w.url);
+        atlas(w)
+    };
+    live(&mut rt, &mut now, 100, &mut nobody(), &mut near);
+    // Services that are away or talk nonsense are only a message.
+    for answer in [EffectResult::Failed("offline".into()), EffectResult::Answer { status: 429, body: "slow down".into(), truncated: false }, EffectResult::Answer { status: 200, body: "<html>".into(), truncated: false }] {
+        user(&mut rt, now, json!({"do": "app.press", "name": "Maps", "button": "Find", "form": {"words": "museum"}}));
+        live(&mut rt, &mut now, 100, &mut nobody(), &mut |_: &Web| answer.clone());
+        assert!(!rt.state().views["Maps"].vars["state"]["error"].as_str().unwrap().is_empty());
+        screen(&rt, "Maps", now);
     }
 }

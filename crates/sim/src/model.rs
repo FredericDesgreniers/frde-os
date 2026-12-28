@@ -243,7 +243,7 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
 /// it may not all fit in the log.
 fn regret(rng: &mut Rng) -> String {
     let path = secret(rng);
-    let mut commands: Vec<Value> = (0..rng.below(28)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
+    let mut commands: Vec<Value> = (0..10 + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
     commands.push(json!({"do": "file.write", "path": path, "content": format!("{} was a mistake", word(rng))}));
     commands.push(json!({"do": "file.read", "path": path}));
     commands.push(json!({"do": "file.erase", "path": path}));
@@ -262,7 +262,8 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(49) {
+    match rng.below(51) {
+        49 | 50 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
         48 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
@@ -305,7 +306,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         15 | 16 => json!({"do": "web.request", "url": "a.test", "save": (*rng.pick(&[None, Some(&path)]))}),
         20 | 21 => {
             let bad = *rng.pick(&["", "", "nope()", "while (1) {}", "("]);
-            let code = format!("let state = {{n: 0}}; let every = 300; function tick() {{ state.n++; {bad} }} function key(k) {{ state.k = k }} function event(e) {{ if (e.type == 'timer') os({{do: 'file.write', path: 'f1', content: 'x'}}) }} function view() {{ return [{{type: 'button', label: 'go', action: () => {{ state.n = 0 }}}}, {{type: 'canvas', width: 9999 - {}, height: 90, shapes: [{{line: [-5, 1, 999999, state.n], color: 'red'}}, {{circle: [5, 5, 99999]}}], action: (x, y) => {{ state.x = x }}}}] }}", rng.below(2) * 9000);
+            let code = format!("let state = {{n: 0}}; let every = 300; function tick() {{ state.n++; {bad} }} function key(k) {{ state.k = k }} function event(e) {{ if (e.type == 'timer') os({{do: 'file.write', path: 'f1', content: 'x'}}) }} function view() {{ return [{{type: 'button', label: 'go', action: () => {{ state.n = 0 }}}}, {{type: 'canvas', width: 9999 - {}, height: 90, shapes: [{{line: [-5, 1, 999999, state.n], color: 'red'}}, {{circle: [5, 5, 99999]}}], action: (x, y) => {{ state.x = x }}}}, {{type: 'map', center: [48.86, 2.35 + state.n % 2], action: (lat, lon) => {{ state.x = lat }}}}] }}", rng.below(2) * 9000);
             json!({"do": "view.save", "name": *rng.pick(&["v", "app"]), "code": code})
         }
         22 => json!({"do": "view.open", "name": "app"}),
@@ -313,6 +314,32 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         17 | 18 => json!({"do": "web.request", "method": "POST", "url": "a.test", "body": format!("agent {turn} {}", rng.next())}),
         _ => json!([1, null, {"do": 7}]),
     }
+}
+
+/// A map with anything on it, at places that may not be there.
+fn map(rng: &mut Rng, w: &dyn Fn(&mut Rng) -> String) -> Value {
+    fn at(rng: &mut Rng) -> [f64; 2] {
+        // Some are at the edges of the world, and few are outside of it.
+        let odd = if rng.below(20) == 0 { 91.0 } else { 1e-300 };
+        [*rng.pick(&[0.0, 48.85, 48.86, -33.9, 90.0, -90.0, 85.06, odd]), *rng.pick(&[0.0, 2.35, 2.36, 151.2, 180.0, -180.0, 179.9999])]
+    }
+    let action = json!({"do": "timer.set", "secs": 5, "label": "x"});
+    let markers: Vec<_> = (0..rng.below(6)).map(|_| json!({"at": at(rng), "label": format!("{}!", w(rng)), "icon": *rng.pick(&["", "house"]), "color": *rng.pick(&["", "red", "blue/20"]), "action": if rng.below(2) == 0 { action.clone() } else { Value::Null }})).collect();
+    let shapes: Vec<_> = (0..rng.below(4)).map(|_| match rng.below(2) {
+        0 => json!({"path": (0..2 + rng.below(9)).map(|_| at(rng)).collect::<Vec<_>>(), "color": "blue/50", "width": *rng.pick(&[None, Some(0.0), Some(4.5), Some(100.0)])}),
+        _ => { let [lat, lon] = at(rng); json!({"circle": [lat, lon, *rng.pick(&[0.0, 500.0, 2e7])], "color": "good/30"}) }
+    }).collect();
+    let mut m = json!({"type": "map", "markers": markers, "shapes": shapes});
+    if rng.below(2) == 0 {
+        m["center"] = json!(at(rng));
+    }
+    if rng.below(2) == 0 {
+        m["zoom"] = json!(*rng.pick(&[0.0, 1.5, 14.0, 20.0]));
+    }
+    if rng.below(2) == 0 {
+        m["action"] = action;
+    }
+    m
 }
 
 /// A page with a box that scrolls both ways, full of things to press and type in,
@@ -324,6 +351,7 @@ pub fn scrolling() -> Value {
     }).collect::<Vec<_>>()});
     json!({"type": "box", "children": [
         {"type": "box", "scroll": 2000, "height": 500, "children": (0..12).map(row).collect::<Vec<_>>()},
+        {"type": "map", "height": 200, "center": [48.86, 2.35], "markers": [{"at": [48.86, 2.35], "label": "Here", "action": {"do": "timer.set", "secs": 5, "label": "x"}}]},
         {"type": "box", "height": 2000, "fill": "card"},
     ]})
 }
@@ -377,7 +405,8 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
     let mut n = match rng.below(if depth > 9 { 4 } else { 9 }) {
         0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
-        3 => match rng.below(3) {
+        3 => match rng.below(4) {
+            2 => map(rng, w),
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
             1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
             _ => {

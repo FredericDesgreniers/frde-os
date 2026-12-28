@@ -1202,3 +1202,31 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     b.agree();
 }
+
+/// Every tab gets the streets for itself, also one without the machine, and they
+/// all show the map where someone moved it.
+#[test]
+fn a_map_is_the_same_in_every_tab() {
+    let mut b = two();
+    b.command("b", serde_json::json!({"do": "view.save", "name": "Trip", "tree": {"type": "map", "center": [48.86, 2.35], "zoom": 6}}));
+    for tab in ["a", "b"] {
+        let screen = b.tabs[tab].0.screen().unwrap();
+        b.command("b", serde_json::json!({"do": "view.open", "name": "Trip", "screen": screen}));
+    }
+    b.slow = true;
+    b.event("a", Event::Size(700, 700));
+    b.event("b", Event::Size(700, 700));
+    // What it asked for before got nothing back, so it waits a while.
+    for _ in 0..20 {
+        b.up += 1000;
+        b.run(1);
+    }
+    let asks = |tab: &str| b.late.iter().any(|(t, id, _)| t == tab && *id >= 1 << 52);
+    assert!(asks("a") && asks("b"));
+    b.event("b", Event::Zoom(350, 250, 100));
+    b.run(120);
+    b.agree();
+    for tab in ["a", "b"] {
+        assert!((b.state(tab).views["Trip"].maps["map"].0.zoom - 7.0).abs() < 0.001);
+    }
+}

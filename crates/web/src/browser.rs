@@ -25,6 +25,8 @@ extern "C" {
     /// Where the texts are that can be typed in, where the caret is, and whether the page is at its top and
     /// at its end, in JSON. A place is [x, y, w, h].
     fn texts(json: *const u8, len: usize);
+    /// Where the maps are, in JSON.
+    fn maps(json: *const u8, len: usize);
     /// The screen in words, for someone who can't see it, in JSON.
     fn words(json: *const u8, len: usize);
     /// How many steps back there are.
@@ -249,6 +251,11 @@ extern "C" fn step(now: f64, up: f64) {
         let json = serde_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": out.ends}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::texts(json.as_ptr(), json.len()) }
+    }
+    if let Some(maps) = out.maps {
+        let json = serde_json::json!(maps.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { self::maps(json.as_ptr(), json.len()) }
     }
     if let Some(words) = out.words {
         let one = |w: &Read| {

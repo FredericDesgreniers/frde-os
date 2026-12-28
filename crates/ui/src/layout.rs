@@ -4,7 +4,8 @@ use crate::{
     glass::Halo,
     draw::{arc, curve, stroke, UNIT},
     prim::SIZES,
-    Canvas, Font, Fonts, Node, Rect, Style, Theme, REACH,
+    maps::{draw_ground, draw_names},
+    Canvas, Font, Fonts, Map, Moved, Node, Rect, Style, Theme, View, REACH,
 };
 use alloc::{
     collections::BTreeMap,
@@ -48,6 +49,10 @@ pub trait Data {
     fn files(&self) -> Vec<FileRow>;
     fn timers(&self) -> Vec<TimerRow>;
     fn file(&self, path: &str) -> Option<String>;
+    /// Where someone moved this map to, if they did.
+    fn map(&self, _map: &Map) -> Option<Moved> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +70,8 @@ pub enum Op {
     Ring { rect: Rect, radius: i32, out: i32, color: u32 },
     /// Drawn relative to `rect`, and clipped to it and to its round corners.
     Group { rect: Rect, radius: i32, ops: Vec<Op> },
+    /// A map, or only the names on it. `fresh` changes when there is more to show.
+    Map { rect: Rect, name: String, view: View, still: bool, fresh: u64, light: bool, names: bool },
 }
 
 impl Op {
@@ -72,7 +79,7 @@ impl Op {
     fn reach(&self) -> Rect {
         match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
-            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } => *rect,
+            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
             Op::Ring { rect, out, .. } => rect.inset(-out),
             Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
             Op::Line { from, to, width, .. } => {
@@ -85,7 +92,7 @@ impl Op {
     /// Whether this would show outside a round corner of the box it is in.
     pub(crate) fn fills_corner(&self, of: Rect, radius: i32) -> bool {
         let rect = match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } => *rect,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
             // Words and icons don't get that close.
             Op::Text { .. } | Op::Icon { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
         };
@@ -98,7 +105,7 @@ impl Op {
 
     pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
         match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } => {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => {
                 (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
             }
             Op::Line { from, to, .. } => [from, to].into_iter().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
@@ -118,6 +125,10 @@ pub enum Target {
     Button { action: Value, main: bool },
     /// `scale` is how many canvas pixels there are to a number of screen pixels, across and down.
     Canvas { action: Value, scale: [(i32, i32); 2] },
+    /// What it shows, and what pressing it does, if anything. `corner` is how far in it the hit begins.
+    Map { name: String, view: View, action: Value, corner: (i32, i32) },
+    /// Goes closer to the map of this name, or farther away.
+    Zoom { map: String, by: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,7 +242,7 @@ impl Scene {
     /// Something that is partly to the left or to the right of a page this wide.
     fn sticks_out(&self, width: i32) -> Option<&Op> {
         self.ops.iter().find(|op| match op {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
             Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
         })
     }
@@ -361,6 +372,8 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
                 c.ring(r, *radius, *out, *color)
             }
             Op::Shape { rect, outlines, color } => c.outlines(outlines, *rect, by, *color),
+            Op::Map { rect, name, view, light, names: true, .. } => draw_names(c, fonts, shift(rect), name, view, *light),
+            Op::Map { rect, name, view, still, light, .. } => draw_ground(c, fonts, shift(rect), name, view, *still, *light),
             Op::Icon { rect, name, color } => {
                 let r = shift(rect);
                 if visible(&r) {
@@ -596,6 +609,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
+    fonts.maps().begin();
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, scrolled, roomy: crate::roomy(width) };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
@@ -656,7 +670,7 @@ impl Ctx<'_> {
     }
 
     /// One line, cut with an ellipsis if it doesn't fit.
-    fn fitted(&mut self, text: &str, style: Style, w: i32) -> String {
+    pub(crate) fn fitted(&mut self, text: &str, style: Style, w: i32) -> String {
         let first = text.lines().next().unwrap_or("");
         let dots = self.fonts.step(style, None, '…');
         let (mut used, mut before) = (0, None);
@@ -679,6 +693,10 @@ impl Ctx<'_> {
             Kind::Input(n) => {
                 self.say(r, called(n), What::Label);
                 self.say_typed(n, r);
+            }
+            Kind::Map(m) => {
+                self.say(r, m.called(), What::Label);
+                m.markers.iter().for_each(|m| self.say(r, &m.label, What::Text));
             }
             Kind::Canvas(n) => {
                 let Node::Canvas { shapes, .. } = n else { return };

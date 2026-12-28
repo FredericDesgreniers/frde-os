@@ -669,6 +669,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fos-map"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "fos-net"
 version = "0.1.0"
 dependencies = [
@@ -712,6 +719,7 @@ name = "fos-ui"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "fos-map",
  "serde",
  "serde_json",
 ]
