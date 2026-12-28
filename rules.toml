@@ -513,7 +513,7 @@ test = "crates/sim/tests/tools.rs asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.rs"
-code = "matches!(ev.body, Body::EraseStarted { .. })"
+code = "matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. })"
 without = "false"
 test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
 

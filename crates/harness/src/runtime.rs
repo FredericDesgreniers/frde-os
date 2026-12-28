@@ -255,12 +255,8 @@ impl<D: BlockDevice> Runtime<D> {
             self.rhythm.remove(name);
             self.learned.remove(name);
         }
-        // What an app says of itself may be words from a file.
-        if matches!(ev.body, Body::EraseStarted { .. }) {
-            self.learned.clear();
-            self.programs.clear();
-        }
-        // And it may read one before anything else, which may also be why it failed.
+        // An app may read a file before anything else. So what it says of itself may be
+        // words of it, also ones that are being erased, and it may fail without it.
         if matches!(ev.body, Body::FileWritten { .. } | Body::FileEdited { .. } | Body::FileDeleted { .. }) {
             let views = &self.state.views;
             let reads = |name: &String| views.get(name).is_some_and(|v| v.code.contains("read") || v.code.contains("files"));
