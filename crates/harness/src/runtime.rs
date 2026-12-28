@@ -842,8 +842,12 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
-    fn tell(&mut self, name: &str, tag: &str, result: EffectResult, turn: Option<u64>) {
+    fn tell(&mut self, name: &str, tag: &str, mut result: EffectResult, effect: &Effect) {
+        let turn = effect.turn;
+        self.clean(effect, &mut result);
         let mut event = serde_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
+        // An answer that may repeat a file isn't written down. What the app made of it is.
+        let logged = (!effect.of.is_empty()).then(|| Input::Event(event.clone()));
         match result {
             EffectResult::Answer { status, body, truncated } => {
                 (event["status"], event["body"], event["truncated"]) = (status.into(), body.into(), truncated.into());
@@ -857,7 +861,7 @@ impl<D: BlockDevice> Runtime<D> {
         let app = Actor::View { name: name.into() };
         self.quoted.take();
         self.named.take();
-        let (out, answer) = self.give(&app, name, Input::Event(event), None);
+        let (out, answer) = self.give(&app, name, Input::Event(event), logged, None);
         let text = match (out, answer) {
             (Outcome::Rejected(why), _) => Some(why),
             (_, Some(answer)) => Some(format!("{name} answered: {answer}")),
@@ -870,12 +874,12 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn drive(&mut self, by: &Actor, name: &str, input: Input, heard: Option<u64>) -> Outcome {
-        self.give(by, name, input, heard).0
+        self.give(by, name, input, None, heard).0
     }
 
     /// Give an app one input. This is the only way an app ever runs. Also
-    /// returns what it answered, if it did.
-    fn give(&mut self, by: &Actor, name: &str, input: Input, heard: Option<u64>) -> (Outcome, Option<Value>) {
+    /// returns what it answered, if it did. `logged` is what to write down instead of the input.
+    fn give(&mut self, by: &Actor, name: &str, input: Input, logged: Option<Input>, heard: Option<u64>) -> (Outcome, Option<Value>) {
         let what = format!("{name}: {}", input.describe());
         self.runs += 1;
         if self.runs > MAX_RUNS {
@@ -917,6 +921,7 @@ impl<D: BlockDevice> Runtime<D> {
                     _ => format!("{what}. Nothing changed."),
                 };
                 let gave = if alone { did.commands.len() as u64 } else { 0 };
+                let input = logged.unwrap_or(input);
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 (Outcome::Done(done), did.answer)
@@ -924,6 +929,7 @@ impl<D: BlockDevice> Runtime<D> {
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error)) => {
                 let error = cut(&error, MAX_REASON);
+                let input = logged.unwrap_or(input);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: error.clone() });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }
@@ -1425,13 +1431,15 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
+    fn take_result(&mut self, id: u64, effect: Effect, mut result: EffectResult) {
+        if matches!(effect.kind, EffectKind::Model { .. }) && matches!(result, EffectResult::Failed(_)) {
+            self.clean(&effect, &mut result);
+        }
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
             (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
             _ => None,
         };
-        let mut result = result;
         if let Some(reason) = retry {
             if effect.attempts < MAX_ATTEMPTS {
                 let not_before = self.now + (1000 << effect.attempts.min(5));
@@ -1464,7 +1472,7 @@ impl<D: BlockDevice> Runtime<D> {
                     // The answer lives on in what the app is given, so don't store it twice.
                     self.finished(id, EffectResult::Ok(format!("answered {status}")));
                     let result = EffectResult::Answer { status, body, truncated };
-                    self.answer(&effect, |rt| rt.tell(app, tag, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(app, tag, result, &effect));
                 } else if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
@@ -1485,9 +1493,20 @@ impl<D: BlockDevice> Runtime<D> {
             (kind, result) => {
                 self.finished(id, result.clone());
                 if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
-                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, &effect));
                 }
             }
+        }
+    }
+
+    /// Take out what an answer says if it may repeat a file that was erased meanwhile.
+    fn clean(&self, e: &Effect, result: &mut EffectResult) {
+        let hidden = match e.kind {
+            EffectKind::Model { turn } => self.state.turns.get(&turn).is_none_or(|t| !t.forgot.is_empty()),
+            _ => e.hidden,
+        };
+        if hidden {
+            forget_answer(result);
         }
     }
 
@@ -1495,10 +1514,12 @@ impl<D: BlockDevice> Runtime<D> {
     /// on its way, the answer may bring back what the file held.
     fn finished(&mut self, id: u64, mut result: EffectResult) {
         let Some(e) = self.state.effects.get(&id) else { return };
-        if e.hidden {
-            forget_answer(&mut result);
-        }
-        let of = e.of.clone();
+        self.clean(e, &mut result);
+        let of = match e.kind {
+            // A service may repeat what it was asked, and that had what the agent read.
+            EffectKind::Model { .. } if matches!(result, EffectResult::Failed(_)) => vec![ANY.into()],
+            _ => e.of.clone(),
+        };
         self.emit(&Actor::System, Body::EffectFinished { id, result, of });
     }
 
@@ -1556,8 +1577,6 @@ impl<D: BlockDevice> Runtime<D> {
                     self.quoted.take();
                     self.named.take();
                     let did = tools::brief(c, &self.host());
-                    let forgotten = self.state.turns.get(&turn).map(|t| t.forgotten_in(&did));
-                    self.named.borrow_mut().extend(forgotten.unwrap_or_default());
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -1569,6 +1588,10 @@ impl<D: BlockDevice> Runtime<D> {
                         }
                     };
                     self.result(&by, turn, did, text);
+                    // It stopped itself, so nobody hears of the rest, or knows what was erased.
+                    if !self.state.turns.contains_key(&turn) {
+                        return;
+                    }
                 }
                 if reply.commands.len() > MAX_COMMANDS {
                     done = false;

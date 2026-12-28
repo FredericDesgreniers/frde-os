@@ -251,7 +251,7 @@ test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
 [[rule]]
 rule = "Whatever writes a command down notes the files that it names"
 file = "crates/harness/src/tools.rs"
-code = "note(command, \"\", host);"
+code = "note(command, \"\", &forgot, host);"
 without = ""
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 
@@ -278,9 +278,51 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 
 [[rule]]
 rule = "Code that names an erased file may quote it, also if it never gets to it"
+file = "crates/harness/src/tools.rs"
+code = 'note_code(name, forgot, host);'
+without = '_ = forgot;'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "Looking for words may say what an erased file held"
+file = "crates/harness/src/tools.rs"
+code = 'looks && !within'
+without = '{ let _ = (looks, within); false }'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An app isn't told what comes after an erase either"
 file = "crates/harness/src/runtime.rs"
-code = 'self.named.borrow_mut().extend(forgotten.unwrap_or_default());'
-without = '_ = forgotten;'
+code = 'self.clean(effect, &mut result);'
+without = '_ = &mut result;'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An answer that may repeat a file isn't in what an app was given"
+file = "crates/harness/src/runtime.rs"
+code = '(!effect.of.is_empty()).then(|| Input::Event(event.clone()))'
+without = 'None'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "What the model's service says is cleaned if a file was erased meanwhile"
+file = "crates/harness/src/runtime.rs"
+code = '!t.forgot.is_empty()'
+without = '{ let _ = t; false }'
+test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
+
+[[rule]]
+rule = "What the model's service said before an erase is cleaned in the log"
+file = "crates/harness/src/archive.rs"
+code = 'gone(reason)'
+without = '{ let _ = reason; false }'
+test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
+
+[[rule]]
+rule = "A turn that stopped itself gives no more commands"
+file = "crates/harness/src/runtime.rs"
+code = '!self.state.turns.contains_key(&turn)'
+without = 'false'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
@@ -293,8 +335,8 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "An answer that comes after an erase isn't told"
 file = "crates/harness/src/runtime.rs"
-code = 'forget_answer(&mut result);'
-without = '_ = &mut result;'
+code = 'forget_answer(result);'
+without = '_ = result;'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]

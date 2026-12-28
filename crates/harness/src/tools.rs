@@ -208,7 +208,7 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
 /// Note the files that a command names, wherever in it that is: a button can have another
 /// command. A name that isn't a file's now may have been, or be words from another. So only
 /// a mark of it stays, which says nothing.
-fn note(v: &Value, key: &str, host: &Noting) {
+fn note(v: &Value, key: &str, forgot: &BTreeSet<&str>, host: &Noting) {
     let files = &host.live.0.files;
     match v {
         Value::String(name) => {
@@ -220,11 +220,36 @@ fn note(v: &Value, key: &str, host: &Noting) {
                     host.named.borrow_mut().insert(mark(n));
                 }
             }
+            if key == "code" {
+                note_code(name, forgot, host);
+            }
         }
-        Value::Array(a) => a.iter().for_each(|v| note(v, key, host)),
-        Value::Object(o) => o.iter().for_each(|(k, v)| note(v, k, host)),
+        Value::Array(a) => a.iter().for_each(|v| note(v, key, forgot, host)),
+        Value::Object(o) => o.iter().for_each(|(k, v)| note(v, k, forgot, host)),
         _ => {}
     }
+}
+
+/// Note the files that code names, even where it never gets to them: whoever wrote it had
+/// them in mind. Code can be inside a text in code, so every kind of quote counts.
+fn note_code(code: &str, forgot: &BTreeSet<&str>, host: &Noting) {
+    let files = &host.live.0.files;
+    let (mut before, mut looked) = ("", 0);
+    for text in code.split(['"', '\'', '`', '\\']) {
+        let name = text.strip_prefix("./").unwrap_or(text).trim_matches('/');
+        if !name.is_empty() && name.len() <= MAX_PATH {
+            looked += 1;
+            if files.contains_key(name) || forgot.contains(name) {
+                host.named.borrow_mut().insert(name.into());
+            } else if before.ends_with("read(") {
+                host.named.borrow_mut().insert(mark(name));
+            }
+        }
+        if !text.is_empty() {
+            before = text;
+        }
+    }
+    host.spent(2 * looked);
 }
 
 /// A command as it was given, without its long parts: those are in files. What it says
@@ -233,7 +258,16 @@ fn note(v: &Value, key: &str, host: &Noting) {
 pub fn brief(command: &Value, host: &Noting) -> String {
     // Erasing a file quotes nothing of it.
     if command["do"] != "file.erase" {
-        note(command, "", host);
+        // What was erased since the model was asked. It may still have it in mind.
+        let forgot: BTreeSet<&str> = host.live.0.turns.values().flat_map(|t| &t.forgot).map(String::as_str).collect();
+        host.spent(forgot.len() as u64);
+        // Looking for words can say what a file held, whether they are found or not.
+        let looks = matches!(command["do"].as_str(), Some("file.find" | "history.find"));
+        let within = command["in"].as_str().is_some_and(|f| host.live.0.files.contains_key(f) || forgot.contains(f));
+        if forgot.contains(ANY) || looks && !within {
+            host.named.borrow_mut().insert(ANY.into());
+        }
+        note(command, "", &forgot, host);
     }
     // Written as it goes, so that how large the rest is doesn't matter.
     fn short(v: &Value, out: &mut Start) -> core::fmt::Result {

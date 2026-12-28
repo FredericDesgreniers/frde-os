@@ -163,11 +163,6 @@ impl Turn {
     pub(crate) fn stale(&self, of: &[String]) -> bool {
         self.forgot.iter().any(|p| if p == ANY { !of.is_empty() } else { about(of, p) })
     }
-
-    /// Which of those a command names. Code may name a file that it never gets to.
-    pub(crate) fn forgotten_in(&self, did: &str) -> Vec<String> {
-        self.forgot.iter().filter(|p| *p == ANY || names(did, p)).cloned().collect()
-    }
 }
 
 /// What came of one command, or of something it started.
@@ -1279,7 +1274,8 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
         Body::TurnPlanned { text, .. } => format!("plan: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
-        Body::TurnEnded { turn, error: Some(e) } => format!("turn {turn} failed: {}", clip(e)),
+        // The chat says why. This list stays when a file is erased, and an error may quote one.
+        Body::TurnEnded { turn, error: Some(_) } => format!("turn {turn} failed"),
         Body::FileWritten { path, content } => format!("wrote {path} ({} B)", content.len()),
         Body::FileEdited { path, start, end, text } => {
             match before.and_then(|s| s.files.get(path)) {
@@ -1319,7 +1315,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
             format!("effect {id} requested: {kind}")
         }
         Body::EffectStarted { id } => format!("effect {id} started"),
-        Body::EffectRetry { id, reason, .. } => format!("effect {id} will retry: {}", clip(reason)),
+        Body::EffectRetry { id, .. } => format!("effect {id} will retry"),
         Body::EffectFinished { id, result, of } => {
             let r = match result {
                 EffectResult::Ok(_) => "ok".to_string(),

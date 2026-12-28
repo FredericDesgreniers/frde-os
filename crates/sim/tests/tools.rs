@@ -480,6 +480,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     let (web, send) = (ask("'web.request', url: 'https://a.b/?q=' + word"), ask("'message.send', to: word, body: word"));
     let page = |status| EffectResult::Answer { status, body: "Nothing at dear xyzzy".into(), truncated: false };
     let failed = || EffectResult::Failed("dear xyzzy wasn't found".into());
+    let long = " ".repeat(300);
     let own = [
         json!([{"do": "file.edit", "path": "diary", "old": "dear xyzzy", "new": "hi"}]),
         json!([{"do": "file.edit", "path": "diary", "old": "no xyzzy", "new": "hi"}]),
@@ -487,14 +488,33 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "run", "code": "const t = 'xyzzy'; print(read('diary'))"}]),
         json!([{"do": "run", "code": "const t = 'xyzzy'; if (t == 'x') read('diary')"}]),
         json!([{"do": "run", "code": "const t = 'xyzzy'; read('dia' + 'ry')"}]),
+        json!([{"do": "file.find", "text": "xyzzy m"}]),
+        // Most code is too long to be repeated, and that must not hide what it names.
+        json!([{"do": "run", "code": format!("const t = 'xyzzy'; print(t);{long} if (t == 'x') read('diary')")}]),
+        json!([{"do": "run", "code": format!("const t = 'xyzzy';{long} if (t) throw t; read(`diary`)")}]),
+        json!([{"do": "run", "code": format!("print(read('diary'));{long} let a = 1 xyzzy")}]),
+        json!([{"do": "app.try", "code": format!("function view() {{ return ['xyzzy'] }}{long} function key() {{ read(\"diary\") }}")}]),
+        json!([{"do": "view.save", "name": "A", "code": format!("function view() {{ throw 'xyzzy' }}{long} function key() {{ read('diary') }}")}, {"do": "file.erase", "path": "apps/A.js"}]),
+        json!([{"do": "run", "code": format!("os({{do: 'run', code: \"const t = 'xyzzy'; print(t);{long} if (t == 'x') read('diary')\"}})")}]),
         // It reads, erases, and stops itself.
+        json!([{"do": "file.erase", "path": "diary"}, {"do": "run", "code": "os({do: 'turn.cancel', turn: TURN})"}, {"do": "run", "code": "const t = 'xyzzy', from = 'diary'; if (t == 'x') read(from)"}]),
         json!([{"do": "run", "code": "print(read('diary')); os({do: 'file.erase', path: 'diary'}); os({do: 'turn.cancel', turn: TURN})"}]),
     ];
     let mut ways: Vec<(Value, Option<EffectResult>)> = own.into_iter().map(|c| (c, None)).collect();
     ways.extend([page(404), page(200), failed()].map(|r| (web.clone(), Some(r))));
     ways.extend([EffectResult::Ok("dear xyzzy got it".into()), failed()].map(|r| (send.clone(), Some(r))));
+    // An app that asks for itself, and keeps nothing of the answer.
+    let app = "let state = {n: 0}; function view() { return ['x'] } function event(e) { if (e.type == 'web') state.n++ } const actions = {go: {about: 'go', run() { os({do: 'web.request', tag: 't', url: 'https://a.b/?q=' + read('diary').slice(0, 4)}) }}}";
+    let app = json!([{"do": "view.save", "name": "W", "code": app}, {"do": "app.run", "name": "W", "action": "go"}]);
+    ways.extend([page(404), failed()].map(|r| (app.clone(), Some(r))));
+    // This one keeps the answer, so what came before the erase stays in it.
+    let keeps = serde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
+    ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
     for (commands, answer) in ways {
         for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
+            if when == After && commands == keeps {
+                continue;
+            }
             let what = format!("{commands}, {answer:?}, erased {when:?}");
             let mut d = Desk::new(&[("diary", "dear xyzzy")]);
             d.give(json!({"do": "file.read", "path": "diary"}));
@@ -544,6 +564,33 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
             assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
             assert!(chat || !d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
         }
+    }
+}
+
+/// The service of the model may say what is wrong with what it was asked, in its words.
+#[test]
+fn errors_of_the_service_leave_with_the_file() {
+    for before in [true, false] {
+        let mut d = Desk::new(&[("diary", "dear xyzzy")]);
+        d.give(json!({"do": "file.read", "path": "diary"}));
+        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+        if before {
+            erase(&mut d);
+        }
+        d.rt.effect_done(1000, d.call.id, EffectResult::Failed("dear xyzzy is too long".into())).unwrap();
+        if !before {
+            erase(&mut d);
+        }
+        let mut now = 1000;
+        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            now += 10;
+            assert!(now < 200_000, "erasing never ends");
+            for s in d.rt.pump(now).unwrap() {
+                assert!(!s.request.to_string().contains("xyzzy"));
+            }
+        }
+        assert!(!serde_json::to_string(d.rt.state()).unwrap().contains("xyzzy"), "{before}");
+        assert!(!d.rt.into_device().holds("xyzzy"), "{before}: it's still on the disk");
     }
 }
 
@@ -701,6 +748,26 @@ fn large_commands_are_paid_for() {
     };
     let small = counted(json!({"do": "nothing"}));
     assert!(counted(json!({"do": "nothing", "l": "x".repeat(1_000_000)})) >= small + 250_000);
+}
+
+/// Code is searched for the names of files, and each text in it can be one.
+#[test]
+fn finding_names_in_code_is_paid_for() {
+    let mut d = Desk::new(&[]);
+    let make = |from: usize| format!("for (let i = {from}; i < {}; i++) os({{do: 'file.write', path: 'folder/with/a/long/name/' + i, content: ''}})", from + 200);
+    for from in (0..2000).step_by(200) {
+        d.step(json!([{"do": "run", "code": make(from)}]));
+    }
+    assert!(d.rt.state().files.len() > 1000);
+    for name in ["folder/with/a/long/name/1", "folder/with/a/long/name/x", "read('q", "x"] {
+        // `timed` compares how long it takes with what was counted.
+        let mut code = "nope;".to_string();
+        for n in 0..180_000 / (name.len() + 6) {
+            code += &format!("'{name}{}'", n % 1000);
+        }
+        d.step(json!((0..32).map(|_| json!({"do": "run", "code": code})).collect::<Vec<_>>()));
+        println!("{name}: {} ms, {} steps", d.cost.0, d.counted);
+    }
 }
 
 /// The model hears what every app can do, and sees the one that's open. Finding that
