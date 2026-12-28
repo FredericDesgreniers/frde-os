@@ -127,6 +127,8 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// Bytes that the log keeps about why something failed. It may quote what an app made.
+const MAX_REASON: usize = 4000;
 /// Memory for apps that were read already.
 const MAX_PROGRAMS: usize = 48 << 20;
 /// What a command costs by itself, and what looking at the past does.
@@ -656,6 +658,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// erase that, so it only gets words that can't be from a file. An agent has
     /// seen files, so any words of it may be. Its result has all of this anyway.
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
+        let reason = cut(&reason, MAX_REASON);
         let quotes = matches!(actor, Actor::Agent { .. }) || !self.quoted.borrow().is_empty();
         let command = if quotes { "a command".into() } else { clip(what) };
         let known = if quotes && !LIMITS.contains(&&*reason) { "that couldn't be done".into() } else { reason.clone() };
@@ -810,6 +813,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error)) => {
+                let error = cut(&error, MAX_REASON);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: error.clone() });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }

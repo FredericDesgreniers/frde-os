@@ -6,6 +6,7 @@
 //! the quote along.
 use crate::{
     apps::{describe, explain},
+    model::parse_command,
     state::{clip, cut, Live, State},
     types::*,
 };
@@ -16,7 +17,8 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::{Cell, RefCell};
-use fos_app::{App, Did, Host, Input};
+use core::fmt::Write;
+use fos_app::{App, Did, Host, Input, Start};
 use serde_json::{json, Value};
 
 /// Bytes of a text to give at once.
@@ -25,6 +27,8 @@ pub const TOO_LARGE: &str = "files can be at most 256 KiB";
 const FOUND: usize = 100;
 const LISTED: usize = 200;
 const TRIALS: usize = 60;
+/// Most to tell about all of that. The result keeps less of it.
+const TOLD: usize = 300_000;
 const MAX_TICKS: u32 = 2000;
 /// Steps that trying an app out may take in all.
 const TRIAL_COST: u64 = 40_000_000;
@@ -263,24 +267,25 @@ pub fn script(host: &Noting, code: &str) -> Result<(String, Vec<Value>), String>
 
 /// Use an app that isn't part of the system, and tell what happens.
 pub fn try_app(host: &Noting, code: &str, saved: &Value, inputs: &[Trial]) -> Result<String, String> {
-    let mut out = "Tried it out:\n".into();
+    let mut out = Start::new(TOLD);
     match trials(host, code, saved, inputs, &mut out) {
-        Ok(()) => Ok(out),
-        Err(e) => Err(format!("{out}\nThen it failed: {e}")),
+        Ok(()) => Ok(format!("Tried it out:\n{}", out.text())),
+        Err(e) => Err(format!("Tried it out, and it failed.\n{e}\nBefore that:\n{}", out.text())),
     }
 }
 
-fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut String) -> Result<(), String> {
+fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut Start) -> Result<(), String> {
+    let more = |_| "there is too much to tell about this: give fewer inputs".to_string();
     let (mut app, did) = App::start(code, saved, host)?;
-    *out += "- it starts.";
-    tell(&did.commands, &did.printed, out);
+    write!(out, "- it starts.").map_err(more)?;
+    tell(&did.commands, &did.printed, out).map_err(more)?;
     let start = host.steps.get();
     for trial in inputs.iter().take(TRIALS) {
         let (input, times) = trial.input()?;
         let before = app.vars.clone();
         let (mut commands, mut printed, mut answer) = (Vec::new(), String::new(), None);
         let times = times.min(MAX_TICKS);
-        *out += &format!("\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() });
+        write!(out, "\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() }).map_err(more)?;
         for _ in 0..times {
             let did: Did = app.input(host, input.clone())?;
             answer = did.answer;
@@ -290,28 +295,29 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
                 return Err("trying this out takes too long: give fewer inputs".into());
             }
         }
-        *out += &explain(&before, &app.vars);
+        write!(out, "{}", explain(&before, &app.vars)).map_err(more)?;
         if let Some(answer) = answer {
-            *out += &format!(" It answers {}.", fos_app::start(&answer, 4000));
+            write!(out, " It answers {}.", fos_app::start(&answer, 4000)).map_err(more)?;
         }
-        tell(&commands, &printed, out);
+        tell(&commands, &printed, out).map_err(more)?;
     }
     if inputs.len() > TRIALS {
-        *out += &format!("\nOnly the first {TRIALS} inputs were tried.");
+        write!(out, "\nOnly the first {TRIALS} inputs were tried.").map_err(more)?;
     }
     let shown = app.view(host)?;
-    *out += &format!("\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000));
+    write!(out, "\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000)).map_err(more)?;
     Ok(())
 }
 
-fn tell(commands: &[Value], printed: &str, out: &mut String) {
+fn tell(commands: &[Value], printed: &str, out: &mut Start) -> core::fmt::Result {
     for c in commands {
-        let wrong = serde_json::from_value::<Command>(c.clone()).err().map_or(String::new(), |e| format!(", which isn't right: {e}"));
-        *out += &format!(" It gives {}{wrong}.", brief(c));
+        let wrong = parse_command(c).err().map_or(String::new(), |e| format!(", which isn't right: {e}"));
+        write!(out, " It gives {}{wrong}.", brief(c))?;
     }
     if !printed.is_empty() {
-        *out += &format!(" It prints: {}", printed.trim_end());
+        write!(out, " It prints: {}", printed.trim_end())?;
     }
+    Ok(())
 }
 
 /// An app's code, or a view's tree, to work on as a file.

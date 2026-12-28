@@ -611,7 +611,7 @@ impl Shell {
                     }
                     _ => {}
                 }
-                let action = fill_action(action, &self.fields);
+                let action = fill_action(action, &self.fields)?;
                 self.fields.clear();
                 match &self.scene_page {
                     Page::View(name) => Some(Intent::View { name: name.clone(), action }),

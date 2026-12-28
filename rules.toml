@@ -389,6 +389,41 @@ without = "false"
 test = "crates/app/tests/language.rs only_so_much_comes_out"
 
 [[rule]]
+rule = "What is typed into a command counts for each place it goes to"
+file = "crates/ui/src/layout.rs"
+code = "*left = left.checked_sub(part.len())?;"
+without = ""
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "A command with what was typed in it leaves an app like any other"
+file = "crates/app/src/lib.rs"
+code = "m.value_of(&filled).and_then(|v| m.leaving(&v, COMMAND, None))"
+without = "Ok::<_, Error>(filled.clone())"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "All commands that an app gives at once can only be so large"
+file = "crates/app/src/lib_calls.rs"
+code = "self.given += self.held() - before;"
+without = "let _ = before;"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
+rule = "What is wrong with a command is said in few words"
+file = "crates/harness/src/model.rs"
+code = "fos_app::start(&e, 2000)"
+without = "alloc::string::ToString::to_string(&e)"
+test = "crates/sim/tests/tools.rs an_error_is_short"
+
+[[rule]]
+rule = "What trying an app out tells can only be so long"
+file = "crates/app/src/size.rs"
+code = "s.len() <= room"
+without = "{ self.0.push_str(&s[s.floor_char_boundary(room)..]); true }"
+test = "crates/sim/tests/tools.rs an_error_is_short"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"

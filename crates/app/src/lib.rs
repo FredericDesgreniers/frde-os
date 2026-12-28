@@ -45,7 +45,7 @@ use fos_ui::Node;
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use run::Host;
-pub use size::{length, start};
+pub use size::{length, start, Start};
 use core::cell::Cell;
 pub use lib_calls::built_in;
 use run::{Error, Machine, Res, Value};
@@ -61,6 +61,9 @@ pub const MAX_DATA: usize = 128 * 1024;
 /// JSON. The largest file fits in a command, whatever is in it.
 type Limit = (usize, usize);
 const COMMAND: Limit = (4 << 20, 2 << 20);
+/// Most memory for all commands of one input. An app may wait for others with these
+/// at hand, and those for others again.
+const GIVEN: usize = 4 << 20;
 const ANSWER: Limit = (4 << 20, 256 << 10);
 /// Everything on the screen, with what its buttons do.
 const SCREEN: Limit = (24 << 20, 4 << 20);
@@ -294,7 +297,10 @@ impl Program {
                 if action["do"] != CALL {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
-                    let commands = vec![fos_ui::fill_action(&action, &fields)];
+                    let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::Refused("too much was typed for this button".into()))?;
+                    // It's another command than the one that `view` gave, and maybe much longer.
+                    let command = m.value_of(&filled).and_then(|v| m.leaving(&v, COMMAND, None));
+                    let commands = vec![command.map_err(|e| Fault::Refused(explain(&mut m, e)))?];
                     return Ok(Did { vars: None, commands, answer: None, every: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
@@ -369,7 +375,7 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
         Err(e) => return Ran { error: Some(e), ..Default::default() },
     };
     let mut m = Machine::new(names, host, host.now());
-    m.most_commands = SCRIPT_COMMANDS;
+    m.most_commands = (SCRIPT_COMMANDS, usize::MAX);
     m.refill(SCRIPT_STEPS);
     let error = m.program(&code).err().map(|e| explain(&mut m, e));
     let commands = if error.is_none() { core::mem::take(&mut m.commands) } else { vec![] };
@@ -422,6 +428,8 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
         Some(f) => m.call(&f, vec![], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))),
         None => return Ok(without_a_screen(m)),
     };
+    // It may quote whatever is there.
+    let wrong = |e: &dyn core::fmt::Display| format!("view() returned a component that isn't right: {}", start(&e, 500));
     let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;
     m.commands.clear();
     let tree = match tidy(tree, false) {
@@ -429,8 +437,8 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
         Some(v) => v,
         None => return Err("view() returned nothing".into()),
     };
-    let node: Node = serde_json::from_value(tree).map_err(|e| format!("view() returned a component that isn't right: {e}"))?;
-    node.validate(&mut |_| Ok(())).map_err(|e| format!("view() returned a component that isn't right: {}", e.0))?;
+    let node: Node = serde_json::from_value(tree).map_err(|e| wrong(&e))?;
+    node.validate(&mut |_| Ok(())).map_err(|e| wrong(&e.0))?;
     Ok(node)
 }
 

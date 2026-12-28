@@ -404,6 +404,17 @@ fn only_so_much_comes_out() {
         });
         assert!(most < 100, "{most} MB: {list}");
     }
+    // What is typed goes in many places, or is written with six letters for each.
+    for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, "\u{1}".repeat(1_000_000))] {
+        let press = Press { button: Some("b".into()), form: serde_json::from_value(json!({"a": typed})).unwrap(), ..Default::default() };
+        let code = format!("function view() {{ return [{{type: 'button', label: 'b', action: {{do: 'file.read', path: '{{{{a}}}}'.repeat({places})}}}}] }}");
+        limited(&code, Some(Input::Press(press)), if places == 1 { "too large to give" } else { "too much was typed" });
+    }
+    // Many together may be as much as one.
+    limited("function key() { for (let i = 0; i < 9; i++) os({do: k}) }", key(), "too many commands at once");
+    // Nor does an error say all of what is wrong.
+    let (app, _) = App::start("function view() { return [{type: 'x'.repeat(1000000)}] }", &Value::Null, &Nothing).unwrap();
+    assert!(app.view(&Nothing).unwrap_err().len() < 1000);
     for n in [22, 40] {
         limited(&format!("function key() {{ state.l = Array({n}).fill(odd) }}"), key(), "more than 128 KiB");
         limited(&format!("state.l = Array({n}).fill(odd)"), None, "more than 128 KiB");

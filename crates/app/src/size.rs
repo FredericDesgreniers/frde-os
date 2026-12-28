@@ -18,20 +18,32 @@ pub fn length(v: &impl Display, most: usize) -> Option<usize> {
     write!(left, "{v}").ok().map(|_| most - left.0)
 }
 
-struct Start(String, usize);
+/// A text that only gets so long. Writing more adds a sign that there was more, and fails.
+pub struct Start(String, usize);
+impl Start {
+    pub fn new(most: usize) -> Self {
+        Start(String::new(), most)
+    }
+    pub fn text(self) -> String {
+        self.0
+    }
+}
 impl Write for Start {
     fn write_str(&mut self, s: &str) -> Result {
-        let room = self.1 - self.0.len();
+        let room = self.1.saturating_sub(self.0.len());
         self.0.push_str(&s[..s.floor_char_boundary(room)]);
-        if s.len() > room { Err(core::fmt::Error) } else { Ok(()) }
+        if s.len() <= room {
+            return Ok(());
+        }
+        self.0.push('…');
+        self.1 = 0;
+        Err(core::fmt::Error)
     }
 }
 
 /// This as text, or its start and a sign that there was more.
 pub fn start(v: &impl Display, most: usize) -> String {
-    let mut out = Start(String::new(), most);
-    if write!(out, "{v}").is_err() {
-        out.0.push('…');
-    }
+    let mut out = Start::new(most);
+    let _ = write!(out, "{v}");
     out.0
 }

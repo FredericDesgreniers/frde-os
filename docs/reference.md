@@ -285,6 +285,8 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   none of them to run. An error names the file and its own line. Together they can have 256 KiB.
 - What an action or `event(e)` answers can be 256 KiB, and the names and descriptions
   of all actions of an app 64 KiB together.
+- One command of an app can be 2 MB, also with what was typed into it, and all that it
+  gives for one input 4 MB together.
 - An app's variables hold at most 128 KiB together. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.

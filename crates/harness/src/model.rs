@@ -153,7 +153,7 @@ pub(crate) fn said_so_far(text: &str) -> Option<String> {
     (0..12).find_map(|cut| serde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
 }
 
-/// Check a command from an untrusted source.
+/// Check a command from an untrusted source. What's wrong may quote any of it.
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
-    serde_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))
+    serde_json::from_value(v.clone()).map_err(|e| fos_app::start(&e, 2000))
 }

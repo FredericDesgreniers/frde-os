@@ -165,9 +165,13 @@ fn random_input(seeds: std::ops::Range<u64>) {
 fn field_values_stay_data() {
     let action = serde_json::json!({"do": "message.send", "to": "Team", "body": "{{a}} {{b}}"});
     let fields = BTreeMap::from([("a".to_string(), "\", \"do\": \"power\" {{b}}".to_string())]);
-    let filled = fill_action(&action, &fields);
+    let filled = fill_action(&action, &fields).unwrap();
     assert_eq!(filled["do"], "message.send");
     assert_eq!(filled["body"], "\", \"do\": \"power\" {{b}} ");
+    // Nor can they make it as large as they like.
+    let many = serde_json::json!({"do": "message.send", "to": ["{{a}}".repeat(1000), "{{a}}".repeat(1000)]});
+    assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(1000))])).is_some());
+    assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(1100))])).is_none());
 }
 
 fn start(rt: &mut Runtime<SimDisk>, now: u64) -> Start {

@@ -180,7 +180,7 @@ fn an_app_is_built_from_files() {
     // until they are saved into it. Trying them out changes nothing.
     d.give(json!({"do": "file.edit", "path": "apps/up/step.js", "old": "1", "new": "10"}));
     let tried = d.give(json!({"do": "app.try", "name": "Up", "file": "apps/up/main.js", "inputs": [{"key": "a"}, {"key": "b"}, {"button": "Back"}, {"button": "Gone"}]}));
-    assert!(tried.contains("state.n") && tried.contains("It prints: now 11") && tried.contains("now 21") && tried.contains("Then it failed: there's no such button"), "{tried}");
+    assert!(tried.contains("state.n") && tried.contains("It prints: now 11") && tried.contains("now 21") && tried.contains("it failed.\nthere's no such button"), "{tried}");
     let tried = d.give(json!({"do": "app.try", "name": "Up", "inputs": [{"key": "a"}]}));
     assert!(tried.contains("now 2") && tried.contains("At 2"), "{tried}");
     d.step(json!([{"do": "app.key", "name": "Up", "key": "a"}]));
@@ -381,6 +381,11 @@ fn no_step_takes_forever() {
         ("letters that JSON writes with six", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(1000000); let state = {l: 0}; function key() { state.l = Array(22).fill(k) } function view() { return ['x'] }", "inputs": [{"key": "a"}]}); 32]),
         ("large data on buttons", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(1000000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.list', l: Array(40).fill(k)}}] }"}); 32]),
         ("much on the screen", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(600000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.list', l: k}}] }"}); 32]),
+        ("large commands that aren't right", vec![json!({"do": "app.try", "code": "const k = 'x'.repeat(190000); function key() { for (let i = 0; i < 20; i++) os({do: k}) } function view() { return ['x'] }", "inputs": vec![json!({"key": "a"}); 60]}); 32]),
+        ("much typed into a button", vec![json!({"do": "app.try", "code": "const t = '{{a}}'.repeat(200000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.read', path: t}}] }", "inputs": [{"button": "b", "form": {"a": "x".repeat(1000)}}]}); 32]),
+        ("a button in a script", vec![json!({"do": "view.save", "name": "Slow", "code": "const t = '{{a}}'.repeat(2000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.read', path: t}}] }"}), script("{do: 'app.press', name: 'Slow', button: 'b', form: {a: 'x'.repeat(100000)}}")]),
+        ("large commands that wait", vec![json!({"do": "view.save", "name": "Slow", "code": "const k = 'x'.repeat(190000); const actions = {go: {about: 'g', run() { os({do: 'app.run', name: 'Slow', action: 'go'}); for (let i = 0; i < 19; i++) os({do: 'file.list', in: k}) }}}"}), json!({"do": "app.run", "name": "Slow", "action": "go"})]),
+        ("much given on and on", vec![json!({"do": "view.save", "name": "Slow", "code": "const k = 'x'.repeat(990000); function view() { return [{type: 'button', label: 'b', action: () => os({do: 'app.press', name: 'Slow', button: 'b', form: {a: k, b: k}})}] }"}), json!({"do": "app.press", "name": "Slow", "button": "b"})]),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
@@ -397,6 +402,28 @@ fn no_step_takes_forever() {
         // The smallest machines that we start have 512.
         assert!(most < 200, "{what}: {most} MB");
     }
+}
+
+/// What is wrong quotes what was given, and trying something out may tell that many times.
+#[test]
+fn an_error_is_short() {
+    let mut d = Desk::new(&[]);
+    let long = "x".repeat(1_000_000);
+    let said = d.give(json!({"do": long}));
+    assert!(said.contains("unknown variant") && said.len() < 3000, "{} bytes", said.len());
+    let gives = "const k = 'x'.repeat(190000); function key() { for (let i = 0; i < 20; i++) os({do: k}) } function view() { return ['x'] }";
+    let trial = |n: usize| serde_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
+    let most = used(|| {
+        let Outcome::Rejected(why) = d.rt.submit(2000, Actor::User, trial(60)).unwrap() else { panic!("it told all of it") };
+        assert!(why.contains("give fewer inputs") && why.len() < 400_000, "{} bytes", why.len());
+    });
+    assert!(most < 30, "{most} MB");
+    assert!(matches!(d.rt.submit(2000, Actor::User, trial(2)).unwrap(), Outcome::Done(_)));
+    // An app that stops says why in the log and in every request.
+    d.give(json!({"do": "view.save", "name": "S", "code": "let state = {n: 0}; function key() { state.n = 1 } function view() { return [state.n ? {type: 'x'.repeat(900000)} : 'x'] }"}));
+    let before = d.rt.state().events;
+    d.step(json!([{"do": "app.key", "name": "S", "key": "a"}, {"do": "view.read", "name": "S"}]));
+    assert!(d.rt.state().events > before && d.call.request.to_string().len() < 60_000, "{}", d.call.request.to_string().len());
 }
 
 /// With more large apps than stay in memory, there is still nothing to do when nothing

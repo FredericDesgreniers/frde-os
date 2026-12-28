@@ -250,27 +250,40 @@ pub fn breaks(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Ra
     lines
 }
 
+/// Most text in an action with everything that was typed in its place.
+const MAX_FILLED: usize = 2 << 20;
+
 /// Replace `{{field}}` in every string of an action with the field's value.
-/// The result is still data: a value can never add commands or keys.
-pub fn fill_action(action: &Value, fields: &BTreeMap<String, String>) -> Value {
-    match action {
+/// The result is still data: a value can never add commands or keys. `None` if its
+/// text is too long, because a long value may go to many places.
+pub fn fill_action(action: &Value, fields: &BTreeMap<String, String>) -> Option<Value> {
+    fill(action, fields, &mut { MAX_FILLED })
+}
+
+fn fill(action: &Value, fields: &BTreeMap<String, String>, left: &mut usize) -> Option<Value> {
+    Some(match action {
         Value::String(s) => {
             let mut out = String::new();
+            let mut add = |part: &str| {
+                *left = left.checked_sub(part.len())?;
+                out.push_str(part);
+                Some(())
+            };
             let mut rest = s.as_str();
             while let Some(start) = rest.find("{{") {
                 let Some(len) = rest[start + 2..].find("}}") else { break };
-                out.push_str(&rest[..start]);
+                add(&rest[..start])?;
                 let name = rest[start + 2..start + 2 + len].trim();
-                out.push_str(fields.get(name).map_or("", |v| v.as_str()));
+                add(fields.get(name).map_or("", |v| v.as_str()))?;
                 rest = &rest[start + 4 + len..];
             }
-            out.push_str(rest);
+            add(rest)?;
             Value::String(out)
         }
-        Value::Array(a) => a.iter().map(|v| fill_action(v, fields)).collect(),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), fill_action(v, fields))).collect()),
+        Value::Array(a) => a.iter().map(|v| fill(v, fields, left)).collect::<Option<_>>()?,
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| Some((k.clone(), fill(v, fields, left)?))).collect::<Option<_>>()?),
         other => other.clone(),
-    }
+    })
 }
 
 struct Ctx<'a> {

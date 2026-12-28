@@ -104,7 +104,9 @@ pub struct Machine<'h> {
     pub random: u64,
     /// Commands the app gave during this call.
     pub commands: Vec<serde_json::Value>,
-    pub most_commands: usize,
+    /// And how much memory they may take.
+    pub most_commands: (usize, usize),
+    pub given: usize,
     /// What it printed, for whoever is trying it out.
     pub printed: String,
     pub host: &'h dyn Host,
@@ -197,7 +199,8 @@ impl<'h> Machine<'h> {
             line: 0,
             random,
             commands: vec![],
-            most_commands: 20,
+            most_commands: (20, crate::GIVEN),
+            given: 0,
             printed: String::new(),
             host,
             looking: false,

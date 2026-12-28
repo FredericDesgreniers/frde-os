@@ -206,8 +206,10 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
+                let before = self.held();
                 let command = self.leaving(&arg(0), crate::COMMAND, None)?;
-                if self.commands.len() >= self.most_commands {
+                self.given += self.held() - before;
+                if self.commands.len() >= self.most_commands.0 || self.given > self.most_commands.1 {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
