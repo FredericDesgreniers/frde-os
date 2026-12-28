@@ -365,9 +365,27 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 25];
-    let mut moved = 0;
-    for seed in 0..12 {
+    let (mut sent, mut moved) = ([0; 25], 0);
+    // At the same time, because it takes long.
+    std::thread::scope(|s| {
+        let parts: Vec<_> = (0..6).map(|n| s.spawn(move || hostile_page(2 * n..2 * n + 2))).collect();
+        for p in parts {
+            let (its, far) = p.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            sent.iter_mut().zip(its).for_each(|(all, n)| *all += n);
+            moved += far;
+        }
+    });
+    assert!(moved > 10, "a box was only scrolled {moved} times");
+    assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
+    for seed in 0..20 {
+        hostile_notes_to_a_follower(seed);
+    }
+}
+
+/// Returns how often each event was sent, and a box scrolled.
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 25], u32) {
+    let (mut sent, mut moved) = ([0; 25], 0);
+    for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.show(fos_sim::model::scrolling());
@@ -495,11 +513,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
-    assert!(moved > 10, "a box was only scrolled {moved} times");
-    assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
-    for seed in 0..20 {
-        hostile_notes_to_a_follower(seed);
-    }
+    (sent, moved)
 }
 
 /// Do `f` to everything that a note holds, in any depth.
