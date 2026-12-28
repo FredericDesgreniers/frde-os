@@ -1483,8 +1483,16 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
+    /// Tell a turn something that isn't about one of its commands.
+    fn remark(&mut self, by: &Actor, turn: u64, text: String) {
+        self.quoted.take();
+        self.named.clear();
+        self.result(by, turn, String::new(), text, self.state.events);
+    }
+
     /// Tell a turn what came of something that began after event `before`, and
-    /// which files that may quote.
+    /// which files that may quote. This is the only way to do so, or it would have no
+    /// limit, or stay when such a file is erased.
     fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, before: u64) {
         let mut of = self.quoted.take();
         of.append(&mut self.named);
@@ -1510,7 +1518,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut done = false;
         self.screen = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));
         match reply {
-            Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why, did: String::new(), of: Vec::new() }),
+            Err(why) => self.remark(&by, turn, why),
             Ok(reply) => {
                 let text = speakable(&reply.say);
                 if !text.is_empty() {
@@ -1537,7 +1545,7 @@ impl<D: BlockDevice> Runtime<D> {
                 if reply.commands.len() > MAX_COMMANDS {
                     done = false;
                     let text = format!("Only the first {MAX_COMMANDS} commands ran, because that's the most at once. Give the others again.");
-                    self.emit(&by, Body::TurnFeedback { turn, text, did: String::new(), of: Vec::new() });
+                    self.remark(&by, turn, text);
                 }
                 done &= reply.done || reply.commands.is_empty();
             }

@@ -292,6 +292,21 @@ fn all_of_this_can_be_undone() {
     assert!(*s.files["long"].content == *long && &*s.files["b"].content == "mine" && s.views.is_empty());
 }
 
+/// An answer that can't be read may quote a file too, and be as long as it likes.
+#[test]
+fn a_wrong_reply_is_not_quoted() {
+    let words = "xyzzy".repeat(100_000);
+    for reply in [json!({"commands": words}), json!({"done": words}), json!({"say": [words]}), json!({"say": "", "commands": {"xyzzy": words}})] {
+        let mut d = Desk::new(&[("diary", "xyzzy")]);
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
+        d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+        let told = d.call.request["results"].to_string();
+        assert!(told.contains("the reply ") && told.len() < 300 && !told.contains("xyzzy"), "{told:.300}");
+        d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        assert!(!serde_json::to_string(d.rt.state()).unwrap().contains("xyzzy"), "{reply:.60}");
+    }
+}
+
 /// Whatever quoted a file goes when the file is erased.
 #[test]
 fn erasing_a_file_takes_every_quote_along() {

@@ -146,7 +146,12 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
     if parts > MAX_PARTS {
         return Err("the reply has too many parts. Large data belongs in a file, or let a script make it".into());
     }
-    serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+    // Only where, because the error itself quotes the reply, and that may quote a file.
+    let wrong = |e: serde_json::Error| {
+        let what = if e.is_data() { "doesn't fit: `say` is a text, `commands` a list and `done` true or false, each at most once" } else { "isn't valid JSON" };
+        alloc::format!("the reply {what}. It went wrong at line {}, column {}", e.line(), e.column())
+    };
+    serde_json::from_str(body).map_err(wrong)
 }
 
 /// What an answer says, as far as it has come. Only if that is the first thing
