@@ -792,10 +792,10 @@ impl Ctx<'_> {
             self.scene.ops.push(Op::Ring { rect, radius: CONTROL_RADIUS, out: 1, color: border });
         }
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
-        if typed.is_empty() && !focused {
+        // As in the pill, it goes when someone types, and not before.
+        if typed.is_empty() {
             let hint = self.fitted(placeholder, Style::BODY, room);
-            self.draw_line(x + 12, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
-            return;
+            self.draw_line(x + 12 + 2 * focused as i32, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
         }
         let mut caret = None;
         for l in &shown {

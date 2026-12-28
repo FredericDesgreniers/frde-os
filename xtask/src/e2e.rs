@@ -494,6 +494,22 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.move_and_press(0, -200);
     m.button(false);
     m.expect_after(from, "user      view Today opened");
+    // A quick turn of the wheel comes in one report, and goes as far as it says, that way.
+    m.type_line("/help");
+    thread::sleep(Duration::from_millis(900));
+    let shot = |m: &mut Machine| {
+        let path = m.dir.join("wheel.ppm");
+        m.qmp("screendump", serde_json::json!({"filename": path.to_str()}));
+        fs::read(path).unwrap()
+    };
+    let before = shot(m);
+    let notch = |down: bool| serde_json::json!({"type": "btn", "data": {"button": "wheel-down", "down": down}});
+    let turn: Vec<_> = (0..15).flat_map(|_| [notch(true), notch(false)]).collect();
+    m.qmp("input-send-event", serde_json::json!({"events": turn}));
+    thread::sleep(Duration::from_millis(900));
+    let after = shot(m);
+    let moved = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+    assert!(moved > 50_000, "only {moved} colours changed");
 }
 
 /// A screen with twice as many pixels shows the same at the same size, only sharper, and a press

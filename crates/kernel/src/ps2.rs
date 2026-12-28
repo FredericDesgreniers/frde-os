@@ -144,8 +144,8 @@ impl Decoder {
         let [flags, x, y, z] = self.packet;
         let down = flags & 1 != 0;
         let held = core::mem::replace(&mut self.pressed, down);
-        // Four bits, with a sign.
-        let turned = ((z << 4) as i8 >> 4) as i32;
+        // A quick turn takes more than the four bits that a slow one needs, and has its sign in the eighth.
+        let turned = (z as i8) as i32;
         // One packet can say all of it at once. It moved before it was pressed or let go.
         self.more = [
             (held != down).then_some(if down { Input::Down } else { Input::Up }),
