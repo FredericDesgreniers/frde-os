@@ -293,14 +293,21 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "A name with a quote in it is found in code too"
 file = "crates/harness/src/tools.rs"
-code = 'pieces.borrow_mut().remove(text).unwrap_or_default()'
-without = '{ pieces.borrow_mut().remove(text); Vec::<&str>::new() }'
+code = 'pieces.borrow_mut().remove(tail(text)).unwrap_or_default()'
+without = '{ pieces.borrow_mut().remove(tail(text)); Vec::<&str>::new() }'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "An import can mean any file that ends like it"
 file = "crates/harness/src/tools.rs"
 code = 'imports.contains(tail(f))'
+without = 'false'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An import doesn't have to begin with a dot"
+file = "crates/harness/src/tools.rs"
+code = '["from", "import"].iter().any(|w| before.trim_end().ends_with(w))'
 without = 'false'
 test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
 

@@ -210,8 +210,8 @@ struct Names<'a> {
     host: &'a Noting<'a>,
     /// Erased since the model was asked. It may still have them in mind.
     forgot: BTreeSet<&'a str>,
-    /// Names with a quote in them are in pieces in code. The longest one stands for the
-    /// name. They are looked up once for a command, and each is noted once.
+    /// Names with a quote in them are in pieces in code. The longest end of one stands for
+    /// the name, because an import leaves out the start of it. They are looked up once for a command, and each is noted once.
     pieces: OnceCell<RefCell<BTreeMap<&'a str, Vec<&'a str>>>>,
     /// What imports end with. Where they start depends on what the code is for, so it
     /// can be any file that ends like that.
@@ -220,7 +220,7 @@ struct Names<'a> {
 
 /// The last part of a path, as an import may write it.
 fn tail(path: &str) -> &str {
-    let last = path.rsplit('/').next().unwrap_or(path);
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
     last.strip_suffix(".js").unwrap_or(last)
 }
 
@@ -260,12 +260,19 @@ impl Names<'_> {
             look(text.trim_matches('/'), place);
         }
         if text.starts_with('.') {
-            let name = text.trim_start_matches("../").trim_start_matches("./");
-            self.imports.borrow_mut().insert(tail(name).into());
-            // It can be gone, and be erased later.
-            for n in [name.into(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
-                named.borrow_mut().insert(mark(&n));
-            }
+            self.import(text);
+        }
+    }
+
+    fn import(&self, text: &str) {
+        if text.len() > MAX_PATH {
+            return;
+        }
+        self.imports.borrow_mut().insert(tail(text).into());
+        // It can be gone, and be erased later.
+        let name = text.trim_start_matches("../").trim_start_matches("./").trim_start_matches('/');
+        for n in [name.into(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
+            self.host.named.borrow_mut().insert(mark(&n));
         }
     }
 
@@ -294,18 +301,21 @@ impl Names<'_> {
             let files = &self.host.live.0.files;
             let mut pieces: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
             for name in files.keys().map(String::as_str).chain(self.forgot.iter().copied()).filter(|n| n.contains(QUOTES)) {
-                pieces.entry(name.split(QUOTES).max_by_key(|p| p.len()).unwrap_or("")).or_default().push(name);
+                pieces.entry(name.split(QUOTES).map(tail).max_by_key(|p| p.len()).unwrap_or("")).or_default().push(name);
             }
             self.host.spent(files.len() as u64);
             RefCell::new(pieces)
         });
         let (mut before, mut looked) = ("", 0);
         for text in code.split(QUOTES) {
-            for name in pieces.borrow_mut().remove(text).unwrap_or_default() {
+            for name in pieces.borrow_mut().remove(tail(text)).unwrap_or_default() {
                 self.host.named.borrow_mut().insert(name.into());
             }
             if !text.is_empty() {
                 self.one(text, before.ends_with("read("));
+                if ["from", "import"].iter().any(|w| before.trim_end().ends_with(w)) {
+                    self.import(text);
+                }
                 before = text;
                 looked += 1;
             }

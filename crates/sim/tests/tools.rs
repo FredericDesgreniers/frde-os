@@ -491,7 +491,9 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         json!([{"do": "run", "code": "const t = 'xyzzy'; read('dia' + 'ry')"}]),
         json!([{"do": "file.find", "text": "xyzzy m"}]),
         // An import means a file in the folder of the code, but this can't be read that far.
-        json!([{"do": "app.try", "code": "import {a} from './diary'; let b = 1 xyzzy"}]),
+        json!([{"do": "app.try", "code": "import {a} from './SHORT'; let b = 1 xyzzy"}]),
+        json!([{"do": "app.try", "code": "import {a} from 'WHOLE'; let b = 1 xyzzy"}]),
+        json!([{"do": "app.try", "code": "import '/WHOLE'; let b = 1 xyzzy"}]),
         // Names where no command has one, in what an app would be given.
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"name": "diary", "text": "dear xyzzy"}}]),
         json!([{"do": "app.run", "name": "none", "action": "a", "with": {"diary": "dear xyzzy"}}]),
@@ -523,7 +525,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     let keeps = serde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
     // Names that look different where they're used, in code between single quotes too.
-    let names = ["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js"];
+    let names = ["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js", "apps/mum's.js", "apps/mum's/diary.js"];
     let rename = |v: &Value, name: &str| {
         let text = v.to_string().replace("'diary'", "'NAME'").replace("diary", name);
         text.replace("NAME", &name.replace('\'', "\\\\'"))
@@ -532,14 +534,10 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
         if name != "diary" && commands.to_string().contains("'dia'") {
             continue;
         }
-        let given = match name.strip_prefix("apps/") {
-            // Nobody writes where the folder is.
-            Some(short) => rename(commands, name).replace(&format!("./{name}"), &format!("./{}", short.rsplit('/').next().unwrap())),
-            None => rename(commands, name),
-        };
-        if name.contains(['\'', '/']) && !name.starts_with("apps/") && given.contains("'./") {
-            continue;
-        }
+        // Nobody has to write the ending, or where the folder is.
+        let whole = name.trim_matches('/').trim_end_matches(".js");
+        let quoted = |n: &str| n.replace('\'', "\\\\'");
+        let given = rename(commands, name).replace("SHORT", &quoted(whole.rsplit('/').next().unwrap())).replace("WHOLE", &quoted(whole));
         for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
             // A name is found or not, whenever it was erased.
             if name != "diary" && !matches!(when, LongBeforeTheModel | After) {
