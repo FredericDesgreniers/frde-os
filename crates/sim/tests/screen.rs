@@ -3190,3 +3190,30 @@ fn history_is_walked_with_the_keyboard() {
     assert!(d.shell.moment().is_none());
     assert!(at(&d, "Search").is_some_and(|i| !d.shell.read()[i].here));
 }
+
+/// Undo sits beside what the agent said, however long that is and however narrow the screen.
+#[test]
+fn undo_has_room_beside_every_answer() {
+    let mut shown = 0;
+    for words in 4..16 {
+        let mut rt = runtime();
+        let mut shells = [320, 340, 360, 390, 430, 700, W].map(|w| (w, Shell::new(rt.state())));
+        rt.submit(1000, Actor::User, Command::Prompt { text: "write it down".into() }).unwrap();
+        for s in rt.pump(1000).unwrap() {
+            let done = serde_json::json!({"say": "Wrote it down. ".repeat(words), "commands": [{"do": "file.write", "path": "a.md", "content": "x"}], "done": true});
+            rt.effect_done(1000, s.id, EffectResult::Ok(done.to_string())).unwrap();
+        }
+        for (w, shell) in &mut shells {
+            let w = *w;
+            let (mut px, mut fonts) = (vec![0; (w * H) as usize], Fonts::new());
+            for _ in 0..3 {
+                // This is where the layer itself looks whether something sticks out.
+                shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, w, H, w as usize), &mut fonts);
+                while shell.glide(40) {}
+            }
+            let undo = shell.read().into_iter().find(|r| r.text.starts_with("Undo")).map(|r| r.rect);
+            shown += undo.is_some_and(|r| r.x > 16 && r.x + r.w < w - 16) as u32;
+        }
+    }
+    assert_eq!(shown, 12 * 7);
+}

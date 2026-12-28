@@ -437,7 +437,7 @@ rule = "What is said above the pill leaves room for Undo, also on a phone"
 file = "crates/shell/src/agent.rs"
 code = "turn.map_or(0, |_| undo_w + 6)"
 without = "0"
-test = "crates/sim/tests/screen.rs random_input_a"
+test = "crates/sim/tests/screen.rs undo_has_room_beside_every_answer"
 
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"

@@ -688,7 +688,9 @@ impl Agent {
                     lines[0].insert(0, '…');
                 } else {
                     lines.truncate(SAID);
-                    lines[SAID - 1].push('…');
+                    let last = &mut lines[SAID - 1];
+                    while fonts.width(body, last) > most - side - 14 && last.pop().is_some() {}
+                    last.push('…');
                 }
             }
             self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
@@ -747,6 +749,7 @@ impl Agent {
         let b = self.bubble_at;
         let said_h = words.said.len() as i32 * body.line_height();
         let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
+        let words_end = b.x + 18 + said_w;
         self.close = words.problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
         self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
         // What fades keeps its lines, and those may be from when the screen was wider.
@@ -784,6 +787,7 @@ impl Agent {
         if let Some(b) = &bubble {
             // It's drawn no wider than the screen, but it shouldn't need to be more.
             debug_assert!(inside(&b.at, &full) && (!shown || inside(&self.bubble_at, &full)), "the bubble sticks out: {:?}", self.bubble_at);
+            debug_assert!(!shown || words_end <= b.undo.map_or(i32::MAX, |u| u.x), "the words go under Undo");
             debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &self.bubble_at)), "a button sticks out of the bubble");
         }
         debug_assert!(inside(&self.strip_at, &full.inset(16)), "the names of the pages stick out: {:?}", self.strip_at);
