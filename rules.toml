@@ -815,6 +815,13 @@ without = 'w.method == "GET"'
 test = "crates/sim/tests/t3.rs watching"
 
 [[rule]]
+rule = "Whoever watches makes way when others wait for a place, or some would never hear anything"
+file = "crates/harness/src/runtime.rs"
+code = "long.take(news.len().saturating_sub(places))"
+without = "long.take(0)"
+test = "crates/sim/tests/t3.rs many_watch_at_once"
+
+[[rule]]
 rule = "A program that never stops printing doesn't push everything else out of history"
 file = "crates/t3/src/lib.rs"
 code = "news && self.told > now + NEWS_BURST_MS"

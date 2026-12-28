@@ -218,9 +218,9 @@ impl Surface {
     /// changes when apps may look different though the state is the same, and
     /// comes with whether the shell found something to show in the past.
     pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Option<Rect> {
-        self.dirty |= found || (state.events, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
+        self.dirty |= found || (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
-            (self.seen, self.said, self.asked) = ((state.events, beat), status.saying.map(String::from), status.asks);
+            (self.seen, self.said, self.asked) = ((state.showed, beat), status.saying.map(String::from), status.asks);
         }
         // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
         self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));

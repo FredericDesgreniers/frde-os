@@ -978,7 +978,7 @@ impl Desk {
                 assert!(self.carrier.start(&mut self.w, now, &s), "{:?}", s.kind);
             }
             let rt = &self.rt;
-            self.carrier.keep(&mut self.w, now, |id| rt.state().effects.contains_key(&id));
+            self.carrier.keep(&mut self.w, now, |id| rt.state().awaited(id));
             self.w.settle();
             for (id, result) in self.carrier.finished(&mut self.w, now) {
                 self.rt.effect_done(now, id, result).unwrap();
@@ -1222,6 +1222,9 @@ fn watching() {
     let heard = |rt: &Runtime<SimDisk>| rt.state().views["W"].vars["state"]["heard"].clone();
     let first = begun(&mut rt, &mut now, 1000);
     assert_eq!(first.len(), 1);
+    // That it began is nothing to draw the screen again for. That something is new is.
+    let state = rt.state();
+    assert!(state.showed < state.events, "{} of {}", state.showed, state.events);
     // Hours go by.
     assert_eq!(begun(&mut rt, &mut now, 3 * 3_600_000), []);
     // The connection breaks, again and again. It's tried again, ever slower, and the app hears nothing of it.
@@ -1242,8 +1245,10 @@ fn watching() {
     let began = now;
     for n in 0..200 {
         rt.effect_done(now, id, EffectResult::Answer { status: 200, body: n.to_string(), truncated: false }).unwrap();
+        let news = rt.state().showed;
+        assert_eq!(news, rt.state().events);
         let next = begun(&mut rt, &mut now, 300);
-        assert_eq!(next.len(), 1, "after {n}");
+        assert_eq!((next.len(), rt.state().showed), (1, news), "after {n}");
         id = next[0].0;
     }
     assert_eq!((heard(&rt).as_array().unwrap().len(), rt.state().views["W"].error.clone()), (200, None));
@@ -1265,6 +1270,58 @@ fn watching() {
     }
     // None of this leaves less room for what the agent should know.
     assert!(!rt.state().recent.iter().any(|r| format!("{r:?}").contains("effect")), "{:?}", rt.state().recent);
+}
+
+/// Apps that watch more than there is room for all hear their news, and only that room is ever used.
+#[test]
+fn many_watch_at_once() {
+    let mut rt = runtime(6);
+    let code = "let state = {heard: {}}; const watch = n => os({do: 'web.request', method: 'GET', url: `t3://threads?${n}`, tag: `${n}`, watch: true});
+        function event(e) { if (e.type === 'web') { state.heard[e.tag] = e.body || e.error; watch(e.tag) } }
+        const actions = {more: {about: 'watch', run(w) { for (let n = w.from; n < w.from + 20; n++) watch(n) }}};
+        function view() { return [] }";
+    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| {
+        let done = rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    };
+    submit(&mut rt, NOW, json!({"do": "view.save", "name": "W", "code": code}));
+    let mut now = NOW;
+    let mut open: Vec<(u64, String)> = vec![];
+    let mut begun = 0;
+    // Half of them have news, once each. The other half never does.
+    let mut told = std::collections::BTreeSet::new();
+    let mut run = |rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64| {
+        let end = *now + ms;
+        while *now < end {
+            *now += 50;
+            for s in rt.pump(*now).unwrap() {
+                let EffectKind::Web(w) = s.kind else { panic!("only the web") };
+                begun += 1;
+                open.push((s.id, w.tag.unwrap()));
+            }
+            open.retain(|(id, _)| rt.state().awaited(*id));
+            assert!(open.len() <= 32, "{}", open.len());
+            for (id, tag) in open.clone() {
+                if tag.parse::<u32>().unwrap() % 2 == 1 && told.insert(tag.clone()) {
+                    open.retain(|(o, _)| *o != id);
+                    rt.effect_done(*now, id, EffectResult::Answer { status: 200, body: format!("news of {tag}"), truncated: false }).unwrap();
+                }
+            }
+        }
+        std::mem::take(&mut begun)
+    };
+    submit(&mut rt, now, json!({"do": "app.run", "name": "W", "action": "more", "with": {"from": 0}}));
+    run(&mut rt, &mut now, 2000);
+    assert_eq!(run(&mut rt, &mut now, 600_000), 0, "with room for all, nobody makes way");
+    for from in [20, 40, 60, 80] {
+        submit(&mut rt, now, json!({"do": "app.run", "name": "W", "action": "more", "with": {"from": from}}));
+    }
+    run(&mut rt, &mut now, 60_000);
+    let heard = rt.state().views["W"].vars["state"]["heard"].as_object().unwrap().len();
+    assert_eq!((heard, rt.state().effects.len(), rt.state().views["W"].error.clone()), (50, 100, None));
+    // Those that make way don't do so all the time.
+    let often = run(&mut rt, &mut now, 100_000);
+    assert!((100..=400).contains(&often), "{often}");
 }
 
 /// After a power cut, what T3 Code does only once is sent again. What a website may do twice isn't.

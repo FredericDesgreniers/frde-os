@@ -419,7 +419,7 @@ impl<D: BlockDevice> Machine<D> {
             self.rt.effect_done(now, id, result)?;
         }
         let state = self.rt.state();
-        self.carrier.keep(&mut self.fetches, up, |id| state.effects.contains_key(&id));
+        self.carrier.keep(&mut self.fetches, up, |id| state.awaited(id));
         self.look_for_account(up);
         for start in self.rt.pump(now)? {
             if let EffectKind::Power { reboot } = start.kind {

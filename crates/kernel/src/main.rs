@@ -211,7 +211,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             for (id, result) in n.finished(cpu::uptime()) {
                 must(rt.effect_done(now, id, result));
             }
-            n.keep(cpu::uptime(), |id| rt.state().effects.contains_key(&id));
+            n.keep(cpu::uptime(), |id| rt.state().awaited(id));
         }
         for start in must(rt.pump(now)) {
             if let EffectKind::Power { reboot } = start.kind {
@@ -227,8 +227,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
 
         dirty |= shell.recall(&mut rt);
         let events = rt.state().events;
-        if (events, rt.beat()) != seen {
-            seen = (events, rt.beat());
+        if (rt.state().showed, rt.beat()) != seen {
+            seen = (rt.state().showed, rt.beat());
             dirty = true;
         }
         // Tests rely on these lines being true after a power cut.
