@@ -16,6 +16,11 @@ pub type Sym = u32;
 const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
+/// Memory that reading an app's code may take, and roughly what each word or sign takes for as
+/// long as the app is there. This is far more code than anyone writes, but the memory has to hold it.
+const MAX_MEMORY: usize = 64 << 20;
+const PER_TOKEN: usize = 250;
+
 pub type Result<T> = core::result::Result<T, (u32, String)>;
 
 #[derive(Debug)]
@@ -248,7 +253,13 @@ fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<
     Ok(())
 }
 
-fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
+fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
+    let mut take = |bytes: usize, line: u32| {
+        *room = room.checked_sub(bytes).ok_or((line, "this is too much code for one app: keep data in files, and the rest in more apps".to_string()))?;
+        Ok::<(), (u32, String)>(())
+    };
+    // As characters, and once more in the tokens.
+    take(src.len() * 5, line)?;
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
     while i < chars.len() {
@@ -278,6 +289,7 @@ fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
             i += 2;
             continue;
         }
+        take(PER_TOKEN, line)?;
         let at = line;
         let tok = if c.is_ascii_digit() || c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
             let radix = match chars.get(i + 1) {
@@ -412,7 +424,8 @@ fn closing(chars: &[char], i: &mut usize, line: &mut u32) -> Option<usize> {
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let mut p = Parser { toks: tokens(src, 1)?, at: 0, names, nesting: 0, deepest: 0, functions: 0 };
+    let mut room = MAX_MEMORY;
+    let mut p = Parser { toks: tokens(src, 1, &mut room)?, room, at: 0, names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
     while !p.is_end() {
         out.push(p.statement()?);
@@ -423,6 +436,8 @@ pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
 struct Parser<'a> {
     toks: Vec<Token>,
     at: usize,
+    /// Of [`MAX_MEMORY`], what is left.
+    room: usize,
     names: &'a mut Names,
     nesting: u32,
     deepest: u32,
@@ -1083,7 +1098,7 @@ impl Parser<'_> {
                 let mut values = vec![];
                 for (src, line) in parts {
                     // Read the inner code with the same parser, so that limits still hold.
-                    let outer = (core::mem::replace(&mut self.toks, tokens(&src, line)?), core::mem::take(&mut self.at));
+                    let outer = (core::mem::replace(&mut self.toks, tokens(&src, line, &mut self.room)?), core::mem::take(&mut self.at));
                     let e = self.expression();
                     let whole = self.is_end();
                     let found = self.found();

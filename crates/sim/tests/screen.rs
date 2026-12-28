@@ -98,6 +98,22 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
 #[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
 #[test] fn fuzz_trees_c() { fuzz_trees(5000..7500) }
 
+/// A small page can't ask for the same large file so often that the memory is full.
+#[test]
+fn live_data_shares_the_room_of_a_page() {
+    let mut rt = runtime();
+    let left_out = |rt: &Runtime<SimDisk>, times: usize| {
+        let page = fos_json::json!({"type": "column", "children": vec![fos_json::json!({"type": "file", "path": "long"}); times]});
+        let node: Node = fos_json::from_value(page).unwrap();
+        node.validate(&mut |_| Ok(())).unwrap();
+        let scene = layout(&node, 900, &mut Fonts::new(), &Theme::DARK, &Live(rt.state(), 0), &BTreeMap::new(), None);
+        scene.says.iter().filter(|s| s.text.contains("There's too much")).count()
+    };
+    rt.submit(1000, Actor::User, Command::FileWrite { path: "long".into(), content: "word ".repeat(10_000) }).unwrap();
+    // Of 50 KB each, 11 are more than 512 KB.
+    assert_eq!((left_out(&rt, 5), left_out(&rt, 100)), (0, 89));
+}
+
 /// The start of a number still says something, unlike one that is gone or off the side.
 #[test]
 fn a_long_number_in_a_chart_is_cut() {
@@ -2387,7 +2403,7 @@ fn long_lists_of_files_end() {
     let mut s = State::default();
     for n in 0..500u64 {
         // The last ones by name are the oldest.
-        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into() };
+        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), fetched: false };
         s.apply(&Event { at: n, by: Actor::User, cause: None, asker: None, screen: 0, body });
     }
     let name = |n: usize| format!("{n:03}");
@@ -2618,6 +2634,10 @@ fn what_an_app_does_belongs_to_whoever_asked() {
     let turn = ask(&mut rt, fos_json::json!([press("Chain")]));
     for body in ["one", "two"] {
         let web = start(&mut rt, 4000).id;
+        // It waits to see what comes of it, until someone stops it.
+        if body == "one" {
+            rt.submit(4000, Actor::User, Command::CancelTurn { turn }).unwrap();
+        }
         assert!(rt.state().turns.is_empty());
         answer(&mut rt, web, body);
     }

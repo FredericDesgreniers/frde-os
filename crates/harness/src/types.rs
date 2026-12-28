@@ -4,9 +4,6 @@ use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
 
 pub const MAX_PATH: usize = 120;
-pub const MAX_FILE: usize = 64 * 1024;
-pub const MAX_FILES: usize = 10_000;
-pub const MAX_VIEWS: usize = 32;
 pub const MAX_TIMERS: usize = 64;
 /// Places to look at the machine, such as tabs of a browser.
 pub const MAX_SCREENS: usize = 16;
@@ -16,8 +13,12 @@ pub const MAX_PROMPT: usize = 8 * 1024;
 pub const MAX_STEPS: u32 = 50;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
-/// Results a turn may hold for the model. The oldest go first.
+/// Bytes of results that the model is shown at once. The oldest are shortened first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
+/// Characters of one thing that the model is shown, unless it asks for more, and the most
+/// it can ask for. This is about its context. What there is can be as large as the storage.
+pub const SHOWN: usize = 32 * 1024;
+pub const MOST_SHOWN: usize = 64 * 1024;
 
 /// Who caused something. Recorded on every event. Everyone may do everything.
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -70,14 +71,28 @@ pub enum Command {
     #[json(rename = "file.write")]
     FileWrite { path: String, content: String },
     #[json(rename = "file.read")]
-    FileRead { path: String },
+    FileRead {
+        path: String,
+        #[json(flatten)]
+        part: Part,
+    },
+    /// Put something else in the place of a text that is in the file once.
+    #[json(rename = "file.edit")]
+    FileEdit { path: String, old: String, new: String },
     #[json(rename = "file.delete")]
     FileDelete { path: String },
     #[json(rename = "file.move")]
     FileMove { path: String, to: String },
-    /// Search the names and contents of files.
+    /// Search the names and contents of files, or all of one file.
     #[json(rename = "file.find")]
-    FileFind { text: String },
+    FileFind {
+        text: String,
+        #[json(default)]
+        path: Option<String>,
+        /// In one file, only look from this character on.
+        #[json(default)]
+        from: usize,
+    },
     /// Delete a file, if it's still there, and everything it ever held from history.
     #[json(rename = "file.erase")]
     FileErase { path: String },
@@ -90,6 +105,9 @@ pub enum Command {
         file: Option<String>,
         #[json(default)]
         view: Option<String>,
+        /// Of the file or view.
+        #[json(flatten)]
+        part: Part,
     },
     /// Search what happened, newest first.
     #[json(rename = "history.find")]
@@ -130,7 +148,11 @@ pub enum Command {
     },
     /// See a view's tree, or an app's code and variables.
     #[json(rename = "view.read")]
-    ViewRead { name: String },
+    ViewRead {
+        name: String,
+        #[json(flatten)]
+        part: Part,
+    },
     #[json(rename = "view.open")]
     ViewOpen {
         name: String,
@@ -204,6 +226,15 @@ pub enum Command {
     Resolve { id: u64, again: bool },
 }
 
+/// Which characters of a text to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Part {
+    #[json(default)]
+    pub from: usize,
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<usize>,
+}
+
 /// A moment in the past, in one of these ways.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct When {
@@ -237,12 +268,14 @@ impl Command {
             Prompt { text } => format!("Ask the agent: {text}"),
             CancelTurn { turn } => format!("Stop request {turn}"),
             FileWrite { path, content } => format!("Write {} bytes to {path}", content.len()),
-            FileRead { path } => format!("Read {path}"),
+            FileRead { path, .. } => format!("Read {path}"),
+            FileEdit { path, .. } => format!("Edit {path}"),
             FileDelete { path } => format!("Delete the file {path}"),
             FileMove { path, to } => format!("Rename {path} to {to}"),
-            FileFind { text } => format!("Search the files for {text}"),
+            FileFind { text, path: Some(path), .. } => format!("Search {path} for {text}"),
+            FileFind { text, .. } => format!("Search the files for {text}"),
             FileErase { path } => format!("Erase the file {path} for good"),
-            HistoryRead { point, file, view } => {
+            HistoryRead { point, file, view, .. } => {
                 let what = file.as_ref().or(view.as_ref()).map_or("things", String::as_str);
                 format!("Look at how {what} was at {}", point.describe())
             }
@@ -256,7 +289,7 @@ impl Command {
             TimerSet { secs, label } => format!("Set a {secs} second timer: {label}"),
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
-            ViewRead { name } => format!("Read the view {name}"),
+            ViewRead { name, .. } => format!("Read the view {name}"),
             ViewClose { .. } => "Go to the home screen".into(),
             AppKey { name, key } => format!("{name}: {}", Input::Key(key.clone()).describe()),
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),
@@ -329,6 +362,8 @@ pub enum EffectResult {
     Ok(String),
     /// A web server answered, whatever it thought of the request.
     Answer { status: u16, body: String, truncated: bool },
+    /// The same, with an answer too long to show at once. All of it is in this file.
+    Filed { status: u16, path: String, truncated: bool },
     /// It definitely didn't happen.
     Failed(String),
     /// It may or may not have happened.
@@ -364,7 +399,13 @@ pub enum Body {
     /// Outcome of one agent command, shown to the model on its next step.
     TurnFeedback { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },
-    FileWritten { path: String, content: String },
+    FileWritten {
+        path: String,
+        content: String,
+        /// A long answer from the web, which nobody asked to keep.
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        fetched: bool,
+    },
     /// Only part of a file changed: the bytes from `start` to `end` became `text`.
     FileEdited { path: String, start: usize, end: usize, text: String },
     FileDeleted { path: String },
