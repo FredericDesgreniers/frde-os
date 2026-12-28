@@ -8,7 +8,7 @@ use fos_json::{json, Value};
 
 /// What a large file and many apps are here. Nothing but storage limits either.
 const LARGE: usize = 256 * 1024;
-const MANY: usize = 48;
+const MANY: usize = 64;
 
 struct Desk {
     rt: Runtime<SimDisk>,
@@ -1288,9 +1288,9 @@ fn asking_is_paid_for() {
 fn busy_apps_hold_nobody_up() {
     let code = "let state = {n: 0, t: 0}; function burn() { for (let i = 0; i < 150000; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
     let mut d = Desk::new(&[("a.js", code)]);
-    while d.rt.state().views.len() < MANY {
+    while d.rt.state().views.len() < 48 {
         let n = d.rt.state().views.len();
-        d.step(json!((n..MANY.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+        d.step(json!((n..48.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
     let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
     d.rt.effect_done(1000, d.call.id, ended()).unwrap();
