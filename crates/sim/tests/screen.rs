@@ -136,7 +136,9 @@ fn random_input(seeds: std::ops::Range<u64>) {
             // Drawing only what is new must look like drawing everything.
             for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
                 if moving == 0 && rng.below(4) == 0 {
-                    (w, h) = (W - rng.below(300) as i32, H - rng.below(300) as i32);
+                    // Sometimes a phone.
+                    w = if rng.below(2) == 0 { 320 + rng.below(120) as i32 } else { W - rng.below(300) as i32 };
+                    h = H - rng.below(300) as i32;
                     px = vec![0; (w * h) as usize];
                 }
                 let before = px.clone();
@@ -163,6 +165,8 @@ fn random_input(seeds: std::ops::Range<u64>) {
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
+// Seed 575 once changed a page that was still coming in.
+#[test] fn random_input_c() { random_input(560..600) }
 
 #[test]
 fn field_values_stay_data() {

@@ -429,6 +429,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Traffic to a site that can do it is safe from a later quantum computer.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
 - Any component tree from a model is either rejected or drawn inside its area.
+- Nothing sticks out at the sides of the screen, from 320 pixels up: no part of a page, of the pill or of what
+  shows above it. The drawing code itself checks this in every test, because clipping would hide it.
 
 ## Not there yet
 

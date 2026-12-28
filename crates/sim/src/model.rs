@@ -235,7 +235,8 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
         _ => {}
     }
     let commands: Vec<Value> = (0..rng.below(5)).map(|_| command(rng, turn)).collect();
-    json!({"say": "ok", "commands": commands, "done": rng.below(3) == 0}).to_string()
+    let say = if turn.is_multiple_of(2) { "ok".into() } else { "Here is what I made, and a word on how to use it. ".repeat(3) };
+    json!({"say": say, "commands": commands, "done": rng.below(3) == 0}).to_string()
 }
 
 /// Writes a secret and erases it in the same breath, after so much else that

@@ -866,7 +866,8 @@ impl Shell {
         if look.0 != self.look.0 {
             self.stale = self.stale.around(&light(c.size));
         }
-        if (look.1, look.2, look.3) != (self.look.1, self.look.2, self.look.3) {
+        // Until the page has come in, what is on it isn't where it will be.
+        if (look.1, look.2) != (self.look.1, self.look.2) || look.3.min(self.look.3) < 256 {
             self.stale = self.stale.around(&self.around_content());
         }
         self.look = look;
@@ -957,6 +958,7 @@ impl Shell {
             // Swapped at once, nobody would see what happened.
             self.arrived = Ease::rest(0);
             self.arrived.aim(256);
+            self.touched.clear();
         }
         self.notice_changes(&old, state);
         self.scene_page = self.page.clone();
@@ -1045,11 +1047,15 @@ type Word = (i32, u32, String);
 fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Fonts, t: &Theme) -> Vec<Word> {
     let secs = now / 1000 % 86400;
     let clock = format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60);
-    let mut line = vec![(w - PAD - fonts.width(Style::CAPTION, &clock), t.text, clock)];
+    let mut line = Vec::new();
     let mut x = PAD;
     let mut item = |color: u32, text: &str| {
-        line.push((x, color, text.into()));
-        x += fonts.width(Style::CAPTION, text) + 24;
+        let next = x + fonts.width(Style::CAPTION, text) + 24;
+        // A phone has no room for all of them, and the first ones matter most.
+        if next - 24 <= w - PAD {
+            line.push((x, color, text.into()));
+        }
+        x = next;
     };
     match &state.network {
         Some(_) => item(t.muted, "Online"),
@@ -1066,6 +1072,11 @@ fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Font
     let unsure = state.effects.values().filter(|e| e.state == EffectState::Unknown).count();
     if unsure > 0 {
         item(t.warn, &format!("{unsure} to settle on Home"));
+    }
+    // The time matters least.
+    let at = w - PAD - fonts.width(Style::CAPTION, &clock);
+    if x <= at {
+        line.push((at, t.text, clock));
     }
     line
 }

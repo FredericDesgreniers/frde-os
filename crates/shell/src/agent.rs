@@ -405,6 +405,8 @@ impl Agent {
             // Nothing to move from yet.
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
+        // The screen can get narrower at once, as when someone turns a phone.
+        self.w.clamp(0, (full.w - 32).max(PILL));
         let panel = Rect::new((full.w - self.w.get()) / 2, bottom - BOTTOM - self.h.get(), self.w.get(), self.h.get());
 
         let line = |(i, part): (usize, Range<usize>)| {
@@ -476,13 +478,24 @@ impl Agent {
         let said_h = words.said.len() as i32 * body.line_height();
         let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
         self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
-        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
+        // What fades keeps its lines, and those may be from when the screen was wider.
+        let fits = shown || b.w <= full.w;
+        let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - chat_h - head);
         for (r, _, _) in &mut chips {
             (r.x, r.y) = (r.x + left + 16, r.y + top + 16);
         }
+
+        // Clipping hides what sticks out, so the tests look for it here, at any size.
+        let inside = |r: &Rect, of: &Rect| r.x >= of.x && r.x + r.w <= of.x + of.w;
+        debug_assert!(inside(&panel, &full), "the pill sticks out: {panel:?}");
+        if let Some(b) = &bubble {
+            debug_assert!(inside(&b.at, &full), "the bubble sticks out: {:?}", b.at);
+            debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &b.at)), "a button sticks out of the bubble");
+        }
+        debug_assert!(chips.iter().all(|(r, _, _)| inside(r, &full.inset(16))), "a page's name sticks out: {chips:?}");
 
         // Which part of the page behind this layer looks different.
         let opened = self.opened.get();
