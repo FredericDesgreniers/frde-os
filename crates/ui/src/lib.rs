@@ -17,6 +17,7 @@ mod glass;
 mod ink;
 mod layout;
 mod maps;
+mod markdown;
 mod node;
 mod preset;
 mod prim;
@@ -30,6 +31,6 @@ pub use layout::{clock, fill_action, breaks, layout, layout_scrolled, span, stop
 pub use maps::{Maps, Moved};
 pub use node::{At, Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
 pub use draw::icon_names;
-pub use preset::{amount, card, roomy};
+pub use preset::{amount, card, roomy, to_end};
 pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use theme::{Theme, FACES};

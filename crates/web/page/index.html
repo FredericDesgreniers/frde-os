@@ -320,6 +320,7 @@ addEventListener("keydown", (e) => {
   }
   if (e.ctrlKey || e.metaKey) return;
   if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
+  else if (e.key === "Enter" && e.shiftKey) send({ key: "NewLine" });
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
   // That was sent, and a phone's keyboard would only cover what comes of it.
@@ -331,7 +332,12 @@ const type = (text) => {
 };
 addEventListener("paste", (e) => {
   if (warning.open) return;
-  type(e.clipboardData.getData("text"));
+  // Lines stay lines where there can be some, and Shift+Enter never sends what is there so far.
+  const lines = e.clipboardData.getData("text").trimEnd().split(/\r?\n/);
+  lines.forEach((l, i) => {
+    if (i) send({ key: "NewLine" });
+    for (const c of l.replaceAll("\t", "  ")) send({ key: c });
+  });
   e.preventDefault();
 });
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.

@@ -267,9 +267,10 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         50 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
         51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
         52 | 53 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
-        // Both are rare, and with one draw for both the seeds still do nearly what they did.
+        // These are rare, and with one draw for all of them the seeds still do nearly what they did.
         48 => match rng.below(6) {
             0 => json!({"do": "account.skip", "account": "google"}),
+            1 => json!({"do": "notice", "text": format!("Look at {path}")}),
             n => json!({"do": "tour", "on": n % 3 > 0}),
         },
         36 => {
@@ -350,17 +351,28 @@ fn map(rng: &mut Rng, w: &dyn Fn(&mut Rng) -> String) -> Value {
 }
 
 /// A page with a box that scrolls both ways, full of things to press and type in,
-/// and with more below it.
-pub fn scrolling() -> Value {
+/// and with more below it. With a foot, it's also read from its end.
+pub fn scrolling(foot: bool) -> Value {
     let row = |r: usize| json!({"type": "row", "children": (0..12).map(|c| match (r + c) % 3 {
         0 => json!({"type": "input", "name": format!("i{r}-{c}"), "width": 150}),
         _ => json!({"type": "box", "width": 150, "height": 60, "fill": "card", "label": "Go", "action": {"do": "timer.set", "secs": 5, "label": "x"}}),
     }).collect::<Vec<_>>()});
-    json!({"type": "box", "children": [
+    let mut page = json!({"type": "box", "children": [
         {"type": "box", "scroll": 2000, "height": 500, "children": (0..12).map(row).collect::<Vec<_>>()},
         {"type": "map", "height": 200, "center": [48.86, 2.35], "markers": [{"at": [48.86, 2.35], "label": "Here", "action": {"do": "timer.set", "secs": 5, "label": "x"}}]},
         {"type": "box", "height": 2000, "fill": "card"},
-    ]})
+    ]});
+    if foot {
+        page["follow"] = json!("talk");
+        page["children"].as_array_mut().unwrap().extend([
+            json!({"type": "markdown", "text": "Some `code`:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```"}),
+            json!({"type": "box", "foot": true, "gap": 8, "pad": 8, "fill": "surface", "children": [
+                {"type": "input", "name": "text", "lines": 6, "send": true},
+                {"type": "button", "label": "Send", "primary": true, "action": {"do": "timer.set", "secs": 5, "label": "{{text}}"}}
+            ]}),
+        ]);
+    }
+    page
 }
 
 /// Random component trees, some of them invalid or absurd.
@@ -399,6 +411,9 @@ pub fn tree(rng: &mut Rng, depth: u32) -> Value {
     }
 }
 
+/// What Markdown is made of.
+const MARKS: [&str; 24] = ["*", "**", "_", "`", "```", "```diff\n@@ -1 +1 @@\n", "```rust\n", "\n", "\n\n", " ", "- ", "- [x] ", "9999. ", "> ", "|", "\n|-|-|\n", "[", "](", ")", "\\", "~~", "# ", "\n---\n", "\t"];
+
 /// A primitive with any of its properties, most of which make no sense together.
 fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value {
     fn any(rng: &mut Rng, of: &[Value]) -> Value {
@@ -409,13 +424,17 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
     let cells = [json!(1), json!(3), json!([2, 3]), json!([1, 7]), json!([400, 400]), json!(0)];
     let tracks = [json!(1), json!(7), json!(400), json!([40, "fill", "fit"]), json!({"count": 24, "size": 20}), json!({"min": 100}), json!(["20%", "2fr"])];
     let colors = [json!("accent"), json!("card"), json!("blue/20"), json!("#ffffff"), json!("red"), json!("")];
-    let mut n = match rng.below(if depth > 9 { 4 } else { 9 }) {
+    let mut n = match rng.below(if depth > 9 { 5 } else { 10 }) {
+        4 => {
+            let text: String = (0..rng.below(20)).map(|_| if rng.below(3) == 0 { w(rng) } else { rng.pick(&MARKS).to_string() }).collect();
+            json!({"type": "markdown", "text": text, "mark": (*rng.pick(&["", "a", "piece of", "漢"]))})
+        }
         0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(4) {
             2 => map(rng, w),
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
-            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
+            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5), "send": rng.below(2) == 0, "focus": rng.below(3) == 0}),
             _ => {
                 let mut shapes = vec![
                     json!({"text": w(rng), "at": [rng.below(900), 9]}), json!({"text": w(rng), "at": [rng.below(900), 9]}),
@@ -435,7 +454,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
-                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)])] {
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {
                     f[key] = any(rng, all);
                 }

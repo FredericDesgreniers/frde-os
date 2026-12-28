@@ -12,6 +12,9 @@
 //! The streets on maps come this way too. They are no effect: nothing depends on
 //! them but the picture, so nobody waits for them and the log doesn't know of them.
 //!
+//! An address that starts with `t3://` is about the person's threads in T3 Code.
+//! The services answer those too, since they hold that connection and its sign-in.
+//!
 //! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
@@ -26,7 +29,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{EffectKind, EffectResult, Start, Web};
+use fos_harness::{EffectKind, EffectResult, Start, Web, T3};
 use fos_net::{readable, Failure, Net, Request, Response, Url};
 use fos_json::{json, Value};
 
@@ -101,6 +104,8 @@ enum Kind {
     /// Which edition of the map is the newest.
     Edition,
     Part(Part),
+    /// Something about threads in T3 Code. When it watches and nothing is new, this asks again.
+    T3 { again: Option<Request> },
 }
 
 impl Carrier {
@@ -122,6 +127,12 @@ impl Carrier {
             EffectKind::Send { to, body } => {
                 (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
             }
+            EffectKind::Web(w) if w.url.starts_with(T3) => {
+                let ask = json!({"method": w.method, "url": w.url, "body": w.body, "watch": w.watch});
+                let request = service("/t3", ask.to_string());
+                let again = w.watch.then(|| request.clone());
+                (request, Kind::T3 { again })
+            }
             EffectKind::Web(w) => match &w.sign_in {
                 Some(account) => (service("/sign-in", json!({"account": account}).to_string()), Kind::SignIn(w.clone())),
                 None => (plain(w), Kind::Web { raw: w.raw, secret: None }),
@@ -130,7 +141,7 @@ impl Carrier {
         };
         self.pending.retain(|(id, _)| *id != s.id);
         let to = match kind {
-            Kind::Service | Kind::SignIn(_) => To::Service,
+            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } => To::Service,
             Kind::Web { .. } => To::Site,
             Kind::Edition | Kind::Part(_) => To::Streets,
         };
@@ -222,6 +233,13 @@ impl Carrier {
                     }
                     Err(why) => EffectResult::Failed(why),
                 },
+                (Ok(r), Kind::T3 { again: Some(request) }) if r.status == 204 => {
+                    net.start(now, id, To::Service, request.clone());
+                    self.pending.push((id, Kind::T3 { again: Some(request) }));
+                    continue;
+                }
+                // It only asked for something.
+                (Err(f), Kind::T3 { again: Some(_) }) => EffectResult::Failed(f.reason),
                 (Ok(r), kind) => answer(&r, kind),
                 (Err(f), _) if f.maybe => EffectResult::Unknown,
                 // A site can lead us to an address made of what it was sent.
@@ -301,6 +319,7 @@ fn answer(r: &Response, kind: Kind) -> EffectResult {
             let why = String::from_utf8_lossy(&r.body);
             EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
         }
+        Kind::T3 { .. } => EffectResult::Answer { status: r.status, body: String::from_utf8_lossy(&r.body).into_owned(), truncated: r.truncated },
         Kind::Web { raw, secret } => {
             let body = readable(r, raw).unwrap_or_else(|| {
                 let kind = r.header("content-type").unwrap_or("unknown type");

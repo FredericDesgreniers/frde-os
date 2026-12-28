@@ -387,7 +387,13 @@ pub struct Change {
     /// It was removed, and in a list everything after it too.
     #[json(default, skip_serializing_if = "core::ops::Not::not")]
     pub gone: bool,
+    /// The text there got longer, and `to` is what came at its end.
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
+    pub more: bool,
 }
+
+/// Shorter texts are simply written again.
+const GROWS: usize = 64;
 
 /// What turns `old` into `new`.
 pub fn diff(old: &Json, new: &Json) -> Vec<Change> {
@@ -419,13 +425,13 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
                 for k in a.keys().filter(|k| !b.contains_key(k)) {
                     let mut at = path.clone();
                     at.push(json!(k));
-                    out.push(Change { at, to: Json::Null, gone: true });
+                    out.push(Change { at, to: Json::Null, gone: true, more: false });
                 }
                 for (k, v) in b {
                     path.push(json!(k));
                     match a.get(k) {
                         Some(old) => compare(old, v, path, out),
-                        None => out.push(Change { at: path.clone(), to: v.clone(), gone: false }),
+                        None => out.push(Change { at: path.clone(), to: v.clone(), gone: false, more: false }),
                     }
                     path.pop();
                 }
@@ -437,25 +443,29 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
                 path.push(json!(n));
                 match a.get(n) {
                     Some(old) => compare(old, v, path, out),
-                    None => out.push(Change { at: path.clone(), to: v.clone(), gone: false }),
+                    None => out.push(Change { at: path.clone(), to: v.clone(), gone: false, more: false }),
                 }
                 path.pop();
             }
             if b.len() < a.len() {
                 let mut at = path.clone();
                 at.push(json!(b.len()));
-                out.push(Change { at, to: Json::Null, gone: true });
+                out.push(Change { at, to: Json::Null, gone: true, more: false });
             }
             b.len()
         }
         _ if equal(old, new) => return,
+        (Json::String(a), Json::String(b)) if a.len() >= GROWS && b.starts_with(a.as_str()) => {
+            out.push(Change { at: path.clone(), to: json!(b[a.len()..]), gone: false, more: true });
+            return;
+        }
         _ => 0,
     };
     // When most of it changed, the whole is shorter. At the top, name each variable.
     let count = out.len() - start;
     if size == 0 && !equal(old, new) || (count > 3 && count > size / 2 && !path.is_empty()) {
         out.truncate(start);
-        out.push(Change { at: path.clone(), to: new.clone(), gone: false });
+        out.push(Change { at: path.clone(), to: new.clone(), gone: false, more: false });
     }
 }
 
@@ -472,6 +482,16 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
                 Json::String(k) => p.get_mut(k.as_str()),
                 n => p.get_mut(n.as_u64().unwrap_or(u64::MAX) as usize),
             });
+        }
+        if c.more {
+            let text = place.and_then(|p| match last {
+                Json::String(k) => p.get_mut(k.as_str()),
+                n => p.get_mut(n.as_u64().unwrap_or(u64::MAX) as usize),
+            });
+            if let (Some(Json::String(s)), Some(more)) = (text, c.to.as_str()) {
+                s.push_str(more);
+            }
+            continue;
         }
         match (place, last) {
             (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.remove(k)),

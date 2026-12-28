@@ -212,6 +212,10 @@ pub struct Scene {
     /// Which op is the caret, if an input has the focus.
     caret: Option<usize>,
     pub height: i32,
+    /// Where the part begins that stays in sight at the bottom, if there is one. It goes down to `height`.
+    pub foot: Option<i32>,
+    /// Where the part is that someone should see first, if the page says so.
+    pub begins: Option<i32>,
 }
 
 /// How far the shadow of a card reaches. Cards are 16 apart, and shouldn't all darken what is between them.
@@ -316,13 +320,24 @@ impl Scene {
 
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
-        let (by, screen) = ((area.x, area.y - scroll), canvas.size);
+        self.look(canvas, fonts, &[(area, scroll)]);
+        self.draw_part(canvas, fonts, area, scroll);
+    }
+
+    /// The same for one of several parts, after `look` got all of them.
+    pub fn draw_part(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
+        canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, (area.x, area.y - scroll)))
+    }
+
+    /// These parts are about to be drawn, each scrolled this far. The maps in all of them share what one picture may take.
+    pub fn look(&self, canvas: &Canvas, fonts: &mut Fonts, parts: &[(Rect, i32)]) {
         let mut maps = vec![];
-        maps_in_sight(&self.ops, area.intersect(&screen), by, &mut maps);
-        if let Some(m) = &mut fonts.maps {
-            m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), screen.times(canvas.scale()));
+        for (area, scroll) in parts {
+            maps_in_sight(&self.ops, area.intersect(&canvas.size), (area.x, area.y - scroll), &mut maps);
         }
-        canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, by))
+        if let Some(m) = &mut fonts.maps {
+            m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), canvas.size.times(canvas.scale()));
+        }
     }
 
     /// The shadows of the cards, from before they are drawn. They fall past the sides of the page.
@@ -529,6 +544,11 @@ pub(crate) fn well_broken(text: &str, width: i32, mut lines: Vec<Range<usize>>, 
     lines
 }
 
+/// What holds the parts of an address, a path or a long name together.
+pub(crate) fn joins(c: char) -> bool {
+    matches!(c, '/' | '-' | '_' | '\\')
+}
+
 /// The same, when not all of it looks the same: `advance` gets where in the text a
 /// character is and which one it stands after, and says how wide it is, in 1/64 pixel.
 pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, Option<char>, char) -> i32) -> Vec<Range<usize>> {
@@ -546,15 +566,27 @@ pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, O
                 used = 0;
             }
             let mut before = None;
+            // The last place in it where it can break well, and what the line had up to there.
+            let mut good = None;
             for c in word.chars() {
                 let mut a = advance(at, before.replace(c), c);
                 if used > 0 && used + a > limit && c != ' ' {
-                    lines.push(start..at);
-                    start = at;
-                    (used, a) = (0, advance(at, None, c));
+                    let (to, had) = good.take().unwrap_or((at, used));
+                    lines.push(start..to);
+                    (start, used) = (to, used - had);
+                    if used == 0 || used + a > limit {
+                        if start < at {
+                            lines.push(start..at);
+                            start = at;
+                        }
+                        (used, a) = (0, advance(at, None, c));
+                    }
                 }
                 at += c.len_utf8();
                 used += a;
+                if joins(c) {
+                    good = Some((at, used));
+                }
             }
         }
         lines.push(start..at);
@@ -639,7 +671,7 @@ pub fn layout_scrolled(
     let h = page.height();
     cx.settle(&mut page, h);
     cx.emit(&page, 0, 0, theme.bg, None);
-    cx.scene.height = h;
+    (cx.scene.height, cx.scene.foot, cx.scene.begins) = (h, page.foot(), page.begins());
     // Clipping hides what sticks out, so every test that shows a page looks for it here.
     // Narrower than on a screen of 320 pixels, not everything can fit.
     debug_assert!(width < 272 || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
@@ -763,12 +795,23 @@ impl Ctx<'_> {
 
     pub(crate) fn input_height(&mut self, n: &Node, w: i32) -> i32 {
         match n {
-            Node::Input { label, lines, .. } if !label.is_empty() => {
-                field(*lines) + 4 + breaks(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
+            Node::Input { label, .. } if !label.is_empty() => {
+                field(self.input_lines(n, w)) + 4 + breaks(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
             }
-            Node::Input { lines, .. } => field(*lines),
+            Node::Input { .. } => field(self.input_lines(n, w)),
             _ => CONTROL,
         }
+    }
+
+    /// How many lines it shows. A message to send grows as it's written, from its `height` up to `lines`.
+    fn input_lines(&mut self, n: &Node, w: i32) -> i32 {
+        let Node::Input { name, value, lines, send, place, .. } = n else { return 1 };
+        if !*send || *lines <= 1 {
+            return *lines;
+        }
+        let least = if let Some(crate::prim::Size::Px(h)) = place.height { 1 + (h - CONTROL).max(0) / Style::BODY.line_height() } else { 1 };
+        let typed = self.fields.get(name).unwrap_or(value).clone();
+        (self.rows(&typed, w - 24, *lines, None).len() as i32).max(least).min(*lines)
     }
 
     pub(crate) fn input(&mut self, n: &Node, x: i32, y: i32, w: i32) {
@@ -783,7 +826,7 @@ impl Ctx<'_> {
         if !label.is_empty() {
             h += self.para(x, y, w, Style::CAPTION, t.muted, label) + 4;
         }
-        let rect = Rect::new(x, y + h, w, field(*lines));
+        let rect = Rect::new(x, y + h, w, field(self.input_lines(n, w)));
         let typed = self.fields.get(name).unwrap_or(value).clone();
         let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.within(&typed));
         let room = w - 24;
@@ -803,10 +846,10 @@ impl Ctx<'_> {
             self.scene.ops.push(Op::Ring { rect, radius: CONTROL_RADIUS, out: 1, color: border });
         }
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
-        if typed.is_empty() && !focused {
+        // As in the pill, it goes when someone types, and not before.
+        if typed.is_empty() {
             let hint = self.fitted(placeholder, Style::BODY, room);
-            self.draw_line(x + 12, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
-            return;
+            self.draw_line(x + 12 + 2 * focused as i32, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
         }
         let mut caret = None;
         for l in &shown {

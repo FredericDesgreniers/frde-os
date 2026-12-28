@@ -498,7 +498,7 @@ test = "crates/sim/tests/screen.rs undo_has_room_beside_every_answer"
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
 file = "crates/ui/src/arrange.rs"
-code = "width + dots > r.w << 6 && text.pop().is_some()"
+code = "used > r.w << 6"
 without = "false"
 test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"
 
@@ -776,6 +776,43 @@ file = "crates/ui/src/geo.rs"
 code = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28).intersect(&r)"
 without = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28)"
 test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+# Threads of T3 Code
+
+[[rule]]
+rule = "What T3 Code should do has a name, by which it's done once"
+file = "crates/t3/src/ask.rs"
+code = 'body["id"].as_str().filter(plain)'
+without = 'Some(body["id"].as_str().unwrap_or("nameless"))'
+test = "crates/sim/tests/t3.rs asks_that_make_no_sense"
+
+[[rule]]
+rule = "Only what T3 Code does once is sent again by itself"
+file = "crates/harness/src/types.rs"
+code = "self.url.starts_with(T3)"
+without = "(self.url.starts_with(T3) || true)"
+test = "crates/sim/tests/t3.rs only_threads_are_told_again"
+
+[[rule]]
+rule = "Only threads can be watched, because a website could hold on to us"
+file = "crates/harness/src/runtime.rs"
+code = 'w.method == "GET" && w.url.starts_with(T3)'
+without = 'w.method == "GET"'
+test = "crates/sim/tests/t3.rs watching"
+
+[[rule]]
+rule = "What isn't encrypted only goes to where nobody can read along"
+file = "crates/t3/src/trust.rs"
+code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip))"
+without = "true"
+test = "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private"
+
+[[rule]]
+rule = "A sign-in to T3 Code is only good together with our key"
+file = "crates/t3/src/trust.rs"
+code = 'answer["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop"))'
+without = "true"
+test = "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused"
 
 [[rule]]
 rule = "A small page can't show so much that it doesn't fit in memory"

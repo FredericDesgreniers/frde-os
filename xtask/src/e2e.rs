@@ -503,10 +503,28 @@ fn mouse_presses_a_button(m: &mut Machine) {
     thread::sleep(Duration::from_millis(900));
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
-    m.move_mouse(-226, -390);
+    m.move_mouse(-226, -190);
     let from = m.seen.len();
-    m.click();
+    // The last bit of the way and the press come in one report.
+    m.move_and_press(0, -200);
+    m.button(false);
     m.expect_after(from, "user      view Today opened");
+    // A quick turn of the wheel comes in one report, and goes as far as it says, that way.
+    m.type_line("/help");
+    thread::sleep(Duration::from_millis(900));
+    let shot = |m: &mut Machine| {
+        let path = m.dir.join("wheel.ppm");
+        m.qmp("screendump", fos_json::json!({"filename": path.to_str()}));
+        fs::read(path).unwrap()
+    };
+    let before = shot(m);
+    let notch = |down: bool| fos_json::json!({"type": "btn", "data": {"button": "wheel-down", "down": down}});
+    let turn: Vec<_> = (0..15).flat_map(|_| [notch(true), notch(false)]).collect();
+    m.qmp("input-send-event", fos_json::json!({"events": turn}));
+    thread::sleep(Duration::from_millis(900));
+    let after = shot(m);
+    let moved = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+    assert!(moved > 50_000, "only {moved} colours changed");
 }
 
 /// A screen with twice as many pixels shows the same at the same size, only sharper, and a press
@@ -605,6 +623,14 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     m.keys(&["shift", "home"]);
     m.keys(&["ctrl", "right"]);
     wrote(m, "ef");
+
+    // Shift+Enter is a new line, and sends nothing.
+    let from = m.seen.len();
+    m.type_text("/write lines a");
+    m.keys(&["shift", "ret"]);
+    m.type_text("b");
+    m.keys(&["ret"]);
+    m.expect_after(from, "wrote lines (3 B)");
 
     // Tab takes the keys away from the prompt, and Ctrl+K brings them back without losing what was typed.
     let from = m.seen.len();

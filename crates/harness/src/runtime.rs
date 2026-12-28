@@ -656,10 +656,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
-    fn tell(&mut self, name: &str, w: &Web, result: EffectResult, turn: Option<u64>) {
+    fn tell(&mut self, name: &str, w: &Web, result: EffectResult, to: &Effect) {
+        let turn = to.turn;
         let mut event = fos_json::json!({"type": "web", "tag": w.tag, "status": 0, "body": ""});
         let what = w.describe();
         let how;
+        if to.kind.watches() {
+            event["watch"] = true.into();
+        }
         match result {
             EffectResult::Answer { status, body, truncated } => {
                 how = format!("answered {status} with {} characters{}", body.chars().count(), if truncated { ", which is only the start" } else { "" });
@@ -713,11 +717,18 @@ impl<D: BlockDevice> Runtime<D> {
         let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
         let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
         let program = self.program(name);
+        // To go on watching after an answer is free, since that comes only when there's something new.
+        let watched = match &input {
+            Input::Event(e) if e["type"] == "web" => e["tag"].clone(),
+            _ => Value::Null,
+        };
+        let counts = |c: &&Value| watched.is_null() || c["watch"] != true || c["tag"] != watched || c["do"] != "web.request";
         let v = &self.state.views[name];
         let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&v.vars, &input, &Live(&self.state, self.now)));
         let ran = ran.and_then(|did: Did| {
-            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * did.commands.len() as u64;
-            if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
+            let gave = did.commands.iter().filter(counts).count() as u64;
+            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * gave;
+            if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
             let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(self.state.kept_view(name));
@@ -742,7 +753,7 @@ impl<D: BlockDevice> Runtime<D> {
                     (_, Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
                     _ => format!("{what}. Nothing changed."),
                 };
-                let gave = if alone { did.commands.len() as u64 } else { 0 };
+                let gave = if alone { did.commands.iter().filter(counts).count() as u64 } else { 0 };
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 self.led_by(self.state.events, |rt| rt.obey(name, did.commands));
                 let done = match (asked, &did.answer) {
@@ -783,7 +794,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let names: Vec<&String> = old.as_object().into_iter().flat_map(|o| o.keys()).collect();
                 return Err(format!("there's no {} in {name}. Its variables: {names:?}", clip(&path)));
             }
-            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false }]);
+            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
         }
         self.room(fos_app::size(old), fos_app::size(&new))?;
         program.view(&new, &Live(&self.state, self.now)).map_err(|e| format!("the app doesn't work with that: {e}"))?;
@@ -951,6 +962,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ThemeSet { name } => {
                 need(Theme::NAMES.contains(&name.as_str()), "themes are dark and light")
             }
+            Command::Notice { text } => need(!text.trim().is_empty() && text.len() <= MAX_NOTICE, "a notice is one or two short sentences"),
             Command::MessageSend { to, body } => {
                 need(!to.trim().is_empty() && to.len() <= 200 && clean(to), "who is it to?")?;
                 need(!to.contains('\n'), "who is it to?")?;
@@ -968,6 +980,7 @@ impl<D: BlockDevice> Runtime<D> {
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
+                need(!w.watch || (w.tag.is_some() && w.method == "GET" && w.url.starts_with(T3)), "only an app can watch, with a `tag`, and only an address that starts with t3://")?;
                 if let Some(account) = &w.sign_in {
                     need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
                     need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
@@ -1155,13 +1168,21 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
+            Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
+                // Whoever watches something else now has no use for what it watched before.
+                let older = |e: &Effect| w.watch && e.by == *by && e.kind != kind && matches!(&e.kind, EffectKind::Web(o) if o.watch && o.tag == w.tag);
+                let older: Vec<u64> = self.state.effects.iter().filter(|(_, e)| older(e)).map(|(id, _)| *id).collect();
+                for id in older {
+                    self.emit(by, Body::EffectResolved { id, again: false });
+                }
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let live = |t: &u64| self.state.turns.contains_key(t);
-                let turn = self.awaits(by);
+                // No turn waits for what someone watches: it only ends when there is news.
+                let turn = self.awaits(by).filter(|_| !w.watch);
                 // Only one turn can wait for an effect.
                 let taken = |e: &Effect| turn.is_some() && e.turn != turn && e.turn.as_ref().is_some_and(live);
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown && !taken(e);
@@ -1171,7 +1192,7 @@ impl<D: BlockDevice> Runtime<D> {
                     let turn = turn.filter(|_| e.turn != turn);
                     let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
                     let wanted = !e.wanted && self.state.personal(turn.or(self.asker), self.cause.unwrap_or(0));
-                    if turn.is_some() || others || wanted {
+                    if !w.watch && (turn.is_some() || others || wanted) {
                         self.emit(by, Body::EffectShared { id, turn });
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
@@ -1186,6 +1207,13 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
+        if effect.watches() {
+            // What is new later is nobody's doing, and no turn waits for it.
+            let (asker, cause) = (self.asker.take(), self.cause.take());
+            self.emit(by, Body::EffectRequested { id, effect, turn: None });
+            (self.asker, self.cause) = (asker, cause);
+            return;
+        }
         let turn = self.awaits(by);
         self.emit(by, Body::EffectRequested { id, effect, turn });
     }
@@ -1224,7 +1252,7 @@ impl<D: BlockDevice> Runtime<D> {
             if let Some(app) = listener {
                 // What the app does now comes from its own request, and isn't something that they want.
                 let cause = self.cause.replace(effect.cause);
-                self.answer(&effect, |rt| rt.tell(&app, w, EffectResult::Failed(why), effect.turn));
+                self.answer(&effect, |rt| rt.tell(&app, w, EffectResult::Failed(why), &effect));
                 (self.cause, self.screen) = (cause, screen);
             } else if let Actor::Agent { turn } = effect.by {
                 if self.state.turns.contains_key(&turn) {
@@ -1255,9 +1283,15 @@ impl<D: BlockDevice> Runtime<D> {
     fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
-            (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
+            (k, EffectResult::Unknown) if k.repeatable() && !k.watches() => Some("no answer".to_string()),
             _ => None,
         };
+        // Whoever watches has no use for hearing that it takes longer.
+        if let (true, EffectResult::Failed(_) | EffectResult::Unknown) = (effect.kind.watches(), &result) {
+            let not_before = self.now + (2000 << effect.attempts.min(5));
+            self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason: "no answer".to_string() });
+            return;
+        }
         let mut result = result;
         if let Some(reason) = retry {
             if effect.attempts < MAX_ATTEMPTS {
@@ -1300,7 +1334,7 @@ impl<D: BlockDevice> Runtime<D> {
                     // The answer lives on in what the app is given, so don't store it twice.
                     self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
                     let result = EffectResult::Answer { status, body, truncated };
-                    self.answer(&effect, |rt| rt.tell(app, &w, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(app, &w, result, &effect));
                 } else if let (Some(path), 200..=299) = (w.save.clone(), status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
@@ -1329,7 +1363,7 @@ impl<D: BlockDevice> Runtime<D> {
             (kind, result) => {
                 self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
                 if let (EffectKind::Web(w), Some(app), false) = (kind, listener, known) {
-                    self.answer(&effect, |rt| rt.tell(&app, &w, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(&app, &w, result, &effect));
                 }
             }
         }
@@ -1418,7 +1452,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {
-            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) {
+            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() {
                 overdue.push(*id);
             }
         }

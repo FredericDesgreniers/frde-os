@@ -156,6 +156,9 @@ fn lists() {
 
 #[test]
 fn texts_numbers_and_time() {
+    // Where to begin looking counts, as in any other JavaScript.
+    is("['cart, cart'.indexOf('cart', 1), 'éaéa'.indexOf('a', 2), 'aba'.indexOf('a', 9), 'aba'.indexOf('a', -5), 'abab'.lastIndexOf('ab', 1), 'abab'.lastIndexOf('ab', 2), 'éé'.lastIndexOf('é', 0), 'abab'.lastIndexOf('ab', undefined), 'abc'.startsWith('c', 2), 'abc'.includes('a', 1), 'abc'.indexOf('', 9), [1,2,1].indexOf(1, 1), [1,2,1].includes(2, -1), [1,2,1].lastIndexOf(1, 1), [1,2,1].lastIndexOf(1, -1)]",
+        json!([6, 3, -1, 0, 0, 2, 0, 2, true, false, 3, 2, false, 0, 2]));
     is("['Hello'.slice(1, -1), 'abc'.toUpperCase(), ' a '.trim(), 'a,b'.split(','), 'abc'.split(''), 'x'.repeat(3), '5'.padStart(3, '0'), 'a-b-c'.replaceAll('-', '+'), 'a-b-c'.replace('-', '')]",
         json!(["ell", "ABC", "a", ["a", "b"], ["a", "b", "c"], "xxx", "005", "a+b+c", "ab-c"]));
     is("['héllo'.length, 'héllo'[1], 'héllo'.indexOf('l'), 'héllo'.substring(1, 3), 'abc'.charCodeAt(0), 'abc'.includes('bc')]", json!([5, "é", 2, "él", 97, true]));
@@ -471,6 +474,17 @@ fn differences_say_what_changed() {
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"x": 1, "y": [1, 2, 3]})), json!([{"at": ["y", 2], "to": 3}]));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"y": [1]})), json!([{"at": ["x"], "gone": true}, {"at": ["y", 1], "gone": true}]));
     assert_eq!(differ(json!({"x": 1}), json!({"x": 1})), json!([]));
+    // A long text that grows is told by what came at its end, whatever letters it's made of.
+    let long = "é".repeat(100);
+    let (a, b) = (json!({"t": [long]}), json!({"t": [format!("{long} ünd more")]}));
+    assert_eq!(differ(a.clone(), b.clone()), json!([{"at": ["t", 0], "to": " ünd more", "more": true}]));
+    let mut again = a.clone();
+    apply(&mut again, &diff(&a, &b));
+    assert_eq!(again, b);
+    // Nothing breaks if there's no text at that place.
+    let mut other = json!({"t": 5});
+    apply(&mut other, &diff(&a, &b));
+    assert_eq!(other, json!({"t": 5}));
     let v = json!({"state": {"items": [1]}});
     for (at, ok) in [(json!(["state", "items", 1]), true), (json!(["state", "new"]), true), (json!(["new"]), false), (json!(["state", "items", 2]), false), (json!([]), false)] {
         assert_eq!(fits(&v, at.as_array().unwrap()), ok, "{at}");

@@ -59,6 +59,7 @@ pub(crate) enum Aim {
     /// To this page.
     Back(Page),
     Settle,
+    End,
     Agent(Touch),
 }
 
@@ -123,6 +124,9 @@ impl Shell {
         if self.settle.contains(x, y) {
             return Some((Aim::Settle, lit(On::Line, self.settle_shape(), 16)));
         }
+        if self.to_end.contains(x, y) {
+            return Some((Aim::End, lit(On::Line, self.to_end, crate::END_W / 2)));
+        }
         if !self.content.contains(x, y) {
             return None;
         }
@@ -183,6 +187,14 @@ impl Shell {
         let still = self.aim(x, y).is_some_and(|(now, _)| now.still(aim));
         self.pressed.much.aim(if still { 256 } else { 0 });
         true
+    }
+
+    /// The page was drawn anew during a press. What lights up is still what is pressed, wherever that is now.
+    pub(crate) fn press_goes_along(&mut self) {
+        let Some((aim, (x, y))) = self.hand.holds.as_ref() else { return };
+        if let Some((_, lit)) = self.aim(*x, *y).filter(|(now, _)| now.still(aim)) {
+            self.pressed = Lit { much: self.pressed.much, ..lit };
+        }
     }
 
     /// A finger is on the glass here, or no longer. A tap comes as a click after that.

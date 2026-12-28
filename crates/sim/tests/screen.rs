@@ -40,6 +40,8 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             let all: Vec<&str> = match n {
                 Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
                 Node::Heading { text } | Node::Badge { text, .. } => vec![text],
+                // Its marks are shown as what they mean, and `markdown.rs` tests that.
+                Node::Markdown { .. } => vec![],
                 Node::Button { label, .. } => vec![label],
                 Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],
                 Node::Icon(i) => vec![&i.name],
@@ -200,7 +202,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
             }
         }
         if scrolls {
-            let tree = fos_json::from_value(model::scrolling()).unwrap();
+            let tree = fos_json::from_value(model::scrolling(seed % 2 == 1)).unwrap();
             for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
@@ -319,7 +321,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
 }
 // Each seed has about 12 partial frames, give or take 45 for 40 of them, so with fewer than
 // 60 it's luck whether there are enough.
-#[test] fn random_input_a() { random_input(0..60, false); random_input(0..12, true) }
+#[test] fn random_input_a() { random_input(0..60, false) }
+#[test] fn random_input_d() { random_input(0..24, true) }
 #[test] fn random_input_b() { random_input(60..120, false) }
 // Seed 575 once changed a page that was still coming in.
 #[test] fn random_input_c() { random_input(560..620, false) }
@@ -4422,6 +4425,18 @@ fn a_map_can_be_moved_by_command() {
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
 }
 
+/// The foot of a page is drawn after the rest of it, and maps show in both.
+#[test]
+fn maps_show_in_all_parts_of_a_page() {
+    let mut d = Desk::new("Trip", "function view() { return {type: 'box', children: [{type: 'map', name: 'a', center: [30, -40], zoom: 3, height: 200},
+        {type: 'box', foot: true, children: [{type: 'map', name: 'b', center: [30, -40], zoom: 3, height: 150}]}]} }");
+    d.map();
+    let (maps, px) = (d.shell.maps(), d.draw());
+    let sea = |r: &Rect| px[((r.y + r.h / 2) * W + r.x + r.w / 2) as usize];
+    let [a, b] = &maps[..] else { panic!("{maps:?}") };
+    assert_eq!([sea(a), sea(b)], [0x0c2e43; 2], "the colour of water, and not of land");
+}
+
 /// Leaving right after moving one doesn't lose that, and the past shows it where it was then.
 #[test]
 fn a_map_is_where_it_was() {
@@ -4481,4 +4496,338 @@ fn slips_in_a_map_are_explained() {
     let two = |names: [&str; 2]| check(fos_json::json!({"type": "column", "children": names.map(|n| fos_json::json!({"type": "map", "name": n}))}));
     assert_ne!(two(["", ""]), "");
     assert_eq!(two(["a", "b"]), "");
+}
+
+/// A conversation is read from its end, and stays there while more comes. Whoever reads further
+/// up, or just opened something there, isn't taken away from it.
+#[test]
+fn a_page_can_follow_its_end() {
+    let code = "let state = {on: '', n: 30, open: false}; const row = (n, fill) => ({type: 'box', height: 40, fill, label: 'Row ' + n, action: () => { state.open = !state.open }});
+        function view() { return {type: 'box', follow: state.on, children: [...Array.from({length: state.n}, (_, i) => row(i, i === 32 ? '#00ff00' : i ? 'card' : '#ff0000')), state.open && {type: 'box', height: 200, fill: 'card'}, row('last', '#0000ff')]} }";
+    let mut d = Desk::new("Talk", code);
+    // Whether its start and its end are in sight, and where the end is.
+    let seen = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {}
+        let px = d.draw();
+        let at = |color: u32| (0..H).find(|y| px[(y * W + W / 2) as usize] == color);
+        (at(0xff0000).is_some(), at(0x0000ff))
+    };
+    let set = |d: &mut Desk, values: fos_json::Value| {
+        let values = fos_json::from_value(values).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
+    };
+    assert_eq!(seen(&mut d), (true, None));
+    d.shell.wheel(100);
+    assert_eq!(seen(&mut d), (false, None));
+    set(&mut d, fos_json::json!({"state.on": "one"}));
+    let (_, end) = seen(&mut d);
+    assert!(end.is_some());
+    set(&mut d, fos_json::json!({"state.n": 40}));
+    assert_eq!(seen(&mut d), (false, end), "it stays at the end");
+    // What is pressed further up opens there.
+    let y = end.unwrap() - 100;
+    let press = d.shell.click(W / 2, y, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["open"], true);
+    assert_eq!(seen(&mut d), (false, Some(end.unwrap() + 200)).min((false, None)), "it's below what was opened");
+    // Further up, nothing moves.
+    d.shell.wheel(-300);
+    let green = |d: &mut Desk| {
+        seen(d);
+        let px = d.draw();
+        (0..H).find(|y| px[(y * W + W / 2) as usize] == 0x00ff00)
+    };
+    let before = green(&mut d);
+    assert!(before.is_some());
+    set(&mut d, fos_json::json!({"state.n": 60}));
+    assert_eq!(green(&mut d), before);
+    // Another one begins at its end, and the list is as it was left.
+    set(&mut d, fos_json::json!({"state.on": "two", "state.open": false}));
+    assert_eq!(seen(&mut d).1, end);
+    set(&mut d, fos_json::json!({"state.on": "", "state.n": 30}));
+    let (first, _) = seen(&mut d);
+    assert!(!first);
+    d.shell.wheel(-100);
+    assert!(seen(&mut d).0, "100 pixels down, as before");
+}
+
+/// What someone writes in stays in sight at the bottom of a conversation, also of a short one, and
+/// what is behind it can't be seen or pressed.
+#[test]
+fn the_foot_of_a_page_stays() {
+    let code = "let state = {n: 40, high: 60, got: []}; const row = (n, fill) => ({type: 'box', height: 40, fill, label: 'Row ' + n, action: () => { state.got.push(n) }});
+        function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => row(i, i ? '#00ff00' : '#ff0000')),
+            {type: 'box', foot: true, height: state.high, pad: 10, fill: '#0000ff', children: [{type: 'input', name: 'text', lines: 1, send: true}, {type: 'button', label: 'Send', primary: true, action: f => { state.got.push(f.text); state.n += 1 }}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let find = |d: &mut Desk, color: u32| {
+        d.draw();
+        let mut n = 0; while d.shell.glide(100) { d.draw(); n += 1; assert!(n < 300, "it never stands still") }
+        let px = d.draw();
+        // At the left, where nothing is on it.
+        let there = |y: &i32| (0..W).filter(|x| px[(y * W + x) as usize] == color).count() > 15;
+        ((0..H).find(there), (0..H).rev().find(there))
+    };
+    let set = |d: &mut Desk, values: fos_json::Value| {
+        let values = fos_json::from_value(values).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
+    };
+    set(&mut d, fos_json::json!({"state.high": 120}));
+    let foot = find(&mut d, 0x0000ff);
+    let (top, bottom) = (foot.0.unwrap(), foot.1.unwrap());
+    assert_eq!(bottom - top, 119);
+    assert!(bottom > H - 120, "it stands above the pill: {bottom}");
+    assert!(find(&mut d, 0x00ff00).1.unwrap() < top);
+    // However far the page is scrolled.
+    for by in [-300, -7, -99999] {
+        d.shell.wheel(by);
+        assert_eq!(find(&mut d, 0x0000ff), foot, "{by}");
+        assert!(find(&mut d, 0x00ff00).1.unwrap() < top, "nothing shows behind it or below it");
+    }
+    assert!(find(&mut d, 0xff0000).0.is_some(), "the start can be reached");
+    // A press goes to what is seen there.
+    let press = d.shell.click(W / 4, top - 45, d.rt.state());
+    d.carry_out(press);
+    let near = d.data("Talk")["got"][0].as_i64().unwrap();
+    assert!((5..39).contains(&near), "{near}");
+    let texts = d.shell.texts();
+    assert!(texts.iter().any(|r| r.y >= top && r.y + r.h <= bottom + 1), "{texts:?} is in {top}..{bottom}");
+    // Who writes from further up sees what they sent.
+    let input = *texts.iter().find(|r| r.y >= top && r.y < bottom).unwrap();
+    let press = d.shell.click(input.x + 5, input.y + 15, d.rt.state());
+    d.carry_out(press);
+    "hi".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(Key::Enter);
+    assert_eq!(d.data("Talk")["got"][1], "hi");
+    find(&mut d, 0x0000ff);
+    assert!(d.shell.ends().1);
+    // A keyboard on the screen moves it up.
+    d.shell.cover(200);
+    let (up, low) = find(&mut d, 0x0000ff);
+    assert!((150..=200).contains(&(top - up.unwrap())) && low.unwrap() - up.unwrap() == 119, "{up:?} {low:?}");
+    d.shell.cover(0);
+    // What the agent says comes above it. Nothing moves away from under a hand that is about to press it.
+    let end = find(&mut d, 0x00ff00).1.unwrap();
+    d.shell.notify("Something to know".into());
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    let said = d.shell.read().into_iter().find(|r| r.text.contains("Something to know")).unwrap().rect;
+    assert!(said.y + said.h <= top && said.y + said.h > top - 40, "{said:?} stands on {top}");
+    let before = find(&mut d, 0x00ff00).1.unwrap();
+    assert!(before < said.y, "two texts would be read through each other: {before}, {said:?}, {top}");
+    let sent = d.data("Talk")["got"].as_array().unwrap().len();
+    let send = d.shell.read().into_iter().find(|r| r.text == "Send").unwrap().rect;
+    let press = d.shell.click(send.x + 5, send.y + 5, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["got"].as_array().unwrap().len(), sent + 1);
+    // Once it's read, it's gone.
+    for _ in 0..80 {
+        d.shell.glide(100);
+    }
+    assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
+    // The end of the page can come out from under words that stay.
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.key(Key::Esc);
+    d.key(Key::Char('x'));
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    d.shell.wheel(99999);
+    let below = find(&mut d, 0x00ff00).1.unwrap();
+    let last = d.shell.read().into_iter().rfind(|r| r.text.starts_with("Row ")).unwrap().rect;
+    assert!(below < end - 40 && last.y + last.h <= below + 25, "{last:?} is seen down to {below}");
+    d.key(Key::Backspace);
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+    find(&mut d, 0x0000ff);
+    // It's as low when there is little above it, and in between nothing can be pressed.
+    set(&mut d, fos_json::json!({"state.n": 2, "state.got": []}));
+    assert_eq!(find(&mut d, 0x0000ff), foot);
+    let press = d.shell.click(W / 2, top - 40, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("Talk")["got"], fos_json::json!([]));
+    // One that would hide the page is a part of it.
+    set(&mut d, fos_json::json!({"state.n": 40, "state.high": H - 150}));
+    assert!(find(&mut d, 0x0000ff).0.is_some());
+    d.shell.wheel(-99999);
+    assert_eq!(find(&mut d, 0x0000ff), (None, None));
+}
+
+/// Whoever reads further up in a conversation is one press away from its end, with a mouse and with keys.
+#[test]
+fn the_end_of_a_conversation_is_one_press_away() {
+    let code = "let state = {n: 40, got: 0}; function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => { state.got += 1 }})),
+        {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let still = |d: &mut Desk| { d.draw(); while d.shell.glide(100) { d.draw(); } };
+    let way = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "To the end").map(|r| r.rect);
+    still(&mut d);
+    assert_eq!(way(&d), None, "it's there already");
+    d.shell.wheel(-100);
+    still(&mut d);
+    assert_eq!(way(&d), None, "only a glance away");
+    d.shell.wheel(-500);
+    still(&mut d);
+    let r = way(&d).unwrap();
+    let before = d.draw();
+    assert!((r.y..r.y + r.h).any(|y| before[(y * W + W / 2) as usize] != before[(y * W + W / 2 - 40) as usize]), "it can be seen");
+    // It's in front of what is on the page there.
+    let press = d.shell.click(r.x + 10, r.y + 10, d.rt.state());
+    d.carry_out(press);
+    still(&mut d);
+    assert!(d.shell.ends().1 && way(&d).is_none());
+    assert_eq!(d.data("Talk")["got"], 0);
+    d.shell.wheel(-900);
+    still(&mut d);
+    let n = d.shell.read().iter().position(|r| r.text == "To the end").unwrap();
+    let key = d.shell.read()[n].key.clone();
+    let press = d.shell.choose(n, &key, d.rt.state());
+    d.carry_out(press);
+    still(&mut d);
+    assert!(d.shell.ends().1);
+}
+
+/// An app can say what a button is, and then a press on it counts, whatever else changes meanwhile.
+/// It never counts for another one.
+#[test]
+fn a_press_counts_for_what_an_app_named() {
+    for named in [true, false] {
+        let code = "let state = {n: 3, on: 'a', got: []}; function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => ({type: 'text', text: 'Line ' + i, height: 30})),
+            {type: 'box', foot: true, height: 60, children: [{type: 'button', label: 'Stop', KEY action: () => { state.got = [...state.got, state.on] }}]}]} }".replace("KEY", if named { "key: `stop ${state.on}`," } else { "" });
+        let mut d = Desk::new("Talk", &code);
+        d.draw();
+        let set = |d: &mut Desk, what: fos_json::Value| {
+            let press = Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() };
+            d.rt.submit(d.now, Actor::User, press).unwrap();
+            d.pass(20);
+            d.draw();
+            while d.shell.glide(100) { d.draw(); }
+        };
+        let stop = d.shell.read().into_iter().find(|r| r.text == "Stop").unwrap().rect;
+        let (x, y) = (stop.x + 9, stop.y + 9);
+        let bright = |px: &[u32]| (px[((stop.y + 4) * W + stop.x + stop.w / 2) as usize] >> 8) & 0xff;
+        let rests = bright(&d.draw());
+        for (what, counts) in [(fos_json::json!({"state.n": 60}), named), (fos_json::json!({"state.on": "b"}), !named)] {
+            let before = d.data("Talk")["got"].as_array().unwrap().len();
+            assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+            set(&mut d, what.clone());
+            if counts && named {
+                assert!(bright(&d.draw()) > rests, "it stays lit where it is now");
+            }
+            let up = d.shell.up(x, y, d.rt.state());
+            d.carry_out(up);
+            d.pass(20);
+            assert_eq!(d.data("Talk")["got"].as_array().unwrap().len() > before, counts, "named: {named}, {what}");
+        }
+    }
+}
+
+/// A look at something else doesn't lose the place in a conversation, and a page opens at the words that someone searched for.
+#[test]
+fn a_page_opens_where_someone_reads() {
+    let code = "let state = {page: 'one', find: -1}; function view() { return state.page === 'other' ? [{type: 'text', text: 'What changed'}] : {type: 'box', follow: state.page, children: [
+        ...Array.from({length: 60}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => {}, children: i === state.find ? [{type: 'markdown', text: 'Row ' + i + ' is a **Light**house', mark: 'LIGHT'}] : []})), {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let set = |d: &mut Desk, what: fos_json::Value| {
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() }).unwrap();
+        d.pass(20);
+        d.draw();
+        while d.shell.glide(100) { d.draw(); }
+    };
+    let first = |d: &Desk| d.shell.read().into_iter().filter(|r| r.text.starts_with("Row ")).min_by_key(|r| (r.rect.y - 80).abs()).map(|r| r.text);
+    d.draw();
+    d.shell.wheel(-700);
+    while d.shell.glide(100) { d.draw(); }
+    let there = first(&d);
+    set(&mut d, fos_json::json!({"state.page": "other"}));
+    set(&mut d, fos_json::json!({"state.page": "one"}));
+    assert_eq!(first(&d), there);
+    // Another one begins at its end, and so does this one if that's where someone was.
+    set(&mut d, fos_json::json!({"state.page": "two"}));
+    assert!(d.shell.ends().1);
+    set(&mut d, fos_json::json!({"state.page": "other"}));
+    set(&mut d, fos_json::json!({"state.page": "two"}));
+    assert!(d.shell.ends().1);
+    set(&mut d, fos_json::json!({"state.find": 20}));
+    let row = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).unwrap().rect;
+    assert!((150..300).contains(&row.y), "{row:?}");
+    // From there on, it's a page like any other.
+    d.shell.wheel(300);
+    while d.shell.glide(100) { d.draw(); }
+    assert!(d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).is_none_or(|r| r.rect.y < 0 || r.rect.is_empty()));
+}
+
+/// What an app puts into an input is written on from its end, wherever the caret was.
+#[test]
+fn a_new_text_is_written_on_at_its_end() {
+    let code = "let state = {text: ''}; function view() { return [{type: 'input', name: 'text', value: state.text, focus: true}, {type: 'button', label: 'Fill', action: () => { state.text = 'something longer' }}] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    let input = d.shell.read().into_iter().find(|r| r.role == Role::Input).unwrap().rect;
+    d.shell.click(input.x + 20, input.y + 20, d.rt.state());
+    d.draw();
+    "abcd".chars().for_each(|c| d.key(Key::Char(c)));
+    d.draw();
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: fos_json::from_value(fos_json::json!({"state.text": "from an agent"})).unwrap() }).unwrap();
+    d.pass(20);
+    d.draw();
+    // Half-typed text is its writer's.
+    assert!(d.shell.read().iter().any(|r| r.value == "abcd"));
+    let fill = d.shell.read().into_iter().find(|r| r.text == "Fill").unwrap().rect;
+    let pressed = d.shell.click(fill.x + 5, fill.y + 5, d.rt.state());
+    d.carry_out(pressed);
+    d.pass(20);
+    d.draw();
+    d.key(Key::Char('!'));
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.value == "something longer!"), "{:?}", d.shell.read().iter().map(|r| &r.value).collect::<Vec<_>>());
+}
+
+/// Who presses "New" can type at once. Who is typing somewhere else isn't interrupted.
+#[test]
+fn an_input_can_ask_for_the_focus() {
+    let code = "let state = {on: false, text: ''}; function view() { return [{type: 'button', label: 'New', action: f => { state.on = !state.on; state.text = f.text }}, ...(state.on ? [{type: 'input', name: 'text', value: 'so ', focus: true}] : [])] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    let set = |d: &mut Desk, on: bool| {
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: fos_json::from_value(fos_json::json!({"state.on": on})).unwrap() }).unwrap();
+        d.draw();
+    };
+    // By itself, an app gets nothing.
+    set(&mut d, true);
+    d.key(Key::Char('a'));
+    set(&mut d, false);
+    let press = |d: &mut Desk| {
+        let r = d.shell.read().into_iter().find(|r| r.text == "New").unwrap().rect;
+        let press = d.shell.click(r.x + 5, r.y + 5, d.rt.state());
+        d.carry_out(press);
+    };
+    press(&mut d);
+    d.draw();
+    "far".chars().for_each(|c| d.key(Key::Char(c)));
+    press(&mut d);
+    assert_eq!(d.data("Post")["text"], "so far");
+    // It took a while to come, and by then they went on with something else.
+    d.draw();
+    d.key(Key::Char('b'));
+    set(&mut d, true);
+    d.key(Key::Char('c'));
+    press(&mut d);
+    assert_eq!(d.data("Post")["text"], "so ");
+}
+
+/// In a message, Enter sends and Shift+Enter starts a line, and it has room for much.
+#[test]
+fn a_message_can_have_lines() {
+    let code = "let state = {got: []}; const act = f => { state.got.push(f.text) }; function view() { return [{type: 'input', name: 'text', lines: 3, send: true}, {type: 'button', label: 'Send', primary: true, action: act}] }";
+    let mut d = Desk::new("Post", code);
+    d.draw();
+    d.key(Key::Tab);
+    let line = Key::Edit(fos_shell::Edit::Insert('\n'));
+    "one".chars().for_each(|c| d.key(Key::Char(c)));
+    d.key(line);
+    (0..5000).for_each(|_| d.key(Key::Char('x')));
+    d.key(Key::Enter);
+    assert_eq!(d.data("Post")["got"], fos_json::json!([format!("one\n{}", "x".repeat(5000))]));
+    // In the prompt, a line that was pasted sends nothing.
+    d.key(Key::Esc);
+    for k in [Key::Char('/'), Key::Char('a'), line, Key::Char('b')] {
+        assert!(d.shell.key(k, d.rt.state()).is_none());
+    }
 }

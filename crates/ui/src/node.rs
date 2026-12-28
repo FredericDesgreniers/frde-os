@@ -109,6 +109,13 @@ pub enum Node {
     },
     Heading { text: String },
     Text(Box<Text>),
+    /// Text as language models write it, with its marks shown as what they mean.
+    Markdown {
+        text: String,
+        /// Words that someone looks for. They stand out, and a page with `follow` opens at the first.
+        #[json(default, skip_serializing_if = "String::is_empty")]
+        mark: String,
+    },
     Stat {
         label: String,
         value: String,
@@ -137,6 +144,12 @@ pub enum Node {
         /// How many lines of it show. With more than one, Enter starts a new line.
         #[json(default, skip_serializing_if = "none")]
         lines: i32,
+        /// Enter is for when it's done, also with more lines. Shift+Enter starts a new one.
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        send: bool,
+        /// Whoever comes to it by pressing something can type at once.
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        focus: bool,
         #[json(flatten)]
         place: Box<Place>,
         #[json(flatten, skip_serializing)]
@@ -420,7 +433,7 @@ impl Node {
                 m.markers.iter_mut().for_each(|m| m.action = Value::Null);
             }
             // By name, so that a new component has to be thought about here.
-            Node::Heading { .. } | Node::Text(_) | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
+            Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
         }
     }
@@ -491,6 +504,10 @@ impl Node {
                     return err(format!("there is no icon \"{}\", only: {}", i.name, icon_names().collect::<Vec<_>>().join(" ")));
                 }
             }
+            Node::Markdown { text, mark } => {
+                count.nodes += text.lines().count();
+                [text, mark].into_iter().for_each(add);
+            }
             Node::Heading { text } | Node::Badge { text, .. } => add(text),
             Node::Stat { label, value, detail, .. } => [label, value, detail].into_iter().for_each(add),
             Node::Progress { label, .. } => add(label),
@@ -506,7 +523,7 @@ impl Node {
                 items.iter().flat_map(|i| [&i.title, &i.detail, &i.badge]).for_each(add);
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
-                unknown("an input", rest, "name, label, placeholder, value, lines").map_err(TreeError)?;
+                unknown("an input", rest, "name, label, placeholder, value, lines, send, focus").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }

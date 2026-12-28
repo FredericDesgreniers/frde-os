@@ -277,6 +277,30 @@ fn maps_on_top_of_each_other_share_the_room() {
     assert!(first == again && more < 500_000, "{more} bytes, and drawing one takes more than 1 MB");
 }
 
+/// A page with a foot is drawn in two parts, and maps in both share the same room.
+#[test]
+fn maps_in_all_parts_of_a_picture_share_the_room() {
+    let _alone = alone();
+    let mut fonts = Fonts::new();
+    let maps: Vec<_> = (0..4).map(|i| json!({"type": "map", "name": i.to_string(), "center": [48, 8], "zoom": 14, "height": 800})).collect();
+    let scene = page(&json!({"type": "box", "children": maps}), 1000, &mut fonts, None);
+    let parts: Vec<_> = (0..4).map(|i| (Rect::new(0, 0, 1000, 800), 800 * i)).collect();
+    let mut px = vec![0u32; 4 * 1000 * 800];
+    let empty = MACHINE.live.load(Relaxed);
+    let mut kept = 0;
+    for again in [false, true] {
+        MACHINE.peak.store(0, Relaxed);
+        let mut c = Canvas::sharp(&mut px, 1000, 800, 2000, 2);
+        scene.look(&c, &mut fonts, &parts);
+        parts.iter().for_each(|(area, scroll)| scene.draw_part(&mut c, &mut fonts, *area, *scroll));
+        let more = MACHINE.peak.load(Relaxed).saturating_sub(empty + kept);
+        assert!(!again || more < 500_000, "{more} bytes, and drawing one takes more than 1 MB");
+        kept = MACHINE.live.load(Relaxed) - empty;
+    }
+    let kept = kept as f64 / (4 * px.len()) as f64;
+    assert!((1.9..2.2).contains(&kept), "{kept}: room for two");
+}
+
 /// How many rows the edges of all shapes on a map of this size cross, how many pixels are between their
 /// ends, and how many outlines they have.
 fn work(shapes: &Value, side: i32) -> (f64, f64, usize) {

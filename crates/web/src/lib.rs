@@ -95,6 +95,7 @@ fn key(name: &str) -> Option<Key> {
     }
     Some(match name {
         "Enter" => Key::Enter,
+        "NewLine" => Key::Edit(Edit::Insert('\n')),
         "Backspace" => Key::Backspace,
         "Tab" => Key::Tab,
         "BackTab" => Key::BackTab,

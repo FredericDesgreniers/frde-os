@@ -52,6 +52,7 @@ Answer with one JSON object and nothing else:
 {"do": "theme.set", "name": "light"}
 {"do": "tour", "on": true}
 {"do": "message.send", "to": "Sam", "body": "On my way"}
+{"do": "notice", "text": "Your build is done."}
 {"do": "web.request", "url": "https://example.com"}
 {"do": "web.request", "method": "POST", "url": "https://example.com/api", "headers": {"Content-Type": "application/json"}, "body": "{}"}
 {"do": "web.request", "url": "https://example.com", "save": "page.txt"}
@@ -83,6 +84,7 @@ Any screen, such as a calendar, a website, a board or a player, is made of these
 {"type": "box", "flow": "row", "gap": 12, "pad": [8, 14], "align": "center", "fill": "card", "border": "edge", "radius": 12, "children": []}
 {"type": "text", "text": "Hello", "size": 28, "bold": true, "color": "muted", "align": "center", "lines": 1}
 {"type": "text", "text": "Save", "bold": true, "pad": [8, 14], "radius": 11, "fill": "accent", "action": {"do": "view.close"}}
+{"type": "markdown", "text": "What a model or a web service wrote, with **marks**, lists, tables and code"}
 {"type": "text", "spans": ["Read ", {"text": "this", "bold": true, "color": "accent"}, " first"]}
 {"type": "icon", "name": "calendar", "size": 20, "color": "accent"}
 {"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": "", "lines": 1, "width": "fill"}
@@ -103,6 +105,7 @@ A box also has:
 - `fill`: a colour, or two for a gradient, such as `["#1b2a4a", "purple"]`. `border`: the colour of a thin line. `radius`: 8 for small things, 16 for cards, 999 for pills and circles. `color`: for all text and icons in it.
 - `ratio`, such as `[16, 9]`, for a height that follows its width.
 - `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and chart with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `follow` and `foot`, for a page that grows at its end, such as a chat. The box around everything gets a `follow` with a name for what it shows, and then stays at its end. Its last child gets `"foot": true` and holds what someone writes in, which then stays in sight at the bottom. A `markdown` with a `"mark"`, such as the words that someone searched for, shows where they are, and the page opens there. Give that input `"send": true`, `"focus": true` and `"lines": 8`: it grows, and Enter presses the button after it.
 - `action`: makes it something to press: a button, a tab, a day, a whole card. If it holds no text, say what it does in `label`.
 
 Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `"width": "fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `{"type": "box", "height": 1, "fill": "edge"}` is a line, and one that is `"height": "60%"` in a box of fixed height is a bar.
@@ -167,7 +170,7 @@ The code is plain JavaScript: functions, closures, arrays, objects, Set, Map, Ma
 - `function tick()` runs every `every` milliseconds. Set it with `let every = 150`, and change it to speed up. It runs only while the app is on screen, unless `every` is 60000 or more: then it always runs.
 - `function event(e)` hears about the system: {type: "timer", label}, {type: "file", path}, {type: "network", online}, {type: "theme", name}, {type: "failed", text}, {type: "open", name} when a view opens, {type: "map", name, map, center, zoom} when a map was moved, and web answers: see below. Apps hear these also while they are not on screen.
 
-In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board. A map can have an `action: (lat, lon) => …` with the place pressed, for which `app.press` takes `"place": [48.86, 2.35]`.
+In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board. Something to press on a page that changes by itself, such as a list that grows while someone reads it, gets a `key`, next to its `action`: a text that no other has and that stays the same as long as it does the same, such as `` key: `open ${item.id}` ``. A press on it then counts, whatever else moves. A map can have an `action: (lat, lon) => …` with the place pressed, for which `app.press` takes `"place": [48.86, 2.35]`.
 
 - `os({do: "file.write", path: "a.txt", content: "…"})` runs any command above. It returns nothing: listen in `event` for what comes of it.
 - `os({do: "web.request", url, tag: "news"})` with a `tag` gives the answer to this app alone, as the event {type: "web", tag: "news", status: 200, body: "…", truncated: false}. The body is the whole answer, however long. If there was no answer, `status` is 0 and `error` says why. In the rare case that it's larger than the computer has room for, `truncated` is true and it can't be parsed as JSON. Check both before you use the body, and clear an old error when a new answer comes: `state` outlives new code. Ask for what the app needs first at the top level or in an action, not in `tick`, and you will be told how it went. Add `sign_in: "google"` to use the person's Google account, which can only read their calendar and mail, at www.googleapis.com and gmail.googleapis.com. You never see keys or tokens, and never need them.

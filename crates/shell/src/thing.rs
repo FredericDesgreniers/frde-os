@@ -26,7 +26,7 @@ enum Does {
     /// A map by its name, or its buttons.
     Look(String, i32),
     /// An app only numbers what can be pressed, and the next number may be another one's tomorrow.
-    /// So it's known by what it and the page around it say.
+    /// So it's known by what it and the page around it say, unless the app gave it a `key`.
     Call(Value),
 }
 
@@ -84,6 +84,9 @@ impl<'a> Things<'a> {
     pub fn key(&self, i: usize) -> Option<String> {
         let thing = self.all().get(i)?;
         let alone = || self.all().iter().filter(|t| t.named() == thing.named()).count() == 1;
+        if let Some(key) = thing.vouched().filter(|k| self.all().iter().filter(|t| t.vouched() == Some(k)).count() == 1) {
+            return Some(format!("key {key}"));
+        }
         Some(match &thing.does {
             Does::Call(_) if alone() => format!("{:?}", thing.named()),
             Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name),
@@ -106,6 +109,12 @@ impl<'a> Things<'a> {
             return Some(i);
         }
         let (then, now) = (self.all(), new.all());
+        if let Some(key) = was.vouched() {
+            let mut same = (0..now.len()).filter(|i| now[*i].vouched() == Some(key));
+            if let (Some(i), None) = (same.next(), same.next()) {
+                return Some(i);
+            }
+        }
         // Of several that do the same, any will do, so stay with the one in the same order.
         if !matches!(was.does, Does::Call(_)) {
             let same = |all: &[Thing]| (0..all.len()).filter(|i| all[*i].does == was.does).collect::<Vec<_>>();
@@ -168,11 +177,20 @@ impl Thing {
         (matches!(self.does, Does::Type(_)), &self.name)
     }
 
+    /// The name by which its app says that it always does the same, whatever the page around it says.
+    fn vouched(&self) -> Option<&str> {
+        let Does::Call(action) = &self.does else { return None };
+        action["key"].as_str().filter(|k| !k.is_empty())
+    }
+
     /// Whether a press that began on this one may end on it as it is `now`. What an app calls the
     /// same may be about something else once its page has changed, so then it may not. Only a
     /// number may have gone on by itself, such as a clock.
     pub fn still(&self, now: &Thing) -> bool {
         let Does::Call(_) = self.does else { return self.does == now.does };
+        if self.vouched().is_some() && self.vouched() == now.vouched() {
+            return true;
+        }
         self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign && same(&self.page, &now.page)
     }
 

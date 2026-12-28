@@ -18,4 +18,5 @@ rcgen = "0.14"
 
 [dev-dependencies]
 fos-effects.workspace = true
+fos-t3.workspace = true
 fos-web.workspace = true

@@ -1,5 +1,6 @@
 //! Signing in to Google. What proves who you are stays on this computer: the
 //! machine gets a token that lasts an hour, for the sites it is for.
+pub use crate::web::base64;
 use crate::web;
 use fos_json::{json, Value};
 use std::{
@@ -7,7 +8,7 @@ use std::{
     io::{BufRead, Read, Write},
     net::TcpListener,
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::exit,
     sync::{mpsc::channel, Mutex},
     thread,
@@ -103,6 +104,10 @@ fn client(path: Option<&str>) -> Result<(String, String), String> {
 fn given(address: &str, name: &str) -> Option<String> {
     let query = address.trim().split_once('?')?.1.split('#').next()?;
     let (_, v) = query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name)?;
+    decode(v)
+}
+
+pub fn decode(v: &str) -> Option<String> {
     let mut out = vec![];
     let mut bytes = v.bytes();
     while let Some(b) = bytes.next() {
@@ -112,6 +117,20 @@ fn given(address: &str, name: &str) -> Option<String> {
         });
     }
     String::from_utf8(out).ok()
+}
+
+pub fn encode(v: &str) -> String {
+    v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Keep something secret in a file that only this user can read.
+pub fn keep(at: &Path, what: &Value) -> Result<(), String> {
+    fs::create_dir_all(at.parent().unwrap()).map_err(|e| e.to_string())?;
+    // Never readable by others, not even for a moment.
+    let new = at.with_extension("new");
+    let _ = fs::remove_file(&new);
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(|e| e.to_string())?;
+    f.write_all(what.to_string().as_bytes()).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&new, at)).map_err(|e| e.to_string())
 }
 
 /// The code in the address that Google sends the browser to, if it is about our question.
@@ -129,14 +148,16 @@ fn understood(line: &str) -> bool {
     line.trim().eq_ignore_ascii_case("i understand")
 }
 
+pub fn agreed() -> Result<(), String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    if understood(&line) { Ok(()) } else { Err("Nothing was connected.".into()) }
+}
+
 fn sign_in(path: Option<&str>) -> Result<(), String> {
     let (id, secret) = client(path)?;
     println!("{WARNING}\n\nType \"I understand\" to go on:");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    if !understood(&line) {
-        return Err("Nothing was connected.".into());
-    }
+    agreed()?;
     let mut random = [0; 16];
     fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|e| e.to_string())?;
     let state: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -182,13 +203,7 @@ fn sign_in(path: Option<&str>) -> Result<(), String> {
     }
     let refresh = v["refresh_token"].as_str().ok_or("Google gave no lasting sign-in. Run this again.")?;
     let kept = json!({"client_id": id, "client_secret": secret, "refresh_token": refresh});
-    let at = file();
-    fs::create_dir_all(at.parent().unwrap()).map_err(|e| e.to_string())?;
-    // Never readable by others, not even for a moment.
-    let new = at.with_extension("new");
-    let _ = fs::remove_file(&new);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(|e| e.to_string())?;
-    f.write_all(kept.to_string().as_bytes()).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&new, &at)).map_err(|e| e.to_string())?;
+    keep(&file(), &kept)?;
     println!("Signed in. Start the system again with ./os run, and ask it what's on your calendar or in your mail.");
     Ok(())
 }
