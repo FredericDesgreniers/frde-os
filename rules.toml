@@ -138,9 +138,23 @@ test = "crates/sim/tests/history.rs erased_for_good_live_a"
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
 file = "crates/harness/src/archive.rs"
-code = "log.history().repair().failed"
+code = "log.history().missed() != self.missed"
 without = "false"
 test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+
+[[rule]]
+rule = "A block of the live area is mended, or it still counts as wrong"
+file = "crates/log/src/lib.rs"
+code = "!repair(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
+without = "false"
+test = "crates/sim/tests/history.rs erased_for_good_live_a"
+
+[[rule]]
+rule = "A new record that reaches only one mirror is noted, because the other can have an older one"
+file = "crates/log/src/lib.rs"
+code = "self.history.missed += (ok == 1) as u64"
+without = "()"
+test = "crates/sim/tests/log_chaos.rs the_start_of_a_gap_is_the_same_in_both_mirrors"
 
 [[rule]]
 rule = "A block of the live area that can't be repaired isn't forgotten when the machine starts"

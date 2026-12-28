@@ -148,9 +148,11 @@ pub struct Log<D> {
     /// The other area has been overwritten in part.
     spoiled: bool,
     failed: bool,
-    /// The areas that may have something in one mirror that the other has replaced. Clearing
-    /// an area once it's spare makes them the same again.
+    /// The areas that may have something in one mirror that the other has replaced, until
+    /// that is mended, or cleared once the area is spare.
     one_sided: [bool; 2],
+    /// How far that has come.
+    mending: Option<Cursor>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -465,7 +467,7 @@ impl<D: BlockDevice> Log<D> {
         let dev = Ahead::new(dev);
         let mut log = Log {
             dev, layout, salt, gen: 0, area: 1, tail: 0, n: 0, base: first, next_seq: first, chain: 0,
-            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: [false; 2],
+            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: [false; 2], mending: None,
         };
         log.checkpoint(snapshot, &[])?;
         Ok(log)
@@ -478,7 +480,7 @@ impl<D: BlockDevice> Log<D> {
                 let history = r.history;
                 let log = Log {
                     dev, layout: r.layout, salt: r.salt, gen: r.at.gen, area: r.at.area, tail: r.at.offset, n: r.at.n,
-                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: r.one_sided,
+                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: r.one_sided, mending: None,
                 };
                 Ok(Opened { log, snapshot: r.snapshot, events: r.events, report: r.report })
             }
@@ -542,9 +544,39 @@ impl<D: BlockDevice> Log<D> {
         self.one_sided != [false; 2]
     }
 
-    /// The same for the live area. Only another checkpoint makes that one spare.
-    pub fn live_one_sided(&self) -> bool {
-        self.one_sided[self.area as usize]
+    /// Make both mirrors of the live area the same again if a write has failed, a record at a
+    /// time. True when there's no more to do, also if a block is still broken.
+    pub fn mend(&mut self) -> Result<bool, AppendError> {
+        if self.failed {
+            return Err(AppendError::Failed);
+        }
+        if !self.one_sided[self.area as usize] {
+            return Ok(true);
+        }
+        let mut at = self.mending.take().unwrap_or(Cursor { area: self.area, gen: self.gen, offset: 0, n: 0, chain: 0, seq: 0, end: 0 });
+        let start = at.offset;
+        let rec = if start == 0 {
+            let (salt, gen) = (self.salt, self.gen);
+            let rec = read_record(&mut self.dev, &self.layout, self.area, 0, |h| h.kind == KIND_SNAPSHOT && h.gen == gen && h.salt == salt);
+            if let Ok(Some(r)) = &rec {
+                (at.offset, at.n, at.chain, at.seq) = (r.header.blocks(), 1, r.header.crc, r.header.seq);
+            }
+            rec
+        } else {
+            next(&mut self.dev, &self.layout, self.salt, &mut at)
+        };
+        // If neither copy can be read, that's for the next start to say.
+        let Ok(Some(rec)) = rec else { return Ok(true) };
+        if !repair(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default()) {
+            return Ok(true);
+        }
+        self.flush()?;
+        if at.offset < self.tail {
+            self.mending = Some(at);
+            return Ok(false);
+        }
+        self.one_sided[self.area as usize] = false;
+        Ok(true)
     }
 
     /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
@@ -552,9 +584,10 @@ impl<D: BlockDevice> Log<D> {
         let mirror = self.layout.mirror;
         let ok = (0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count();
         self.failed |= ok == 0;
-        // After the areas comes history, where reading a record finds out.
-        if let Some(area) = self.one_sided.get_mut((block.saturating_sub(1) / self.layout.area) as usize) {
-            *area |= ok == 1;
+        // After the areas comes history.
+        match self.one_sided.get_mut((block.saturating_sub(1) / self.layout.area) as usize) {
+            Some(area) => *area |= ok == 1,
+            None => self.history.missed += (ok == 1) as u64,
         }
         if ok == 0 { Err(AppendError::Failed) } else { Ok(()) }
     }
@@ -665,7 +698,7 @@ impl<D: BlockDevice> Log<D> {
         self.flush()?;
         self.extra = core::mem::take(&mut self.history.extra);
         self.history.done = w.heads;
-        self.spoiled = false;
+        (self.spoiled, self.mending) = (false, None);
         (self.area, self.gen, self.tail, self.n, self.chain, self.base) = (area, gen, tail, n, chain, w.seq);
         Ok(())
     }

@@ -528,6 +528,8 @@ fn cut_again(new: &[u8], parts: &[(Entry, usize)]) -> Option<Vec<Packed>> {
 /// Takes files out of the history that is already stored.
 struct Erase {
     what: Erasing,
+    /// First both mirrors of the live area have to be the same.
+    mended: bool,
     tier: usize,
     next: u64,
     /// Then clear unused space, which still has what was there before.
@@ -535,6 +537,8 @@ struct Erase {
     /// Not every block could be checked or written, in both mirrors. Whatever is there could
     /// have some of it once it works again.
     unsure: bool,
+    /// Writes to history that had failed when this began.
+    missed: u64,
 }
 
 /// Until the next try to erase something, if a part of the disk is broken.
@@ -542,14 +546,17 @@ const TRY_AGAIN_MS: u64 = 600_000;
 
 impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
+        if !self.mended {
+            self.mended = log.mend()?;
+            return Ok(Step::More);
+        }
         if let Some(wipe) = &mut self.wipe {
             let done = log.wipe_unused(wipe)?;
-            self.look(log);
-            self.unsure |= done && log.one_sided();
+            // Also what was written meanwhile, over something older.
+            self.unsure |= done && (log.history().missed() != self.missed || log.one_sided());
             return Ok(if done { Step::Done } else { Step::More });
         }
         let next = log.clear_history_to(self.tier, self.next)?;
-        self.look(log);
         let Some(e) = next else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
@@ -560,7 +567,6 @@ impl Erase {
         self.next = e.end();
         if e.kind == Kind::Events {
             let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
-            self.look(log);
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -595,7 +601,6 @@ impl Erase {
         let mut parts = vec![e];
         loop {
             let more = log.clear_history_to(self.tier, self.next)?;
-            self.look(log);
             let Some(more) = more.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) else { break };
             self.next = more.end();
             parts.push(more);
@@ -605,7 +610,6 @@ impl Erase {
             Some((read_state(&raws.concat())?, raws))
         });
         let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
-        self.look(log);
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
@@ -615,12 +619,6 @@ impl Erase {
             self.unsure |= log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())? != Rewrite::Done;
         }
         Ok(Step::More)
-    }
-
-    /// Whether the last call could write all that it had to. A copy that it couldn't write can
-    /// have anything that was there before, whatever it should have.
-    fn look<D: BlockDevice>(&mut self, log: &Log<D>) {
-        self.unsure |= log.history().repair().failed;
     }
 
     /// What doesn't fit or can't be read goes entirely: erasing was asked for, and comes
@@ -640,8 +638,6 @@ pub(crate) struct Keeper {
     erase: Option<Erase>,
     /// What couldn't be erased for sure, and when to try again.
     again: Option<(Erasing, u64)>,
-    /// There was a checkpoint to clear the area that was live, before this try.
-    moved_on: bool,
     /// Bytes of the latest snapshot.
     dumped: usize,
     written: usize,
@@ -718,26 +714,22 @@ impl Keeper {
         let waiting = erasing.0.iter().any(|(_, n)| *n >= log.live_from());
         let used = log.used_percent();
         let small = (self.dumped.max(state.stored_bytes()) as u64 * 100 / log.capacity_bytes()) * 2;
-        let due = !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at);
-        // Once for each try, because the other area can be broken too.
-        let one_sided = due && self.erase.is_none() && !self.moved_on && log.live_one_sided();
-        if waiting || self.stuck || one_sided || used >= 50 && used > small {
-            self.moved_on |= one_sided;
+        if waiting || self.stuck || used >= 50 && used > small {
             (self.archive, self.stuck) = (None, false);
             log.begin_checkpoint()?;
             self.freeze = Some(Dump::new(state));
             self.written = 0;
             return Ok(None);
         }
-        if due {
-            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None, unsure: false };
+        if !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+            let missed = log.history().missed();
+            let new = || Erase { what: erasing.clone(), mended: false, tier: 0, next: 0, wipe: None, unsure: false, missed };
             let e = self.erase.get_or_insert_with(new);
             if e.what != erasing {
                 *e = new();
             }
             if e.step(log)? == Step::Done {
                 self.moved += 1;
-                self.moved_on = false;
                 self.again = self.erase.take().filter(|e| e.unsure).map(|e| (e.what, now + TRY_AGAIN_MS));
                 if self.again.is_some() {
                     return Ok(None);

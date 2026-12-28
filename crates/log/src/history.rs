@@ -61,8 +61,8 @@ pub struct History {
     pub(crate) done: Heads,
     /// Events for the snapshot that is being written.
     pub(crate) extra: Vec<Vec<u8>>,
-    /// How repairing or clearing went, the last time that something was read or cleared.
-    repair: Repair,
+    /// Writes that failed in one mirror.
+    pub(crate) missed: u64,
 }
 
 /// What a record holds, without its content.
@@ -103,13 +103,6 @@ struct Jump {
     from: u64,
 }
 
-/// A copy that can't be written is no reason to fail, because there is another one. But it may
-/// work again later, with what it had.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Repair {
-    /// A copy couldn't be written, so it can have anything that was there before.
-    pub failed: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rewrite {
@@ -207,22 +200,23 @@ impl History {
     pub(crate) fn new(salt: u64, through: u64) -> History {
         let ring = Ring { last: NOWHERE, ..Default::default() };
         let heads = Heads { through, rings: [ring; TIERS] };
-        History { salt, now: heads, done: heads, extra: vec![], repair: Repair::default() }
+        History { salt, now: heads, done: heads, extra: vec![], missed: 0 }
     }
     pub(crate) fn encode(&self) -> [u8; HEADS] {
         self.now.encode()
     }
     pub(crate) fn decode(b: &[u8]) -> History {
         let heads = Heads::decode(b);
-        History { salt: 0, now: heads, done: heads, extra: vec![], repair: Repair::default() }
+        History { salt: 0, now: heads, done: heads, extra: vec![], missed: 0 }
     }
     /// The last event that has moved here.
     pub fn through(&self) -> u64 {
         self.now.through
     }
-    /// What came of repairing or clearing, the last time that something was read or cleared.
-    pub fn repair(&self) -> Repair {
-        self.repair
+    /// Goes up with every write to history that failed in one mirror. That one can have
+    /// anything that was there before, until all of history is looked at again.
+    pub fn missed(&self) -> u64 {
+        self.missed
     }
     /// Whether there are changes that don't count yet.
     pub fn pending(&self) -> bool {
@@ -464,7 +458,6 @@ impl<D: BlockDevice> Log<D> {
         if e.kind != Kind::Events {
             return None;
         }
-        self.history.repair = Repair::default();
         let copies = self.copies(e);
         let good = copies.iter().flatten().next()?.clone();
         self.settle(&good, &copies)?;
@@ -478,7 +471,6 @@ impl<D: BlockDevice> Log<D> {
         if first.kind != Kind::Key || first.chapter != first.pos {
             return None;
         }
-        self.history.repair = Repair::default();
         let mut last = *first;
         let mut parts = vec![self.copies(first)];
         while !last.ends {
@@ -525,7 +517,7 @@ impl<D: BlockDevice> Log<D> {
                 if alike && copy.as_ref().is_some_and(|c| c.clean) {
                     continue;
                 }
-                self.history.repair.failed |= self.put_again(m as u64, &good.entry, &good.content).is_err();
+                self.history.missed += self.put_again(m as u64, &good.entry, &good.content).is_err() as u64;
                 // One copy at a time, also when the caller goes on to rewrite this record.
                 self.flush().ok()?;
             }
@@ -585,7 +577,6 @@ impl<D: BlockDevice> Log<D> {
     /// left of damaged records. Those are of no use, and can still have all the rest.
     pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
         let r = self.history.now.rings[tier];
-        self.history.repair = Repair::default();
         let mut pos = pos.max(r.tail);
         let (mut next, mut cleared) = (None, false);
         while pos < r.head {
@@ -621,7 +612,7 @@ impl<D: BlockDevice> Log<D> {
         for m in 0..2 {
             let block = self.place(e.tier, e.pos) + m * self.layout.mirror;
             if self.dev.read(block, &mut b).is_err() || b != clean {
-                self.history.repair.failed |= self.dev.write(block, &clean).is_err();
+                self.history.missed += self.dev.write(block, &clean).is_err() as u64;
                 // One at a time, or both could lose their start.
                 self.flush()?;
             }
@@ -636,7 +627,7 @@ impl<D: BlockDevice> Log<D> {
         let needed = n > 0 && (self.dev.read(block, &mut b).is_err() || b.iter().any(|x| *x != 0));
         if needed {
             b.fill(0);
-            self.history.repair.failed |= self.dev.write(block, &b).is_err();
+            self.history.missed += self.dev.write(block, &b).is_err() as u64;
         }
         needed
     }
@@ -701,7 +692,6 @@ impl<D: BlockDevice> Log<D> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        self.history.repair = Repair::default();
         match self.commit_history() {
             Err(AppendError::Full) => return Ok(false),
             r => r?,
@@ -735,6 +725,7 @@ impl<D: BlockDevice> Log<D> {
         }
         let Some((block, left)) = place else { return Ok(true) };
         let n = left.min(PIECE);
+        let missed = self.history.missed;
         for m in 0..2 {
             if self.clear(block + m * self.layout.mirror, n) {
                 self.flush()?;
@@ -742,7 +733,7 @@ impl<D: BlockDevice> Log<D> {
         }
         wipe.from = from + n;
         if from < area {
-            wipe.failed |= self.history.repair.failed;
+            wipe.failed |= self.history.missed != missed;
             if wipe.from == area && !wipe.failed {
                 self.one_sided[1 - self.area as usize] = false;
             }

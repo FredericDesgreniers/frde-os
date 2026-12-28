@@ -756,32 +756,33 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
         // A few writes fail, or one block still can't be written when the machine starts again.
         let ring = history::blocks(8192).unwrap().start as usize;
         for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
-            let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
-            // One in each area, until both were written once.
-            let area = |at: &usize| at % 4096 > ring / 2;
-            let other = live.iter().find(|o| **o % 4096 < ring && area(o) != area(at)).unwrap();
-            rt.device().broken = vec![*at as u64, *other as u64];
-            let start = rt.log().generation();
-            let mut now = 5000;
-            while now < 5400 && !rt.state().erasing.is_empty() {
-                now += 1;
-                rt.pump(now).unwrap();
-                if rt.log().generation() > start + 1 {
-                    rt.device().broken.clear();
+            // Only one write fails, or all of them.
+            for once in [true, false] {
+                let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+                rt.device().stuck = vec![*at as u64];
+                let mut now = 5000;
+                while once && now < 5400 && !rt.state().erasing.is_empty() && rt.device().refused == 0 {
+                    now += 1;
+                    rt.pump(now).unwrap();
                 }
+                if once {
+                    rt.device().stuck.clear();
+                }
+                if erase(&mut rt) {
+                    assert!(!has(&all(rt.device())), "{at} was broken, and has some of it");
+                } else {
+                    unsure += 1;
+                }
+                rt.device().stuck.clear();
+                check(rt.into_device(), &format!("{at} was broken"));
             }
-            if rt.state().erasing.is_empty() {
-                assert!(!has(&all(rt.device())), "{at} was broken, and has some of it");
-            } else {
-                unsure += 1;
-            }
-            check(rt.into_device(), &format!("{at} was broken"));
             let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+            let start = rt.log().generation();
             rt.device().stuck = vec![*at as u64];
             while rt.log().generation() == start {
                 rt.pump(5000).unwrap();
             }
-            if !rt.log().live_one_sided() {
+            if !rt.log().one_sided() {
                 continue; // Nothing was written there.
             }
             restarted += 1;

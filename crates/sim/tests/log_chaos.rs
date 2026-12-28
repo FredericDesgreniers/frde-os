@@ -838,17 +838,15 @@ fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
         log.device().broken = vec![gap];
         assert_eq!(log.put_history(0, note, &large).unwrap(), Some(2 * len));
         let all = |log: &mut Log<SimDisk>| {
-            let (mut at, mut failed) = (0, false);
+            let (mut at, before) = (0, log.history().missed());
             while let Some(e) = log.clear_history_to(0, at).unwrap() {
-                failed |= log.history().repair().failed;
                 at = e.end();
             }
-            failed
+            log.history().missed() == before
         };
-        assert!(all(&mut log), "mirror {m}: nobody was told");
+        assert!(log.history().missed() == 1 && !all(&mut log), "mirror {m}: nobody was told");
         log.device().broken.clear();
-        assert!(log.device().holds("secret"));
-        assert!(!all(&mut log));
+        assert!(log.device().holds("secret") && all(&mut log));
         let mut disk = log.into_device();
         disk.power_cycle();
         assert!(!disk.holds("secret"), "mirror {m}");
