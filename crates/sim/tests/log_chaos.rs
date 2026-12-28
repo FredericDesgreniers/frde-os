@@ -721,8 +721,31 @@ fn gaps_in_history_are_cleared_too() {
     log.drop_history(0, u64::MAX);
     log.commit_history().unwrap();
     near_end(&mut log);
+    assert!(log.device().holds("secret"));
     assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(2 * len));
     cleared(&mut log, 2 * len);
+    // Older versions left what was there. Damage next to it makes no difference.
+    for damage in [None, Some(len + len - 4), Some(2 * len)] {
+        let mut disk = log.device().clone();
+        disk.power_cycle();
+        let start = blocks(BLOCKS).unwrap().start;
+        for m in 0..2 {
+            let ring = start + m * BLOCKS / 2;
+            disk.write(ring + len - 2, &b"secret".repeat(BLOCK)[..BLOCK]).unwrap();
+            damage.inspect(|pos| disk.rot_at(ring + pos % len, 0));
+        }
+        disk.flush().unwrap();
+        let mut log = Log::open(disk).unwrap().log;
+        assert!(log.device().holds("secret"));
+        let mut at = 0;
+        while let Some(e) = log.clear_history_to(0, at).unwrap() {
+            at = e.end();
+        }
+        // It counts at once, also if the power fails now.
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        assert!(!disk.holds("secret"), "{damage:?}");
+    }
     // It may also be a record that never counted, and still looks like one.
     let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
     while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
@@ -739,7 +762,6 @@ fn gaps_in_history_are_cleared_too() {
 
 fn cleared(log: &mut Log<SimDisk>, last: u64) {
     let mut wipe = Wipe::default();
-    assert!(log.device().holds("secret"));
     while !log.wipe_unused(&mut wipe).unwrap() {}
     assert!(!log.device().holds("secret"));
     let mut at = 0;

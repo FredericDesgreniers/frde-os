@@ -96,7 +96,7 @@ test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 [[rule]]
 rule = "The parts of a state that was rewritten are all old or all new, or it can't be read"
 file = "crates/log/src/history.rs"
-code = "versions.iter().position(|v| *v == Some(first.version)).unwrap_or(good)"
+code = "versions.iter().position(|v| *v == Some(first.version))?"
 without = "{ let _ = first; good }"
 test = "crates/sim/tests/log_chaos.rs rewriting_a_state_survives_anything"
 
@@ -127,7 +127,7 @@ test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 [[rule]]
 rule = "What is left of a record that nobody can find is cleared when something is erased"
 file = "crates/log/src/history.rs"
-code = "self.dev.write(self.place(tier, pos) + m * self.layout.mirror, &[0; BLOCK]).is_err()"
+code = "self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start)"
 without = "false"
 test = "crates/sim/tests/history.rs erasing_clears_what_nobody_can_find"
 
@@ -294,8 +294,8 @@ test = "crates/sim/tests/tools.rs a_wrong_reply_is_not_quoted"
 [[rule]]
 rule = "What is left in a gap of history is cleared too"
 file = "crates/log/src/history.rs"
-code = "(0..TIERS).try_for_each(|tier| self.clear_gap(tier))?;"
-without = ""
+code = "vec![0u8; to_end as usize * BLOCK]"
+without = "vec![0u8; BLOCK]"
 test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
 
 [[rule]]

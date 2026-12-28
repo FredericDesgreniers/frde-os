@@ -327,7 +327,8 @@ impl<D: BlockDevice> Log<D> {
             raw: 0, ends: false, marks: [0; MARKS], version: 0, n: ring.n, prev: ring.last, jump: nowhere, len: 0, blocks: to_end as u32, crc: 0,
         };
         if start != ring.head {
-            let mut raw = vec![0u8; BLOCK];
+            // All of it, because this counts as used, so nobody would clear it later.
+            let mut raw = vec![0u8; to_end as usize * BLOCK];
             raw[..ENTRY].copy_from_slice(&entry.encode(self.salt));
             self.put(self.place(tier, ring.head), &raw)?;
             ring.head = start;
@@ -445,11 +446,11 @@ impl<D: BlockDevice> Log<D> {
             }
         }
         let mut good = versions.iter().position(Option::is_some)?;
-        if e.kind == Kind::Key && e.chapter != e.pos && versions[1].is_some_and(|v| versions[0] != Some(v)) {
+        if e.kind == Kind::Key && e.chapter != e.pos && versions[0] != versions[1] {
             let first = self.entry(e.tier, e.chapter).filter(|f| f.chapter == f.pos);
             // Reading it settles which one it is.
             if let Some(first) = first.filter(|f| self.packed(f).is_some()).and_then(|f| self.entry(f.tier, f.pos)) {
-                good = versions.iter().position(|v| *v == Some(first.version)).unwrap_or(good);
+                good = versions.iter().position(|v| *v == Some(first.version))?;
             }
         }
         let packed = copies[good].as_mut()?.1.take()?;
@@ -520,27 +521,43 @@ impl<D: BlockDevice> Log<D> {
         None
     }
 
-    /// The same, but damage on the way there is cleared: a record that has lost its beginning
-    /// is of no use, and can still have all the rest.
+    /// The same, but what is on the way there is cleared: gaps of older versions, and what is
+    /// left of damaged records. Those are of no use, and can still have all the rest.
     pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
         let r = self.history.now.rings[tier];
-        let next = self.history_from(tier, pos);
-        let end = next.as_ref().map_or(r.head, |e| e.pos);
         let mut pos = pos.max(r.tail);
-        while pos < end {
-            if let Some(pad) = self.entry(tier, pos) {
-                pos = pad.end();
-                continue;
-            }
+        let (mut next, mut cleared) = (None, false);
+        while pos < r.head && !self.failed {
+            // The start of a gap says how long it is, so that stays.
+            let unused = match self.entry(tier, pos) {
+                Some(e) if e.kind == Kind::Pad => e.pos + 1..e.end(),
+                Some(e) => {
+                    next = Some(e);
+                    break;
+                }
+                None => pos..pos + 1,
+            };
+            pos = unused.end;
             for m in 0..2 {
-                self.failed |= self.dev.write(self.place(tier, pos) + m * self.layout.mirror, &[0; BLOCK]).is_err();
-            }
-            pos += 1;
-            if pos == end || self.failed {
-                self.flush()?;
+                cleared |= self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start);
             }
         }
+        if cleared {
+            self.flush()?;
+        }
         Ok(next)
+    }
+
+    /// Clear some blocks. True if that has to be flushed: writing only where it's needed
+    /// keeps a virtual disk small.
+    fn clear(&mut self, block: u64, n: u64) -> bool {
+        let mut b = vec![0u8; n as usize * BLOCK];
+        let needed = n > 0 && (self.dev.read(block, &mut b).is_err() || b.iter().any(|x| *x != 0));
+        if needed {
+            b.fill(0);
+            self.failed |= self.dev.write(block, &b).is_err();
+        }
+        needed
     }
 
     /// The oldest record of a ring.
@@ -629,45 +646,15 @@ impl<D: BlockDevice> Log<D> {
                 place = Some((self.place(tier, pos), to_end.min(self.history_free(tier) - skip)));
             }
         }
-        let Some((block, left)) = place else {
-            (0..TIERS).try_for_each(|tier| self.clear_gap(tier))?;
-            return Ok(true);
-        };
+        let Some((block, left)) = place else { return Ok(true) };
         let n = left.min(PIECE);
-        let mut b = vec![0u8; n as usize * BLOCK];
         for m in 0..2 {
-            // Writing only where it's needed keeps a virtual disk small.
-            let read = self.dev.read(block + m * self.layout.mirror, &mut b);
-            if read.is_err() || b.iter().any(|x| *x != 0) {
-                b.fill(0);
-                self.failed |= self.dev.write(block + m * self.layout.mirror, &b).is_err();
+            if self.clear(block + m * self.layout.mirror, n) {
                 self.flush()?;
             }
         }
         wipe.from = from + n;
         Ok(false)
-    }
-
-    /// Where a record didn't fit before the end of a ring, only the first block of the gap
-    /// says so. It counts as used, but the rest of it is still what was there before.
-    fn clear_gap(&mut self, tier: usize) -> Result<(), AppendError> {
-        let (r, len) = (self.history.now.rings[tier], self.layout.tiers[tier]);
-        let end = r.head - r.head % len.max(1);
-        // The record after it knows the one before it. What else reads as a record in there
-        // may be from a write that was undone.
-        let Some(after) = self.entry(tier, end) else { return Ok(()) };
-        let start = if (r.tail..end).contains(&after.prev) { self.entry(tier, after.prev).map(|e| e.end()) } else { Some(r.tail) };
-        let Some(gap) = start.filter(|start| start + 1 < end) else { return Ok(()) };
-        let mut b = vec![0u8; (end - gap - 1) as usize * BLOCK];
-        for m in 0..2 {
-            let place = self.place(tier, gap) + 1 + m * self.layout.mirror;
-            if self.dev.read(place, &mut b).is_err() || b.iter().any(|x| *x != 0) {
-                b.fill(0);
-                self.failed |= self.dev.write(place, &b).is_err();
-                self.flush()?;
-            }
-        }
-        Ok(())
     }
 
     /// The last readable record before a position, when the pointers there are damaged.
