@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, migrate::Image, passed::{hash, turn, Passed}, vm::{self, Machine}};
+use crate::{connect::Google, migrate::Image, passed::{hash, turn, Passed}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -33,6 +33,7 @@ pub const CASES: &[Case] = &[
     ("mouse", mouse_presses_a_button),
     ("sharp", a_sharp_screen_is_drawn_sharp),
     ("texts", knows_where_its_texts_are),
+    ("elsewhere", a_browser_shows_the_machine),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
     ("panic", kernel_panic_recovers),
@@ -580,6 +581,94 @@ fn knows_where_its_texts_are(m: &mut Machine) {
     thread::sleep(Duration::from_millis(900));
     let long = texts(m);
     assert!(long != closed && inside(&long, 640, 750), "a long prompt: {long:?}");
+}
+
+/// The program that a browser runs, on a real WebSocket to the viewer.
+struct Elsewhere {
+    tab: fos_web::Tab<Image>,
+    socket: tungstenite::WebSocket<std::net::TcpStream>,
+    parts: Vec<u8>,
+    from: Instant,
+}
+
+impl Elsewhere {
+    fn new(port: u16, path: &str) -> Self {
+        let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
+        socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None), socket, parts: vec![], from: Instant::now() };
+        e.tab.event(0, fos_web::Event::Size(800, 600), b"").unwrap();
+        e
+    }
+    /// Go around until this holds. False if the connection ended before.
+    fn until(&mut self, what: &str, done: impl Fn(&fos_harness::State) -> bool) -> bool {
+        while !self.tab.state().is_some_and(&done) {
+            let up = self.from.elapsed().as_millis() as u64;
+            assert!(up < 30_000, "never got to: {what}");
+            self.tab.step(1_800_000_000_000 + up, up).unwrap();
+            for note in self.tab.notes() {
+                if self.socket.send(fos_json::to_string(&note).into()).is_err() {
+                    return false;
+                }
+            }
+            match self.socket.read() {
+                Ok(m) => {
+                    self.parts.extend_from_slice(&m.into_data());
+                    if self.parts.ends_with(b"\n") {
+                        self.tab.event(0, fos_web::Event::Note, &std::mem::take(&mut self.parts)).unwrap();
+                    }
+                }
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+    fn type_line(&mut self, text: &str) {
+        for k in text.chars().map(String::from).chain(["Enter".into()]) {
+            self.tab.event(0, fos_web::Event::Key(k), b"").unwrap();
+        }
+    }
+}
+
+/// A browser elsewhere has the same machine, on a screen of its own, also after it restarts.
+fn a_browser_shows_the_machine(m: &mut Machine) {
+    m.share_memory = true;
+    boot_online(m);
+    // More than fits in one piece on the way.
+    m.type_line("/get http://10.0.2.100/large");
+    m.expect("wrote 10.0.2.100/large (60000 B)");
+    let page = Page { html: "the page".into(), worker: String::new(), program: vec![], version: "1".into() };
+    let address = viewer::start(m, page, Some(0)).unwrap();
+    let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
+    let (port, path) = (port.parse().unwrap(), format!("/{key}link?v=1"));
+    let get = |path: &str| ureq::get(format!("http://127.0.0.1:{port}{path}")).call().map(|mut r| r.body_mut().read_to_string().unwrap());
+    assert_eq!(get(&format!("/{key}")).unwrap(), "the page");
+    assert!(get("/").is_err() && get("/link?v=1").is_err(), "it's open to everyone");
+
+    let mut e = Elsewhere::new(port, &path);
+    assert!(e.until("everything", |s| s.files.contains_key("10.0.2.100/large")));
+    e.type_line("/write there x");
+    assert!(e.until("what it wrote", |s| s.files.contains_key("there")));
+    m.expect("user      wrote there");
+    m.type_line("/write here y");
+    assert!(e.until("what was written at the machine", |s| s.files.contains_key("here")));
+    e.type_line("plan my day");
+    assert!(e.until("a view on its own screen", |s| s.open_on(1) == Some("Today") && s.open_on(0).is_none()));
+
+    // A page from another version is told so, and gets nothing else.
+    let mut old = Elsewhere::new(port, &path.replace("v=1", "v=0"));
+    old.socket.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(old.socket.read().unwrap().into_data(), b"old"[..]);
+    assert!(old.socket.read().is_err());
+
+    // The connection ends with the machine, and a new one leads to what was saved.
+    let from = m.seen.len();
+    m.type_line("/reboot");
+    assert!(!e.until("the end", |_| false));
+    m.expect_after(from, "READY");
+    let mut e = Elsewhere::new(port, &path);
+    assert!(e.until("everything again", |s| ["here", "there"].iter().all(|f| s.files.contains_key(*f))));
 }
 
 /// The keys for editing and a drag, as a real keyboard and mouse send them.

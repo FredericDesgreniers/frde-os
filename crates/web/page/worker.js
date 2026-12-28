@@ -13,6 +13,8 @@ let held = false, release = () => {}, quit = () => {};
 // Tabs with another version of this program may not understand each other, so those can't meet here.
 // Without locks nobody knows who has the machine, so then every tab is on its own. There is no disk then either.
 const others = navigator.locks ? new BroadcastChannel("frde_os VERSION") : { postMessage() {} };
+/** The way to a machine on another computer, if this tab shows that one. It then has no use for locks or the other tabs. */
+let link;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
@@ -120,7 +122,7 @@ const page = {
     // The others have to hear it before the lock is free, or one of them goes on with the machine.
     setTimeout(() => off({ power: reboot === 1 }), 300);
   },
-  tell: (at, n) => others.postMessage({ note: text(at, n) }),
+  tell: (at, n) => link ? link.say(text(at, n)) : others.postMessage({ note: text(at, n) }),
   watch(at, n) {
     const gone = text(at, n);
     lock(`frde_os tab ${gone}`, {}, () => send({ gone }));
@@ -132,7 +134,11 @@ const page = {
     wait(500);
   },
   screen: (screen) => postMessage({ screen }),
-  trouble: (at, n) => postMessage({ trouble: text(at, n) }),
+  trouble(at, n) {
+    const trouble = text(at, n);
+    if (link) link.stuck = !!trouble;
+    postMessage({ trouble });
+  },
   open: (at, n) => postMessage({ open: text(at, n) }),
   connect: () => postMessage({ connect: true }),
   start_over: () => postMessage({ startOver: true }),
@@ -230,6 +236,50 @@ function wait(later = 0) {
   }, later);
 }
 
+/**
+ * Connects to a machine on another computer, again and again. Its notes are the same as those of the tabs.
+ * @param {string} address
+ */
+function follow(address) {
+  let socket, heard = 0;
+  const join = () => send({ rejoin: null });
+  function connect() {
+    const mine = socket = new WebSocket(address);
+    // A long note comes in parts. The last one ends with a new line.
+    let parts = [];
+    heard = performance.now();
+    mine.onopen = () => mine === socket && join();
+    mine.onmessage = ({ data }) => {
+      if (mine !== socket) return;
+      // It came back as another version, and the page has to be from that too.
+      if (data === "old") return postMessage({ old: true });
+      heard = performance.now();
+      parts.push(data);
+      if (!data.endsWith("\n")) return;
+      const note = parts.join("");
+      parts = [];
+      send("note", new TextEncoder().encode(note));
+    };
+    mine.onclose = () => {
+      if (mine !== socket) return;
+      join();
+      setTimeout(() => mine === socket && connect(), 1000);
+    };
+  }
+  link = {
+    stuck: false,
+    say: (note) => socket.readyState === 1 && socket.send(note),
+  };
+  // A connection can be dead without saying so, such as after a phone slept. One that is only slow brings a part now and then.
+  setInterval(() => {
+    if (!link.stuck || socket.readyState > 1 || performance.now() - heard < 10_000) return;
+    const old = socket;
+    connect();
+    old.close();
+  }, 1000);
+  connect();
+}
+
 others.onmessage = ({ data }) => {
   if (data.note) send("note", new TextEncoder().encode(data.note));
   // One that is still starting looks for the machine when it's done.
@@ -243,11 +293,12 @@ onmessage = async ({ data }) => {
   if (!data.canvas) return send(data);
   context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;
+  const elsewhere = data.link;
   // The machine hears from this lock when we are gone. An earlier worker of this page may still have it.
-  lock(`frde_os tab ${name}`, {}, () => new Promise(() => {}));
+  if (!elsewhere) lock(`frde_os tab ${name}`, {}, () => new Promise(() => {}));
   // Usually there is no other tab, and the disk opens while the program is still on its way.
   let opening;
-  const first = new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
+  const first = elsewhere ? Promise.resolve(false) : new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
     opening = disk();
@@ -267,7 +318,7 @@ onmessage = async ({ data }) => {
   run(() => {
     const me = new TextEncoder().encode(name);
     bytes(wasm.inbox(me.length), me.length).set(me);
-    wasm.start(me.length, data.screen ?? -1);
+    wasm.start(me.length, data.screen ?? -1, elsewhere ? 1 : 0);
     // A page that nobody sees gets no pictures, but its work goes on.
     timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
     send({ size });
@@ -276,7 +327,8 @@ onmessage = async ({ data }) => {
     // Before the machine is here, because it may go on with something that waits for this.
     if (data.connects) send({ can_connect: null });
     postMessage({ ready: true });
-    if (held) take(opening);
+    if (elsewhere) follow(elsewhere);
+    else if (held) take(opening);
     else wait();
     pace();
   });

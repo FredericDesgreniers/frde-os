@@ -439,7 +439,7 @@ test = "crates/sim/tests/tabs.rs every_tab_says_whether_it_connected"
 
 [[rule]]
 rule = "Two tabs never share a screen"
-file = "crates/web/src/lib.rs"
+file = "crates/link/src/host.rs"
 code = "screens.contains_key(s) && free(s)"
 without = "screens.contains_key(s)"
 test = "crates/sim/tests/tabs.rs a_tab_that_is_loaded_again_has_its_screen"
@@ -467,7 +467,7 @@ test = "crates/sim/tests/tabs.rs a_machine_without_a_disk_stays"
 
 [[rule]]
 rule = "What another tab may ask of the past is limited"
-file = "crates/web/src/distant.rs"
+file = "crates/link/src/past.rs"
 code = "(*most).min(100)"
 without = "*most"
 test = "crates/sim/tests/tabs.rs a_search_from_a_tab_is_limited"
@@ -485,6 +485,43 @@ file = "crates/harness/src/runtime.rs"
 code = "self.run(&actor, command)"
 without = "self.screen = 0; self.run(&actor, command)"
 test = "crates/sim/tests/tabs.rs each_tab_has_its_own_screen"
+
+# Screens elsewhere
+
+[[rule]]
+rule = "Nobody speaks for another screen"
+file = "crates/link/src/wire.rs"
+code = "return known == name;"
+without = "return true;"
+test = "crates/sim/tests/link.rs nobody_speaks_for_another"
+
+[[rule]]
+rule = "What one browser says is never more than one line on the wire"
+file = "crates/link/src/wire.rs"
+code = "note.iter().all(|b| *b >= b' ')"
+without = "true"
+test = "crates/sim/tests/link.rs nobody_speaks_for_another"
+
+[[rule]]
+rule = "A note that is too long is never kept"
+file = "crates/link/src/wire.rs"
+code = "&text[..text.len().min(room)]"
+without = "text"
+test = "crates/sim/tests/link.rs hostile_screens"
+
+[[rule]]
+rule = "What nobody reads doesn't fill the memory"
+file = "crates/link/src/wire.rs"
+code = "self.out.len() > MOST_WAITING"
+without = "false"
+test = "crates/sim/tests/link.rs a_wire_that_nobody_reads"
+
+[[rule]]
+rule = "Not everyone gets the whole state at once"
+file = "crates/link/src/wire.rs"
+code = "self.out.len() < BUSY"
+without = "true"
+test = "crates/sim/tests/link.rs a_full_house_with_much_data_gets_in"
 
 # What is on the screen
 

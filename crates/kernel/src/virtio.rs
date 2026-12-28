@@ -42,7 +42,7 @@ pub struct Device {
     pub features: u64,
 }
 
-/// Start the first virtio device of a kind (1 is network, 2 is disk), using
+/// Start the first virtio device of a kind (1 is network, 2 is disk, 3 is a console), using
 /// those of `wanted` features that it has.
 pub fn find(kind: u32, wanted: u64) -> Option<Device> {
     for dev in 0..0x10000u32 {

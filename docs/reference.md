@@ -10,13 +10,31 @@ The details behind the [README](../README.md).
 
 Without a display, as over SSH, it prints an address to open in your browser
 instead (`--web` always does this). Anyone who has the whole address can use the
-machine, and the connection is plain HTTP, so keep it to networks you trust.
+machine and gets a copy of everything in it, and the connection is plain HTTP, so keep it
+to networks you trust.
 `--name=x` runs a second, separate machine with its own disk.
 
-On a phone, that page brings up the keyboard when you tap a text, a finger scrolls, and two
-fingers zoom in. The keys are those of a US keyboard, so é arrives as e, and a letter of
-another alphabet not at all. The page has no automatic test, only what the machine tells it
-(e2e case `texts`).
+That page is the one of the [web version](#in-a-web-page), without the demo. The machine stays
+where it is, and your browser draws the screen itself, so typing, scrolling and everything that moves
+don't wait for the network. What changes something does: it's done once the machine has saved it.
+
+- `link` has what they tell each other, the same as between tabs of the web version. The browser starts
+  from the machine's state and applies the events that follow. Each browser is a screen of its own.
+- The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a virtual console
+  into the machine (`kernel/src/wire.rs`). The machine's network doesn't lead there.
+- If the connection breaks, the page says so after 3 seconds and tries again. What you did meanwhile is
+  kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
+- A machine that comes back as another version makes the page load itself again.
+- At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
+  the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
+- Browsers only let a page use the clipboard with HTTPS, so without it, what you copy stays in the machine.
+- The first start builds the page, which takes a minute or so. `./os build` does that too.
+
+The same address with `screen` at its end shows pictures of the machine's own screen instead, also when
+the machine doesn't start. It needs much more of the network. A tap on a text there brings up a phone's
+keyboard, a finger scrolls, and two fingers zoom in. The keys are those of a US keyboard, so é arrives as e,
+and a letter of another alphabet not at all. That page has no automatic test, only what the machine tells
+it (e2e case `texts`). The connection of the first one has (`crates/sim/tests/link.rs`, and e2e case `elsewhere`).
 
 `--port=n` is for a machine that is always on. Its address stays the same, and only
 this computer can open it. Let something else pass it on to your own devices, such as
@@ -83,7 +101,7 @@ publishes `main`, and needs the right to push to the website.
   Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so the older one loads itself again.
-- All of this is within one browser. Other devices have a machine of their own.
+- All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
@@ -577,7 +595,7 @@ Settings, then Sharing & access, make a pairing link and copy it. Paste it in th
 threads appear. If the computer isn't in your tailnet, choose its T3 Connect address for the link. More
 computers are added the same way, one link each, and **Computers** below the list also removes them.
 
-That box belongs to the page that shows the screen in a browser, and not to the system: the link is a key,
+That box (`xtask/src/pairing.html`) belongs to the pages that show the machine in a browser, and not to the system: the link is a key,
 and never gets into the system or its log. For the same reason, a pairing link that you paste anywhere
 else on that page opens the box. The page itself is plain HTTP, so it only takes a link on the computer that
 runs the system, or over Tailscale. What passes a page with `--port` on to others has to be private too.

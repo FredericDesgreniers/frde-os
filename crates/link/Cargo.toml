@@ -1,0 +1,9 @@
+[package]
+name = "fos-link"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-harness.workspace = true
+fos-json.workspace = true
+fos-log.workspace = true

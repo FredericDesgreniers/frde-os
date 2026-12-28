@@ -9,6 +9,7 @@ crate-type = ["lib", "cdylib"]
 [dependencies]
 fos-effects.workspace = true
 fos-harness.workspace = true
+fos-link.workspace = true
 fos-log.workspace = true
 fos-net.workspace = true
 fos-shell.workspace = true

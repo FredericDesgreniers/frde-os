@@ -9,6 +9,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+fos-link.workspace = true
 fos-log.workspace = true
 fos-harness.workspace = true
 fos-net.workspace = true

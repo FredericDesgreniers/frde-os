@@ -57,7 +57,9 @@ const screen = $("#screen"), off = $("#off"), typed = $("#typed"), warning = $("
 const [sign, on, over] = off.children;
 const LARGEST = [5120, 2880], LOWEST = 320;
 
-const code = WebAssembly.compileStreaming(fetch("/os/os.bin?v=VERSION"));
+// Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
+const HOME = "/os/", LINKED = false;
+const code = WebAssembly.compileStreaming(fetch(HOME + "os.bin?v=VERSION"));
 let worker, canvas, crashes = [], isOff = false;
 
 // One machine, in every tab that is open. This is for the buttons above it and for the pages
@@ -80,7 +82,7 @@ let warmed = -Infinity;
 const send = (event) => {
   worker?.postMessage(event);
   // Whoever types may be about to ask something, so the way to the model opens already.
-  if (event.key && performance.now() - warmed > 60_000) {
+  if (!LINKED && event.key && performance.now() - warmed > 60_000) {
     warmed = performance.now();
     fetch("/os/api/warm", { method: "POST" }).catch(() => {});
   }
@@ -102,7 +104,7 @@ async function start() {
   canvas.ariaHidden = "true";
   screen.prepend(canvas);
   const drawing = canvas.transferControlToOffscreen();
-  worker = new Worker("/os/worker.js?v=VERSION");
+  worker = new Worker(HOME + "worker.js?v=VERSION");
   const mine = worker;
   stood = 0;
   worker.onmessage = ({ data }) => {
@@ -129,6 +131,7 @@ async function start() {
     else if (data.maps) maps = data.maps;
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
+    else if (data.old) location.reload();
     else if (data.open) open(data.open, "_blank", "noopener");
     else if (data.startOver) startOver();
     else if (data.connect) warn();
@@ -142,7 +145,8 @@ async function start() {
   worker.onerror = crashed;
   // It has things to do before the program is here.
   // A page that is loaded again goes on with the screen it had.
-  worker.postMessage({ canvas: drawing, name: NAME, connects: !!CLIENT, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
+  const link = LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws");
+  worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled;
   try {
     compiled = await code;

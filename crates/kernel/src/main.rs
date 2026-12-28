@@ -7,7 +7,7 @@
 //! Owns: boot, memory, interrupts, drivers, and the order of the main loop.
 //! Never: decides what a command, an effect or its result means, or lays out the screen.
 //! Instead: rules go in `harness`, requests in `effects`, protocols in `net`, pages in `shell`.
-//! Distrusts: what is on the disk and what the network card receives.
+//! Distrusts: what is on the disk, and what the network card and the wire to other screens receive.
 #![no_std]
 #![no_main]
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -35,6 +35,7 @@ mod ps2;
 mod serial;
 #[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod virtio;
+mod wire;
 
 use alloc::{format, string::ToString, vec};
 use core::{panic::PanicInfo, sync::atomic::{AtomicBool, Ordering::Relaxed}};
@@ -42,11 +43,13 @@ use disk::Disk;
 use display::Display;
 use efi::Boot;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime};
+use fos_link::Door;
 use fos_log::OpenError;
 use fos_shell::{Intent, Shell, Status};
 use fos_ui::{Fonts, TileId};
 use ps2::Input;
 use nic::Network;
+use wire::Wire;
 
 /// The list that `./os run --edition` names, or else `extensions/computer.rs`.
 const EXTENSIONS: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
@@ -142,6 +145,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     log!("memory: {} MiB free", boot.heap.len >> 20);
     let (mut rt, durable, notice) = open(clock());
     let mut network = Network::start();
+    // Whoever runs this computer can show it elsewhere. The first screen is our own.
+    let mut wire = Wire::find().map(|w| (w, Door::new(0, durable)));
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
     while fonts.warm(boot.screen.map_or(1, |s| s.scale())) {}
@@ -213,6 +218,11 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
             n.keep(cpu::uptime(), |id| rt.state().awaited(id));
         }
+        if let Some((wire, door)) = &mut wire {
+            let came = if door.listens() { wire.receive() } else { vec![] };
+            busy |= !came.is_empty();
+            must(door.hear(&mut rt, now, &came));
+        }
         for start in must(rt.pump(now)) {
             if let EffectKind::Power { reboot } = start.kind {
                 log!("POWER {}", if reboot { "restart" } else { "off" });
@@ -223,6 +233,11 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                 must(rt.effect_done(now, start.id, EffectResult::Failed("that can't be done".into())));
             }
             busy = true;
+        }
+
+        if let Some((wire, door)) = &mut wire {
+            must(door.step(&mut rt, now, cpu::uptime()));
+            busy |= wire.send(|most| door.send(most));
         }
 
         dirty |= shell.recall(&mut rt);
