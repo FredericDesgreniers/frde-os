@@ -97,14 +97,16 @@ pub fn set<T: FromJson, S: Source>(field: &mut Option<T>, name: &str, from: S) -
     Ok(true)
 }
 
-/// `{"name": content}` of an enum that has those two next to each other.
-pub fn beside(from: impl Source, tag: &str, content: &str) -> Result<Value> {
+/// `{"name": content}` of an enum that has those two next to each other, and maybe
+/// nothing else.
+pub fn beside(from: impl Source, tag: &str, content: &str, strict: bool) -> Result<Value> {
     let mut all = from.object("a map")?;
     let (mut name, mut inside) = (None, None);
     while let Some(key) = all.key()? {
         match key.as_ref() {
             key if key == tag => set(&mut name, tag, all.value())?,
             key if key == content => set(&mut inside, content, all.value())?,
+            key if strict => return Err(unknown_field(key, &[tag, content])),
             _ => all.value().skip().map(|()| true)?,
         };
     }

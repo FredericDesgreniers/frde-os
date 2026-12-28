@@ -53,13 +53,15 @@ struct Plain {
     at_once: Rc<str>,
     #[json(skip)]
     hidden: u32,
+    #[json(skip, default = "seven")]
+    hidden_too: u8,
     r#type: Box<[i32; 2]>,
 }
 
 #[test]
 fn a_struct_is_an_object() {
     let p: Plain = same(r#"{"name":"é\n","days":3,"maybe":-4,"list":[[1,true]],"at once":"x","type":[1,2]}"#);
-    assert_eq!((p.days, p.maybe, p.hidden), (3, Some(-4), 0));
+    assert_eq!((p.days, p.maybe, p.hidden, p.hidden_too), (3, Some(-4), 0, 7));
     let p = read::<Plain>(r#" { "unknown" : [ { } , "\"" ] , "type":[1,2], "atOnce":"y", "name":"" } "#).unwrap();
     assert_eq!((p.days, p.maybe, p.list.len(), &*p.at_once), (7, None, 0, "y"));
     assert_eq!(to_string(&p), r#"{"name":"","maybe":null,"list":[],"at once":"y","type":[1,2]}"#);
@@ -255,7 +257,7 @@ enum Any {
     Other(Value),
 }
 #[derive(Debug, PartialEq, FromJson, ToJson)]
-#[json(tag = "t", content = "c", rename_all = "camelCase")]
+#[json(tag = "t", content = "c", rename_all = "camelCase", deny_unknown_fields)]
 enum Beside {
     JustThis,
     OneThing(Vec<u8>),
@@ -286,6 +288,7 @@ fn an_enum_can_be_told_apart_in_other_ways() {
     same::<Vec<Beside>>(r#"[{"t":"justThis"},{"t":"oneThing","c":[1]},{"t":"twoThings","c":[1,"a"]},{"t":"withNames","c":{"a":true}}]"#);
     assert_eq!(read::<Beside>(r#"{"c":[7],"t":"oneThing"}"#).unwrap(), Beside::OneThing(vec![7]));
     assert_eq!(error::<Beside>(r#"{"c":[7]}"#), "missing field `t`");
+    assert_eq!(error::<Beside>(r#"{"t":"justThis","d":1}"#), "unknown field `d`, expected `t` or `c`");
     assert!(from_str::<Beside>(r#"{"t":"justThis","t":"justThis"}"#).is_err());
     assert_eq!(error::<Beside>(r#"{"t":"x"}"#), "unknown variant `x`, expected one of `justThis`, `oneThing`, `twoThings`, `withNames`");
 
