@@ -78,6 +78,8 @@ pub(crate) struct Hand {
     holds: Option<(Aim, (i32, i32))>,
     /// Where a finger is on the glass, and for how long it has stayed there.
     finger: Option<((i32, i32), u64)>,
+    /// What that came down on, until its tap comes.
+    began: Option<Option<Aim>>,
     /// How far it pulls past the end of the page.
     past: i32,
     /// The page has hit its end, and what still pushes it there doesn't count.
@@ -136,7 +138,7 @@ impl Shell {
     /// The button of the mouse went down. What it's on lights up, and waits for it to come up again.
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
-        self.hand.caught = false;
+        (self.hand.caught, self.hand.began) = (false, None);
         let Some((aim, lit)) = self.aim(x, y) else { return self.click(x, y, state) };
         (self.clicked, self.sliding) = (None, None);
         self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y))).filter(|_| lit.on == On::Page);
@@ -173,6 +175,7 @@ impl Shell {
         self.hand.finger = at.map(|at| (at, 0));
         if at.is_some() {
             self.hand.caught = self.hand.moving_ms > 0;
+            self.hand.began = at.map(|(x, y)| self.aim(x, y).map(|(aim, _)| aim));
         } else {
             // Now what it held may go back to where it ends.
             self.hand.past = 0;
@@ -182,10 +185,20 @@ impl Shell {
         }
     }
 
+    /// Whether a finger that came down here before it tapped did so on what is here now.
+    pub(crate) fn tapped(&mut self, x: i32, y: i32) -> bool {
+        let Some(began) = self.hand.began.take() else { return true };
+        match (began, self.aim(x, y)) {
+            (Some(began), Some((now, _))) => now.still(&began),
+            (began, now) => began.is_none() && now.is_none(),
+        }
+    }
+
     /// The finger moves something, so it isn't for what is under it.
     pub(crate) fn slides(&mut self) {
         if let Some((_, ms)) = &mut self.hand.finger {
             *ms = STAYS_MS;
+            self.hand.began = None;
             self.pressed.much.aim(0);
         }
     }

@@ -3199,6 +3199,34 @@ fn the_focus_follows_what_it_is_on() {
     assert_eq!(tab(&mut d).as_deref(), Some("Do it"));
     d.key(Key::Enter);
     assert_eq!(on(&mut d).as_deref(), Some("Done"));
+
+    // The same in one card, where all of them share the words around them.
+    let mut d = Desk::new("Rows", &code.replace("return [", "return {type: 'card', children: [").replace("}] }", "}]} }"));
+    d.draw();
+    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+    d.pass(50);
+    assert_eq!(on(&mut d).as_deref(), Some("b"));
+
+    // The first one went and another came, so in its place there is another one of the same name.
+    let mut d = Desk::new("Rows", &code.replace("['new', ...state.rows]", "['a', 'c', 'z']"));
+    d.draw();
+    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+    d.pass(50);
+    assert_eq!(on(&mut d), None);
+
+    // All around it changes, but there is only one.
+    let quiz = "let state = {n: 0}; let asked = ['Is it far?', 'Is it cold?', 'Is it late?'];
+        function view() { return {type: 'card', children: [{type: 'text', text: asked[state.n]}, {type: 'button', label: 'Next', action: () => { state.n = (state.n + 1) % 3 }}]} }";
+    let mut d = Desk::new("Quiz", quiz);
+    d.draw();
+    d.key(Key::Tab);
+    for n in 1..3 {
+        d.key(Key::Enter);
+        assert_eq!(d.data("Quiz")["n"], n);
+        d.draw();
+    }
 }
 
 /// In the past, going back to now takes away the button that did it. And the timeline is heard
@@ -3327,10 +3355,33 @@ fn a_press_is_for_the_button_that_was_there() {
         let (n, heard) = find(&mut d);
         change(&mut d);
         let chosen = d.shell.choose(n, &heard.key, d.rt.state());
-        assert_eq!(chosen, None, "{between}, by someone who hears it");
+        // A clock doesn't count, unless its lines differ in nothing else.
+        assert_eq!(chosen.is_some(), between == "Tick" && code.contains("'a'"), "{between}, by someone who hears it");
+
+        let mut d = Desk::new("Rows", code);
+        find(&mut d);
+        d.shell.finger(Some((x, y)));
+        change(&mut d);
+        d.shell.finger(None);
+        let tap = d.shell.click(x, y, d.rt.state());
+        d.carry_out(tap);
+        assert_eq!(d.data("Rows")["gone"].as_array().unwrap().len(), gone, "{between}, with a finger");
+
         let (n, heard) = find(&mut d);
         let chosen = d.shell.choose(n, &heard.key, d.rt.state());
         assert!(chosen.is_some());
+
+        // With the keyboard, it's the one that had the focus, or none.
+        let mut d = Desk::new("Rows", code);
+        d.draw();
+        (0..2).for_each(|_| d.key(Key::Tab));
+        assert_eq!(d.shell.read().iter().find(|r| r.here).map(|r| r.text.as_str()), Some("Remove"));
+        change(&mut d);
+        d.key(Key::Enter);
+        let gone = d.data("Rows")["gone"].clone();
+        let was = if code.contains("'a'") { "b" } else { "2" };
+        assert!(gone == serde_json::json!([]) || gone == serde_json::json!([was]), "{between}, with the keyboard: {gone}");
+        assert!(between != "Tick" || gone != serde_json::json!([]), "a clock took the focus away");
     }
 
     // Two beside each other share all that is on their line.

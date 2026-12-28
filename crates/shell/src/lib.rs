@@ -921,7 +921,8 @@ impl Shell {
         self.sync(state);
         self.caret_ms = 0;
         let before = self.clicked.take();
-        if core::mem::take(&mut self.hand.caught) {
+        // A finger that came down on something else than what is here now meant that.
+        if core::mem::take(&mut self.hand.caught) || !self.tapped(x, y) {
             return None;
         }
         (self.held, self.sliding, self.pick) = (None, None, None);
@@ -1481,12 +1482,12 @@ impl Shell {
         let mut scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);
         if self.scene_page != self.page {
             self.gone = None;
-        } else if let Some(i) = self.focus {
+        } else if let Some(i) = self.focus.filter(|_| old != self.tree || !scene.hits.iter().map(|h| &h.target).eq(self.scene.hits.iter().map(|h| &h.target))) {
             let (old, new) = (Things::of(&self.scene), Things::of(&scene));
-            self.focus = follow(&old, i, &new);
+            self.focus = old.follow(i, &new);
             if self.focus.is_none() {
                 // After the nearest one before it that is still there.
-                let before = (0..i).rev().take(8).find_map(|j| follow(&old, j, &new));
+                let before = (0..i).rev().take(8).find_map(|j| old.follow(j, &new));
                 self.gone = Some(before.map_or(i.saturating_sub(8), |j| j + 1));
             }
             if self.focus != Some(i) {
@@ -1614,19 +1615,6 @@ fn large(r: Rect) -> Rect {
     let more = |size: i32| ((TOUCH - size) / 2).clamp(0, 8);
     let (x, y) = (more(r.w), more(r.h));
     Rect::new(r.x - x, r.y - y, r.w + 2 * x, r.h + 2 * y)
-}
-
-/// Which thing to press in the `new` scene is the one that was at `i`, so that the focus stays on it
-/// when others come or go. Nothing, if it's gone: the next Enter would press something else.
-fn follow(old: &Things, i: usize, new: &Things) -> Option<usize> {
-    let was = old.get(i)?;
-    let there = new.get(i).filter(|t| t.stayed(&was));
-    if there.as_ref().is_some_and(|t| t.same(&was)) {
-        return Some(i);
-    }
-    let nth = (0..i).filter(|j| old.get(*j).is_some_and(|t| t.same(&was))).count();
-    // One that stayed where it is can do or say something else now, such as a switch.
-    new.find(&was, nth).or(there.map(|_| i))
 }
 
 /// Where the agent's light falls into the room while it works.

@@ -159,7 +159,7 @@ impl Shell {
                     _ => String::new(),
                 };
                 // Of more than anyone listens to, nobody can choose one.
-                let key = if i < MOST { things.get(i).map_or(String::new(), |t| format!("{label}\n{}", t.key())) } else { String::new() };
+                let key = if i < MOST { things.key(i).map_or(String::new(), |key| format!("{label}\n{key}")) } else { String::new() };
                 match placed[i] {
                     // Those that were put in before it moved it on.
                     Some(n) => {

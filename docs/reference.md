@@ -217,7 +217,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - What you press lights up at once, and it counts when you let go on the same thing. Let go
   elsewhere to change your mind. In an app it also doesn't count if the page changed by more
   than a number in the meantime, since the button may be for something else by then. A finger on a page that still moves only stops it.
-- Space and Enter press what has the focus. Other letters go to the agent, unless you are in an input.
+- Space and Enter press what has the focus. It stays on the same thing when others come or
+  go, and nothing has it once nobody can tell which one that is. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
   The focus stays on its button when others come or go. If that is gone, Tab goes on from there.
