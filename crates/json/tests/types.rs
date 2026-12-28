@@ -1,6 +1,7 @@
 //! Types that are read and written by what the derive makes, from text and from values.
 use fos_json::*;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, VecDeque},
     fmt::Debug,
     rc::Rc,
@@ -170,4 +171,171 @@ fn collections_are_lists_and_objects() {
     same::<Vec<(String, Rc<Vec<i8>>, Number)>>(r#"[["a",[-128],1.0]]"#);
     assert!(read::<BTreeMap<u64, bool>>(r#"{"-1":true}"#).is_err());
     assert!(read::<BTreeMap<u64, bool>>(r#"{"+1":true}"#).is_err());
+}
+
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Meters(f64);
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Size(u32, pub u32);
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Marker;
+
+#[test]
+fn a_struct_without_names_is_what_is_in_it() {
+    assert_eq!(same::<Meters>("1.5"), Meters(1.5));
+    assert_eq!(same::<Size>("[1,2]"), Size(1, 2));
+    assert_eq!(same::<Marker>("null"), Marker);
+    assert_eq!(error::<Size>("[1]"), "invalid length 1, expected 2");
+    assert!(read::<Marker>("1").is_err() && read::<Meters>("[1.5]").is_err());
+    same::<(char, Marker, (), Cow<str>, i8, u8, bool, [String; 2])>(r#"["é",null,null,"x",-1,1,true,["a","b"]]"#);
+    assert_eq!(error::<char>(r#""ab""#), "invalid value: string \"ab\", expected a character");
+}
+
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Tree<T: Debug = u8, const N: usize = 2>
+where
+    T: Clone,
+{
+    it: T,
+    pair: [Option<T>; N],
+    #[json(default, skip_serializing_if = "Vec::is_empty")]
+    below: Vec<Tree<T, N>>,
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct With<A, B> {
+    id: u8,
+    #[json(flatten)]
+    a: A,
+    #[json(flatten)]
+    b: Box<B>,
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Both<A, B>(A, Vec<B>)
+where
+    A: PartialEq;
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(rename_all = "lowercase")]
+enum Either<L, R> {
+    Left(L),
+    Right { is: R, #[json(skip)] not: Option<L> },
+    Neither,
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(tag = "is")]
+enum Among<A, B> {
+    A(A),
+    B { b: B },
+    C,
+}
+#[derive(ToJson)]
+struct Borrowed<'a, T: ?Sized> {
+    name: &'a str,
+    of: &'a T,
+}
+
+#[test]
+fn a_type_can_be_generic() {
+    same::<Tree<String>>(r#"{"it":"a","pair":["b",null],"below":[{"it":"c","pair":[null,null]}]}"#);
+    same::<Tree<(u8, i8), 1>>(r#"{"it":[1,-1],"pair":[null]}"#);
+    let with = same::<With<Look, Map>>(r#"{"id":1,"color":"a","size":null,"wide":0,"rest":[]}"#);
+    assert_eq!((with.a.color.as_str(), with.b.len()), ("a", 1));
+    same::<Both<bool, Meters>>("[true,[1.0,2.5]]");
+    same::<Vec<Either<u8, Vec<bool>>>>(r#"[{"left":1},{"right":{"is":[true]}},"neither"]"#);
+    same::<Vec<Among<Strict, u8>>>(r#"[{"is":"A","name":"a","of":null},{"is":"B","b":1},{"is":"C"}]"#);
+    assert_eq!(to_string(&Borrowed { name: "a", of: "b" }), r#"{"name":"a","of":"b"}"#);
+}
+
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(untagged)]
+enum Any {
+    Nothing,
+    Count(u32),
+    Pair(i32, i32),
+    Named { name: String },
+    Other(Value),
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(tag = "t", content = "c", rename_all = "camelCase")]
+enum Beside {
+    JustThis,
+    OneThing(Vec<u8>),
+    TwoThings(u8, String),
+    WithNames { a: bool },
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(rename_all = "snake_case")]
+enum Open {
+    Known(u8),
+    #[json(other)]
+    Unknown,
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+#[json(tag = "kind")]
+enum OpenTag {
+    Known { a: u8 },
+    #[json(other)]
+    Unknown,
+}
+
+#[test]
+fn an_enum_can_be_told_apart_in_other_ways() {
+    let all = same::<Vec<Any>>(r#"[null,1,[1,2],{"name":"a"},{"nam":1},-1]"#);
+    assert_eq!(all[..4], [Any::Nothing, Any::Count(1), Any::Pair(1, 2), Any::Named { name: "a".into() }]);
+    assert!(matches!(all[4..], [Any::Other(_), Any::Other(_)]));
+
+    same::<Vec<Beside>>(r#"[{"t":"justThis"},{"t":"oneThing","c":[1]},{"t":"twoThings","c":[1,"a"]},{"t":"withNames","c":{"a":true}}]"#);
+    assert_eq!(read::<Beside>(r#"{"c":[7],"t":"oneThing"}"#).unwrap(), Beside::OneThing(vec![7]));
+    assert_eq!(error::<Beside>(r#"{"c":[7]}"#), "missing field `t`");
+    assert!(from_str::<Beside>(r#"{"t":"justThis","t":"justThis"}"#).is_err());
+    assert_eq!(error::<Beside>(r#"{"t":"x"}"#), "unknown variant `x`, expected one of `justThis`, `oneThing`, `twoThings`, `withNames`");
+
+    let open = from_str::<Vec<Open>>(r#"[{"known":1},"new",{"newer":[{}]}]"#).unwrap();
+    assert_eq!(open, [Open::Known(1), Open::Unknown, Open::Unknown]);
+    let open = from_str::<Vec<OpenTag>>(r#"[{"kind":"Known","a":1},{"a":[{}],"kind":"new"}]"#).unwrap();
+    assert_eq!(open, [OpenTag::Known { a: 1 }, OpenTag::Unknown]);
+}
+
+macro_rules! cases {
+    ($($how:literal $fields:literal $variant:literal,)*) => {$({
+        #[derive(FromJson, ToJson, Debug, PartialEq)]
+        #[json(rename_all = $how)]
+        struct Fields { one: u8, two_words: u8 }
+        #[derive(FromJson, ToJson, Debug, PartialEq)]
+        #[json(rename_all = $how)]
+        enum Variants { TwoWords }
+        same::<Fields>($fields);
+        same::<Variants>($variant);
+    })*};
+}
+
+/// In all the ways that serde knows.
+#[test]
+fn names_can_be_changed_all_at_once() {
+    cases! {
+        "lowercase" r#"{"one":1,"two_words":2}"# r#""twowords""#,
+        "UPPERCASE" r#"{"ONE":1,"TWO_WORDS":2}"# r#""TWOWORDS""#,
+        "PascalCase" r#"{"One":1,"TwoWords":2}"# r#""TwoWords""#,
+        "camelCase" r#"{"one":1,"twoWords":2}"# r#""twoWords""#,
+        "snake_case" r#"{"one":1,"two_words":2}"# r#""two_words""#,
+        "SCREAMING_SNAKE_CASE" r#"{"ONE":1,"TWO_WORDS":2}"# r#""TWO_WORDS""#,
+        "kebab-case" r#"{"one":1,"two-words":2}"# r#""two-words""#,
+        "SCREAMING-KEBAB-CASE" r#"{"ONE":1,"TWO-WORDS":2}"# r#""TWO-WORDS""#,
+    }
+}
+
+fn as_hex(n: &u32) -> String {
+    format!("{n:x}")
+}
+fn from_hex(from: impl Source) -> Result<u32> {
+    u32::from_str_radix(&String::read(from)?, 16).map_err(|e| Error::new(e.to_string()))
+}
+#[derive(Debug, PartialEq, FromJson, ToJson)]
+struct Color {
+    #[json(serialize_with = "as_hex", deserialize_with = "from_hex")]
+    rgb: u32,
+}
+
+#[test]
+fn a_field_can_be_written_in_its_own_way() {
+    assert_eq!(same::<Color>(r#"{"rgb":"ff00aa"}"#).rgb, 0xff00aa);
 }
