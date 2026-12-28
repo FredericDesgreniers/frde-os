@@ -13,8 +13,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value as Json};
+use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 const MAX_DEPTH: u32 = 60;
 
@@ -79,7 +78,7 @@ fn cell(v: &Value) -> Option<u32> {
 impl Machine<'_> {
     /// Every variable that can change, as JSON. Constants are left out while
     /// they are as in `constants`: the code makes them again.
-    pub fn save(&mut self, initial: &[Value], constants: Option<&Map<String, Json>>) -> Res<Json> {
+    pub fn save(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
         let mut seen = Seen { cells: vec![0; self.cells.len()], ..Default::default() };
         let vars = self.globals();
         for (name, v, _) in &vars {
@@ -380,13 +379,13 @@ impl Machine<'_> {
 }
 
 /// One difference between two states of an app.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Change {
     pub at: Vec<Json>,
-    #[serde(default, skip_serializing_if = "Json::is_null")]
+    #[json(default, skip_serializing_if = "Json::is_null")]
     pub to: Json,
     /// It was removed, and in a list everything after it too.
-    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
     pub gone: bool,
 }
 
@@ -475,7 +474,7 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
             });
         }
         match (place, last) {
-            (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.shift_remove(k)),
+            (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.remove(k)),
             (Some(Json::Object(o)), Json::String(k)) => drop(o.insert(k.clone(), c.to.clone())),
             (Some(Json::Array(a)), Json::Number(n)) => {
                 let n = n.as_u64().unwrap_or(u64::MAX) as usize;

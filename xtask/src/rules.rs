@@ -4,9 +4,10 @@
 //! built once, in which every rule in `rules.toml` can be switched off, and then
 //! only the test that guards a rule has to run without it.
 use crate::{
-    check::{nice, repeats, usual},
+    check::{from_toml, nice, repeats, usual},
     passed::{hash_with, turn, Passed},
 };
+use fos_json::FromJson;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -20,8 +21,8 @@ use std::{
 /// A test that takes longer is too slow to guard a rule.
 const TEST_SECS: u64 = 60;
 
-#[derive(Clone, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, FromJson)]
+#[json(deny_unknown_fields)]
 struct Rule {
     /// What always holds, in plain words.
     rule: String,
@@ -34,14 +35,14 @@ struct Rule {
     test: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(FromJson)]
+#[json(deny_unknown_fields)]
 struct Rules {
     rule: Vec<Rule>,
 }
 
 fn parse(text: &str) -> Result<Vec<Rule>, String> {
-    let all = toml::from_str::<Rules>(text).map_err(|e| format!("rules.toml: {e}"))?.rule;
+    let all = from_toml::<Rules>(text).map_err(|e| format!("rules.toml: {e}"))?.rule;
     let names: BTreeSet<_> = all.iter().map(|r| &r.rule).collect();
     if names.len() != all.len() {
         return Err("rules.toml has two rules with the same words.".into());
@@ -167,7 +168,7 @@ fn build(copy: &Path, target: &Path, rules: &[Rule]) -> Result<BTreeMap<String, 
     let mut programs = BTreeMap::new();
     let mut errors = String::from_utf8_lossy(&out.stderr).to_string();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        let v: fos_json::Value = fos_json::from_str(line).unwrap_or_default();
         if v["message"]["level"] == "error" {
             errors += v["message"]["rendered"].as_str().unwrap_or("");
         }

@@ -4,7 +4,7 @@ use crate::model::{Answer, Model, DEFAULT};
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google};
 use fos_ui::Node;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{sync::Mutex, thread};
 
 const REPEATS: usize = 3;
@@ -177,7 +177,7 @@ fn tasks() -> Vec<Task> {
                 json!({"do": "view.save", "name": "Day", "tree": day(false)}),
                 json!({"do": "view.open", "name": "Day"}),
             ],
-            |a| serde_json::from_value::<Node>(day(true)).is_ok_and(|n| shown(a).first() == Some(&&n)),
+            |a| fos_json::from_value::<Node>(day(true)).is_ok_and(|n| shown(a).first() == Some(&&n)),
         ),
         task("make a news screen: a button that downloads news.test into news.txt, and the text of that file below it", vec![], |a| {
             actions(a).iter().any(|c| matches!(c, Command::Web(w) if w.save.as_deref() == Some("news.txt") && w.url.contains("news.test")))
@@ -412,7 +412,7 @@ impl<'a> Player<'a> {
             let l = l.to_lowercase().replace(['\u{2212}', '\u{2013}'], "-");
             l.contains(label) || label == "+" && l.contains("plus") || label == "-" && l.contains("minus")
         };
-        let (mut form, mut hit) = (serde_json::Map::new(), None);
+        let (mut form, mut hit) = (fos_json::Map::new(), None);
         self.tree().walk(&mut |n| match n {
             Node::Input { name, .. } => drop(form.insert(name.clone(), json!(self.typed))),
             n => {
@@ -513,7 +513,7 @@ fn shown<'a>(a: &After<'a>) -> Vec<&'a Node> {
 }
 
 fn actions(a: &After) -> Vec<Command> {
-    let action = |n: &&Node| serde_json::from_value(n.press()?.1.clone()).ok();
+    let action = |n: &&Node| fos_json::from_value(n.press()?.1.clone()).ok();
     shown(a).iter().filter_map(action).collect()
 }
 
@@ -547,7 +547,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
         now += 1000;
-        let done = rt.submit(now, Actor::User, serde_json::from_value(c.clone()).unwrap()).unwrap();
+        let done = rt.submit(now, Actor::User, fos_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         // A request from before comes with its answer.
         while c["reply"].is_object() && !rt.state().turns.is_empty() {

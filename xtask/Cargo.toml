@@ -9,11 +9,10 @@ fos-log.workspace = true
 fos-sim.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+fos-json.workspace = true
 # The browser viewer: WebSocket handshakes and fast compression.
 lz4_flex = { version = "1", default-features = false, features = ["std"] }
 sha1 = "0.10"
 ureq = "3"
 # Reads layers.toml.
-toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+toml = { version = "1", default-features = false, features = ["parse"] }

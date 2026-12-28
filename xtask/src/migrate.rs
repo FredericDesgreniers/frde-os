@@ -70,10 +70,10 @@ fn an_old_disk_becomes_a_new_one() {
         Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body }
     };
     (1..=50).for_each(|n| state.apply(&event(n)));
-    let snapshot = serde_json::to_vec(&state).unwrap();
+    let snapshot = fos_json::to_vec(&state);
     let events: Vec<_> = (51..=90).map(event).collect();
     events.iter().for_each(|e| state.apply(e));
-    let raw: Vec<_> = events.iter().map(|e| serde_json::to_vec(e).unwrap()).collect();
+    let raw: Vec<_> = events.iter().map(|e| fos_json::to_vec(e)).collect();
     // One copy is damaged, which must not matter.
     let mut bytes = vec![0; 4 << 20];
     for (at, block) in old::write(1024, &snapshot, 51, &raw) {
