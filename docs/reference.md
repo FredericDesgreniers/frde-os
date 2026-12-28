@@ -352,7 +352,7 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Each call has a limit on steps and memory, so a stuck app shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
   a megabyte of it is too much for the memory, so data belongs in files.
-- A file counts for its content, its name and 128 bytes, and a view or app for its content and 640. There can be as many as fit.
+- A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240. There can be as many as fit.
 - Data of very many tiny values counts for more than its length as text, because it takes much more memory.
 - Only apps on a screen tick, unless their `every` is a minute or more: those
   always do. All of them hear `event(e)`, open or not.

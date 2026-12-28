@@ -103,16 +103,18 @@ impl View {
 // All that is kept goes into every snapshot, and a snapshot has to fit in a part of the disk.
 // So whatever can grow is counted here as it's written there. The rest has a limit of its own.
 
-/// What a snapshot holds around each file and each view, and the longest name of a view.
+/// What a snapshot holds around each file and each view, and the longest name of a view and reason why it stopped.
 /// Without it, very many tiny ones would seem to take almost nothing.
 const AROUND_FILE: usize = 128;
-const AROUND_VIEW: usize = 640;
+const AROUND_VIEW: usize = 640 + 2 * STOPPED_KEPT;
 /// The same for a file that is being erased, with its name.
 const ERASING: usize = 160;
 /// This much of each request and this many files to erase are always possible, also when storage is full.
 const SMALL_REQUEST: usize = 4096;
 const FEW_TO_ERASE: usize = 100;
-/// How much of what went wrong is kept.
+/// How much is kept of why an app stopped.
+pub(crate) const STOPPED_KEPT: usize = 300;
+/// How much is kept of anything else that went wrong.
 pub(crate) const ERROR_KEPT: usize = 1000;
 
 /// Bytes it takes to keep a file with a name and a content of so many bytes.
@@ -127,6 +129,19 @@ pub(crate) fn view_size(code: &str, data: usize) -> usize {
 pub(crate) fn request_size(kind: &EffectKind) -> usize {
     serde_json::to_vec(kind).map_or(0, |v| v.len()).saturating_sub(SMALL_REQUEST)
 }
+/// What is kept of a text that an app or a site can say anything in.
+pub(crate) fn kept(text: &str, most: usize) -> String {
+    cut(&text.chars().filter(|c| printable(*c)).take(most + 1).collect::<String>(), most)
+}
+pub(crate) fn printable(c: char) -> bool {
+    !c.is_control() || c == '\n' || c == '\t'
+}
+
+/// Every test looks here whether a file or a view takes more than it counts for. Quotes and new lines take twice as much.
+fn counted(what: &impl Serialize, size: usize) {
+    debug_assert!(serde_json::to_vec(what).is_ok_and(|v| v.len() <= 2 * size), "more than the {size} bytes that it counts for");
+}
+
 /// Bytes of a text as it's written down, where some characters take six.
 fn written(text: &str) -> usize {
     text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, 0..32 => 6, _ => 1 }).sum()
@@ -437,6 +452,7 @@ impl State {
     fn set_file(&mut self, path: &str, file: Option<File>) {
         let size = |f: &File| file_size(path.len(), f.content.len());
         let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
+        file.iter().for_each(|f| counted(&(path, f), size(f)));
         self.bytes += file.as_ref().map_or(0, size);
         self.fetched_bytes += file.as_ref().map_or(0, can_go);
         let old = match file {
@@ -448,6 +464,7 @@ impl State {
     }
 
     fn set_view(&mut self, name: &str, view: Option<View>) {
+        view.iter().for_each(|v| counted(&(name, v), v.size));
         self.bytes += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
             Some(v) => self.views.insert(name.into(), Rc::new(v)),
@@ -461,6 +478,7 @@ impl State {
             let v = Rc::make_mut(v);
             self.bytes -= v.size;
             change(v);
+            counted(&(name, &*v), v.size);
             self.bytes += v.size;
         }
     }
@@ -651,8 +669,7 @@ impl State {
 
     fn say_in(&mut self, turn: Option<u64>, from: Chat, mut text: String) {
         if from == Chat::Error {
-            // An app or a site can say anything here.
-            text = cut(&text, ERROR_KEPT);
+            text = kept(&text, ERROR_KEPT);
             self.signal(json!({"type": "failed", "text": text}));
         }
         self.chat.push_back(ChatItem { at: self.now, from, text, turn });
@@ -805,7 +822,7 @@ impl State {
                 });
             }
             Body::AppFailed { name, error, .. } => {
-                self.change_view(name, |v| v.error = Some(cut(error, ERROR_KEPT)));
+                self.change_view(name, |v| v.error = Some(kept(error, STOPPED_KEPT)));
             }
             Body::AppRestarted { name, vars } => {
                 let events = self.events;
@@ -1092,6 +1109,7 @@ impl State {
     fn feed(&mut self, turn: u64, mut text: String) {
         const GONE: &str = " (The rest made way for later results. Ask again if you need it.)";
         if let Some(t) = self.turns.get_mut(&turn) {
+            text.retain(printable);
             // Never leave anything out in silence. A bit more than a part of a file, because of what is said about it.
             let most = text.char_indices().nth(MOST_SHOWN + 1000).map_or(text.len(), |(at, _)| at).min(MAX_FEEDBACK);
             if text.len() > most {

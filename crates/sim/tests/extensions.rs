@@ -735,6 +735,29 @@ const actions = {
             rt = big();
         }
     }
+    // Very many small apps, which all stopped for a reason that is long.
+    let mut rt = big();
+    let code = "let bad = false; function view() { return [] } function key() { if (bad) throw new Error(String.fromCharCode(1, 34).repeat(3000)) }";
+    for n in 0..3000 {
+        let name = format!("{n}{}", "\"".repeat(100));
+        user(&mut rt, NOW, json!({"do": "view.save", "name": name, "code": code}));
+        // It works when it's tried out.
+        user(&mut rt, NOW, json!({"do": "app.set", "name": name, "values": {"bad": true}}));
+        user(&mut rt, NOW, json!({"do": "app.key", "name": name, "key": "a"}));
+    }
+    let stopped = rt.state().views.values().filter(|v| v.error.is_some()).count();
+    let size = serde_json::to_vec(rt.state()).unwrap().len();
+    assert!((1000..2500).contains(&stopped) && size < area * 3 / 4, "{stopped} take {size}");
+    // What a request hears is counted too, whatever is in it.
+    for _ in 0..8 {
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    }
+    let bad: Vec<Value> = (0..200).map(|_| json!({"do": zeros(20_000)})).collect();
+    for start in rt.pump(NOW).unwrap() {
+        rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": bad}).to_string())).unwrap();
+    }
+    let size = serde_json::to_vec(rt.state()).unwrap().len();
+    assert!(rt.state().turns.len() == 8 && size < area * 3 / 4, "{size}");
     // Who has too much can always make it less.
     let mut rt = big();
     user(&mut rt, NOW, json!({"do": "file.write", "path": "a", "content": "x".repeat(1_000_000)}));

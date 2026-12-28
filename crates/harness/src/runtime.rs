@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, cut, date, file_size, filed, part, request_size, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT},
+    state::{clip, date, file_size, filed, kept, part, printable, request_size, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT},
     types::*,
 };
 use alloc::{
@@ -566,7 +566,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let reason = format!("invalid command: {reason}");
                 // Keep the evidence, but don't let junk fill the log.
                 let command = Value::String(clip(&command.to_string()));
-                self.emit(actor, Body::CommandRejected { command, reason: reason.clone() });
+                self.emit(actor, Body::CommandRejected { command, reason: kept(&reason, ERROR_KEPT) });
                 Outcome::Rejected(reason)
             }
         }
@@ -589,7 +589,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
         let command = Value::String(clip(what));
-        self.emit(actor, Body::CommandRejected { command, reason: cut(&reason, ERROR_KEPT) });
+        self.emit(actor, Body::CommandRejected { command, reason: kept(&reason, ERROR_KEPT) });
         Outcome::Rejected(reason)
     }
 
@@ -740,8 +740,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error)) => {
-                let error = cut(&error, ERROR_KEPT);
-                self.emit(by, Body::AppFailed { name: name.into(), input, error: error.clone() });
+                self.emit(by, Body::AppFailed { name: name.into(), input, error: kept(&error, STOPPED_KEPT) });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }
         }
@@ -1389,10 +1388,6 @@ impl<D: BlockDevice> Runtime<D> {
 /// What an agent says, as we keep and show it.
 fn speakable(said: &str) -> String {
     said.trim().chars().filter(|c| printable(*c)).take(MAX_PROMPT).collect()
-}
-
-fn printable(c: char) -> bool {
-    !c.is_control() || c == '\n' || c == '\t'
 }
 
 fn clean(s: &str) -> bool {
