@@ -82,11 +82,12 @@ pub struct Agent {
     /// All requests in the conversation that can be undone, from the first to the last.
     turns: Vec<u64>,
     /// Which button had the focus.
-    picked: Option<usize>,
+    picked: Option<Touch>,
     /// Where a problem can be put away.
     close: Option<Rect>,
     /// Whether the prompt is empty while something is going on, so that the button can stop it.
-    stops: bool,
+    /// The request that the round button stops.
+    stops: Option<u64>,
     /// The bubble has a warning of the system's.
     warns: bool,
     panel: Rect,
@@ -229,7 +230,7 @@ pub enum Touch {
     Switch,
     /// The same button, while there is something to send, or to stop.
     Send,
-    Stop,
+    Stop(u64),
     /// Put away what the bubble says.
     Close,
     /// The conversation itself.
@@ -253,7 +254,7 @@ impl Touch {
             Touch::Switch if open => "Close the conversation".into(),
             Touch::Switch => "Open the conversation".into(),
             Touch::Send => "Send".into(),
-            Touch::Stop => "Stop".into(),
+            Touch::Stop(_) => "Stop".into(),
             Touch::Close => "Dismiss".into(),
             Touch::Undo(_) => UNDO.into(),
             Touch::Page(page) => page.name().into(),
@@ -272,7 +273,7 @@ pub struct Talk<'a> {
     pub notice: Option<&'a str>,
     pub active: bool,
     /// Which of `buttons` has the focus.
-    pub pick: Option<usize>,
+    pub pick: Option<&'a Touch>,
     /// What the pointer lights up.
     pub lit: [Glow; 2],
     /// Whether the blinking caret is there right now.
@@ -321,7 +322,7 @@ impl Agent {
             turns: Vec::new(),
             picked: None,
             close: None,
-            stops: false,
+            stops: None,
             warns: false,
             panel: Rect::default(),
             bubble_at: Rect::default(),
@@ -430,7 +431,7 @@ impl Agent {
         }
         let p = self.panel;
         if has_button(p) {
-            let does = if self.sends.target() > 0 { Touch::Send } else if self.stops { Touch::Stop } else { Touch::Switch };
+            let does = if self.sends.target() > 0 { Touch::Send } else { self.stops.map_or(Touch::Switch, Touch::Stop) };
             all.push((Rect::new(p.x + p.w - PILL, p.y + p.h - PILL, PILL, PILL), does));
         }
         all
@@ -443,9 +444,14 @@ impl Agent {
         at(false).or_else(|| at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y))).cloned()
     }
 
+    /// This one, if it's still here. Another one can be in its place.
+    pub fn button(&self, touch: &Touch) -> Option<(Rect, Touch)> {
+        self.buttons().into_iter().find(|(_, t)| t == touch)
+    }
+
     /// Whether this one of the buttons is in the bubble.
-    pub fn in_bubble(&self, i: usize) -> bool {
-        self.buttons().get(i).is_some_and(|(r, _)| self.bubble_has(r.x + r.w / 2, r.y + r.h / 2))
+    pub fn in_bubble(&self, touch: &Touch) -> bool {
+        self.button(touch).is_some_and(|(r, _)| self.bubble_has(r.x + r.w / 2, r.y + r.h / 2))
     }
 
     /// Someone is on what it says, so it stays for now, and a moment longer.
@@ -587,7 +593,7 @@ impl Agent {
         self.orbit.aim(if self.working { 256 } else { 0 });
         let nothing = talk.prompt.trim().is_empty();
         self.sends.aim(if nothing { 0 } else { 256 });
-        self.stops = nothing && !state.turns.is_empty();
+        self.stops = state.turns.keys().next_back().copied().filter(|_| nothing);
         self.warns = talk.notice.is_some();
 
         // How large everything should be.
@@ -607,9 +613,10 @@ impl Agent {
         let mut chips = if talking { self.chips_for(state, talk.page, fonts) } else { Vec::new() };
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 24);
         // Bring what gets the focus into sight, and let nothing go past its end.
+        let fresh_pick = talk.pick.filter(|_| talk.pick != self.picked.as_ref());
         let row = chips.last().map_or(0, |(r, _, _)| r.x + r.w);
         let hidden = (row - (open_w - 40)).max(0);
-        if let Some((r, _, _)) = talk.pick.filter(|_| talk.pick != self.picked).and_then(|i| chips.get(i)) {
+        if let Some((r, _, _)) = fresh_pick.and_then(|t| chips.iter().find(|(_, page, _)| *t == Touch::Page(page.clone()))) {
             let (low, high) = (r.x + r.w + 24 - (open_w - 40), r.x - 24);
             self.strip.aim(self.strip.target().max(low).min(high));
         }
@@ -626,8 +633,7 @@ impl Agent {
             chat_h = total.min(most);
             self.turns = undo.iter().rev().map(|u| u.1).collect();
             // Bring what gets the focus into sight.
-            let turn = talk.pick.filter(|_| talk.pick != self.picked).and_then(|i| self.turns.get(i.checked_sub(chips.len())?));
-            if let Some((r, _)) = turn.and_then(|t| undo.iter().find(|u| u.1 == *t)) {
+            if let Some((r, _)) = fresh_pick.and_then(|t| undo.iter().find(|u| *t == Touch::Undo(u.1))) {
                 let (low, high) = (-(r.y + r.h) - 8, -r.y + 24 - chat_h);
                 self.scroll.aim(self.scroll.target().min(low).max(high).max(0));
             }
@@ -767,11 +773,11 @@ impl Agent {
             (r.x, r.y) = (r.x + left + 20 - self.strip.get(), r.y + top + 16);
         }
         self.strip_at = Rect::new(left + 20, top + 16, open_w - 40, CHIP).intersect(&full);
-        self.picked = talk.pick;
+        self.picked = talk.pick.cloned();
         let chips_same = self.above.chips == chips;
         self.above.chips.clone_from(&chips);
         self.panel = panel;
-        let picked = talk.pick.and_then(|i| self.buttons().into_iter().nth(i));
+        let picked = talk.pick.and_then(|t| self.button(t));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
         self.over = (bottom - PILL_MIDDLE - at.y) * (2 * self.bubble.get()).clamp(0, 256) / 256;
@@ -1073,7 +1079,7 @@ impl Agent {
             c.rounded(Rect::new(x - r, y - r, 2 * r, 2 * r), r, t.text);
             let (sign, color) = match () {
                 _ if sends >= 128 => ("arrow-up", t.bg),
-                _ if self.stops => return c.rounded(Rect::new(x - 6, y - 6, 12, 12), 3, t.text),
+                _ if self.stops.is_some() => return c.rounded(Rect::new(x - 6, y - 6, 12, 12), 3, t.text),
                 _ if self.open => ("chevron-down", t.text),
                 _ => ("message-circle", t.text),
             };

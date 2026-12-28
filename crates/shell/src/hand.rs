@@ -1,6 +1,6 @@
 //! What a pointer or a finger does: what lies under it, how that lights up, and a
 //! press that only counts if it ends where it began.
-use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Own, Shell, HELD, PAD, RING, TOP};
+use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Own, Page, Shell, HELD, PAD, RING, TOP};
 use fos_harness::State;
 use fos_ui::{Rect, Target};
 
@@ -56,7 +56,8 @@ impl Lit {
 #[derive(Clone, PartialEq)]
 pub(crate) enum Aim {
     Page(Thing),
-    Back,
+    /// To this page.
+    Back(Page),
     Settle,
     Agent(Touch),
 }
@@ -71,6 +72,12 @@ impl Aim {
     }
 }
 
+/// What a finger is on. Text to type in, a picture, or nothing at all don't wait for it to let go.
+enum Under {
+    Aim(Aim),
+    Other(Option<Thing>),
+}
+
 /// What a hand is doing.
 #[derive(Default)]
 pub(crate) struct Hand {
@@ -79,7 +86,7 @@ pub(crate) struct Hand {
     /// Where a finger is on the glass, and for how long it has stayed there.
     finger: Option<((i32, i32), u64)>,
     /// What that came down on, until its tap comes.
-    began: Option<Option<Aim>>,
+    began: Option<Under>,
     /// How far it pulls past the end of the page.
     past: i32,
     /// The page has hit its end, and what still pushes it there doesn't count.
@@ -107,11 +114,11 @@ impl Shell {
                 return Some((Aim::Agent(touch), lit(On::Agent, rect, 20)));
             };
             let rect = touch.shape(rect);
-            let on = if matches!(touch, Touch::Send | Touch::Stop | Touch::Switch) { On::Round } else { On::Agent };
+            let on = if matches!(touch, Touch::Send | Touch::Stop(_) | Touch::Switch) { On::Round } else { On::Agent };
             return Some((Aim::Agent(touch), lit(on, rect, rect.h / 2)));
         }
-        if self.back.contains(x, y) {
-            return Some((Aim::Back, lit(On::Line, self.back_shape(), 16)));
+        if let Some((page, _)) = self.above().filter(|_| self.back.contains(x, y)) {
+            return Some((Aim::Back(page), lit(On::Line, self.back_shape(), 16)));
         }
         if self.settle.contains(x, y) {
             return Some((Aim::Settle, lit(On::Line, self.settle_shape(), 16)));
@@ -175,7 +182,7 @@ impl Shell {
         self.hand.finger = at.map(|at| (at, 0));
         if at.is_some() {
             self.hand.caught = self.hand.moving_ms > 0;
-            self.hand.began = at.map(|(x, y)| self.aim(x, y).map(|(aim, _)| aim));
+            self.hand.began = at.map(|(x, y)| self.under(x, y));
         } else {
             // Now what it held may go back to where it ends.
             self.hand.past = 0;
@@ -188,10 +195,23 @@ impl Shell {
     /// Whether a finger that came down here before it tapped did so on what is here now.
     pub(crate) fn tapped(&mut self, x: i32, y: i32) -> bool {
         let Some(began) = self.hand.began.take() else { return true };
-        match (began, self.aim(x, y)) {
-            (Some(began), Some((now, _))) => now.still(&began),
-            (began, now) => began.is_none() && now.is_none(),
+        match (began, self.under(x, y)) {
+            (Under::Aim(began), Under::Aim(now)) => now.still(&began),
+            (Under::Other(began), Under::Other(now)) => match (began, now) {
+                (Some(began), Some(now)) => began.here(&now),
+                (began, now) => began.is_none() && now.is_none(),
+            },
+            _ => false,
         }
+    }
+
+    fn under(&self, x: i32, y: i32) -> Under {
+        if let Some((aim, _)) = self.aim(x, y) {
+            return Under::Aim(aim);
+        }
+        let on_page = !self.agent.is_open() && !self.agent.covers(x, y) && self.content.contains(x, y);
+        let (x, y) = self.on_page(x, y);
+        Under::Other(self.hit_at(x, y).filter(|_| on_page).and_then(|i| Things::of(&self.scene).get(i)))
     }
 
     /// The finger moves something, so it isn't for what is under it.
@@ -282,7 +302,7 @@ impl Shell {
     /// Whether a hand is on what the agent says, or the keyboard is on a button there.
     pub(crate) fn on_bubble(&self) -> bool {
         let at = self.pointer.into_iter().chain(self.hand.finger.map(|f| f.0)).any(|(x, y)| self.agent.bubble(x, y).is_some());
-        at || !self.agent.is_open() && matches!(self.pick, Some(Own::Agent(i)) if self.agent.in_bubble(i))
+        at || !self.agent.is_open() && matches!(&self.pick, Some(Own::Agent(touch)) if self.agent.in_bubble(touch))
     }
 
     /// Where a light has to be drawn again when it changes.

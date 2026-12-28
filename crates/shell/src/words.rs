@@ -48,7 +48,7 @@ pub struct Read {
     pub here: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum What {
     Hit(usize),
     Own(Own),
@@ -94,7 +94,8 @@ impl Shell {
     fn all(&self) -> Vec<(Read, Option<What>)> {
         let mut out: Vec<(Read, Option<What>)> = Vec::new();
         let own = |own: Own, text: String, rect: Rect| {
-            let read = Read { role: Role::Button, key: text.clone(), text, rect, here: self.pick == Some(own), ..Default::default() };
+            // Two can have the same name, such as the ones that undo different requests.
+            let read = Read { role: Role::Button, key: format!("{text}\n{own:?}"), text, rect, here: self.pick.as_ref() == Some(&own), ..Default::default() };
             (read, Some(What::Own(own)))
         };
         // The conversation covers the page.
@@ -193,8 +194,9 @@ impl Shell {
         for (role, text, rect) in self.agent.words() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
-        for (i, (rect, touch)) in self.agent.buttons().into_iter().enumerate() {
-            out.push(own(Own::Agent(i), touch.name(self.agent.is_open()), rect));
+        for (rect, touch) in self.agent.buttons() {
+            let name = touch.name(self.agent.is_open());
+            out.push(own(Own::Agent(touch), name, rect));
         }
         if self.page == crate::Page::History && !self.agent.is_open() {
             for text in self.history.news() {

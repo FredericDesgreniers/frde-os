@@ -147,14 +147,14 @@ impl Page {
 }
 
 /// What has the focus and isn't on the page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Own {
     /// The way back.
     Back,
     /// What needs an answer.
     Settle,
     /// One of the agent's own buttons.
-    Agent(usize),
+    Agent(Touch),
 }
 
 pub struct Shell {
@@ -545,9 +545,9 @@ impl Shell {
                 let open = self.agent.is_open();
                 let mut stops: Vec<Result<usize, Own>> = (0..if open { 0 } else { self.scene.hits.len() }).map(Ok).collect();
                 let line = [(Own::Back, self.back), (Own::Settle, self.settle)];
-                stops.extend(line.iter().filter(|(_, r)| !open && r.w > 0).map(|(own, _)| Err(*own)));
-                stops.extend((0..self.agent.buttons().len()).map(|i| Err(Own::Agent(i))));
-                let now = self.focus.map(Ok).or(self.pick.map(Err));
+                stops.extend(line.iter().filter(|(_, r)| !open && r.w > 0).map(|(own, _)| Err(own.clone())));
+                stops.extend(self.agent.buttons().into_iter().map(|(_, touch)| Err(Own::Agent(touch))));
+                let now = self.focus.map(Ok).or(self.pick.clone().map(Err));
                 let gone = self.gone.take().filter(|_| now.is_none() && !open);
                 let next = match (now.and_then(|n| stops.iter().position(|s| *s == n)), key == Key::Tab) {
                     (None, true) if gone.is_some() => gone.and_then(|i| stops.get(i)),
@@ -557,7 +557,8 @@ impl Shell {
                     (Some(i), true) => stops.get(i + 1),
                     (Some(i), false) => i.checked_sub(1).and_then(|i| stops.get(i)),
                 };
-                self.focus = next.and_then(|n| n.ok());
+                let next = next.cloned();
+                self.focus = next.as_ref().and_then(|n| n.as_ref().ok().copied());
                 self.pick = next.and_then(|n| n.err());
                 // Typing replaces what was in it.
                 self.field_marked = Selection::ALL;
@@ -687,7 +688,7 @@ impl Shell {
         match own {
             Own::Back => self.above().and_then(|(page, _)| self.go(page)),
             Own::Settle => self.go(Page::Home),
-            Own::Agent(i) => self.agent.buttons().into_iter().nth(i).and_then(|(_, touch)| self.touch(touch, state)),
+            Own::Agent(touch) => self.agent.button(&touch).and_then(|(_, touch)| self.touch(touch, state)),
         }
     }
 
@@ -1025,7 +1026,7 @@ impl Shell {
                     self.agent.set_open(!self.agent.is_open());
                 }
             }
-            Touch::Stop => return state.turns.keys().next_back().map(|turn| Intent::User(Command::CancelTurn { turn: *turn })),
+            Touch::Stop(turn) => return Some(Intent::User(Command::CancelTurn { turn })),
             Touch::Close => {
                 self.agent.hush();
                 self.notice = None;
@@ -1362,8 +1363,11 @@ impl Shell {
             self.stale = self.stale.around(&self.lights(old)).around(&self.lights(new));
         }
         self.lit = lit;
-        let ringed = self.pick.filter(|own| !matches!(own, Own::Agent(_)));
-        if core::mem::replace(&mut self.ringed, ringed) != ringed {
+        // One that is gone has no focus.
+        self.pick.take_if(|own| matches!(own, Own::Agent(touch) if self.agent.button(touch).is_none()));
+        let ringed = self.pick.clone().filter(|own| !matches!(own, Own::Agent(_)));
+        if self.ringed != ringed {
+            self.ringed = ringed;
             self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));
         }
         let caret = self.scene.show_caret(self.caret_shown(), &t);
@@ -1381,7 +1385,7 @@ impl Shell {
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.focus.is_none() && self.pick.is_none() && !self.playing,
-            pick: self.pick.and_then(|own| if let Own::Agent(i) = own { Some(i) } else { None }),
+            pick: self.pick.as_ref().and_then(|own| if let Own::Agent(touch) = own { Some(touch) } else { None }),
             lit: self.lit,
             caret: self.caret_shown(),
             playing: self.playing,

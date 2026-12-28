@@ -2690,6 +2690,39 @@ fn the_round_button_stops_the_agent() {
     assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::CancelTurn { turn })));
 }
 
+/// What was undone is what had the focus or was read, and not what came in its place.
+#[test]
+fn the_agents_buttons_are_who_they_are() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    let does = |d: &mut Desk, path: &str| {
+        d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        let reply = serde_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": path, "content": "x"}], "done": true}).to_string();
+        d.rt.effect_done(d.now, id, EffectResult::Ok(reply)).unwrap();
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+    };
+    let undo = |d: &Desk| d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Undo").map(|(n, r)| (n, r.key));
+    d.draw();
+    d.key(Key::BackTab);
+    assert!(d.shell.read().iter().any(|r| r.here && r.text == "Open the conversation"));
+    // The answer, with Undo before that button.
+    does(&mut d, "one");
+    let (n, heard) = undo(&d).expect("there is something to undo");
+    let pressed = d.shell.key(Key::Enter, d.rt.state());
+    assert_eq!(pressed, None, "it undid that");
+    d.key(Key::Esc);
+    // Someone heard this one, and then another answer came.
+    does(&mut d, "two");
+    let (m, new) = undo(&d).expect("there is something to undo");
+    assert_ne!(heard, new);
+    assert_eq!(d.shell.choose(n, &heard, d.rt.state()), None);
+    assert_eq!(d.shell.choose(m, &heard, d.rt.state()), None);
+    assert!(matches!(d.shell.choose(m, &new, d.rt.state()), Some(Intent::User(Command::Undo { .. }))));
+}
+
 /// Enter goes from one input to the next, and then does what they are for. It never guesses.
 #[test]
 fn enter_in_an_input_goes_on() {
@@ -3208,13 +3241,26 @@ fn the_focus_follows_what_it_is_on() {
     d.pass(50);
     assert_eq!(on(&mut d).as_deref(), Some("b"));
 
-    // The first one went and another came, so in its place there is another one of the same name.
-    let mut d = Desk::new("Rows", &code.replace("['new', ...state.rows]", "['a', 'c', 'z']"));
+    // Another one is in its place, of the same name, whether the others stayed or not.
+    for rows in ["['a', 'c', 'z']", "['a', 'e', 'c']"] {
+        let mut d = Desk::new("Rows", &code.replace("['new', ...state.rows]", rows));
+        d.draw();
+        assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+        d.pass(50);
+        assert_eq!(on(&mut d), None, "{rows}");
+    }
+
+    // A number that goes on keeps it, also to one that is on the page already.
+    let counts = "let state = {n: [3, 4]}; function view() { return state.n.map((n, i) => ({type: 'row', children: [{type: 'text', text: 'Some'}, {type: 'text', text: '' + n}, {type: 'button', label: 'More', action: () => { state.n[i]++ }}]})) }";
+    let mut d = Desk::new("Counts", counts);
     d.draw();
-    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
-    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
-    d.pass(50);
-    assert_eq!(on(&mut d), None);
+    d.key(Key::Tab);
+    for _ in 0..3 {
+        d.key(Key::Enter);
+        d.draw();
+    }
+    assert_eq!(d.data("Counts")["n"], serde_json::json!([6, 4]));
 
     // All around it changes, but there is only one.
     let quiz = "let state = {n: 0}; let asked = ['Is it far?', 'Is it cold?', 'Is it late?'];
@@ -3382,6 +3428,24 @@ fn a_press_is_for_the_button_that_was_there() {
         let was = if code.contains("'a'") { "b" } else { "2" };
         assert!(gone == serde_json::json!([]) || gone == serde_json::json!([was]), "{between}, with the keyboard: {gone}");
         assert!(between != "Tick" || gone != serde_json::json!([]), "a clock took the focus away");
+    }
+
+    // A picture and the text it was are not the same, and neither is another picture.
+    let art = "let state = {on: 'two', n: 0}; function view() { return [state.on === 'text' ? {type: 'text', text: 'Soon', height: 200} : {type: 'canvas', width: 200, height: 200, shapes: [], action: state.on === 'one' ? () => { state.n++ } : {do: 'file.write', path: 'two', content: 'x'}}, {type: 'button', label: 'text', action: () => { state.on = 'text' }}, {type: 'button', label: 'one', action: () => { state.on = 'one' }}, {type: 'button', label: 'Score ' + state.n, action: () => { state.n++ }}] }";
+    for (first, then, count) in [("text", "one", 0), ("two", "one", 0), ("one", "one", 1)] {
+        let mut d = Desk::new("Art", &art.replace("on: 'two'", &format!("on: '{first}'")));
+        d.draw();
+        while d.shell.glide(100) {}
+        let top = d.shell.read().into_iter().find(|r| r.text == "text").unwrap().rect;
+        let (x, y) = (top.x + 9, top.y - 60);
+        d.shell.finger(Some((x, y)));
+        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Art".into(), press: serde_json::from_value(serde_json::json!({"button": then})).unwrap() }).unwrap();
+        d.pass(50);
+        d.draw();
+        d.shell.finger(None);
+        let tap = d.shell.click(x, y, d.rt.state());
+        d.carry_out(tap);
+        assert_eq!(d.data("Art")["n"], count, "{first}, then {then}");
     }
 
     // Two beside each other share all that is on their line.

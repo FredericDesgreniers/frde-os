@@ -120,11 +120,11 @@ impl<'a> Things<'a> {
         if let Some(i) = ways.into_iter().find_map(|like| only(&then, like).and_then(|_| only(&now, like))) {
             return Some(i);
         }
-        // One that stayed where it is can say something else now, such as a switch.
-        let there = there?;
-        let within = |t: &Thing, words: &str| t.line().contains(words);
+        // One that stayed where it is can say something else now, such as a switch. With the same
+        // name, it's another one of those.
+        let there = there.filter(|t| t.name() != was.name())?;
         let alone = was.page.lines().count() == there.page.lines().count()
-            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || within(&was, a) && within(&there, b));
+            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name() && b.trim() == there.name());
         (alone || only(&then, ways[2]).is_some() && only(&now, &|t| t.name() == there.name()).is_some()).then_some(i)
     }
 }
@@ -133,7 +133,7 @@ impl Thing {
     /// The words on it, or else its icon.
     fn name(&self) -> &str {
         let own = self.says.lines().next().unwrap_or("");
-        if own.is_empty() { self.sign() } else { own }
+        if own.is_empty() { self.sign() } else { own.trim() }
     }
     fn sign(&self) -> &str {
         self.says.lines().nth(3).unwrap_or("")
@@ -149,11 +149,18 @@ impl Thing {
     /// number may have gone on by itself, such as a clock.
     pub fn still(&self, now: &Thing) -> bool {
         let Does::Call(_) = self.does else { return self.does == now.does };
-        // One that was elsewhere on the page didn't go on. It moved.
-        let went_on = |a: &str, b: &str| a == b || wordy(a) == wordy(b) && self.page.lines().all(|l| l != b);
+        // What was elsewhere on the page and isn't there now didn't go on. It moved.
+        let moved = |b: &str| self.page.lines().zip(now.page.lines()).any(|(l, m)| l == b && m != b);
+        let went_on = |a: &str, b: &str| a == b || wordy(a) == wordy(b) && !moved(b);
         self.stayed(now) && self.does == now.does && wordy(&self.says) == wordy(&now.says)
             && self.page.lines().count() == now.page.lines().count()
             && self.page.lines().zip(now.page.lines()).all(|(a, b)| went_on(a, b))
+    }
+
+    /// Whether a tap that began on this picture or text may end on it. Around those, anything can
+    /// change all the time, as in a game.
+    pub fn here(&self, now: &Thing) -> bool {
+        self.does == now.does && self.stayed(now)
     }
 
     /// Nothing came or went, and in this place there still is one of its kind.
