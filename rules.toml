@@ -435,7 +435,7 @@ rule = "Only so many names of files are gone through for each import"
 file = "crates/app/src/files.rs"
 code = "marks.len() > MAX_FILES || marks.iter().any(|(_, file)| file.len() > MAX_NAME)"
 without = "false"
-test = "crates/sim/tests/tools.rs no_step_takes_forever"
+test = "crates/app/tests/language.rs long_files_are_not_all_read"
 
 [[rule]]
 rule = "What is too long isn't written out to find that out"

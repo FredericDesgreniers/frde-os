@@ -439,6 +439,11 @@ fn long_files_are_not_all_read() {
     let host = files(all.iter().map(|(path, code)| (&**path, &**code)).collect());
     let most = used(|| assert!(fos_app::bundle("f0.js", &file(0).1, &host).unwrap_err().contains("at most 256 KiB")));
     assert!(most < 40, "{most} MB");
+    // In code that was put together, each import looks for its file among the names in it.
+    for named in ["//# file a\n".repeat(65), format!("//# file {}a\n", "x/".repeat(100))] {
+        let made = fos_app::bundle("", &format!("{named}import './a'"), &files(vec![]));
+        assert!(made.unwrap_err().contains("only for code that was put together"));
+    }
 }
 
 /// How much memory code takes once it's read is never more than it says.
