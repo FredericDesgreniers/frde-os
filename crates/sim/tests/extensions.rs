@@ -643,7 +643,7 @@ fn nothing_grows_past_the_storage() {
         json!({"do": "app.set", "name": "A", "values": {"a": long}}),
         json!({"do": "view.save", "name": "B", "code": format!("// {long}")}),
         // Its code is short, and what it starts with is not.
-        json!({"do": "view.save", "name": "B", "code": "let a = 'x'.repeat(5000)"}),
+        json!({"do": "view.save", "name": "B", "code": "let a = 'x'.repeat(5000); function view() { return [] }"}),
         json!({"do": "view.save", "name": "B", "tree": {"type": "text", "text": long}}),
     ] {
         assert!(full(user(&mut rt, NOW, more.clone())), "{}", more.to_string().chars().take(80).collect::<String>());
