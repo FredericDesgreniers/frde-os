@@ -351,8 +351,6 @@ typed.addEventListener("compositionend", () => {
   typed.value = " ";
 });
 
-addEventListener("blur", () => alone = false);
-
 // The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
 const words = $("#words"), said = $("#said");
 const TAGS = { heading: "h2", text: "p", button: "button", input: "button", prompt: "button", picture: "button", timeline: "button", said: "p", saying: "p" };
@@ -505,7 +503,6 @@ for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (
 screen.addEventListener("pointerdown", (e) => {
   // The first finger is the one that counts.
   if (e.pointerType === "touch" && !e.isPrimary) return;
-  alone = false;
   cancelAnimationFrame(flung);
   touch = undefined;
   if (!off.hidden) return;
