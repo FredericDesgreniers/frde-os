@@ -593,7 +593,8 @@ t3 pair                                    # on the computer that runs T3 Code. 
   threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
   may do, plan first, and pin, settle, snooze, archive, rename and delete. Also add a folder of the computer
   as a project, find words within one thread, and use its terminals.
-- A terminal keeps the last 300 lines. What you type goes there once: if the connection breaks just then, it
+- A terminal keeps the last 300 lines. One that never stops printing is shown at 8 KB a second, because
+  all that shows also goes into history. What you type goes there once: if the connection breaks just then, it
   says so and gives your text back, instead of typing it again.
 - It can't sign in with a T3 Connect account and find all computers by itself. T3 Connect lets only
   T3's own apps connect that way, so each computer needs a link once.

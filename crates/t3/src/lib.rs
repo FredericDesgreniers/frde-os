@@ -42,6 +42,10 @@ const WATCH_MS: u64 = 25_000;
 const CALL_MS: u64 = 40_000;
 /// A conversation that nobody asked about for this long is no longer followed.
 const UNWATCHED_MS: u64 = 90_000;
+/// All news that a machine hears stays in its history, which pushes out the oldest of it. So a terminal that
+/// never stops printing is heard less often: at most this many bytes a second, after a first burst.
+const NEWS_RATE: u64 = 8 << 10;
+const NEWS_BURST_MS: u64 = 8_000;
 /// How the names begin of what we send, so that we know it when it comes back.
 const OURS: &str = "frde-";
 /// Conversations to follow at once.
@@ -182,6 +186,8 @@ pub struct Bridge {
     /// What was typed in terminals, by its name, and in which order.
     typed: BTreeMap<String, shells::Typed>,
     typed_order: VecDeque<String>,
+    /// When the news so far would have been told, at `NEWS_RATE`.
+    told: u64,
 }
 
 impl Bridge {
@@ -218,6 +224,7 @@ impl Bridge {
             shells: BTreeMap::new(),
             typed: BTreeMap::new(),
             typed_order: VecDeque::new(),
+            told: 0,
         }
     }
 
@@ -233,7 +240,15 @@ impl Bridge {
 
     /// The answer to a question, once there is one: a status as on the web, and a text.
     pub fn answer(&mut self, now: u64, ticket: u64) -> Option<(u16, String)> {
-        let found = match self.tickets.get(&ticket)? {
+        let asked = self.tickets.get(&ticket)?;
+        let news = match asked {
+            Ticket::Thread { watch, until, .. } | Ticket::Shell { watch, until, .. } => *watch && now < *until,
+            _ => false,
+        };
+        if news && self.told > now + NEWS_BURST_MS {
+            return None;
+        }
+        let found = match asked {
             Ticket::Answer(status, text) => Some((*status, text.clone())),
             Ticket::Call { call, until } => match &call.result {
                 Some(r) => Some(r.clone()),
@@ -259,8 +274,11 @@ impl Bridge {
                 self.typed.get(id).and_then(|t| t.result.clone()).or(late)
             }
         };
-        if found.is_some() {
+        if let Some((_, text)) = &found {
             self.tickets.remove(&ticket);
+            if news {
+                self.told = self.told.max(now) + text.len() as u64 * 1000 / NEWS_RATE;
+            }
         }
         found
     }

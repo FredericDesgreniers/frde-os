@@ -487,11 +487,14 @@ impl T3 {
     pub fn change(&self, v: &Value) -> Result<String, String> {
         let file = self.file.get().ok_or("this one has no place for a pairing")?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        match (v["link"].as_str(), v["forget"].as_str()) {
+        let done = match (v["link"].as_str(), v["forget"].as_str()) {
             (Some(link), _) => pair(file, link, None).map(|name| format!("Connected to {name}.")),
             (_, Some(name)) => forget(file, name).map(|_| format!("Disconnected {name}. To end its sign-in too, remove frde_os in T3 Code's settings.")),
             _ => Err("there's nothing to do".into()),
-        }
+        }?;
+        // Whoever watches the old ones hears of it now, and not when it asks next.
+        let _ = self.shared();
+        Ok(done)
     }
 
     fn shared(&self) -> Result<Option<Arc<Shared>>, String> {
@@ -558,13 +561,18 @@ pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, Strin
     let (site, code) = pairing(link)?;
     let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).map_err(|_| "this computer can't make a key")?;
     let mut all = kept(file)?;
-    let account = Account::new(site.clone(), String::new(), key.as_ref())?;
+    let mut account = Account::new(site.clone(), String::new(), key.as_ref())?;
     let (_, about) = account.ask("GET", "/.well-known/t3/environment", None, &[])?;
     let about: Value = fos_json::from_str(&about).map_err(|_| format!("there's no T3 Code at {}", site.origin()))?;
     let plain = |s: &str| s.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
     let name = plain(name.or(about["label"].as_str()).unwrap_or(&site.host));
     let name = if name.is_empty() { site.host.clone() } else { name };
     let token = account.trade(&code, "urn:t3:params:oauth:token-type:environment-bootstrap").map_err(|(why, _)| why)?;
+    // The link that a server prints when it starts gives a sign-in that can't go on. Better to hear that now.
+    account.first.clone_from(&token);
+    if let Err((_, false)) = account.token() {
+        return Err("that link only lets someone in for an hour. Make one in T3 Code under Settings, Sharing & access, or with `t3 pair`".into());
+    }
     let list = all["computers"].as_array_mut().ok_or("the pairing with T3 Code is damaged. Delete it and pair again")?;
     // Pairing again replaces the sign-in, and a name can stand for only one.
     list.retain(|c| c["name"] != *name && c["url"] != site.origin());
@@ -675,7 +683,7 @@ mod tests {
 
     /// How the server behaves.
     #[derive(Clone, Copy, PartialEq)]
-    enum Mood { Fine, Refuses, Nonsense, Loose }
+    enum Mood { Fine, Refuses, Nonsense, Loose, Once }
 
     struct Server {
         t3: Fake,
@@ -768,6 +776,11 @@ mod tests {
                 let token = if body.contains("subject_token=CODE&") {
                     s.key = key;
                     "first-secret"
+                } else if s.mood == Mood::Once {
+                    s.used = used;
+                    drop(s);
+                    let _ = write!(tcp, "HTTP/1.1 401 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
                 } else {
                     assert!(body.contains("subject_token=first-secret&") && key == s.key, "{body}");
                     "token-secret"
@@ -878,8 +891,11 @@ mod tests {
         assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
         assert_eq!(t.computers().unwrap(), ["workbench"]);
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
-        // It asks for one more, and can end this one.
+        // It asks for one more, and can end this one. Who watches hears of that at once.
         assert_eq!(want(), 200);
+        let old = t.shared().unwrap().unwrap();
+        assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
+        assert!(old.over.load(SeqCst));
         assert!(t.change(&json!({"forget": "other"})).is_err());
         t.change(&json!({"forget": "workbench"})).unwrap();
         assert_eq!(ask(&t, "GET", "t3://threads?after=x", json!(null), true).0, 424, "whoever knows threads hears that they're gone");
@@ -895,7 +911,7 @@ mod tests {
     fn servers_that_give_it_away() {
         let (port, server) = server();
         let (file, link) = (folder("bad"), format!("http://127.0.0.1:{port}/pair#token=CODE"));
-        for mood in [Mood::Refuses, Mood::Nonsense, Mood::Loose] {
+        for mood in [Mood::Refuses, Mood::Nonsense, Mood::Loose, Mood::Once] {
             server.lock().unwrap().mood = mood;
             let why = pair(&file, &link, None).unwrap_err();
             assert!(!why.contains("CODE") && !why.contains("eyJ") && !file.exists(), "{why}");

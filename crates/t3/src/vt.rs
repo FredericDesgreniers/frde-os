@@ -29,7 +29,6 @@ const EIGHT: [u8; 8] = [MUTED, 2, 3, 4, 5, 6, 7, 0];
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     color: u8,
-    bold: bool,
     faint: bool,
     /// Text and background trade places. Here it's a colour that stands out.
     turned: bool,
@@ -37,7 +36,7 @@ struct Look {
 
 /// One place on the screen. `'\0'` is the second half of a wide letter.
 type Cell = (char, Look);
-const EMPTY: Cell = (' ', Look { color: 0, bold: false, faint: false, turned: false });
+const EMPTY: Cell = (' ', Look { color: 0, faint: false, turned: false });
 
 #[derive(Clone, Default)]
 struct Line {
@@ -476,10 +475,9 @@ impl Screen {
             let mut own = part.split(':').map(|p| p.parse::<u32>().unwrap_or(0));
             match own.next().unwrap_or(0) {
                 0 => *look = Look::default(),
-                1 => look.bold = true,
                 2 => look.faint = true,
                 7 => look.turned = true,
-                22 => (look.bold, look.faint) = (false, false),
+                22 => look.faint = false,
                 27 => look.turned = false,
                 n @ 30..=37 => look.color = EIGHT[n as usize - 30],
                 39 => look.color = 0,
@@ -579,14 +577,15 @@ fn plain(l: &Line) -> String {
     all.trim_end().into()
 }
 
-/// A line as an app gets it: its number, and a text or parts of one.
+/// A line as an app gets it: its number, and a text or parts of one. Nothing says what is bold, because
+/// our bold letters aren't all as wide as each other, and columns have to stay below each other.
 fn shown(n: u64, l: &Line) -> Value {
     let color = |look: Look| if look.turned { ACCENT } else if look.faint && look.color == 0 { MUTED } else { look.color };
     let text = plain(l);
-    if l.cells.iter().all(|(c, look)| *c == ' ' || (color(*look), look.bold) == (0, false)) {
+    if l.cells.iter().all(|(c, look)| *c == ' ' || color(*look) == 0) {
         return json!({"n": n, "text": text});
     }
-    let mut parts: Vec<(String, u8, bool)> = Vec::new();
+    let mut parts: Vec<(String, u8)> = Vec::new();
     let mut left = text.chars().count();
     for (c, look) in l.cells.iter().filter(|c| c.0 != '\0') {
         if left == 0 {
@@ -595,17 +594,14 @@ fn shown(n: u64, l: &Line) -> Value {
         left -= 1;
         match parts.last_mut() {
             // Nobody sees the colour of a space.
-            Some((s, color_of, bold)) if *c == ' ' || (*color_of, *bold) == (color(*look), look.bold) => s.push(*c),
-            _ => parts.push((c.to_string(), color(*look), look.bold)),
+            Some((s, color_of)) if *c == ' ' || *color_of == color(*look) => s.push(*c),
+            _ => parts.push((c.to_string(), color(*look))),
         }
     }
-    let spans: Vec<Value> = parts.into_iter().map(|(text, color, bold)| {
+    let spans: Vec<Value> = parts.into_iter().map(|(text, color)| {
         let mut v = json!({"text": text});
         if color > 0 {
             v["color"] = json!(COLORS[color as usize]);
-        }
-        if bold {
-            v["bold"] = json!(true);
         }
         v
     }).collect();
@@ -665,7 +661,7 @@ mod tests {
     fn colors_become_ours() {
         let t = after("\x1b[1;31mno\x1b[0m \x1b[38;5;2mok\x1b[38;2;250;200;0m!\x1b[39m\x1b[7mx");
         let line = t.since(1, 9999)["lines"][0].clone();
-        assert_eq!(line, json!({"n": 0, "spans": [{"text": "no ", "color": "bad", "bold": true}, {"text": "ok", "color": "good"}, {"text": "!", "color": "warn"}, {"text": "x", "color": "accent"}]}));
+        assert_eq!(line, json!({"n": 0, "spans": [{"text": "no ", "color": "bad"}, {"text": "ok", "color": "good"}, {"text": "!", "color": "warn"}, {"text": "x", "color": "accent"}]}));
         assert_eq!(after("\x1b[38:2::250:0:0mx\x1b[48;5;1my").pen.look.color, 2);
     }
 

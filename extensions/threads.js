@@ -965,7 +965,7 @@ function shellLine(s, l, n, live) {
   for (const p of l ? l.spans || [{text: l.text}] : []) {
     const all = Array.from(p.text);
     if (left < 0 || left >= all.length) { out.push(p); left -= left < 0 ? 0 : all.length; continue }
-    out.push({...p, text: all.slice(0, left).join("")}, all[left] === " " ? {text: "█", color: "accent"} : {text: all[left], color: "accent", bold: true}, {...p, text: all.slice(left + 1).join("")});
+    out.push({...p, text: all.slice(0, left).join("")}, all[left] === " " ? {text: "█", color: "accent"} : {text: all[left], color: "accent"}, {...p, text: all.slice(left + 1).join("")});
     left = -1;
   }
   if (left >= 0) out.push({text: `${" ".repeat(left)}█`, color: "accent"});
@@ -975,7 +975,9 @@ function terminalPage() {
   const s = state.shell, a = s.about || {}, all = (a.all || []).filter(t => t.open || t.name === s.name), live = a.state === "running" && !s.shut;
   const byNumber = new Map(s.lines.map(l => [l.n, l])), lines = [];
   for (let n = s.from; n < s.end; n++) lines.push(shellLine(s, byNumber.get(n), n, live));
-  const number = t => t.name.startsWith("term-") ? t.name.slice(5) : "", called = t => [t.label || "Terminal", number(t)].filter(x => x).join(" ");
+  const number = t => t.name.startsWith("term-") ? t.name.slice(5) : "", name = t => t.label || `Terminal ${number(t)}`.trim();
+  // Two that run the same need their numbers.
+  const called = t => all.filter(o => name(o) === name(t)).length > 1 ? `${name(t)} ${number(t)}` : name(t);
   let free = 1;
   while ((a.all || []).some(t => t.name === `term-${free}`) || s.name === `term-${free}`) free++;
   const press = ([label, key]) => small(label, f => type(f.line || "", key), false, `key ${s.name}`);
@@ -1117,6 +1119,7 @@ function newPage() {
     head("New thread", p ? `In ${titled(p)}` : "", button("Cancel", back)),
     state.projects.length === 0 && row([text("T3 Code has no projects yet.", {width: "fill"}), button("Add a project", adding, true)]),
     s && s.error && row([icon("circle-alert", "bad"), text(s.error, {color: "bad", width: "fill"}), button("Try again", () => carry(going)), button("Change it", () => { delete state.sent[going] })]),
+    got && !model && row([icon("circle-alert", "warn"), text("No agent is ready on that computer. Sign in to one in T3 Code, and it can start.", {color: "warn", width: "fill"}), button("Look again", models)]),
     s && !s.error ? muted("Starting it.") : col([
       row([
         {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},

@@ -590,6 +590,39 @@ impl Lines {
     }
 }
 
+/// What a machine hears stays in its history, so a program that never stops printing mustn't fill that.
+#[test]
+fn a_terminal_that_never_stops() {
+    let mut w = World::new();
+    let address = format!("t3://threads/{THREAD}/terminal/term-1");
+    w.good(&put(&format!("{address}/open"), json!({"id": "open-1"})));
+    let mut cursor = w.good(&get(&address))["cursor"].as_str().unwrap().to_string();
+    let (began, mut heard, mut slowest) = (w.now, 0, 0);
+    while w.now < began + 60_000 {
+        let since = w.now;
+        let ticket = w.bridge.ask(w.now, &Ask { watch: true, ..get(&format!("{address}?after={cursor}")) });
+        loop {
+            w.t3.prints(THREAD, "term-1", &format!("{} {}\r\n", w.now, "x".repeat(90)).repeat(200));
+            w.settle();
+            w.now += 250;
+            let Some((status, text)) = w.bridge.answer(w.now, ticket) else { continue };
+            assert_eq!(status, 200, "{text}");
+            heard += text.len();
+            cursor = fos_json::from_str::<Value>(&text).unwrap()["cursor"].as_str().unwrap().into();
+            break;
+        }
+        slowest = slowest.max(w.now - since);
+    }
+    assert!(heard < (64 + 8 * 60 + 64) << 10, "{heard} bytes in a minute");
+    assert!(heard > 300 << 10 && slowest < 6000, "it still shows what happens: {heard} bytes, {slowest} ms");
+    // Someone who types a little hears back at once, also after that.
+    w.now += 20_000;
+    let ticket = w.bridge.ask(w.now, &Ask { watch: true, ..get(&format!("{address}?after={cursor}")) });
+    w.t3.prints(THREAD, "term-1", "ok");
+    w.settle();
+    assert!(w.bridge.answer(w.now, ticket).is_some());
+}
+
 /// From an empty terminal to one that is closed again.
 #[test]
 fn a_terminal() {
@@ -1570,7 +1603,7 @@ fn a_terminal_on_the_screen() {
     d.pass(1000);
     assert_eq!(d.w.t3.ran, ["cargo test"]);
     let shows = d.shows();
-    assert!(shows.contains("$ cargo test") && shows.contains("{\"text\":\"ran \",\"color\":\"good\"") && shows.contains("bash 1"), "{shows}");
+    assert!(shows.contains("$ cargo test") && shows.contains("{\"text\":\"ran \",\"color\":\"good\"") && shows.contains("bash"), "{shows}");
     // A key sends what was typed so far too, without running it.
     d.press("Tab", json!({"line": "ls sr"}));
     d.pass(500);
@@ -1595,7 +1628,7 @@ fn a_terminal_on_the_screen() {
     d.press("Another terminal", json!({}));
     d.pass(1500);
     assert_eq!(d.w.t3.terminals.len(), 2);
-    d.press("bash 1", json!({}));
+    d.press("bash", json!({}));
     d.pass(1500);
     assert!(d.shows().contains("$ cargo test"), "{}", d.shows());
     d.w.t3.exits(THREAD, "term-1", 2);
