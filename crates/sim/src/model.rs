@@ -263,10 +263,10 @@ pub fn word(rng: &mut Rng) -> String {
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
     match rng.below(49) {
-        // Both are rare, and one draw for both leaves what the seeds do as it was.
+        // Both are rare, and with one draw for both the seeds still do nearly what they did.
         48 => match rng.below(6) {
             0 => json!({"do": "account.skip", "account": "google"}),
-            n => json!({"do": "tour", "on": n > 1}),
+            n => json!({"do": "tour", "on": n % 3 > 0}),
         },
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);

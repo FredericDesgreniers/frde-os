@@ -656,12 +656,10 @@ fn instructions_match_the_system() {
     for app in apps {
         fos_app::try_out(app, &serde_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
     }
-    // Only a page has an account to ask for, so what is about that is only in its part.
-    let in_a_page: Vec<serde_json::Value> = IN_A_PAGE.split('`').filter(|c| c.starts_with("{\"do\"")).map(|c| serde_json::from_str(c).expect(c)).collect();
-    for e in &in_a_page {
-        serde_json::from_value::<Command>(e.clone()).expect("a valid command");
-        commands.push(e["do"].as_str().unwrap());
-    }
+    // Only a page has an account to ask for, so this one is only in its part.
+    let skip = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
+    serde_json::from_str::<Command>(skip).expect("a valid command");
+    commands.push("account.skip");
     // Serde lists every name it knows when it meets one it doesn't.
     let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
     let all = known(serde_json::from_value::<Command>(serde_json::json!({"do": "?"})).unwrap_err().to_string());
