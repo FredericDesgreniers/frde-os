@@ -2690,6 +2690,66 @@ fn the_round_button_stops_the_agent() {
     assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::CancelTurn { turn })));
 }
 
+/// Whatever an app does to its page, Enter presses what had the focus, or nothing. The buttons
+/// all look alike, but the app knows which one it was.
+#[test]
+fn enter_never_presses_another_one() {
+    let mut kept = 0;
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let look = *rng.pick(&["row", "card", "column", "status", "items", "shared"]);
+        let next = 4;
+        let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(3))).collect();
+        let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
+        let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
+            const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
+            function view() {{
+                const row = ([id, s]) => {{
+                    const press = {{type: 'button', label: state.look === 'items' ? names[id] : 'Cancel', action: () => {{ state.pressed.push(id) }}}};
+                    const t = (text) => ({{type: 'text', text}});
+                    if (state.look === 'items') return press;
+                    if (state.look === 'row' || state.look === 'shared') return {{type: 'row', children: [t(names[id]), t(words[s]), press]}};
+                    if (state.look === 'status') return {{type: 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
+                    return {{type: state.look, children: [t(names[id]), t(words[s]), press]}};
+                }};
+                const all = state.rows.map(row);
+                return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
+            }}", now(&rows));
+        let mut d = Desk::new("Rows", &code);
+        d.draw();
+        let on = rng.below(4) as usize;
+        (0..=on).for_each(|_| d.key(Key::Tab));
+        let (was, before) = (rows[on].0, rows.clone());
+        let at = rng.below(rows.len() as u64) as usize;
+        match rng.below(6) {
+            0 => rows.insert(at, (next, rng.below(3))),
+            1 => drop(rows.remove(at)),
+            2 => rows.reverse(),
+            3 => rows.rotate_left(1),
+            4 => rows.iter_mut().for_each(|r| r.1 = rng.below(3)),
+            // One came and another went, as in a list that shows only a few. Of buttons that are
+            // the items, that can't be told from a switch if it's the same place.
+            _ => {
+                rows.remove(at);
+                rows.insert(if look == "items" { (at + 1) % 4 } else { rng.below(4) as usize }, (next, 0));
+            }
+        }
+        let set = serde_json::from_value(serde_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
+        assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
+        d.pass(50);
+        assert_eq!(d.data("Rows")["rows"], serde_json::json!(rows), "seed {seed}");
+        // As the machine does, before it takes the next key.
+        d.draw();
+        let heard = d.shell.read().into_iter().any(|r| r.here);
+        d.key(Key::Enter);
+        let pressed = d.data("Rows")["pressed"].clone();
+        assert!(pressed == serde_json::json!([]) || pressed == serde_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
+        assert_eq!(heard, pressed != serde_json::json!([]), "seed {seed}, {look}");
+        kept += heard as u32;
+    }
+    assert!(kept > 150, "the focus stayed only {kept} times");
+}
+
 /// What was undone is what had the focus or was read, and not what came in its place.
 #[test]
 fn the_agents_buttons_are_who_they_are() {
@@ -2721,6 +2781,69 @@ fn the_agents_buttons_are_who_they_are() {
     assert_eq!(d.shell.choose(n, &heard, d.rt.state()), None);
     assert_eq!(d.shell.choose(m, &heard, d.rt.state()), None);
     assert!(matches!(d.shell.choose(m, &new, d.rt.state()), Some(Intent::User(Command::Undo { .. }))));
+
+    // Another problem took the place of the one that someone heard.
+    let shown = |d: &mut Desk, site: &str| {
+        d.rt.submit(d.now, Actor::User, Command::Web(Web { method: "GET".into(), url: format!("https://{site}/"), ..Default::default() })).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        d.rt.effect_done(d.now, id, EffectResult::Answer { status: 500, body: String::new(), truncated: false }).unwrap();
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Dismiss").map(|(n, r)| (n, r.key)).expect("it can be dismissed")
+    };
+    let (_, first) = shown(&mut d, "one.test");
+    let (n, second) = shown(&mut d, "two.test");
+    assert_eq!(d.shell.choose(n, &first, d.rt.state()), None);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.key == second));
+    d.shell.choose(n, &second, d.rt.state());
+    d.draw();
+    assert!(!d.shell.read().iter().any(|r| r.role == Role::Button && r.text == "Dismiss"));
+
+    // A notice goes with a press on it, and one that came during the press stays.
+    for (then, stays) in [("Two", true), ("One", false)] {
+        d.shell.notify("One".into());
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        let at = d.shell.read().into_iter().find(|r| r.text == "One").unwrap().rect;
+        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+        assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+        d.shell.notify(then.into());
+        d.draw();
+        d.shell.up(x, y, d.rt.state());
+        for _ in 0..3 {
+            d.draw();
+            while d.shell.glide(100) {}
+        }
+        assert_eq!(d.shell.read().iter().any(|r| r.text == then), stays, "{then}");
+        d.key(Key::Esc);
+    }
+}
+
+/// Enter for a button that is gone doesn't send what is still being written.
+#[test]
+fn a_draft_is_only_sent_from_the_prompt() {
+    let code = "let state = {there: true}; const actions = {hide: {about: 'hide it', run() { state.there = false }}};
+        function view() { return state.there ? {type: 'button', label: 'Go', action: () => {}} : {type: 'text', text: 'None'} }";
+    for change in [serde_json::json!({"do": "app.run", "name": "A", "action": "hide"}), serde_json::json!({"do": "view.close"})] {
+        let mut d = Desk::new("A", code);
+        "not yet".chars().for_each(|c| d.key(Key::Char(c)));
+        d.draw();
+        d.key(Key::Tab);
+        d.draw();
+        assert!(d.shell.read().iter().any(|r| r.here && r.text == "Go"));
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(change).unwrap()).unwrap();
+        d.draw();
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None);
+        assert_eq!(d.shell.key(Key::Char(' '), d.rt.state()), None);
+        // Whoever writes on is in the prompt again.
+        d.key(Key::Char('!'));
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::Prompt { text: "not yet!".into() })));
+    }
 }
 
 /// Enter goes from one input to the next, and then does what they are for. It never guesses.
@@ -2920,6 +3043,9 @@ fn the_screen_can_be_heard() {
     has(&heard(&mut d), Role::Text, "Pressed 1");
     // What has changed since isn't what someone meant.
     assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
+    // Whoever pressed it is on it, and starts over here.
+    assert!(heard(&mut d)[button].here);
+    d.key(Key::Esc);
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
     for _ in 0..5 {

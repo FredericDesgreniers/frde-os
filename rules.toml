@@ -517,6 +517,20 @@ without = "{ let t = there.filter(|t| t.name() != was.name() || true)?; return S
 test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 
 [[rule]]
+rule = "Words that moved to another row don't take the focus with them"
+file = "crates/shell/src/thing.rs"
+code = "filter(|_| by_line)"
+without = "filter(|_| by_line || true)"
+test = "crates/sim/tests/screen.rs enter_never_presses_another_one"
+
+[[rule]]
+rule = "Enter for a button that is gone doesn't send what is still being written"
+file = "crates/shell/src/lib.rs"
+code = "(on && !asked).then_some(0)"
+without = "(on && !asked && false).then_some(0)"
+test = "crates/sim/tests/screen.rs a_draft_is_only_sent_from_the_prompt"
+
+[[rule]]
 rule = "Who hears the screen presses what was read to them, or nothing"
 file = "crates/shell/src/words.rs"
 code = "read.key == key"

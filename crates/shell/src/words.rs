@@ -67,8 +67,19 @@ impl Shell {
         match self.find(n, key)? {
             // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
             What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.scene.hits[i].target) => {}
-            What::Hit(i) => return self.press(i, None, state),
-            What::Own(own) => return self.press_own(own, state),
+            // Whoever hears the screen stays on what they pressed, also where the keys are for the app.
+            What::Hit(i) => {
+                (self.focus, self.pick, self.gone) = (Some(i), None, None);
+                let does = self.press(i, None, state);
+                if core::mem::take(&mut self.playing) {
+                    self.focus = Some(i);
+                }
+                return does;
+            }
+            What::Own(own) => {
+                (self.focus, self.pick, self.gone) = (None, Some(own.clone()), None);
+                return self.press_own(own, state);
+            }
             What::Prompt => self.playing = false,
         }
         self.stand(n, key, state);
@@ -79,6 +90,7 @@ impl Shell {
     pub fn stand(&mut self, n: usize, key: &str, state: &State) {
         self.sync(state);
         let Some(what) = self.find(n, key) else { return };
+        self.gone = None;
         (self.focus, self.pick, self.field_marked) = match what {
             What::Hit(i) => (Some(i), None, Selection::ALL),
             What::Own(own) => (None, Some(own), Selection::ALL),
@@ -160,7 +172,7 @@ impl Shell {
                     _ => String::new(),
                 };
                 // Of more than anyone listens to, nobody can choose one.
-                let key = if i < MOST { things.key(i).map_or(String::new(), |key| format!("{label}\n{key}")) } else { String::new() };
+                let key = if i < MOST { things.key(i).unwrap_or_default() } else { String::new() };
                 match placed[i] {
                     // Those that were put in before it moved it on.
                     Some(n) => {
@@ -190,7 +202,7 @@ impl Shell {
         }
         out.truncate(MOST);
         let prompt = if self.prompt.is_empty() { "Ask for anything".to_string() } else { format!("Ask for anything: {}", self.prompt) };
-        out.push((Read { role: Role::Prompt, key: prompt.clone(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
+        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
         for (role, text, rect) in self.agent.words() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }

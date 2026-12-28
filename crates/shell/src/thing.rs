@@ -45,6 +45,7 @@ pub(crate) struct Things<'a> {
     words: Vec<(Rect, String)>,
     page: Rc<str>,
     known: OnceCell<u64>,
+    all: OnceCell<Vec<Thing>>,
 }
 
 impl<'a> Things<'a> {
@@ -55,7 +56,7 @@ impl<'a> Things<'a> {
             page += text;
             page.push('\n');
         }
-        Things { scene, words, page: page.into(), known: OnceCell::new() }
+        Things { scene, words, page: page.into(), known: OnceCell::new(), all: OnceCell::new() }
     }
 
     pub fn get(&self, i: usize) -> Option<Thing> {
@@ -85,14 +86,20 @@ impl<'a> Things<'a> {
     /// All that tells it from others, as one text. For what an app calls, that is another one as
     /// soon as something else on its page is, and whoever hears the page gets the new one with it.
     /// A clock would change it all the time, so a number only counts if there are lines that
-    /// differ in nothing else.
+    /// differ in nothing else. The only one of its name stays the same, as it does for the focus.
     pub fn key(&self, i: usize) -> Option<String> {
-        let thing = self.get(i)?;
+        let thing = self.all().get(i)?;
+        let alone = || self.all().iter().filter(|t| t.named() == thing.named()).count() == 1;
         Some(match &thing.does {
-            Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.sign()),
+            Does::Call(_) if alone() => format!("{:?}", thing.named()),
+            Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name()),
             Does::Act(action) => serde_json::to_string(action).unwrap_or_default(),
             Does::Type(name) => name.clone(),
         })
+    }
+
+    fn all(&self) -> &[Thing] {
+        self.all.get_or_init(|| (0..self.scene.hits.len()).filter_map(|i| self.get(i)).collect())
     }
 
     /// Where this one is now. Whoever is on it presses it next, so if that could be one of
@@ -103,30 +110,46 @@ impl<'a> Things<'a> {
         if there.as_ref().is_some_and(|t| was.still(t)) {
             return Some(i);
         }
-        let [then, now] = [self, new].map(|t| (0..t.scene.hits.len()).filter_map(|i| t.get(i)).collect::<Vec<_>>());
-        let of = |all: &[Thing], like: &dyn Fn(&Thing) -> bool| (0..all.len()).filter(|i| like(&all[*i])).collect::<Vec<_>>();
+        let (then, now) = (self.all(), new.all());
         // Of several that do the same, any will do, so stay with the one in the same order.
         if !matches!(was.does, Does::Call(_)) {
-            let (then, now) = (of(&then, &|t| t.does == was.does), of(&now, &|t| t.does == was.does));
+            let same = |all: &[Thing]| (0..all.len()).filter(|i| all[*i].does == was.does).collect::<Vec<_>>();
+            let (then, now) = (same(then), same(now));
             if !now.is_empty() {
                 return now.get(then.iter().position(|j| *j == i)?).copied();
             }
         }
-        // By its line, or else by its card, or else by its name alone. Everything around it can
-        // change while it's still the one, such as "Next" under a question.
-        let typed = |t: &Thing| matches!(t.does, Does::Type(_));
-        let only = |all: &[Thing], like: &dyn Fn(&Thing) -> bool| <[usize; 1]>::try_from(of(all, &|t| typed(t) == typed(&was) && like(t))).ok().map(|[i]| i);
-        let ways: [&dyn Fn(&Thing) -> bool; 3] = [&|t| t.name() == was.name() && t.line() == was.line(), &|t| t.says == was.says, &|t| t.name() == was.name()];
-        if let Some(i) = ways.into_iter().find_map(|like| only(&then, like).and_then(|_| only(&now, like))) {
-            return Some(i);
+        // The only one like this, before and after.
+        let only = |like: &dyn Fn(&Thing) -> bool| {
+            let one = |all: &[Thing]| <[usize; 1]>::try_from((0..all.len()).filter(|i| like(&all[*i])).collect::<Vec<_>>()).ok();
+            one(then).and_then(|_| one(now)).map(|[i]| i)
+        };
+        // By all that is on its line and its card. Or by its line alone, where many share a card or
+        // have none, but not if lines changed as well: "Paid" can be on another one's line by then.
+        let shares = was.card().is_empty() || then.iter().filter(|t| t.card() == was.card() && t.named() == was.named()).count() > 1;
+        let by_line = shares && (goes_into(&self.page, &new.page) || goes_into(&new.page, &self.page));
+        // Or by its name alone. Everything around it can change while it's still the one, such as
+        // "Next" under a question.
+        let found = only(&|t| t.named() == was.named() && t.says == was.says)
+            .or_else(|| only(&|t| t.named() == was.named() && t.line() == was.line()).filter(|_| by_line))
+            .or_else(|| only(&|t| t.named() == was.named()));
+        if found.is_some() {
+            return found;
         }
-        // One that stayed where it is can say something else now, such as a switch. With the same
-        // name, it's another one of those.
-        let there = there.filter(|t| t.name() != was.name())?;
-        let alone = was.page.lines().count() == there.page.lines().count()
+        // One that stayed where it is can say something else now, such as a switch. With a name
+        // that was here before, it's another one of those.
+        let there = there.filter(|t| then.iter().all(|o| o.named() != t.named()))?;
+        let rest = was.page.lines().count() == there.page.lines().count()
             && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name() && b.trim() == there.name());
-        (alone || only(&then, ways[2]).is_some() && only(&now, &|t| t.name() == there.name()).is_some()).then_some(i)
+        let one = |all: &[Thing], of: &Thing| all.iter().filter(|t| t.named() == of.named()).count() == 1;
+        (rest || one(then, &was) && one(now, &there)).then_some(i)
     }
+}
+
+/// Whether nothing on this page went or changed, but for numbers, and lines only came.
+fn goes_into(less: &str, more: &str) -> bool {
+    let mut more = more.lines().map(wordy);
+    less.lines().map(wordy).all(|l| more.any(|m| m == l))
 }
 
 impl Thing {
@@ -137,6 +160,14 @@ impl Thing {
     }
     fn sign(&self) -> &str {
         self.says.lines().nth(3).unwrap_or("")
+    }
+
+    /// Its name, and whether it's one to type in, which is never the same as one to press.
+    fn named(&self) -> (bool, &str) {
+        (matches!(self.does, Does::Type(_)), self.name())
+    }
+    fn card(&self) -> &str {
+        self.says.lines().nth(2).unwrap_or("")
     }
 
     /// What is on the same line, with its own words.

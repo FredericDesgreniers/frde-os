@@ -168,6 +168,8 @@ pub struct Shell {
     focus: Option<usize>,
     /// Where what had the focus was, if it's gone. The next Tab goes on from there.
     gone: Option<usize>,
+    /// The page that a press leads to, once the system has it open.
+    led: Option<Page>,
     /// What has it instead that isn't on the page.
     pick: Option<Own>,
     fields: BTreeMap<String, String>,
@@ -282,6 +284,7 @@ impl Shell {
             page: page.clone(),
             focus: None,
             gone: None,
+            led: None,
             pick: None,
             fields: BTreeMap::new(),
             field_marked: Selection::default(),
@@ -418,11 +421,20 @@ impl Shell {
         }
         self.welcomed |= page == Page::About;
         self.page = page;
-        (self.focus, self.pick, self.sliding) = (None, None, None);
+        (self.focus, self.pick, self.gone, self.sliding) = (None, None, None, None);
         (self.pull, self.bar) = Default::default();
         self.scrolled.clear();
         self.held = None;
         (self.over, self.pressed) = Default::default();
+    }
+
+    /// Go to a page that the system has open now. Unless someone just asked for it, what they were
+    /// on is gone.
+    fn led_to(&mut self, page: Page) {
+        let on = self.focus.is_some() || self.pick.is_some() || self.gone.is_some();
+        let asked = self.led.take().is_some_and(|led| led == page);
+        self.show(page);
+        self.gone = (on && !asked).then_some(0);
     }
 
     /// Follow changes in state, such as an agent opening a view.
@@ -431,13 +443,13 @@ impl Shell {
         if opened_at(state, self.screen) != self.seen_open {
             self.seen_open = opened_at(state, self.screen);
             match state.open_on(self.screen) {
-                Some(v) => self.show(Page::View(v.into())),
-                None if matches!(self.page, Page::View(_)) => self.show(Page::Home),
+                Some(v) => self.led_to(Page::View(v.into())),
+                None if matches!(self.page, Page::View(_)) => self.led_to(Page::Home),
                 None => {}
             }
         }
         if matches!(&self.page, Page::View(v) if !state.views.contains_key(v)) {
-            self.show(Page::Home);
+            self.led_to(Page::Home);
         }
         let view = match &self.page {
             Page::View(name) => state.views.get(name).filter(|v| v.is_app()).map(|v| (name, v)),
@@ -463,6 +475,7 @@ impl Shell {
     fn go(&mut self, page: Page) -> Option<Intent> {
         self.agent.set_open(false);
         if let Page::View(name) = page {
+            self.led = Some(Page::View(name.clone()));
             return Some(Intent::User(Command::ViewOpen { name, screen: None }));
         }
         if self.page == page {
@@ -522,8 +535,13 @@ impl Shell {
         self.sync(state);
         self.caret_ms = 0;
         // A button that is gone has no focus, but what was meant to press it isn't for the prompt.
-        if !matches!(key, Key::Enter | Key::Char(' ')) {
-            self.pick.take_if(|own| matches!(own, Own::Agent(touch) if self.agent.button(touch).is_none()));
+        if self.pick.take_if(|own| matches!(own, Own::Agent(touch) if self.agent.button(touch).is_none())).is_some() {
+            self.gone = Some(self.scene.hits.len());
+        }
+        match key {
+            Key::Enter | Key::Char(' ') if self.gone.is_some() => return None,
+            Key::Char(_) | Key::Backspace | Key::Edit(_) | Key::Esc | Key::Agent => self.gone = None,
+            _ => {}
         }
         if let Some(i) = self.play(key) {
             return Some(i);
@@ -772,7 +790,7 @@ impl Shell {
         self.welcomed = true;
         self.prompt = text.into();
         self.marked = Selection::at(text.len());
-        (self.focus, self.pick, self.playing, self.notice, self.caret_ms) = (None, None, false, None, 0);
+        (self.focus, self.pick, self.gone, self.playing, self.notice, self.caret_ms) = (None, None, None, false, None, 0);
     }
 
     /// Show someone around, starting at Home.
@@ -873,6 +891,11 @@ impl Shell {
                 None
             }
             Target::Button { action, .. } | Target::Canvas { action, .. } => {
+                self.led = match action["do"].as_str() {
+                    Some("view.open") => action["name"].as_str().map(|n| Page::View(n.into())),
+                    Some("view.close") => Some(Page::Home),
+                    _ => None,
+                };
                 if state.tour.is_some() {
                     self.agent.read();
                 }
@@ -924,7 +947,7 @@ impl Shell {
 
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
-        self.caret_ms = 0;
+        (self.caret_ms, self.gone) = (0, None);
         let before = self.clicked.take();
         // A finger that came down on something else than what is here now meant that.
         if core::mem::take(&mut self.hand.caught) || !self.tapped(x, y) {
@@ -1031,9 +1054,11 @@ impl Shell {
                 }
             }
             Touch::Stop(turn) => return Some(Intent::User(Command::CancelTurn { turn })),
-            Touch::Close => {
-                self.agent.hush();
-                self.notice = None;
+            Touch::Close(what) => {
+                // A notice is in front of what the agent said, which still has to be read.
+                if self.notice.take_if(|n| *n == what).is_none() {
+                    self.agent.put_away(&what);
+                }
             }
             Touch::Elsewhere => {}
         }
@@ -1186,7 +1211,7 @@ impl Shell {
     fn typing(&self) -> bool {
         match self.focus {
             Some(i) => matches!(self.scene.hits.get(i), Some(Hit { target: Target::Input { .. }, .. })),
-            None => !self.playing && self.pick.is_none(),
+            None => !self.playing && self.pick.is_none() && self.gone.is_none(),
         }
     }
 
@@ -1386,7 +1411,7 @@ impl Shell {
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
-            active: self.focus.is_none() && self.pick.is_none() && !self.playing,
+            active: self.focus.is_none() && self.pick.is_none() && self.gone.is_none() && !self.playing,
             pick: self.pick.as_ref().and_then(|own| if let Own::Agent(touch) = own { Some(touch) } else { None }),
             lit: self.lit,
             caret: self.caret_shown(),
@@ -1487,7 +1512,7 @@ impl Shell {
         self.content = Rect::new((full.w - w) / 2, top, w, full.h - top);
         let mut scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);
         if self.scene_page != self.page {
-            self.gone = None;
+            // What had the focus went with its page.
         } else if let Some(i) = self.focus.filter(|_| old != self.tree || !scene.hits.iter().map(|h| &h.target).eq(self.scene.hits.iter().map(|h| &h.target))) {
             let (old, new) = (Things::of(&self.scene), Things::of(&scene));
             self.focus = old.follow(i, &new);

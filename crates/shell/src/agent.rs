@@ -1,7 +1,7 @@
 //! The agent's own layer, always on top: the pill you talk to, what it just
 //! said, and the conversation that the pill grows into. Only this is glass.
 use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State};
 use fos_ui::{breaks, span, stops, unfocus, wrap, wrap_well, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
@@ -90,6 +90,8 @@ pub struct Agent {
     stops: Option<u64>,
     /// The bubble has a warning of the system's.
     warns: bool,
+    /// What it says that has to be put away.
+    problem: String,
     panel: Rect,
     bubble_at: Rect,
     /// The page dimmed and out of focus, for behind an open conversation.
@@ -232,13 +234,18 @@ pub enum Touch {
     Send,
     Stop(u64),
     /// Put away what the bubble says.
-    Close,
+    Close(String),
     /// The conversation itself.
     Talk,
     Page(Page),
     /// Undo what this request changed.
     Undo(u64),
     Offer(Offer),
+}
+
+/// Two that say the same are two.
+fn about(item: &ChatItem) -> String {
+    format!("{} {}", item.at, item.text)
 }
 
 impl Touch {
@@ -255,7 +262,7 @@ impl Touch {
             Touch::Switch => "Open the conversation".into(),
             Touch::Send => "Send".into(),
             Touch::Stop(_) => "Stop".into(),
-            Touch::Close => "Dismiss".into(),
+            Touch::Close(_) => "Dismiss".into(),
             Touch::Undo(_) => UNDO.into(),
             Touch::Page(page) => page.name().into(),
             Touch::Offer(offer) => offer.label().into(),
@@ -324,6 +331,7 @@ impl Agent {
             close: None,
             stops: None,
             warns: false,
+            problem: String::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
             far: Vec::new(),
@@ -351,6 +359,13 @@ impl Agent {
     /// Stop saying what it said. True if there was something.
     pub fn hush(&mut self) -> bool {
         core::mem::take(&mut self.said_ms) > 0
+    }
+
+    /// Put away this, and not what came after it.
+    pub fn put_away(&mut self, what: &str) {
+        if self.said.as_ref().is_some_and(|item| about(item) == what) {
+            self.hush();
+        }
     }
 
     /// The person went on, so only a problem still has to be read.
@@ -426,7 +441,7 @@ impl Agent {
         all.extend(turns.iter().map(|turn| (place(*turn), Touch::Undo(*turn))));
         if self.bubble.target() > 0 && !self.open {
             all.extend(self.undo.iter().map(|(r, turn)| (*r, Touch::Undo(*turn))));
-            all.extend(self.close.map(|r| (r, Touch::Close)));
+            all.extend(self.close.map(|r| (r, Touch::Close(self.problem.clone()))));
             all.extend(self.offers.iter().map(|(r, offer)| (*r, Touch::Offer(offer.clone()))));
         }
         let p = self.panel;
@@ -477,7 +492,7 @@ impl Agent {
         let bubble = self.bubble_has(x, y);
         if bubble {
             // What only the bubble says isn't in the conversation.
-            return if self.warns { Touch::Close } else { Touch::Switch };
+            return if self.warns { Touch::Close(self.problem.clone()) } else { Touch::Switch };
         }
         match () {
             _ if !self.panel.contains(x, y) => Touch::Elsewhere,
@@ -681,6 +696,7 @@ impl Agent {
             }
             _ => (None, t.text),
         };
+        self.problem = talk.notice.map(String::from).or(said.map(about)).unwrap_or_default();
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let shown = !self.open && (text.is_some() || hint.is_some());
         // It waits until the words of the conversation are gone.
