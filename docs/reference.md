@@ -220,7 +220,7 @@ The page fills the screen, and the agent is a layer on top of it.
   a clock, and drawings and colours move all the time in some apps, so those don't count. A finger on a page that still moves only stops it.
 - Space and Enter press what has the focus. The only button of its name, such as "Next", keeps it
   whatever the page around it says, also if only that one says something else then. One of several with the same name keeps it only while all else that
-  is written on the page stays the same and where it was, as for a press. Otherwise nothing has it, and Tab goes on from
+  is written on the page stays the same and exactly where it was, as for a press. Otherwise nothing has it, and Tab goes on from
   there. If buttons are the items themselves and only one of them says something else, that's taken for
   a switch. Enter for a
   button that is gone, also with its page, does nothing, even if there is something in the prompt. Other letters go to the agent, unless you are in an input.

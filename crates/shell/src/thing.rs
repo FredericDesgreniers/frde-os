@@ -146,17 +146,15 @@ impl<'a> Things<'a> {
 }
 
 /// Whether nothing on a page changed or moved, but for numbers that went on, such as a clock.
-/// Something else on it is `wider` now by this much.
-fn same(old: &[Said], new: &[Said], wider: i32) -> bool {
+fn same(old: &[Said], new: &[Said]) -> bool {
     let pairs = || old.iter().zip(new);
     // What was elsewhere and isn't there now didn't go on. It moved.
     let moved = |b: &Said| pairs().any(|(o, n)| o.text == b.text && n.text != b.text);
-    // A number that got wider only moves what is beside it, and by no more than that.
-    let wider = wider + pairs().map(|(a, b)| (a.rect.w - b.rect.w).abs()).sum::<i32>();
-    old.len() == new.len() && pairs().all(|(a, b)| {
-        let text = a.text == b.text || wordy(&a.text) == wordy(&b.text) && !moved(b);
-        text && a.icon == b.icon && a.at.1 == b.at.1 && (a.at.0 - b.at.0).abs() <= wider
-    })
+    let stayed = |a: &Said, b: &Said| a.text == b.text && a.at.0 == b.at.0;
+    // One that got wider can begin further to the left, by no more than that.
+    let went_on = |a: &Said, b: &Said| a.text != b.text && wordy(&a.text) == wordy(&b.text) && !moved(b)
+        && (a.at.0 - b.at.0).abs() <= (a.rect.w - b.rect.w).abs();
+    old.len() == new.len() && pairs().all(|(a, b)| a.icon == b.icon && a.at.1 == b.at.1 && (stayed(a, b) || went_on(a, b)))
 }
 
 impl Thing {
@@ -170,14 +168,13 @@ impl Thing {
     /// number may have gone on by itself, such as a clock.
     pub fn still(&self, now: &Thing) -> bool {
         let Does::Call(_) = self.does else { return self.does == now.does };
-        self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign && same(&self.page, &now.page, 0)
+        self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign && same(&self.page, &now.page)
     }
 
     /// Whether a page went on by itself all around this one.
     fn around_is_still(&self, now: &Thing) -> bool {
         let around = |t: &Thing| [&t.page[..t.on.start], &t.page[t.on.end..]].concat();
-        let own = |t: &Thing| t.page[t.on.clone()].iter().map(|s| s.rect.w).sum::<i32>();
-        self.on.start == now.on.start && same(&around(self), &around(now), (own(self) - own(now)).abs())
+        self.on.start == now.on.start && same(&around(self), &around(now))
     }
 
     /// Whether a tap that began on this picture or text may end on it. Around those, anything can

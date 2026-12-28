@@ -3545,8 +3545,18 @@ fn the_focus_follows_what_it_is_on() {
     let names = "let state = {all: ['Tea', 'Milk', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
         function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200], children: [...state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
             ...state.all.map(t => ({type: 'button', label: 'Go', action: () => { state.gone.push(t) }}))]} }";
+    // The same in columns that are narrower than how much wider a number can get.
+    let narrow = names.replace("200, 200, 200], children: [", "40, 40, 40], gap: 0, children: [").replace("['Tea', 'Milk', '']", "['A', 'B', '']");
+    // Names that only move up or down, beside a button that stays.
+    let down = "let state = {all: ['Tea', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'row', align: 'start', children: [{type: 'column', children: state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20})},
+            ...[0, 1].map(i => ({type: 'button', label: 'Go', action: () => { state.gone.push(state.all[i]) }}))]} }".to_string();
     for (code, tabs, then, pressed) in [
         (names, 1, vec!["", "Tea", "Milk"], None),
+        (&narrow, 2, vec!["", "A", "B"], None),
+        (&narrow, 2, vec!["A", "B", ""], Some("B")),
+        (&down, 1, vec!["", "Tea"], None),
+        (&down, 1, vec!["Tea", ""], Some("Tea")),
         (names, 2, vec!["Tea", "Milk", ""], Some("Milk")),
         (some, 1, vec!["Tea!", "Eggs", "Milk"], None),
         (some, 1, vec!["Tea", "Milk"], Some("Tea")),
@@ -3564,7 +3574,7 @@ fn the_focus_follows_what_it_is_on() {
     ] {
         // The same goes with a clock on the page, and for every way to press it.
         let clock = code.replace("state.all = w.all", "state.all = w.all; state.at++").replace("let state = {", "let state = {at: 1, ").replace("function view()", "function rest()")
-            + " function view() { return {type: 'box', children: [{type: 'text', text: 'Updated at 10:0' + state.at}].concat(rest())} }";
+            + " function view() { return {type: 'box', children: [{type: 'text', text: 'Updated ' + (state.at === 1 ? 0 : 1048576) + ' times'}].concat(rest())} }";
         for (code, how) in [code, &clock].into_iter().flat_map(|c| ["key", "choose", "press", "tap"].map(|how| (c, how))) {
             let mut d = Desk::new("All", code);
             d.draw();
@@ -3596,8 +3606,8 @@ fn the_focus_follows_what_it_is_on() {
     }
 
     // It says something else, as a switch does, but the names above moved too.
-    let switch = "let state = {all: ['Tea', 'Milk', ''], on: ['On', 'Off', 'On', 'Off'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all; state.on[1] = 'On' }}};
-        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200, 200], children: [...[...state.all, 'All'].map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+    let switch = "let state = {all: ['Tea', 'Milk', ''], on: ['Switched on', 'Off', 'Switched on', 'Off'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all; state.on[1] = 'Switched on' }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [60, 60, 60, 60], gap: 0, children: [...[...state.all, 'All'].map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
             ...state.on.map((s, i) => ({type: 'button', label: s, action: () => { state.gone.push(i) }}))]} }";
     for (then, pressed) in [(["", "Tea", "Milk"], vec![]), (["Tea", "Milk", ""], vec![1])] {
         let mut d = Desk::new("All", switch);
