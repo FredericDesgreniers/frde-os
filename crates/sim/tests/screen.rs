@@ -4459,7 +4459,7 @@ fn an_agent_knows_how_far_the_markers_are() {
     let mut run = |what: fos_json::Value| {
         let out = rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
         assert!(matches!(out, Outcome::Done(_)), "{out:?}");
-        model_request(rt.state(), &[], 0)["open_view_maps"].clone()
+        model_request(rt.state(), &[], 0, None, fos_json::Value::Null)["open_view_maps"].clone()
     };
     let save = |tree: fos_json::Value| fos_json::json!({"do": "view.save", "name": "Montreal", "tree": tree});
     let pins = fos_json::json!([{"at": [45.5032, -73.5711]}, {"at": [45.5075, -73.554], "label": "Old Port"}]);

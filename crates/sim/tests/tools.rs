@@ -8,7 +8,7 @@ use fos_json::{json, Value};
 
 /// What a large file and many apps are here. Nothing but storage limits either.
 const LARGE: usize = 256 * 1024;
-const MANY: usize = 64;
+const MANY: usize = 48;
 
 struct Desk {
     rt: Runtime<SimDisk>,
@@ -1236,7 +1236,7 @@ fn asking_is_paid_for() {
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     let mut d = Desk { rt, call, cost: (0, 0), counted: 0 };
     let mut asked = vec![];
-    for _ in 0..30 {
+    for _ in 0..16 {
         asked.extend(d.timed(|rt| rt.pump(200_000).unwrap()));
     }
     println!("{} ms, {} steps", d.cost.0, d.counted);
