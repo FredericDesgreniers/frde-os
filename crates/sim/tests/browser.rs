@@ -283,6 +283,69 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
     }
 }
 
+/// Start again with this app open, as often as there are names.
+fn with_app(p: &mut Page, names: &[&str], code: &str) {
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()) }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
+        assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
+    }
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+}
+
+/// The app says when its page was made. That it goes on watching is no reason to make it again.
+#[test]
+fn watching_costs_no_drawing() {
+    let mut p = Page::new(6);
+    with_app(&mut p, &["App"], "let state = {heard: 0};
+        const watch = () => os({do: 'web.request', method: 'GET', url: 't3://threads', tag: 'w', watch: true}); watch();
+        function event(e) { if (e.type === 'web') { state.heard++; watch() } }
+        function view() { return {type: 'text', text: `made at ${now()}`} }");
+    let made = |p: &mut Page| p.m().words().iter().find(|w| w.text.starts_with("made at")).map(|w| w.text.clone()).expect("the page");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    // At the start of a second, because the clock on the screen is drawn with the next one.
+    while p.up % 1000 > 16 {
+        p.step().unwrap();
+    }
+    let before = made(&mut p);
+    let (id, r) = p.waiting.pop().unwrap();
+    assert!(r.url.ends_with("/t3"));
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
+    p.step().unwrap();
+    let news = made(&mut p);
+    assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn at once");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    p.step().unwrap();
+    assert!(p.up % 1000 > 200, "it began to wait again");
+    assert_eq!(made(&mut p), news);
+}
+
+/// With more to watch than there is room for, the page has only as many requests as there are places.
+#[test]
+fn who_made_way_asks_nothing() {
+    let mut p = Page::new(6);
+    with_app(&mut p, &["One", "Two"], "for (let n = 0; n < 20; n++) os({do: 'web.request', method: 'GET', url: `t3://threads?${n}`, tag: `${n}`, watch: true});
+        function view() { return [] }");
+    let mut gone = None;
+    while gone.is_none() {
+        p.step().unwrap();
+        assert!(p.up < 60_000, "somebody makes way");
+        let waits: Vec<u64> = p.waiting.iter().map(|(id, _)| *id).collect();
+        gone = waits.into_iter().find(|id| !p.m().state().awaited(*id));
+    }
+    // The page's answer that nothing is new comes too late, and is nobody's.
+    let asked = |p: &Page, id| p.waiting.iter().filter(|(i, _)| *i == id).count();
+    let (id, before) = (gone.unwrap(), asked(&p, gone.unwrap()));
+    p.step().unwrap();
+    p.event(Event::Answer { id, status: 204, headers: vec![], truncated: false }, b"").unwrap();
+    p.step().unwrap();
+    p.step().unwrap();
+    assert_eq!(asked(&p, id), before);
+}
+
 /// Other sites are never contacted, and the agent hears why.
 #[test]
 fn only_sites_that_allow_it_are_reached() {

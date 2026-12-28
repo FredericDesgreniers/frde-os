@@ -1060,6 +1060,10 @@ impl State {
             }
             Body::EffectRetry { id, not_before, .. } => {
                 if let Some(e) = self.effects.get_mut(id) {
+                    // Whoever could watch this long wasn't failing, also when it only made way for others.
+                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since + WATCH_TURN_MS) {
+                        e.attempts = 1;
+                    }
                     e.state = EffectState::Waiting { not_before: *not_before };
                 }
             }

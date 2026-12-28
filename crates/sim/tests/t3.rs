@@ -1324,6 +1324,53 @@ fn many_watch_at_once() {
     assert!((100..=400).contains(&often), "{often}");
 }
 
+/// Nothing is ever new for any of them, so only taking turns gets each a place. Making way isn't a failure,
+/// and doesn't happen when other requests would take the place.
+#[test]
+fn everyone_gets_a_turn_to_watch() {
+    let mut rt = runtime(7);
+    let code = "const ask = (n, watch) => os({do: 'web.request', method: 'GET', url: watch ? `t3://threads?${n}` : `https://a.test/${n}`, tag: `${n}`, watch});
+        const actions = {ask: {about: 'ask', run(w) { for (let n = w.from; n < w.from + 20; n++) ask(n, w.watch) }}};
+        function view() { return [] }";
+    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| {
+        let done = rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    };
+    submit(&mut rt, NOW, json!({"do": "view.save", "name": "W", "code": code}));
+    let ask = |rt: &mut Runtime<SimDisk>, now: u64, from: u64, watch: bool| submit(rt, now, json!({"do": "app.run", "name": "W", "action": "ask", "with": {"from": from, "watch": watch}}));
+    let watching = |rt: &Runtime<SimDisk>| rt.state().effects.values().filter(|e| e.kind.watches() && matches!(e.state, fos_harness::EffectState::Running { .. })).count();
+    for from in [0, 20, 40, 60, 80] {
+        ask(&mut rt, NOW, from, true);
+    }
+    let mut now = NOW;
+    let mut last = std::collections::BTreeMap::new();
+    let mut longest = 0;
+    while now < NOW + 300_000 {
+        now += 50;
+        for s in rt.pump(now).unwrap() {
+            let before = last.insert(s.id, now).unwrap_or(NOW);
+            longest = longest.max(now - before);
+        }
+    }
+    assert_eq!(last.len(), 100, "each had a turn");
+    assert!(last.values().all(|at| now - at < 60_000) && longest < 60_000, "and again soon: {longest}");
+    // The connection of one breaks. It's tried again as soon as after a first failure.
+    let (id, _) = last.iter().max_by_key(|(_, at)| **at).unwrap();
+    rt.effect_done(now, *id, EffectResult::Failed("the cable is out".into())).unwrap();
+    let fos_harness::EffectState::Waiting { not_before } = rt.state().effects[id].state else { panic!("it waits") };
+    assert!(not_before - now <= 8000, "{}", not_before - now);
+    // More ordinary requests than there are places, and none is answered.
+    let before = watching(&rt);
+    for from in [100, 120, 140, 160, 180] {
+        ask(&mut rt, now, from, false);
+    }
+    for _ in 0..1200 {
+        now += 50;
+        rt.pump(now).unwrap();
+        assert!(watching(&rt) >= before.min(31), "{} watch, and {before} did", watching(&rt));
+    }
+}
+
 /// After a power cut, what T3 Code does only once is sent again. What a website may do twice isn't.
 #[test]
 fn only_threads_are_told_again() {
