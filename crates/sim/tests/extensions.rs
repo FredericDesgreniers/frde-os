@@ -701,7 +701,7 @@ fn whatever_is_accepted_can_be_saved() {
     let zeros = |n: usize| "\u{1}".repeat(n);
     let app = "const many = n => String.fromCharCode(1).repeat(n); let kept = '';
 const actions = {
-  code: {about: 'c', run() { os({do: 'view.save', name: 'x', code: '//' + many(1900000)}) }},
+  code: {about: 'c', run() { os({do: 'view.save', name: 'x', code: 'function view() { return [] } //' + many(1900000)}) }},
   keep: {about: 'k', run() { kept += many(100000) }},
   fail: {about: 'f', run() { throw new Error(many(3000000)) }},
   post: {about: 'p', run() { os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: many(300000)}) }},
@@ -712,7 +712,7 @@ const actions = {
     let area = fos_log::Log::open(big().into_device()).ok().unwrap().log.capacity_bytes() as usize;
     for (n, greedy) in [
         run("code"), run("keep"), run("fail"), run("post"),
-        json!({"do": "view.save", "name": "#", "code": format!("//{}", zeros(100_000))}),
+        json!({"do": "view.save", "name": "#", "code": format!("function view() {{ return [] }} //{}", zeros(100_000))}),
         json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "headers": headers}),
         json!({"do": "web.request", "method": "POST", "url": "https://a.test/#", "body": zeros(50_000)}),
         json!({"do": "message.send", "to": "sam", "body": "\n".repeat(8000) + "."}),
