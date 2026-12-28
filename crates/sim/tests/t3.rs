@@ -536,11 +536,9 @@ impl Desk {
                     continue;
                 }
                 let EffectKind::Web(web) = &s.kind else { panic!("{:?}", s.kind) };
-                if self.unpaired {
-                    if !web.watch {
-                        self.rt.effect_done(self.w.now, s.id, EffectResult::Answer { status: 424, body: "not paired".into(), truncated: false }).unwrap();
-                        continue;
-                    }
+                if self.unpaired && !web.watch {
+                    self.rt.effect_done(self.w.now, s.id, EffectResult::Answer { status: 424, body: "not paired".into(), truncated: false }).unwrap();
+                    continue;
                 }
                 let ask = Ask { method: web.method.clone(), url: web.url.clone(), body: web.body.clone(), watch: web.watch };
                 let ticket = self.w.bridge.ask(self.w.now, &ask);

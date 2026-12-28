@@ -4124,7 +4124,7 @@ fn the_foot_of_a_page_stays() {
     }
     assert!(find(&mut d, 0xff0000).0.is_some(), "the start can be reached");
     // A press goes to what is seen there.
-    let press = d.shell.click(W / 2, top - 45, d.rt.state());
+    let press = d.shell.click(W / 4, top - 45, d.rt.state());
     d.carry_out(press);
     let near = d.data("Talk")["got"][0].as_i64().unwrap();
     assert!((5..39).contains(&near), "{near}");

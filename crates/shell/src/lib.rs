@@ -1011,7 +1011,7 @@ impl Shell {
             self.came = true;
             let on_foot = self.foot_height() > 0 && self.scene.foot.is_some_and(|f| hit.rect.y >= f);
             // The foot is always in sight, so only on the page itself can it run away.
-            self.tapped_at = Some(hit.rect).filter(|_| !on_foot);
+            self.tapped_at = (!on_foot).then_some(hit.rect);
             // What someone just sent is at the end, wherever they were reading.
             if on_foot && matches!(hit.target, Target::Button { main: true, .. }) {
                 self.scroll.aim(self.ends_page());
