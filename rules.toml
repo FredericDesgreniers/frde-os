@@ -412,9 +412,44 @@ test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
 [[rule]]
 rule = "Files that were made from an erased one go with it"
 file = "crates/harness/src/state.rs"
-code = "made.iter().for_each(|p| self.set_file(p, None));"
+code = "self.set_file(&made, None);"
 without = "_ = made;"
 test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
+
+[[rule]]
+rule = "Whatever quotes a file may quote what that was made from"
+file = "crates/harness/src/tools.rs"
+code = "quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));"
+without = "if !quoted.contains(path) { quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned())) }"
+test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "What comes late doesn't quote what went with an erased file"
+file = "crates/harness/src/state.rs"
+code = "self.turns.values_mut().for_each(|t| t.forget(&made));"
+without = ""
+test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "Apps that read a file which goes with an erased one are asked again"
+file = "crates/harness/src/runtime.rs"
+code = "if let Body::EraseStarted { path } = &ev.body { self.state.made_from(path) } else { vec![] }"
+without = "Vec::<String>::new()"
+test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "What a file was made from is known of its past too"
+file = "crates/harness/src/runtime.rs"
+code = "self.quoted.borrow_mut().extend(f.of.iter().cloned());"
+without = ""
+test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "An answer that was edited doesn't need its past"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.files.get(&path).is_none_or(|f| f.of.is_empty())"
+without = "true"
+test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
 [[rule]]
 rule = "They go from history too"
@@ -907,7 +942,7 @@ test = "crates/sim/tests/tools.rs asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.rs"
-code = "self.learned.retain(|_, l| !l.old && !l.has_read(path));"
+code = "self.learned.retain(|_, l| !l.old && !gone.iter().chain([path]).any(|p| l.has_read(p)));"
 without = ""
 test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
 
@@ -1378,6 +1413,13 @@ file = "crates/harness/src/state.rs"
 code = "matches!(f, File { fetched: true, .. })"
 without = "true"
 test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
+
+[[rule]]
+rule = "What an app that is tried out did, and isn't told, is counted"
+file = "crates/harness/src/tools.rs"
+code = "others > 0"
+without = "false"
+test = "crates/sim/tests/tools.rs trying_out_leaves_nothing_out_in_silence"
 
 [[rule]]
 rule = "What is left out for the model is said"

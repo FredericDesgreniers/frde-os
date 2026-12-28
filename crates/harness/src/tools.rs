@@ -159,9 +159,10 @@ fn find_in(path: &str, content: &str, text: &str, from: usize) -> String {
 /// Remember that a file may be quoted now, and with it those that it may quote itself.
 pub fn quote(s: &State, quoted: &Quoted, path: &str) {
     let mut quoted = quoted.borrow_mut();
+    // Its name can be there already, without these.
+    quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
     if !quoted.contains(path) {
         quoted.insert(path.into());
-        quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
     }
 }
 
@@ -514,17 +515,18 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
     let more = |_| "there is too much to tell about this: give fewer inputs".to_string();
     let (mut app, did) = App::start(code, saved, host)?;
     write!(out, "- it starts.").map_err(more)?;
-    tell(host, &did.commands, &did.printed, out).map_err(more)?;
+    tell(host, &did.commands, 0, &did.printed, out).map_err(more)?;
     let start = host.steps.get();
     for trial in inputs {
         let (input, times) = trial.input()?;
         let before = app.vars.clone();
-        let (mut commands, mut printed, mut answer) = (Vec::new(), String::new(), None);
+        let (mut commands, mut others, mut printed, mut answer) = (Vec::new(), 0, String::new(), None);
         let times = times.min(MAX_TICKS);
         write!(out, "\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() }).map_err(more)?;
         for _ in 0..times {
             let did: Did = app.input(host, input.clone())?;
             answer = did.answer;
+            others += did.commands.len();
             commands.extend(did.commands.into_iter().take(20usize.saturating_sub(commands.len())));
             printed += cut(&did.printed, 2000usize.saturating_sub(printed.len())).as_str();
             if host.steps.get() - start > TRIAL_COST || host.steps.get() > MAX_WORK {
@@ -535,14 +537,14 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         if let Some(answer) = answer {
             write!(out, " It answers {}.", fos_app::start(&answer, 4000)).map_err(more)?;
         }
-        tell(host, &commands, &printed, out).map_err(more)?;
+        tell(host, &commands, others - commands.len(), &printed, out).map_err(more)?;
     }
     let shown = app.view(host)?;
     write!(out, "\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000)).map_err(more)?;
     Ok(())
 }
 
-fn tell(host: &Noting, commands: &[Value], printed: &str, out: &mut Start) -> core::fmt::Result {
+fn tell(host: &Noting, commands: &[Value], others: usize, printed: &str, out: &mut Start) -> core::fmt::Result {
     for c in commands {
         let wrong = parse_command(c).err().map_or(String::new(), |e| {
             // It may name a file where no name should be.
@@ -550,6 +552,9 @@ fn tell(host: &Noting, commands: &[Value], printed: &str, out: &mut Start) -> co
             format!(", which isn't right: {e}")
         });
         write!(out, " It gives {}{wrong}.", brief(c, host))?;
+    }
+    if others > 0 {
+        write!(out, " It gives {others} more after these.")?;
     }
     if !printed.is_empty() {
         write!(out, " It prints: {}", printed.trim_end())?;

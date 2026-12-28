@@ -1085,8 +1085,10 @@ impl State {
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
                 self.turns.values_mut().for_each(|t| t.forget(path));
                 // Nor does anyone need an answer that may repeat it.
-                let made: Vec<String> = self.files.iter().filter(|(_, f)| about(&f.of, path)).map(|(p, _)| p.clone()).collect();
-                made.iter().for_each(|p| self.set_file(p, None));
+                for made in self.made_from(path) {
+                    self.set_file(&made, None);
+                    self.turns.values_mut().for_each(|t| t.forget(&made));
+                }
                 self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
             }
             Body::Erased { path } => {
@@ -1252,6 +1254,11 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Files that may repeat what this one says. They go when it's erased.
+    pub(crate) fn made_from(&self, path: &str) -> Vec<String> {
+        self.files.iter().filter(|(_, f)| about(&f.of, path)).map(|(p, _)| p.clone()).collect()
     }
 
     /// The event that made a file or view what it is, if there is one.

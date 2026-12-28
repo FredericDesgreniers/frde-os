@@ -553,7 +553,7 @@ Work:
 - `run` runs a script once, in the language of the apps. The commands that it gives run after it ends, and
   none do if it fails. `app.try` uses an app without anything happening, and tells what each input does.
 - Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
-- One step does only so much work, about 3 seconds of it, and writes 4 MB, or one thing that is larger. So nothing
+- One step does only so much work, about 3 seconds of it, and writes 32 MB, or one thing that is larger. So nothing
   else waits long. The rest is refused, and goes in the next step.
 - However much apps do, a request to the model waits for them at most twice. What an app can
   do is then left out if it isn't known yet, and the model is told so.

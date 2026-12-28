@@ -281,6 +281,8 @@ impl<D: BlockDevice> Runtime<D> {
         let cause = self.cause.filter(|c| *c <= self.state.events);
         let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }) && !self.shared);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.screen, body };
+        // These go too, and afterwards nobody can tell which they were.
+        let gone = if let Body::EraseStarted { path } = &ev.body { self.state.made_from(path) } else { vec![] };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
@@ -292,7 +294,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         // It may be words of a file. These don't stay for anybody.
         if let Body::EraseStarted { path } = &ev.body {
-            self.learned.retain(|_, l| !l.old && !l.has_read(path));
+            self.learned.retain(|_, l| !l.old && !gone.iter().chain([path]).any(|p| l.has_read(p)));
         }
         if let Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
@@ -390,6 +392,7 @@ impl<D: BlockDevice> Runtime<D> {
         let when = format!("event {}, on {}", s.events, date(s.now));
         if let Some(path) = file {
             let f = s.files.get(&path).ok_or(format!("{path} didn't exist at {when}"))?;
+            self.quoted.borrow_mut().extend(f.of.iter().cloned());
             let (place, shown) = part(&f.content, which);
             return Ok(format!("{path} at {when} contained{place}:\n{shown}"));
         }
@@ -570,7 +573,9 @@ impl<D: BlockDevice> Runtime<D> {
         let same = old[start..].bytes().rev().zip(content[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
         let end = old.ceil_char_boundary(old.len() - same).max(old.len() + content.ceil_char_boundary(content.len() - same) - content.len());
         let text = &content[start..content.len() + end - old.len()];
-        let body = if text.len() + 100 < content.len() {
+        // One that was made from another keeps nothing of its past when that is erased, so it can't be told as a change to that.
+        let own = self.state.files.get(&path).is_none_or(|f| f.of.is_empty());
+        let body = if own && text.len() + 100 < content.len() {
             Body::FileEdited { path, start, end, text: text.into() }
         } else {
             Body::FileWritten { path, content: content.into(), fetched: false, of: vec![] }

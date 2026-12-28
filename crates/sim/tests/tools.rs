@@ -759,6 +759,102 @@ fn what_apps_say_may_have_words_of_files() {
     }
 }
 
+/// An agent whose script asked a site about the diary, and what the file with the long answer is called.
+fn answered() -> (Desk, String) {
+    let web = json!({"do": "run", "code": "os({do: 'web.request', url: 'https://a.b/?q=' + read('diary').slice(5, 8)})"});
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [web]}).to_string())).unwrap();
+    let asked = d.rt.pump(1000).unwrap().pop().unwrap();
+    d.rt.effect_done(1000, asked.id, EffectResult::Answer { status: 200, body: format!("once {}", "xyzzy here. ".repeat(4000)), truncated: false }).unwrap();
+    let path = d.rt.state().files.keys().find(|p| p.starts_with("web/")).unwrap().clone();
+    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+    (d, path)
+}
+
+/// Whatever is done with such an answer, before or after the erase, brings nothing back.
+#[test]
+fn what_is_said_of_a_long_answer_leaves_with_the_file() {
+    let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+    for late in [false, true] {
+        for way in ["read", "find", "folder", "edit", "script", "past"] {
+            let (mut d, path) = answered();
+            let command = match way {
+                "read" => json!({"do": "file.read", "path": path, "from": 5}),
+                "find" => json!({"do": "file.find", "path": path, "text": "xyzzy here"}),
+                "folder" => json!({"do": "file.find", "path": "web", "text": "xyzzy here"}),
+                "edit" => json!({"do": "file.edit", "path": path, "old": "xyzzy here. xyzzy", "new": "b"}),
+                "script" => json!({"do": "run", "code": format!("print(read('{path}'))")}),
+                _ => {
+                    let event = d.rt.state().events;
+                    // Another request, which has seen nothing of all this.
+                    let reply = json!({"commands": [{"do": "file.delete", "path": path}], "done": true});
+                    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
+                    assert!(d.rt.state().turns.is_empty());
+                    d.rt.submit(1000, Actor::User, Command::Prompt { text: "what was there?".into() }).unwrap();
+                    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+                    json!({"do": "history.read", "event": event, "file": path})
+                }
+            };
+            if late {
+                erase(&mut d);
+            }
+            let said = d.give(command);
+            if !late {
+                assert!(said.contains("xyzzy") || way == "edit", "{way}: {said:.300}");
+                erase(&mut d);
+            }
+            let mut now = 1000;
+            while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                now += 10;
+                assert!(now < 2_000_000, "erasing never ends");
+                drop(d.rt.pump(now).unwrap());
+            }
+            let turns = fos_json::to_string(&d.rt.state().turns);
+            assert!(!turns.contains("xyzzy"), "{way}, late: {late}");
+            assert!(!d.rt.into_device().holds("xyzzy"), "{way}, late: {late}: it's still on the disk");
+        }
+    }
+
+    // What an app read as it started, and says of itself.
+    let (mut d, path) = answered();
+    let app = format!("const w = (read('{path}') || 'nothing').slice(5, 10); const actions = {{look: {{about: 'has ' + w, run() {{}}}}}}; function view() {{ return ['x'] }}");
+    d.step(json!([{"do": "view.save", "name": "R", "code": app}]));
+    assert_eq!(d.call.request["actions"]["R"]["look"], "has xyzzy");
+    erase(&mut d);
+    for _ in 0..2 {
+        d.step(json!([{"do": "theme.set", "name": "light"}]));
+        assert_eq!(d.call.request["actions"]["R"]["look"], "has ng");
+    }
+
+    // One that was changed is someone's own. It stays, and so does what it was since then.
+    let (mut d, path) = answered();
+    d.step(json!([{"do": "file.edit", "path": path, "old": "once ", "new": "twice "}]));
+    let event = d.rt.state().events;
+    d.step(json!([{"do": "file.write", "path": path, "content": "mine"}]));
+    erase(&mut d);
+    let mut now = 1000;
+    while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        now += 10;
+        drop(d.rt.pump(now).unwrap());
+    }
+    assert_eq!(d.file(&path), "mine");
+    // What the agent does before it hears of the erase may still have its words.
+    d.step(json!([{"do": "plan", "text": "look back"}]));
+    let was = d.give(json!({"do": "history.read", "event": event, "file": path}));
+    assert!(was.contains("twice xyzzy"), "{was:.300}");
+}
+
+/// An agent would think that its app stops after those that it hears of.
+#[test]
+fn trying_out_leaves_nothing_out_in_silence() {
+    let mut d = Desk::new(&[]);
+    let code = "let n = 0; let every = 100; function tick() { n++; os({do: 'message.send', to: 'Sam', body: 'number ' + n}) } function view() { return ['x'] }";
+    for (ticks, others) in [(20, None), (30, Some("It gives 10 more after these.")), (500, Some("It gives 480 more after these."))] {
+        let said = d.give(json!({"do": "app.try", "code": code, "inputs": [{"ticks": ticks}]}));
+        assert!(others.map_or(!said.contains("more after these"), |o| said.contains(o)), "{said}");
+    }
+}
+
 /// So does what the agent hears when nobody connects the account that it needs for one.
 #[test]
 fn going_without_an_account_brings_nothing_back() {
