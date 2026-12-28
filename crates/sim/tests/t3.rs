@@ -1464,6 +1464,102 @@ fn a_thread_in_a_copy_of_its_own() {
     assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "next"}));
 }
 
+/// On a new computer someone may write what to do before there is a project. Pressing Start always says something,
+/// and what they chose stays when the project comes.
+#[test]
+fn the_first_project() {
+    let mut d = Desk::new();
+    d.w.t3.empty = true;
+    d.w.connect();
+    d.pass(2000);
+    d.press("New thread", json!({}));
+    assert!(d.shows().contains("T3 Code has no projects yet."), "{}", d.shows());
+    d.press("Full access", json!({"text": "Make a shop"}));
+    d.press("Ask first", json!({"text": "Make a shop"}));
+    d.press("Plan first", json!({"text": "Make a shop"}));
+    d.press("Project's folder", json!({"text": "Make a shop"}));
+    d.press("In a copy of its own", json!({"text": "Make a shop"}));
+    let asked = d.w.t3.messages.len();
+    d.press("Start", json!({"text": "Make a shop"}));
+    assert!(d.shows().contains("It needs a project to work in.") && d.w.t3.messages.len() == asked, "{}", d.shows());
+    // Someone adds one in T3 Code itself.
+    d.w.good(&put("t3://projects", json!({"id": "add-900", "folder": "/home/sam/site", "create": false})));
+    d.pass(1000);
+    assert!(d.shows().contains("In site") && d.shows().contains("Make a shop") && !d.shows().contains("It needs"), "{}", d.shows());
+    d.press("Start", json!({"text": "Make a shop"}));
+    d.pass(500);
+    assert_eq!(d.w.t3.messages.last().unwrap().1, "Make a shop");
+    let sent = d.w.t3.done.last().unwrap();
+    assert_eq!((&sent["runtimeMode"], &sent["interactionMode"], &sent["workspaceStrategy"]), (&json!("approval-required"), &json!("plan"), &json!({"type": "worktree", "baseRef": "main"})));
+}
+
+/// What someone chose for a thread stays when they add or choose another project. The rest is what is usual there.
+#[test]
+fn choices_go_along_to_another_project() {
+    let mut d = Desk::new();
+    let sent = |d: &Desk| { let s = d.w.t3.done.last().unwrap(); (s["runtimeMode"].as_str().unwrap().to_string(), s["interactionMode"].as_str().unwrap().to_string()) };
+    let words = json!({"text": "Tidy up"});
+    d.press("New thread", json!({}));
+    for b in ["Full access", "Ask first", "Plan first", "shop", "Add a project"] {
+        d.press(b, words.clone());
+    }
+    d.press("Add it", json!({"folder": "/home/sam/site"}));
+    d.pass(1500);
+    d.press("Start", words.clone());
+    assert_eq!(sent(&d), ("approval-required".into(), "plan".into()));
+    // Usual is one thing in shop, and another in site.
+    for b in ["All threads", "New thread", "site", "shop", "Ask first", "Full access", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("full-access".into(), "default".into()));
+    for b in ["All threads", "New thread", "shop", "site", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("approval-required".into(), "default".into()), "nobody chose more for site");
+    // An app from before this was kept has no such choices yet.
+    d.press("All threads", json!({}));
+    d.press("New thread", json!({}));
+    d.tell(json!({"do": "app.set", "name": "Threads", "values": {"fresh": {"access": "", "plan": false, "where": "folder", "branch": "", "model": null}}}));
+    for b in ["Plan first", "site", "shop", "Start"] {
+        d.press(b, words.clone());
+    }
+    assert_eq!(sent(&d), ("full-access".into(), "plan".into()));
+}
+
+/// The project that was chosen isn't always in the list, as when it was only just added. Nobody else's gets the work.
+#[test]
+fn a_chosen_project_stays() {
+    let mut d = Desk::new();
+    d.press("New thread", json!({}));
+    d.tell(json!({"do": "app.set", "name": "Threads", "values": {"state.project": "not-listed"}}));
+    d.w.t3.add("d4f00000-0000-4000-8000-000000000001", "Something else");
+    d.w.connect();
+    d.pass(2000);
+    assert_eq!(d.state()["project"], "not-listed");
+    d.press("Start", json!({"text": "Make a shop"}));
+    // The computer says what is wrong with it.
+    assert!(d.shows().contains("there's no such project"), "{}", d.shows());
+}
+
+/// Without knowing which agents there are, nothing can start. That is said, and asking again helps.
+#[test]
+fn starting_before_the_agents_are_known() {
+    let mut d = Desk::new();
+    // The program next to the machine has just started, and doesn't reach the computer yet.
+    d.host_restarts("two");
+    d.w.cut();
+    d.press("New thread", json!({}));
+    d.press("Start", json!({"text": "Make a shop"}));
+    assert!(d.shows().contains("Ask again"), "{}", d.shows());
+    d.w.connect();
+    d.pass(1000);
+    d.press("Ask again", json!({"text": "Make a shop"}));
+    assert!(!d.shows().contains("Ask again"), "{}", d.shows());
+    d.press("Start", json!({"text": "Make a shop"}));
+    d.pass(500);
+    assert_eq!(d.w.t3.messages.last().unwrap().1, "Make a shop");
+}
+
 /// The system's own agent reads threads, works with them and answers what they ask.
 #[test]
 fn what_the_agent_can_do() {

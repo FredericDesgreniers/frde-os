@@ -39,6 +39,8 @@ pub struct T3 {
     pub done: Vec<Value>,
     /// Projects that were added: the id, the title and the folder.
     pub projects: Vec<(String, String, String)>,
+    /// Whether the one that is always there isn't, as on a new computer.
+    pub empty: bool,
     /// By thread and name: what each terminal showed so far, and whether its shell runs.
     pub terminals: BTreeMap<(String, String), (String, bool)>,
     /// Every line that a shell was told to run.
@@ -56,7 +58,7 @@ pub struct T3 {
 
 impl Default for T3 {
     fn default() -> Self {
-        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], answers: vec![], done: vec![], projects: vec![], terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
+        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], answers: vec![], done: vec![], projects: vec![], empty: false, terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
         t.add("a1f00000-0000-4000-8000-000000000001", "Fix the login page");
         t
     }
@@ -274,7 +276,7 @@ impl T3 {
         let (request, p) = (v["id"].as_str().unwrap().to_string(), &v["payload"]);
         let id = p["threadId"].as_str().unwrap_or("").to_string();
         let project = |(id, title, folder): (&str, &str, &str)| json!({"id": id, "title": title, "workspaceRoot": folder, "archivedAt": null});
-        let mut projects = vec![project((PROJECT, "shop", "/home/sam/shop"))];
+        let mut projects = if self.empty { vec![] } else { vec![project((PROJECT, "shop", "/home/sam/shop"))] };
         projects.extend(self.projects.iter().map(|(id, title, folder)| project((id, title, folder))));
         let shell = (id.clone(), p["terminalId"].as_str().unwrap_or("").to_string());
         let result = match v["tag"].as_str().unwrap() {
