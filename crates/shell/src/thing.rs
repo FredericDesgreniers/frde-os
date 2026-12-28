@@ -1,7 +1,7 @@
 //! Whether something to press is still the one it was, after the page was drawn anew.
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::cell::OnceCell;
-use fos_ui::{Rect, Scene, Target};
+use fos_ui::{Scene, Target};
 use serde_json::Value;
 
 /// Something to press, as someone saw, heard or held it.
@@ -46,7 +46,7 @@ const GAP: &str = "\n";
 /// What a scene says, to know its things by.
 pub(crate) struct Things<'a> {
     scene: &'a Scene,
-    words: Vec<(Rect, String)>,
+    words: Vec<String>,
     page: Rc<str>,
     known: OnceCell<u64>,
     all: OnceCell<Vec<Thing>>,
@@ -54,9 +54,9 @@ pub(crate) struct Things<'a> {
 
 impl<'a> Things<'a> {
     pub fn of(scene: &'a Scene) -> Things<'a> {
-        let words: Vec<_> = scene.words().into_iter().map(|(r, _, text)| (r, text)).collect();
+        let words: Vec<_> = scene.words().into_iter().map(|(_, _, text)| text).collect();
         let mut page = String::new();
-        for (_, text) in &words {
+        for text in &words {
             page += text;
             page.push('\n');
         }
@@ -70,9 +70,8 @@ impl<'a> Things<'a> {
             Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL => Does::Call(action.clone()),
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
-        let on = |(r, _): &&(Rect, String)| hit.rect.contains(r.x + r.w / 2, r.y + r.h / 2);
-        let words: Vec<&str> = self.words.iter().filter(on).map(|(_, text)| text.trim()).collect();
-        let sign = self.scene.sign(hit.rect).unwrap_or("");
+        let words: Vec<&str> = self.words[hit.words.clone()].iter().map(|text| text.trim()).collect();
+        let sign = hit.sign.unwrap_or("");
         let name = if words.is_empty() { sign.into() } else { words.join(" ") };
         // In a box, however far that is scrolled.
         let at = hit.inside.map_or((hit.rect.x, hit.rect.y), |(_, r)| (r.x, r.y));
@@ -125,9 +124,13 @@ impl<'a> Things<'a> {
         let (parts, new_parts) = (self.parts(&then_named), new.parts(&now_named));
         let part = &parts[then_named.iter().position(|j| *j == i)?];
         if parts.iter().filter(|p| *p == part).count() == 1 {
-            let mut like = (0..now_named.len()).filter(|n| new_parts[*n] == *part);
-            if let (Some(n), None) = (like.next(), like.next()) {
-                return Some(now_named[n]);
+            // Two groups can both have such a part, so all else has to be around it as well, and
+            // there may be only one like that.
+            let mut fits = (0..now_named.len()).filter(|n| self.is_around(i, new, now_named[*n]));
+            if let (Some(n), None) = (fits.next(), fits.next()) {
+                if new_parts[n] == *part {
+                    return Some(now_named[n]);
+                }
             }
         }
         // One that stayed where it is can say something else now, such as a switch. But not if
@@ -160,30 +163,26 @@ impl<'a> Things<'a> {
         (0..i).rev().take(8).find_map(there).map_or(i.saturating_sub(8), |n| n + 1)
     }
 
+    /// Whether all that the page said before and after the one at `i` is still before and after this
+    /// one, in the same order. More may have come in between.
+    fn is_around(&self, i: usize, new: &Things, now: usize) -> bool {
+        let (was, is) = (&self.scene.hits[i].words, &new.scene.hits[now].words);
+        let all_in = |old: &[String], new: &[String]| {
+            let mut new = new.iter();
+            old.iter().all(|w| new.any(|n| n == w))
+        };
+        all_in(&self.words[..was.start], &new.words[..is.start]) && all_in(&self.words[was.end..], &new.words[is.end..])
+    }
+
     /// For each of these, which all have the same name: what the page says between the one before
-    /// it and the one after it. That is all that tells them apart.
+    /// it and the one after it.
     fn parts(&self, these: &[usize]) -> Vec<Vec<&str>> {
-        let hits = &self.scene.hits;
-        let on = |i: usize, r: &Rect| hits[i].rect.contains(r.x + r.w / 2, r.y + r.h / 2);
-        let mut from = 0;
-        let places: Vec<(usize, usize)> = these.iter().map(|&i| {
-            let mine = || (from..self.words.len()).filter(|w| on(i, &self.words[*w].0));
-            // Without words of its own, it's before what is below it or to the right of it.
-            let rect = hits[i].rect;
-            let middle = rect.y + rect.h / 2;
-            let next = || (from..self.words.len()).find(|w| { let r = self.words[*w].0; r.y > middle || r.y + r.h > middle && r.x > rect.x });
-            let place = match (mine().next(), mine().next_back()) {
-                (Some(first), Some(last)) => (first, last + 1),
-                _ => { let at = next().unwrap_or(self.words.len()); (at, at) }
-            };
-            from = place.1;
-            place
-        }).collect();
+        let places: Vec<_> = these.iter().map(|&i| self.scene.hits[i].words.clone()).collect();
         (0..places.len()).map(|n| {
-            let before = n.checked_sub(1).map_or(0, |n| places[n].1);
-            let after = places.get(n + 1).map_or(self.words.len(), |p| p.0);
-            let (first, last) = places[n];
-            (before..first).map(|w| self.words[w].1.as_str()).chain([GAP]).chain((last..after).map(|w| self.words[w].1.as_str())).collect()
+            let before = n.checked_sub(1).map_or(0, |n| places[n].end);
+            let after = places.get(n + 1).map_or(self.words.len(), |p| p.start);
+            let (first, last) = (places[n].start, places[n].end);
+            (before..first).map(|w| self.words[w].as_str()).chain([GAP]).chain((last..after).map(|w| self.words[w].as_str())).collect()
         }).collect()
     }
 }

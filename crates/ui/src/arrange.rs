@@ -858,7 +858,12 @@ impl<'a> Ctx<'a> {
                 w.reach = w.reach.intersect(&rect);
             }
         }
+        let on = self.on;
         self.emit_inside(p, rect, bg, fg);
+        if let Some(hit) = self.on.filter(|_| self.on != on).and_then(|i| self.scene.hits.get_mut(i)) {
+            hit.words.end = self.texts;
+        }
+        self.on = on;
         if cut {
             (self.clip, self.within) = (clip, within);
             self.group(first, rect, 0);
@@ -1014,6 +1019,9 @@ impl<'a> Ctx<'a> {
                 let color = self.color(&i.color, bg, fg);
                 let size = icon_size(i).min(r.w);
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
+                    if let Some(hit) = self.on.and_then(|i| self.scene.hits.get_mut(i)) {
+                        hit.sign.get_or_insert(name);
+                    }
                     self.scene.ops.push(Op::Icon { rect: Rect::new(r.x, r.y, size, size), name, color });
                 }
             }

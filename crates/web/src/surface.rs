@@ -63,7 +63,7 @@ impl Surface {
 
     /// Begin with this screen, as nobody has seen it here yet.
     pub fn restart(&mut self, screen: u64, state: &State) {
-        self.shell = shell(screen, state, self.can_connect);
+        self.shell = shell(screen, state, self.can_connect).instead_of(&self.shell);
         self.dirty = true;
     }
 

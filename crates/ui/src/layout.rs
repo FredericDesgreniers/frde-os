@@ -153,6 +153,10 @@ pub struct Hit {
     pub rect: Rect,
     /// The number of the box in which it scrolls, and where it is in there.
     pub inside: Option<(usize, Rect)>,
+    /// Which of `Scene::words` are on it, also those that can't be seen.
+    pub words: Range<usize>,
+    /// The first icon on it, for one that has no words.
+    pub sign: Option<&'static str>,
     /// How round its corners are.
     pub radius: i32,
     pub target: Target,
@@ -199,18 +203,6 @@ impl Scene {
         let mut out = Vec::new();
         all(&self.ops, (0, 0), &mut out);
         out
-    }
-
-    /// The first icon in this place, for something to press that has no words on it.
-    pub fn sign(&self, on: Rect) -> Option<&'static str> {
-        fn first(ops: &[Op], (x, y): (i32, i32), on: Rect) -> Option<&'static str> {
-            ops.iter().find_map(|op| match op {
-                Op::Icon { rect, name, .. } => on.contains(rect.x + x + rect.w / 2, rect.y + y + rect.h / 2).then_some(*name),
-                Op::Group { rect, ops, .. } => first(ops, (rect.x + x, rect.y + y), on),
-                _ => None,
-            })
-        }
-        first(&self.ops, (0, 0), on)
     }
 
     /// Unless it's in one that already does. What is in a box comes right after it.
@@ -564,6 +556,10 @@ pub(crate) struct Ctx<'a> {
     /// What can be seen of the box that is being drawn, if something cuts it.
     pub(crate) clip: Option<Rect>,
     pub(crate) within: Option<Within>,
+    /// What can be pressed and is being drawn, by its number.
+    pub(crate) on: Option<usize>,
+    /// How many texts there are so far.
+    pub(crate) texts: usize,
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
     /// Whether the page has room to spare, as it hasn't on a phone.
     pub(crate) roomy: bool,
@@ -595,7 +591,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled, roomy: crate::roomy(width) };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, texts: 0, scrolled, roomy: crate::roomy(width) };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();
@@ -613,6 +609,7 @@ impl Ctx<'_> {
         let w = self.fonts.width(style, text);
         let rect = Rect::new(x, y, w, style.line_height());
         self.scene.ops.push(Op::Text { rect, style, color, text: text.to_string() });
+        self.texts += 1;
         w
     }
 
@@ -648,7 +645,8 @@ impl Ctx<'_> {
             return false;
         }
         let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
-        self.scene.hits.push(Hit { rect, inside, radius, target });
+        self.on = Some(self.scene.hits.len());
+        self.scene.hits.push(Hit { rect, inside, words: self.texts..self.texts, sign: None, radius, target });
         focused
     }
 
@@ -829,6 +827,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 ops.push(Op::Text { rect: at, style, color, text: text.clone() });
+                self.texts += 1;
             }
         }
         self.scene.ops.push(Op::Group { rect, radius: 8, ops });

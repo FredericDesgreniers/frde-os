@@ -2694,68 +2694,86 @@ fn the_round_button_stops_the_agent() {
 /// all look alike, but the app knows which one it was.
 #[test]
 fn enter_never_presses_another_one() {
-    let mut kept = 0;
-    for seed in 0..400 {
-        let mut rng = Rng::new(seed);
-        let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared"]);
-        let mut next = 4;
-        let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
-        let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
-        let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
-            const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
-            function view() {{
-                const row = ([id, s]) => {{
-                    const press = {{type: 'button', label: state.look === 'items' ? names[id] : 'Cancel', action: () => {{ state.pressed.push(id) }}}};
-                    const t = (text) => ({{type: 'text', text}});
-                    if (state.look === 'items') return press;
-                    if (state.look === 'row' || state.look === 'shared') return {{type: 'row', children: [t(names[id]), t(words[s]), press]}};
-                    if (state.look === 'status' || state.look === 'loose') return {{type: state.look === 'loose' ? 'column' : 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
-                    if (state.look === 'headed') return {{type: 'column', children: [{{type: 'heading', text: names[id]}}, {{type: 'card', children: [t(words[s]), press]}}]}};
-                    return {{type: state.look, children: [t(names[id]), t(words[s]), press]}};
-                }};
-                const all = state.rows.map(row);
-                return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
-            }}", now(&rows));
-        let mut d = Desk::new("Rows", &code);
-        d.draw();
-        let on = rng.below(4) as usize;
-        (0..=on).for_each(|_| d.key(Key::Tab));
-        let (was, before) = (rows[on].0, rows.clone());
-        // One change, or some at once. Of buttons that are the items, a single other one in the
-        // same place can't be told from a switch.
-        let many = rng.below(3);
-        for _ in 0..=many {
-            let at = rng.below(rows.len() as u64) as usize;
-            match rng.below(7) {
-                0 if next < 8 => { rows.insert(at, (next, rng.below(6))); next += 1 }
-                1 if rows.len() > 2 => drop(rows.remove(at)),
-                2 => rows.reverse(),
-                3 => rows.rotate_left(1),
-                4 => { let first = rows[0].1; let last = rows.len() - 1; (0..last).for_each(|i| rows[i].1 = rows[i + 1].1); rows[last].1 = first }
-                5 => rows[at].1 = rng.below(6),
-                6 if next < 8 => {
-                    rows.remove(at);
-                    let to = if look == "items" { (at + 1) % (rows.len() + 1) } else { rng.below(rows.len() as u64 + 1) as usize };
-                    rows.insert(to, (next, rng.below(6)));
-                    next += 1;
-                }
-                _ => {}
-            }
-        }
-        let set = serde_json::from_value(serde_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
-        assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
-        d.pass(50);
-        assert_eq!(d.data("Rows")["rows"], serde_json::json!(rows), "seed {seed}");
-        // As the machine does, before it takes the next key.
-        d.draw();
-        let heard = d.shell.read().into_iter().any(|r| r.here);
-        d.key(Key::Enter);
-        let pressed = d.data("Rows")["pressed"].clone();
-        assert!(pressed == serde_json::json!([]) || pressed == serde_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
-        assert_eq!(heard, pressed != serde_json::json!([]), "seed {seed}, {look}");
-        kept += heard as u32;
-    }
+    let kept: u32 = std::thread::scope(|all| {
+        let some = (0..4).map(|n| all.spawn(move || (n..900).step_by(4).map(enter_after_changes).sum::<u32>())).collect::<Vec<_>>();
+        some.into_iter().map(|one| one.join().unwrap()).sum()
+    });
     assert!(kept > 100, "the focus stayed only {kept} times");
+}
+
+/// Whether the focus stayed.
+fn enter_after_changes(seed: u64) -> u32 {
+    let mut rng = Rng::new(seed);
+    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box"]);
+    let mut next = 4;
+    let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
+    let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
+    let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
+        const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
+        function view() {{
+            const row = ([id, s]) => {{
+                const press = {{type: 'button', label: state.look === 'items' ? names[id] : 'Cancel', action: () => {{ state.pressed.push(id) }}}};
+                const t = (text) => ({{type: 'text', text}});
+                if (state.look === 'items') return press;
+                if (state.look === 'row' || state.look === 'shared') return {{type: 'row', children: [t(names[id]), t(words[s]), press]}};
+                if (state.look === 'status' || state.look === 'loose') return {{type: state.look === 'loose' ? 'column' : 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
+                if (state.look === 'headed') return {{type: 'column', children: [{{type: 'heading', text: names[id]}}, {{type: 'card', children: [t(words[s]), press]}}]}};
+                return {{type: state.look, children: [t(names[id]), t(words[s]), press]}};
+            }};
+            // The names of the rows are all the same, and only the group's is not.
+            if (state.look === 'grouped') return state.rows.map(([id, s]) => ({{type: 'column', children: [{{type: 'heading', text: names[id]}}, ...[0, 1].map(n =>
+                ({{type: 'row', children: [{{type: 'text', text: ['Early', 'Late'][n]}}, {{type: 'button', label: 'Cancel', action: () => {{ state.pressed.push(id * 2 + n) }}}}]}}))]}}));
+            // All names come first, and then all buttons.
+            if (state.look === 'above') return [{{type: 'row', children: state.rows.map(([id]) => ({{type: 'text', text: names[id]}}))}},
+                {{type: 'row', children: state.rows.map(([id]) => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}))}}, {{type: 'text', text: 'All of them'}}];
+            const all = state.rows.map(row);
+            if (state.look === 'box') return {{type: 'box', scroll: true, height: 90, children: all}};
+            return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
+        }}", now(&rows));
+    let mut d = Desk::new("Rows", &code);
+    d.draw();
+    let on = rng.below(if look == "grouped" { 8 } else { 4 }) as usize;
+    (0..=on).for_each(|_| d.key(Key::Tab));
+    let (was, before) = (if look == "grouped" { rows[on / 2].0 * 2 + on as u64 % 2 } else { rows[on].0 }, rows.clone());
+    if look == "box" {
+        // What has the focus can be out of sight by now.
+        d.draw();
+        let at = d.shell.read().into_iter().find(|r| r.here).expect("a row has the focus").rect;
+        d.shell.pan(at.x + 1, at.y + at.h / 2, 0, *rng.pick(&[-900, 0, 900]));
+    }
+    // One change, or some at once. Of buttons that are the items, a single other one in the
+    // same place can't be told from a switch.
+    let many = rng.below(3);
+    for _ in 0..=many {
+        let at = rng.below(rows.len() as u64) as usize;
+        match rng.below(7) {
+            0 if next < 8 => { rows.insert(at, (next, rng.below(6))); next += 1 }
+            1 if rows.len() > 2 => drop(rows.remove(at)),
+            2 => rows.reverse(),
+            3 => rows.rotate_left(1),
+            4 => { let first = rows[0].1; let last = rows.len() - 1; (0..last).for_each(|i| rows[i].1 = rows[i + 1].1); rows[last].1 = first }
+            5 => rows[at].1 = rng.below(6),
+            6 if next < 8 => {
+                rows.remove(at);
+                let to = if look == "items" { (at + 1) % (rows.len() + 1) } else { rng.below(rows.len() as u64 + 1) as usize };
+                rows.insert(to, (next, rng.below(6)));
+                next += 1;
+            }
+            _ => {}
+        }
+    }
+    let set = serde_json::from_value(serde_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
+    assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
+    d.pass(50);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(rows), "seed {seed}");
+    // As the machine does, before it takes the next key.
+    d.draw();
+    let heard = d.shell.read().into_iter().any(|r| r.here);
+    d.key(Key::Enter);
+    let pressed = d.data("Rows")["pressed"].clone();
+    assert!(pressed == serde_json::json!([]) || pressed == serde_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
+    assert_eq!(heard, pressed != serde_json::json!([]), "seed {seed}, {look}");
+    heard as u32
 }
 
 /// What was undone is what had the focus or was read, and not what came in its place.
@@ -2866,6 +2884,32 @@ fn a_draft_is_only_sent_from_the_prompt() {
         // Whoever writes on is in the prompt again.
         d.key(Key::Char('!'));
         assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::Prompt { text: "not yet!".into() })));
+    }
+    // Enter twice on what leads to another page: one of ours, a screen, a file, and the way back.
+    for (from, to) in [(Key::F(1), "Files"), (Key::F(1), "History"), (Key::F(1), "A"), (Key::F(2), "a.md"), (Key::F(3), "Back to Home")] {
+        let mut d = Desk::new("A", code);
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
+        d.key(from);
+        d.pass(50);
+        "not yet".chars().for_each(|c| d.key(Key::Char(c)));
+        d.draw();
+        let was = d.shell.read().pop().unwrap().text;
+        let there = (0..40).any(|_| {
+            d.key(Key::Tab);
+            d.draw();
+            d.shell.read().iter().any(|r| r.here && r.text.starts_with(to))
+        });
+        assert!(there, "no {to} in {:?}", d.shell.read());
+        d.key(Key::Enter);
+        // Also before the new page is there.
+        for _ in 0..2 {
+            assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None, "{to}");
+            d.pass(50);
+            d.draw();
+        }
+        assert_ne!(d.shell.read().pop().unwrap().text, was, "{to} led nowhere");
+        d.key(Key::Char('!'));
+        assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::Prompt { text: "not yet!".into() })), "{to}");
     }
     // Enter twice on one of the agent's own, which is gone after the first.
     for name in ["Undo", "Dismiss"] {
@@ -3466,6 +3510,65 @@ fn the_focus_follows_what_it_is_on() {
         d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
         d.pass(50);
         assert_eq!(on(&mut d), None, "{rows}");
+    }
+
+    // What says which one it is can be far from it: the name of a group, or names above all of them.
+    let groups = "let state = {all: ['Tea', 'Milk'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(g => ({type: 'column', children: [{type: 'heading', text: g}, ...['Monday', 'Tuesday'].map(t =>
+            ({type: 'row', children: [{type: 'text', text: t}, {type: 'button', label: 'Remove', action: () => { state.gone.push(g + t) }}]}))]})) }";
+    let days = "let state = {all: ['Mon', 'Tue', 'Wed'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return [{type: 'row', children: state.all.map(t => ({type: 'text', text: t}))},
+            {type: 'row', children: state.all.map(t => ({type: 'button', label: 'Book', action: () => { state.gone.push(t) }}))}, {type: 'text', text: 'Times are local'}] }";
+    // A row can lose its button, or there is nothing but icons.
+    let some = "let state = {all: ['Tea', 'Milk'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'row', children: [{type: 'text', text: t.replace('!', '')}, ...(t.includes('!') ? [] : [{type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}])]})) }";
+    let icons = "let state = {all: ['a', 'b', 'c'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => ({type: 'box', pad: 12, children: [{type: 'icon', name: 'x'}], action: () => { state.gone.push(t) }})) }";
+    for (code, tabs, then, pressed) in [
+        (some, 1, vec!["Tea!", "Eggs", "Milk"], None),
+        (some, 1, vec!["Tea", "Milk", "Eggs"], Some("Tea")),
+        (icons, 2, vec!["c"], None),
+        (groups, 2, vec!["Tea", "Eggs", "Milk"], None),
+        (groups, 2, vec!["Eggs", "Tea", "Milk"], Some("TeaTuesday")),
+        (groups, 2, vec!["Milk"], None),
+        (days, 3, vec!["Tue", "Wed", "Thu"], None),
+        (days, 3, vec!["Mon", "Tue", "Wed"], Some("Wed")),
+    ] {
+        let mut d = Desk::new("All", code);
+        d.draw();
+        (0..tabs).for_each(|_| d.key(Key::Tab));
+        d.draw();
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        d.key(Key::Enter);
+        assert_eq!(d.data("All")["gone"], serde_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}");
+    }
+
+    // One that is scrolled out of sight in a box has its name too, so it's still one of several.
+    let list = "let state = {all: ['a', 'b', 'c', 'd', 'e'], gone: []}; const actions = {next: {about: 'go on', run() { state.all = ['b', 'c', 'd', 'e', 'f'] }}};
+        function view() { return {type: 'box', scroll: true, height: 172, children: state.all.map(t => ({type: 'box', flow: 'row', height: 44, children: [{type: 'text', text: t}, {type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}]}))} }";
+    for choose in [false, true] {
+        let mut d = Desk::new("List", list);
+        d.draw();
+        d.key(Key::Tab);
+        d.draw();
+        let first = |d: &Desk| d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Remove").expect("it has its name");
+        let at = first(&d).1.rect;
+        d.shell.pan(at.x + 1, at.y + at.h / 2, 0, 900);
+        d.draw();
+        let (n, heard) = first(&d);
+        assert!(heard.here && heard.rect.is_empty(), "it's still in sight: {heard:?}");
+        assert_eq!(d.shell.read().iter().filter(|r| r.text == "Remove").count(), 5);
+        d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "List", "action": "next"})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        if choose {
+            assert_eq!(d.shell.choose(n, &heard.key, d.rt.state()), None);
+        } else {
+            d.key(Key::Enter);
+        }
+        assert_eq!(d.data("List")["gone"], serde_json::json!([]));
     }
 
     // A number that goes on keeps it, also to one that is on the page already.

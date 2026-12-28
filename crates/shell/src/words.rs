@@ -114,9 +114,9 @@ impl Shell {
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
             let mut last = Rect::default();
             let (top, mut inserted) = (out.len(), Vec::new());
-            for (r, title, text) in self.scene.words() {
+            for (n, (r, title, text)) in self.scene.words().into_iter().enumerate() {
                 // What is on a button is its name.
-                if let Some(i) = hits.iter().rposition(|h| h.rect.contains(r.x + r.w / 2, r.y + r.h / 2)) {
+                if let Some(i) = hits.iter().rposition(|h| h.words.contains(&n)) {
                     if placed[i].is_none() {
                         placed[i] = Some(out.len());
                         let role = match hits[i].target {
@@ -153,7 +153,7 @@ impl Shell {
                     line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
-                    Target::Button { .. } if label.is_empty() => self.scene.sign(hit.rect).map_or("Button".into(), signed),
+                    Target::Button { .. } if label.is_empty() => hit.sign.map_or("Button".into(), signed),
                     _ => label,
                 };
                 let value = match &hit.target {

@@ -103,6 +103,7 @@ async function start() {
   const drawing = canvas.transferControlToOffscreen();
   worker = new Worker("/os/worker.js?v=VERSION");
   const mine = worker;
+  stood = 0;
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {

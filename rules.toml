@@ -519,9 +519,23 @@ test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 [[rule]]
 rule = "Words that moved to another row don't take the focus with them"
 file = "crates/shell/src/thing.rs"
-code = "(before..first)"
-without = "(before.max(first.saturating_sub(1))..first)"
+code = "new_parts[n] == *part"
+without = "(new_parts[n] == *part || true)"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "All else on the page is still around the button that keeps the focus"
+file = "crates/shell/src/thing.rs"
+code = "self.is_around(i, new, now_named[*n])"
+without = "(self.is_around(i, new, now_named[*n]) || new_parts[*n] == *part)"
 test = "crates/sim/tests/screen.rs enter_never_presses_another_one"
+
+[[rule]]
+rule = "Enter twice on what leads to another page doesn't send what is still being written"
+file = "crates/shell/src/lib.rs"
+code = "self.prompt.is_empty() || self.keys == Keys::Prompt"
+without = "(self.prompt.is_empty() || self.keys == Keys::Prompt || true)"
+test = "crates/sim/tests/screen.rs a_draft_is_only_sent_from_the_prompt"
 
 [[rule]]
 rule = "Enter for a button that is gone doesn't send what is still being written"

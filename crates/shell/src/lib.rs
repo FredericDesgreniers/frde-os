@@ -386,6 +386,12 @@ impl Shell {
         self.calm = calm;
     }
 
+    /// Take the place of this one, for the same listener.
+    pub fn instead_of(mut self, old: &Shell) -> Self {
+        self.stood = old.stood;
+        self
+    }
+
     /// Go on as this screen, on a machine that may not have heard what we last told it.
     pub fn move_to(&mut self, screen: u64) {
         (self.screen, self.left, self.toured) = (screen, None, false);
@@ -434,7 +440,9 @@ impl Shell {
         }
         self.welcomed |= page == Page::About;
         self.page = page;
-        (self.keys, self.sliding) = (Keys::Prompt, None);
+        // What had the keys went with its page. A second Enter for that isn't for a draft.
+        self.keys = if self.prompt.is_empty() || self.keys == Keys::Prompt { Keys::Prompt } else { Keys::Gone(0) };
+        self.sliding = None;
         (self.pull, self.bar) = Default::default();
         self.scrolled.clear();
         self.held = None;

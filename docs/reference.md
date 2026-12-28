@@ -220,9 +220,11 @@ The page fills the screen, and the agent is a layer on top of it.
 - Space and Enter press what has the focus. It stays on the same thing when others come or
   go, and nothing has it once nobody can tell which one that is. The only button of its name, such as
   "Next", counts as the same one whatever the page around it says. A
-  number that goes on in its place is taken for a clock here too. If buttons are the items
+  number that goes on in its place is taken for a clock here too. One of several
+  with the same name only keeps it while all that was on the page is still around it in the same
+  order, so it's also lost if something else on the page says something new. If buttons are the items
   themselves and only one of them says something else, that's taken for a switch. Enter for a
-  button that is gone does nothing, also if there is something in the prompt. Other letters go to the agent, unless you are in an input.
+  button that is gone, also with its page, does nothing, even if there is something in the prompt. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
   The focus stays on its button when others come or go. If that is gone, Tab goes on from there.
