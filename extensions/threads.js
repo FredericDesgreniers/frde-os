@@ -151,8 +151,12 @@ function heardList(status, a, why) {
   }
   for (const id of a.gone) delete state.threads[id];
   if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects }
-  // The first project can come while someone is writing what to do in it.
-  if (page === "new" && !project(state.project) && state.projects.length) compose();
+  // The first project can come while someone is writing what to do in it. All they chose stays.
+  if (page === "new" && !state.project && state.projects.length) {
+    state.project = state.projects[0].id;
+    models();
+    if (fresh.where === "worktree") branches();
+  }
   state.cursor = a.cursor;
   state.problem = "";
   // What is on the screen speaks for itself.
@@ -1093,7 +1097,7 @@ function start() {
   const words = (state.drafts.new || "").trim(), got = extra && extra.got;
   const model = fresh.model || (got && usualModel(got));
   if (!words) return;
-  if (!model || !project(state.project)) { fresh.tried = true; return }
+  if (!model || !state.project) { fresh.tried = true; return }
   const body = {project: state.project, text: words, model, access: fresh.access || (got && got.access) || "approval-required", plan: fresh.plan, where: fresh.where};
   if (fresh.where === "worktree" && fresh.branch) body.branch = fresh.branch;
   state.usual[state.project] = state.usual.any = {model, access: body.access, where: body.where};
@@ -1124,7 +1128,7 @@ function newPage() {
     s && s.error && row([icon("circle-alert", "bad"), text(s.error, {color: "bad", width: "fill"}), button("Try again", () => carry(going)), button("Change it", () => { delete state.sent[going] })]),
     got && !model && row([icon("circle-alert", "warn"), text("No agent is ready on that computer. Sign in to one in T3 Code, and it can start.", {color: "warn", width: "fill"}), button("Look again", models)]),
     fresh.tried && !model && !got && row([icon("circle-alert", "warn"), text((extra && extra.error) || "Still asking that computer which agents there are.", {color: "warn", width: "fill"}), button("Ask again", models)]),
-    fresh.tried && !p && muted("It needs a project to work in."),
+    fresh.tried && !state.project && muted("It needs a project to work in."),
     s && !s.error ? muted("Starting it.") : col([
       row([
         {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
