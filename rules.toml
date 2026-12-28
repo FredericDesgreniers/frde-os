@@ -315,6 +315,13 @@ without = "false"
 test = "crates/sim/tests/browser.rs what_a_finished_turn_wanted_still_waits"
 
 [[rule]]
+rule = "What an app started by itself asks for no account when it's done"
+file = "crates/harness/src/state.rs"
+code = "t.wanted && error.is_none()"
+without = "error.is_none()"
+test = "crates/sim/tests/browser.rs only_a_person_makes_an_app_ask_for_the_account"
+
+[[rule]]
 rule = "An app that is gone asks for no account"
 file = "crates/harness/src/state.rs"
 code = "!self.views.contains_key(name)"

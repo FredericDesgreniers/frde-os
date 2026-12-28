@@ -791,7 +791,8 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         let tick = if by_itself { format!("let every = 1000; let n = 0; function tick() {{ if (n++ === 0) {{ {ask}; {prompt} }} }}") } else { String::new() };
         format!(r#"{tick} function view() {{ return {{type: "button", label: "Look", action: () => {{ {ask} }}}} }}"#)
     };
-    for by_itself in [false, true] {
+    // A turn that the app starts can go on, or be done with the commands that need the account.
+    for (by_itself, done) in [(false, false), (true, false), (true, true)] {
         let mut p = Page::new(4);
         // Installed without a way to connect, so that is over with.
         p.ask("/install Calendar");
@@ -806,11 +807,11 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         for _ in 0..200 {
             p.step().unwrap();
             for (id, _) in std::mem::take(&mut p.waiting) {
-                let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+                let reply = json!({"say": "", "done": done, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         }
-        assert!(!p.shows("Connect Google"), "it asked by itself");
+        assert!(!p.shows("Connect Google"), "it asked by itself, {done}");
         if by_itself {
             assert!(p.m().state().chat.iter().any(|c| c.text == "look at my calendar"), "the app never did anything");
         } else {
