@@ -544,11 +544,12 @@ impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
         if let Some(wipe) = &mut self.wipe {
             let done = log.wipe_unused(wipe)?;
-            self.unsure |= log.history().repair().failed || done && log.one_sided();
+            self.look(log);
+            self.unsure |= done && log.one_sided();
             return Ok(if done { Step::Done } else { Step::More });
         }
         let next = log.clear_history_to(self.tier, self.next)?;
-        self.unsure |= log.history().repair().failed;
+        self.look(log);
         let Some(e) = next else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
@@ -559,7 +560,7 @@ impl Erase {
         self.next = e.end();
         if e.kind == Kind::Events {
             let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
-            self.unsure |= log.history().repair().failed;
+            self.look(log);
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -594,7 +595,7 @@ impl Erase {
         let mut parts = vec![e];
         loop {
             let more = log.clear_history_to(self.tier, self.next)?;
-            self.unsure |= log.history().repair().failed;
+            self.look(log);
             let Some(more) = more.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) else { break };
             self.next = more.end();
             parts.push(more);
@@ -604,7 +605,7 @@ impl Erase {
             Some((read_state(&raws.concat())?, raws))
         });
         let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
-        self.unsure |= log.history().repair().failed;
+        self.look(log);
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
@@ -614,6 +615,12 @@ impl Erase {
             self.unsure |= log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())? != Rewrite::Done;
         }
         Ok(Step::More)
+    }
+
+    /// Whether the last call could write all that it had to. A copy that it couldn't write can
+    /// have anything that was there before, whatever it should have.
+    fn look<D: BlockDevice>(&mut self, log: &Log<D>) {
+        self.unsure |= log.history().repair().failed;
     }
 
     /// What doesn't fit or can't be read goes entirely: erasing was asked for, and comes

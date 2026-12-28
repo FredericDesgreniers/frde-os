@@ -138,10 +138,8 @@ test = "crates/sim/tests/history.rs erased_for_good_broken_a"
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
 file = "crates/harness/src/archive.rs"
-code = '''
-self.unsure |= log.history().repair().failed;
-            let mut p = Packer::default();'''
-without = "let mut p = Packer::default();"
+code = "log.history().repair().failed"
+without = "false"
 test = "crates/sim/tests/history.rs erased_for_good_broken_a"
 
 [[rule]]
