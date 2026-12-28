@@ -433,8 +433,8 @@ test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_
 [[rule]]
 rule = "What an app says of itself may quote what the files it read were made from"
 file = "crates/harness/src/runtime.rs"
-code = "Some(read) => read.iter().for_each(|p| self.quoted.file(&self.state, p)),"
-without = "Some(read) => self.quoted.list(&read.iter().cloned().collect::<Vec<_>>()),"
+code = "read.iter().for_each(|p| self.quoted.file(&self.state, p))"
+without = "self.quoted.list(&read.iter().cloned().collect::<Vec<_>>())"
 test = "crates/sim/tests/tools.rs what_was_made_from_a_file_is_known_after_it_is_gone"
 
 [[rule]]
