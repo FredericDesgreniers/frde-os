@@ -46,6 +46,24 @@ fn every_effect_becomes_a_request() {
     assert!(!Carrier::new(SERVICES).start(&mut i.net, now, &start(1, EffectKind::Power { reboot: true })));
 }
 
+/// Threads are asked about at our services, and whoever watches hears only what is new.
+#[test]
+fn asking_about_threads() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    i.online();
+    let said = EffectResult::Answer { status: 409, body: "open that thread first".into(), truncated: false };
+    let send = Web { method: "PUT".into(), url: "t3://threads/a/send".into(), body: "{}".into(), ..Default::default() };
+    assert_eq!(carry(&mut i, EffectKind::Web(send)), said);
+    assert_eq!(core::mem::take(&mut i.posted), [(r#"{"method":"PUT","url":"t3://threads/a/send","body":"{}","watch":false}"#.to_string(), 1)].into());
+    let watch = || EffectKind::Web(Web { method: "GET".into(), url: "t3://threads".into(), watch: true, tag: Some("list".into()), ..Default::default() });
+    assert_eq!(carry(&mut i, watch()), said);
+    assert_eq!(i.posted.values().copied().collect::<Vec<_>>(), [3]);
+    // Nothing was changed by asking, so nobody has to wonder whether it arrived.
+    for services in ["http://missing.test", "http://10.0.0.200"] {
+        assert!(matches!(carry_with(&mut i, &mut Carrier::new(services), watch()), EffectResult::Failed(_)), "{services}");
+    }
+}
+
 fn leaks(r: &EffectResult) -> bool {
     format!("{r:?}").to_lowercase().contains(&TOKEN.to_lowercase())
 }

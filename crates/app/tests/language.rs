@@ -394,6 +394,17 @@ fn differences_say_what_changed() {
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"x": 1, "y": [1, 2, 3]})), json!([{"at": ["y", 2], "to": 3}]));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"y": [1]})), json!([{"at": ["x"], "gone": true}, {"at": ["y", 1], "gone": true}]));
     assert_eq!(differ(json!({"x": 1}), json!({"x": 1})), json!([]));
+    // A long text that grows is told by what came at its end, whatever letters it's made of.
+    let long = "é".repeat(100);
+    let (a, b) = (json!({"t": [long]}), json!({"t": [format!("{long} ünd more")]}));
+    assert_eq!(differ(a.clone(), b.clone()), json!([{"at": ["t", 0], "to": " ünd more", "more": true}]));
+    let mut again = a.clone();
+    apply(&mut again, &diff(&a, &b));
+    assert_eq!(again, b);
+    // Nothing breaks if there's no text at that place.
+    let mut other = json!({"t": 5});
+    apply(&mut other, &diff(&a, &b));
+    assert_eq!(other, json!({"t": 5}));
     let v = json!({"state": {"items": [1]}});
     for (at, ok) in [(json!(["state", "items", 1]), true), (json!(["state", "new"]), true), (json!(["new"]), false), (json!(["state", "items", 2]), false), (json!([]), false)] {
         assert_eq!(fits(&v, at.as_array().unwrap()), ok, "{at}");

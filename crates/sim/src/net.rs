@@ -463,6 +463,12 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);
         let known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
         if known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
+    } else if path == "/t3" {
+        // Our service for threads. Whoever watches is told twice that there's nothing new yet.
+        let times = posted.entry(String::from_utf8_lossy(body).into_owned()).or_default();
+        *times += 1;
+        let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+        if v["watch"] == true && *times < 3 { "HTTP/1.1 204 No Content\r\n\r\n".into() } else { plain("409 Conflict", "open that thread first") }
     } else if method == "POST" {
         let body = String::from_utf8_lossy(body).into_owned();
         *posted.entry(body).or_default() += 1;

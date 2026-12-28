@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
-    net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::exit,
     sync::{
@@ -55,6 +55,10 @@ fn base64url(bytes: &[u8]) -> String {
     connect::base64(bytes).replace('+', "-").replace('/', "_").trim_end_matches('=').into()
 }
 
+fn tailscale(ip: Ipv4Addr) -> bool {
+    ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64
+}
+
 /// The parts of an address that we use, if it's one that nobody on the way can read.
 #[derive(Clone, Debug, PartialEq)]
 struct Site {
@@ -87,9 +91,18 @@ impl Site {
     /// This computer itself, or Tailscale, which encrypts everything.
     fn private(&self) -> bool {
         match self.host.parse::<Ipv4Addr>() {
-            Ok(ip) => ip.is_loopback() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64),
+            Ok(ip) => ip.is_loopback() || tailscale(ip),
             Err(_) => self.host == "localhost" || self.host.ends_with(".ts.net"),
         }
+    }
+
+    /// The machines it leads to right now. A name may have been given another meaning since we
+    /// were paired, and what isn't encrypted may only go to where nobody can read along.
+    fn places(&self) -> Result<Vec<SocketAddr>, String> {
+        let all = (self.host.as_str(), self.port).to_socket_addrs().map_err(|e| format!("{} can't be found: {e}", self.host))?;
+        let ours = |ip: IpAddr| ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip));
+        let places: Vec<SocketAddr> = all.filter(|a| self.secure || ours(a.ip())).collect();
+        if places.is_empty() { Err(format!("{} leads somewhere that isn't private", self.host)) } else { Ok(places) }
     }
 
     fn origin(&self) -> String {
@@ -160,14 +173,19 @@ impl Account {
         let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
         let config = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).max_redirects(0).build();
         let agent = ureq::Agent::from(config);
-        let at = format!("{}{path}", self.site.origin());
+        // Unencrypted, it goes to a place that was checked, and not to what the name means a moment later.
+        let at = match self.site.secure {
+            true => format!("{}{path}", self.site.origin()),
+            false => format!("http://{}{path}", self.site.places()?[0]),
+        };
+        let host = self.site.origin().split_once("://").map(|(_, h)| h.to_string()).unwrap_or_default();
         let proof = self.proof(method, path.split('?').next().unwrap_or(path), token)?;
         let bearer = token.map(|t| format!("DPoP {t}")).unwrap_or_default();
         let failed = |e: ureq::Error| format!("{} can't be reached: {e}", self.site.origin());
         let mut r = if method == "GET" {
-            agent.get(at).header("dpop", proof).header("authorization", bearer).call().map_err(failed)?
+            agent.get(at).header("host", host).header("dpop", proof).header("authorization", bearer).call().map_err(failed)?
         } else {
-            let ask = agent.post(at).header("dpop", proof);
+            let ask = agent.post(at).header("host", host).header("dpop", proof);
             let ask = if token.is_some() { ask.header("authorization", bearer) } else { ask };
             ask.send_form(form.iter().copied()).map_err(failed)?
         };
@@ -241,19 +259,11 @@ enum Pipe {
 impl Pipe {
     fn open(site: &Site) -> Result<Pipe, String> {
         let cant = |e: std::io::Error| format!("{} can't be reached: {e}", site.origin());
-        let mut last = Err(format!("nothing is called {}", site.host));
-        for at in (site.host.as_str(), site.port).to_socket_addrs().map_err(cant)? {
-            // The name may have been given another meaning since we were paired.
-            if !site.secure && !matches!(at.ip(), IpAddr::V4(ip) if ip.is_loopback() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)) && !at.ip().is_loopback() {
-                last = Err(format!("{} leads somewhere that isn't private", site.host));
-                continue;
-            }
-            match TcpStream::connect_timeout(&at, REACH) {
-                Ok(tcp) => {
-                    last = Ok(tcp);
-                    break;
-                }
-                Err(e) => last = Err(cant(e)),
+        let mut last = Err(String::new());
+        for at in site.places()? {
+            last = TcpStream::connect_timeout(&at, REACH).map_err(cant);
+            if last.is_ok() {
+                break;
             }
         }
         let tcp = last?;
@@ -549,38 +559,249 @@ pub fn run(args: &[String]) {
 }
 
 #[cfg(test)]
-#[test]
-#[ignore = "lab"]
-fn lab() {
-    let link = std::env::var("LAB").unwrap();
-    let f = PathBuf::from(std::env::var("LABFILE").unwrap());
-    if !link.is_empty() {
-        println!("{:?}", pair(&f, &link, None));
+mod tests {
+    use super::*;
+    use fos_sim::t3::T3 as Fake;
+    use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+    use std::{net::TcpListener, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn links_that_pair() {
+        let plain = |link: &str| pairing(link).map(|(s, code)| (s.origin(), code));
+        let ok = |origin: &str, code: &str| Ok((origin.to_string(), code.to_string()));
+        assert_eq!(plain("http://127.0.0.1:3773/pair#token=ABC"), ok("http://127.0.0.1:3773", "ABC"));
+        assert_eq!(plain(" https://box.example/pair?token=A%20B \n"), ok("https://box.example", "A B"));
+        assert_eq!(plain("http://laptop.tail1.ts.net:3773/pair#token=X"), ok("http://laptop.tail1.ts.net:3773", "X"));
+        assert_eq!(plain("https://app.t3.codes/pair?host=https%3A%2F%2Fbox.example%2F#token=X"), ok("https://box.example", "X"));
+        assert_eq!(plain("t3code://pair?url=http%3A%2F%2F100.64.3.4%3A3773%2Fpair%23token%3DX"), ok("http://100.64.3.4:3773", "X"));
+        // Others on the way could read these, or they aren't what they seem.
+        for bad in [
+            "http://192.168.1.5:3773/pair#token=X", "http://box.example/pair#token=X", "http://100.128.0.1/pair#token=X", "http://evilts.net/#token=X",
+            "https://app.t3.codes/pair?host=http%3A%2F%2F10.0.0.1#token=X", "https://a@b.example/#token=X", "ftp://127.0.0.1/#token=X", "https://box.example/pair",
+            "https:///#token=X", "https://box.example:99999/#token=X", "t3code://pair", "", "#token=X",
+        ] {
+            assert!(pairing(bad).is_err(), "{bad}");
+        }
     }
-    let t = T3::at(f);
-    let go = |m: &str, u: &str, b: &str, w: bool| {
-        let s = Instant::now();
-        let r = t.answer(&json!({"method": m, "url": u, "body": b, "watch": w}));
-        println!("== {m} {u} {} ms, {} bytes\n{} {}", s.elapsed().as_millis(), r.1.len(), r.0, &r.1[..r.1.floor_char_boundary(3500)]);
-        serde_json::from_str::<Value>(&r.1).unwrap_or_default()
-    };
-    let l = go("GET", "t3://threads", "", false);
-    let id = l["threads"][0]["id"].as_str().unwrap().to_string();
-    let c = go("GET", &format!("t3://threads/{id}"), "", false);
-    go("GET", "t3://agents", "", false);
-    go("GET", &format!("t3://threads/{id}/changes"), "", false);
-    go("GET", "t3://search?q=poem", "", false);
-    go("GET", &format!("t3://branches?project={}", l["about"]["projects"][0]["id"].as_str().unwrap()), "", false);
-    let did = c["items"].as_array().unwrap().iter().find(|i| i["k"] == "did").unwrap()["id"].as_str().unwrap().to_string();
-    go("GET", &format!("t3://threads/{id}/items/{}", connect::encode(&did)), "", false);
-    if let Some(a) = c["items"].as_array().unwrap().iter().find(|i| i["k"] == "ask" && i["open"] == true) {
-        go("PUT", &format!("t3://threads/{id}/answer"), &json!({"id": format!("lab{}", std::process::id()), "request": a["request"], "decision": "accept"}).to_string(), false);
+
+    fn unbase64(s: &str) -> Vec<u8> {
+        let of = |b: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".iter().position(|c| *c == b).unwrap() as u32;
+        let (mut out, mut bits, mut n) = (vec![], 0u32, 0);
+        for b in s.bytes() {
+            (bits, n) = (bits << 6 | of(b), n + 6);
+            if n >= 8 {
+                n -= 8;
+                out.push((bits >> n) as u8);
+            }
+        }
+        out
     }
-    go("PUT", &format!("t3://threads/{id}/send"), &json!({"id": format!("labs{}", std::process::id()), "text": "Say a haiku about boats, then list three boats in bold."}).to_string(), false);
-    let mut at = c["cursor"].as_str().unwrap().to_string();
-    for _ in 0..14 {
-        let d = go("GET", &format!("t3://threads/{id}?after={at}"), "", true);
-        if let Some(c) = d["cursor"].as_str() { at = c.into() }
-        thread::sleep(Duration::from_millis(250));
+
+    /// Whether this proves that who asks has the key, for exactly this request. Returns the key.
+    fn proven(proof: &str, method: &str, at: &str, token: Option<&str>, used: &mut Vec<String>) -> Vec<u8> {
+        let parts: Vec<&str> = proof.split('.').collect();
+        let json = |p: &str| serde_json::from_slice::<Value>(&unbase64(p)).unwrap();
+        let (head, claims) = (json(parts[0]), json(parts[1]));
+        let mut key = vec![4];
+        key.extend(unbase64(head["jwk"]["x"].as_str().unwrap()));
+        key.extend(unbase64(head["jwk"]["y"].as_str().unwrap()));
+        let said = format!("{}.{}", parts[0], parts[1]);
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &key).verify(said.as_bytes(), &unbase64(parts[2])).expect("the signature is good");
+        assert_eq!((claims["htm"].as_str(), claims["htu"].as_str()), (Some(method), Some(at)));
+        assert_eq!(claims["ath"].as_str().map(String::from), token.map(|t| base64url(digest::digest(&digest::SHA256, t.as_bytes()).as_ref())));
+        let once = claims["jti"].as_str().unwrap().to_string();
+        assert!(!used.contains(&once), "a proof is for once");
+        used.push(once);
+        key
+    }
+
+    /// How the server behaves.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mood { Fine, Refuses, Nonsense }
+
+    struct Server {
+        t3: Fake,
+        mood: Mood,
+        key: Vec<u8>,
+        used: Vec<String>,
+        /// Cut every connection there is.
+        cut: usize,
+        connected: usize,
+    }
+
+    /// The parts of T3 Code's server that signing in needs, and its threads.
+    fn server() -> (u16, Arc<Mutex<Server>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let all = Arc::new(Mutex::new(Server { t3: Fake::default(), mood: Mood::Fine, key: vec![], used: vec![], cut: 0, connected: 0 }));
+        let shared = all.clone();
+        thread::spawn(move || for tcp in listener.incoming().flatten() {
+            let s = shared.clone();
+            thread::spawn(move || serve(tcp, port, &s));
+        });
+        (port, all)
+    }
+
+    fn serve(mut tcp: TcpStream, port: u16, all: &Mutex<Server>) {
+        let mut seen = [0; 4096];
+        let n = tcp.peek(&mut seen).unwrap();
+        let first = String::from_utf8_lossy(&seen[..n]).into_owned();
+        if first.starts_with("GET /ws?") {
+            let query = first.split([' ', '?']).nth(2).unwrap().to_string();
+            let find = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)).unwrap().to_string();
+            let mut socket = tungstenite::accept(tcp).unwrap();
+            socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+            let cut = {
+                let mut s = all.lock().unwrap();
+                assert_eq!(find("wsTicket="), "ticket-secret");
+                let mut used = core::mem::take(&mut s.used);
+                assert_eq!(proven(&find("dpop="), "GET", &format!("http://127.0.0.1:{port}/ws"), Some("ticket-secret"), &mut used), s.key);
+                s.used = used;
+                s.t3.connect();
+                s.connected += 1;
+                s.cut
+            };
+            loop {
+                let mut s = all.lock().unwrap();
+                if s.cut != cut {
+                    return;
+                }
+                for frame in s.t3.say() {
+                    socket.send(Message::text(frame)).unwrap();
+                }
+                drop(s);
+                match socket.read() {
+                    Ok(Message::Text(t)) => all.lock().unwrap().t3.hear(&t),
+                    Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(_) => return,
+                    _ => {}
+                }
+            }
+        }
+        // Everything else is one short request.
+        let (mut text, mut part) = (String::new(), [0; 4096]);
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let body = loop {
+            let n = tcp.read(&mut part).unwrap_or(0);
+            text.push_str(&String::from_utf8_lossy(&part[..n]));
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(|n| n.parse().unwrap())).unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break body.to_string();
+                }
+            } else if n == 0 {
+                return;
+            }
+        };
+        let header = |name: &str| text.lines().find_map(|l| l.split_once(": ").filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string()));
+        assert_eq!(header("host").unwrap(), format!("127.0.0.1:{port}"));
+        let path = text.split(' ').nth(1).unwrap().to_string();
+        let at = format!("http://127.0.0.1:{port}{path}");
+        let mut s = all.lock().unwrap();
+        let mut used = core::mem::take(&mut s.used);
+        let (status, answer) = match (s.mood, path.as_str()) {
+            (_, "/.well-known/t3/environment") => (200, json!({"label": "work\u{7}bench"}).to_string()),
+            (Mood::Refuses, _) => (401, format!("no: {body}")),
+            (Mood::Nonsense, _) => (200, format!("<html>{text}")),
+            (_, "/oauth/token") => {
+                let key = proven(&header("dpop").unwrap(), "POST", &at, None, &mut used);
+                let token = if body.contains("subject_token=CODE&") {
+                    s.key = key;
+                    "first-secret"
+                } else {
+                    assert!(body.contains("subject_token=first-secret&") && key == s.key, "{body}");
+                    "token-secret"
+                };
+                (200, json!({"access_token": token, "token_type": "DPoP"}).to_string())
+            }
+            (_, "/api/auth/websocket-ticket/rpc") => {
+                assert_eq!(header("authorization").unwrap(), "DPoP token-secret");
+                assert_eq!(proven(&header("dpop").unwrap(), "POST", &at, Some("token-secret"), &mut used), s.key);
+                (200, json!({"ticket": "ticket-secret"}).to_string())
+            }
+            _ => (404, String::new()),
+        };
+        s.used = used;
+        drop(s);
+        let _ = write!(tcp, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let at = std::env::temp_dir().join(format!("fos-t3-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        at.join("t3.json")
+    }
+    fn ask(t: &T3, method: &str, url: &str, body: Value, watch: bool) -> (u16, Value) {
+        let (status, text) = t.answer(&json!({"method": method, "url": url, "body": body.to_string(), "watch": watch}));
+        assert!(!text.contains("secret") && !text.contains("eyJ"), "{text}");
+        (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+    }
+
+    /// From a pairing link to a message that arrives, over a real socket, also after the connection broke.
+    #[test]
+    fn pairing_and_talking() {
+        let (port, server) = server();
+        let file = folder("talk");
+        let t = T3::at(file.clone());
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 424);
+        assert_eq!(pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), None).unwrap(), "workbench");
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let (status, list) = ask(&t, "GET", "t3://threads", json!(null), false);
+        assert_eq!((status, &list["threads"][0]["title"]), (200, &json!("Fix the login page")));
+        let thread = list["threads"][0]["id"].as_str().unwrap().to_string();
+        let send = |n: u32| ask(&t, "PUT", &format!("t3://threads/{thread}/send"), json!({"id": format!("message-{n}"), "text": format!("Hello {n}")}), false);
+        assert_eq!(send(1).0, 200);
+        // Whoever watches hears of what happens there.
+        let after = format!("t3://threads?after={}", list["cursor"].as_str().unwrap());
+        assert_eq!(ask(&t, "GET", &after, json!(null), true).0, 200);
+        // The connection breaks, and comes back by itself.
+        server.lock().unwrap().cut += 1;
+        let since = Instant::now();
+        while server.lock().unwrap().connected < 2 {
+            assert!(since.elapsed() < Duration::from_secs(20), "it never came back");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((send(1).0, send(2).0), (200, 200));
+        let messages: Vec<String> = server.lock().unwrap().t3.messages.iter().map(|(_, m)| m.clone()).collect();
+        assert_eq!(messages, ["Hello 1", "Hello 2"]);
+        // Pairing again takes the place of the first time.
+        pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), Some("Desk")).unwrap();
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((kept["computers"].as_array().unwrap().len(), &kept["computers"][0]["name"]), (1, &json!("Desk")));
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).1["about"]["machines"][0]["name"], "Desk");
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// A server that says no, or sends back what it was sent, gets nothing of ours into an answer or a message.
+    #[test]
+    fn servers_that_give_it_away() {
+        let (port, server) = server();
+        let (file, link) = (folder("bad"), format!("http://127.0.0.1:{port}/pair#token=CODE"));
+        for mood in [Mood::Refuses, Mood::Nonsense] {
+            server.lock().unwrap().mood = mood;
+            let why = pair(&file, &link, None).unwrap_err();
+            assert!(!why.contains("CODE") && !why.contains("eyJ") && !file.exists(), "{why}");
+        }
+        server.lock().unwrap().mood = Mood::Fine;
+        pair(&file, &link, None).unwrap();
+        for mood in [Mood::Refuses, Mood::Nonsense] {
+            server.lock().unwrap().mood = mood;
+            let t = T3::at(file.clone());
+            let since = Instant::now();
+            // It takes a moment until the first try has failed.
+            let why = loop {
+                let (status, why) = ask(&t, "GET", "t3://agents", json!(null), false);
+                assert!(status == 503 || status == 504, "{status} {why}");
+                if !why.to_string().contains("onnecting") || since.elapsed() > Duration::from_secs(10) {
+                    break why;
+                }
+                thread::sleep(Duration::from_millis(50));
+            };
+            println!("{why}");
+        }
+        // A damaged file is never a way in.
+        fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://10.0.0.1", "token": "first-secret", "key": []}]}"#).unwrap();
+        assert_eq!(ask(&T3::at(file.clone()), "GET", "t3://threads", json!(null), false).0, 500);
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

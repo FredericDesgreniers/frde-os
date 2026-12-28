@@ -758,6 +758,69 @@ fn rough_days() {
     assert!(seeds.len() == 1 || count.iter().all(|n| *n > 0), "{count:?}");
 }
 
+/// Watching takes as long as it takes: it never times out, has no end of the day,
+/// and nobody hears of what broke on the way.
+#[test]
+fn watching() {
+    let mut rt = runtime(3);
+    let code = "let state = {heard: [], tag: 'a'}; const watch = () => os({do: 'web.request', method: 'GET', url: `t3://threads?${state.tag}`, tag: 'w', watch: true});
+        watch(); function event(e) { if (e.type === 'web') { state.heard.push(e.body || e.error); watch() } }
+        const actions = {other: {about: 'watch something else', run() { state.tag = 'b'; watch() }}, plain: {about: 'x', run() { os({do: 'web.request', method: 'GET', url: 'https://a.test/', tag: 'p', watch: true}) }}};
+        function view() { return [{type: 'text', text: state.tag}] }";
+    let mut now = NOW;
+    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| rt.submit(now, Actor::User, serde_json::from_value(c).unwrap()).unwrap();
+    submit(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
+    let begun = |rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64| {
+        let end = *now + ms;
+        let mut all = vec![];
+        while *now < end {
+            *now += 50;
+            all.extend(rt.pump(*now).unwrap().into_iter().map(|s| (s.id, format!("{:?}", s.kind).contains("threads?b"))));
+        }
+        all
+    };
+    let heard = |rt: &Runtime<SimDisk>| rt.state().views["W"].vars["state"]["heard"].clone();
+    let first = begun(&mut rt, &mut now, 1000);
+    assert_eq!(first.len(), 1);
+    // Hours go by.
+    assert_eq!(begun(&mut rt, &mut now, 3 * 3_600_000), []);
+    // The connection breaks, again and again. It's tried again, ever slower, and the app hears nothing of it.
+    for n in 0..12 {
+        let result = if n % 2 == 0 { EffectResult::Unknown } else { EffectResult::Failed("the cable is out".into()) };
+        rt.effect_done(now, first[0].0, result).unwrap();
+        assert_eq!(begun(&mut rt, &mut now, 70_000), first, "try {n}");
+    }
+    assert_eq!(heard(&rt), json!([]));
+    // The power fails, and it goes on afterwards.
+    let mut disk = std::mem::replace(&mut rt, runtime(4)).into_device();
+    disk.power_cycle();
+    rt = Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0;
+    rt.network(now, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(begun(&mut rt, &mut now, 70_000), first);
+    // It can go on for longer than an app may ask for anything else, but not faster than this.
+    let mut id = first[0].0;
+    let began = now;
+    for n in 0..200 {
+        rt.effect_done(now, id, EffectResult::Answer { status: 200, body: n.to_string(), truncated: false }).unwrap();
+        let next = begun(&mut rt, &mut now, 300);
+        assert_eq!(next.len(), 1, "after {n}");
+        id = next[0].0;
+    }
+    assert_eq!((heard(&rt).as_array().unwrap().len(), rt.state().views["W"].error.clone()), (200, None));
+    rt.effect_done(now, id, EffectResult::Answer { status: 200, body: "soon".into(), truncated: false }).unwrap();
+    assert_eq!(begun(&mut rt, &mut now, 200), [], "news comes at most every 250 ms, {began}");
+    // Whoever watches something else gives up what it watched before.
+    begun(&mut rt, &mut now, 300);
+    submit(&mut rt, now, json!({"do": "app.run", "name": "W", "action": "other"}));
+    assert_eq!(rt.state().effects.len(), 1);
+    assert!(matches!(begun(&mut rt, &mut now, 1000)[..], [(_, true)]));
+    // Only threads can be watched. A website would hold on to us for as long as it likes.
+    let said = format!("{:?}", submit(&mut rt, now, json!({"do": "app.run", "name": "W", "action": "plain"})));
+    assert!(rt.state().effects.len() == 1, "{said}");
+    // None of this leaves less room for what the agent should know.
+    assert!(!rt.state().recent.iter().any(|r| format!("{r:?}").contains("effect")), "{:?}", rt.state().recent);
+}
+
 /// It says how to pair, and goes on by itself once someone did.
 #[test]
 fn before_and_after_pairing() {
