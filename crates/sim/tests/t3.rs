@@ -1435,6 +1435,8 @@ fn no_turn_waits_for_news() {
 fn before_and_after_pairing() {
     let mut d = Desk::with(1, true);
     assert!(d.shows().contains("Connect a computer") && !d.shows().contains("New thread"), "{}", d.shows());
+    // It's a key, and only the box knows a code from other words. So this page doesn't ask for one.
+    assert!(d.shows().contains("in the box") && !d.shows().contains("code."), "{}", d.shows());
     // Without a browser, it says how to do it by hand.
     d.press("Connect a computer", json!({}));
     assert!(d.shows().contains("t3 pair") && d.shows().contains("nobody has this screen open"), "{}", d.shows());

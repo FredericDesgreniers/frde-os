@@ -143,6 +143,10 @@ fn address(text: &str) -> Result<Site, String> {
     }
     let place = text.split('/').next().unwrap_or("");
     let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+    // It may be the code, in the wrong field. That is never looked up or repeated.
+    if !host.contains('.') && !host.eq_ignore_ascii_case("localhost") {
+        return Err("that isn't an address. One looks like laptop.example.ts.net".into());
+    }
     match trust::may_name(false, &host.to_ascii_lowercase()) {
         true => Site::parse(&format!("http://{host}:{}", port.unwrap_or("3773"))),
         false => Site::parse(&format!("https://{place}")),
@@ -521,7 +525,11 @@ impl T3 {
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         let done = match (v["link"].as_str(), v["forget"].as_str()) {
             (Some(link), _) => match bare(link) {
-                Some(code) => pair_with(file, code, v["at"].as_str().unwrap_or(""), HERE),
+                // An address that can't be read isn't the same as none: the code may be for another computer.
+                Some(code) => match &v["at"] {
+                    Value::Null => pair_with(file, code, "", HERE),
+                    at => at.as_str().ok_or("that isn't an address".into()).and_then(|at| pair_with(file, code, at, HERE)),
+                },
                 None => pair(file, link, None),
             }.map(|name| format!("Connected to {name}.")),
             (_, Some(name)) => forget(file, name).map(|_| format!("Disconnected {name}. To end its sign-in too, remove frde_os in T3 Code's settings.")),
@@ -594,43 +602,40 @@ fn accounts(v: &Value) -> Result<Vec<(String, Account)>, String> {
 /// Use a pairing link once, and keep what it gives in this file.
 pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, String> {
     let (site, code) = pairing(link)?;
-    sign_in(file, site, &code, name).map_err(|(why, _)| why)
+    sign_in(file, site, &code, name)
 }
 
 /// The same with only the code. It doesn't say which computer it's for, and it's a key. So without an
 /// address it only goes to T3 Code on this computer, and never to others to see whether it fits.
 fn pair_with(file: &Path, code: &str, at: &str, here: &str) -> Result<String, String> {
     if !at.trim().is_empty() {
-        return sign_in(file, address(at)?, code, None).map_err(|(why, _)| why);
+        return sign_in(file, address(at)?, code, None);
     }
-    sign_in(file, Site::parse(here)?, code, None).map_err(|(_, unreachable)| {
-        let why = if unreachable { "There's no T3 Code to reach on the computer that runs this system" } else { "T3 Code on the computer that runs this system doesn't take that code" };
-        format!("{why}. If the code is from another computer, fill in its address too, or paste the whole link. A code works once.")
-    })
+    sign_in(file, Site::parse(here)?, code, None)
+        .map_err(|why| format!("{why}. That was T3 Code on the computer that runs this system. If the code is from another one, fill in its address too, or paste the whole link"))
 }
 
-/// Returns the name it has now, or why not and whether that's because nothing answered.
-fn sign_in(file: &Path, site: Site, code: &str, name: Option<&str>) -> Result<String, Fault> {
-    let no = |why: String| (why, false);
-    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).map_err(|_| no("this computer can't make a key".into()))?;
-    let mut all = kept(file).map_err(no)?;
-    let mut account = Account::new(site.clone(), String::new(), key.as_ref()).map_err(no)?;
-    let (_, about) = account.ask("GET", "/.well-known/t3/environment", None, &[]).map_err(again)?;
-    let about: Value = fos_json::from_str(&about).map_err(|_| again(format!("there's no T3 Code at {}", site.origin())))?;
+/// Returns the name it has now.
+fn sign_in(file: &Path, site: Site, code: &str, name: Option<&str>) -> Result<String, String> {
+    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).map_err(|_| "this computer can't make a key")?;
+    let mut all = kept(file)?;
+    let mut account = Account::new(site.clone(), String::new(), key.as_ref())?;
+    let (_, about) = account.ask("GET", "/.well-known/t3/environment", None, &[])?;
+    let about: Value = fos_json::from_str(&about).map_err(|_| format!("there's no T3 Code at {}", site.origin()))?;
     let plain = |s: &str| s.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
     let name = plain(name.or(about["label"].as_str()).unwrap_or(&site.host));
     let name = if name.is_empty() { site.host.clone() } else { name };
-    let token = account.trade(code, "urn:t3:params:oauth:token-type:environment-bootstrap")?;
+    let token = account.trade(code, "urn:t3:params:oauth:token-type:environment-bootstrap").map_err(|(why, _)| why)?;
     // The link that a server prints when it starts gives a sign-in that can't go on. Better to hear that now.
     account.first.clone_from(&token);
     if let Err((_, false)) = account.token() {
-        return Err(no("that link only lets someone in for an hour. Make one in T3 Code under Settings, Sharing & access, or with `t3 pair`".into()));
+        return Err("that link only lets someone in for an hour. Make one in T3 Code under Settings, Sharing & access, or with `t3 pair`".into());
     }
-    let list = all["computers"].as_array_mut().ok_or_else(|| no("the pairing with T3 Code is damaged. Delete it and pair again".into()))?;
+    let list = all["computers"].as_array_mut().ok_or("the pairing with T3 Code is damaged. Delete it and pair again")?;
     // Pairing again replaces the sign-in, and a name can stand for only one.
     list.retain(|c| c["name"] != *name && c["url"] != site.origin());
     list.push(json!({"name": name, "url": site.origin(), "token": token, "key": key.as_ref()}));
-    connect::keep(file, &all).map_err(no)?;
+    connect::keep(file, &all)?;
     Ok(name)
 }
 
@@ -933,7 +938,7 @@ mod tests {
     /// Without a command: the machine wants a link, a page asks for it, and the machine only hears that it's paired.
     #[test]
     fn a_link_pasted_on_the_page() {
-        let (port, _server) = server();
+        let (port, server) = server();
         let (file, t) = (folder("page"), T3::default());
         t.paired_in(file.clone());
         let want = || ask(&t, "PUT", "t3://pairing", json!({}), false).0;
@@ -947,6 +952,17 @@ mod tests {
             let why = t.change(&json!({"link": bad})).unwrap_err();
             assert!(!why.contains("CODE"), "{why}");
         }
+        // A code alone goes where the person says, and nowhere else, also not when that isn't somewhere it may go.
+        for bad in [json!("http://10.0.0.1"), json!("10.0.0.1:3773"), json!("CODE"), json!("nobody@127.0.0.1")] {
+            let why = t.change(&json!({"link": "CODE", "at": bad})).unwrap_err();
+            assert!(!why.to_uppercase().contains("CODE@") && !why.contains("CODE isn't") && !why.contains("computer that runs this system"), "{bad}: {why}");
+        }
+        for odd in [json!(3773), json!([format!("127.0.0.1:{port}")])] {
+            assert!(t.change(&json!({"link": "CODE", "at": odd})).is_err(), "{odd}");
+        }
+        assert!(server.lock().unwrap().key.is_empty(), "it was given to nobody so far");
+        assert_eq!(t.change(&json!({"link": "CODE", "at": format!("127.0.0.1:{port}")})).unwrap(), "Connected to workbench.");
+        t.change(&json!({"forget": "workbench"})).unwrap();
         assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
         assert_eq!(t.computers().unwrap(), ["workbench"]);
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
@@ -978,22 +994,25 @@ mod tests {
         ] {
             assert_eq!(at(text).as_deref(), Ok(origin), "{text}");
         }
-        for bad in ["", "http://192.168.1.5:3773", "a b", "http://box.example/pair#token=SECRET", "nobody@box.example"] {
-            assert!(!at(bad).unwrap_err().contains("SECRET"), "{bad}");
+        for bad in ["", "http://192.168.1.5:3773", "a b", "http://box.example/pair#token=SECRET", "nobody@box.example", "SECRET", "secret:3773"] {
+            assert!(!at(bad).unwrap_err().to_uppercase().contains("SECRET"), "{bad}");
         }
 
         let ((port, one), (other, two)) = (server(), server());
         let (file, here) = (folder("code"), format!("http://127.0.0.1:{port}"));
         one.lock().unwrap().mood = Mood::Refuses;
         let why = pair_with(&file, "CODE", "", &here).unwrap_err();
-        assert!(why.contains("doesn't take that code") && why.contains("address") && !why.contains("CODE"), "{why}");
+        assert!(why.contains("used already") && why.contains("address") && !why.contains("CODE"), "{why}");
+        one.lock().unwrap().mood = Mood::Once;
+        let why = pair_with(&file, "CODE", "", &here).unwrap_err();
+        assert!(why.contains("for an hour"), "the reason stays: {why}");
         assert!(two.lock().unwrap().key.is_empty() && !file.exists());
         assert_eq!(pair_with(&file, "CODE", &format!("127.0.0.1:{other}"), &here).unwrap(), "workbench");
         one.lock().unwrap().mood = Mood::Fine;
         assert_eq!(pair_with(&file, "CODE", " ", &here).unwrap(), "workbench");
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let why = pair_with(&file, "CODE", "", &format!("http://{nobody}")).unwrap_err();
-        assert!(why.contains("There's no T3 Code") && !why.contains("CODE"), "{why}");
+        assert!(why.contains("can't be reached") && !why.contains("CODE"), "{why}");
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

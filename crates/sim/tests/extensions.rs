@@ -1227,4 +1227,11 @@ fn a_newer_version_is_offered() {
     done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": OLD.code}));
     assert!(!newer(&rt));
     assert!(newer(&boot(rt, &[NEW])));
+
+    // The same, but it was as new as the build when that began to count, and its person changed it later.
+    let mut rt = runtime();
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": NEW.code}));
+    let mut rt = boot(rt, &[NEW]);
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": format!("{}// mine", NEW.code)}));
+    assert!(!newer(&boot(rt, &[NEW])));
 }
