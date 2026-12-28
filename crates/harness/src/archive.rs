@@ -532,7 +532,8 @@ struct Erase {
     next: u64,
     /// Then clear unused space, which still has what was there before.
     wipe: Option<Wipe>,
-    /// A part of the disk is broken, and could have some of it once it works again.
+    /// Not every block could be checked or written, in both mirrors. Whatever is there could
+    /// have some of it once it works again.
     unsure: bool,
 }
 
@@ -543,7 +544,7 @@ impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
         if let Some(wipe) = &mut self.wipe {
             let done = log.wipe_unused(wipe)?;
-            self.unsure |= log.history().repair().failed || log.one_sided();
+            self.unsure |= log.history().repair().failed || done && log.one_sided();
             return Ok(if done { Step::Done } else { Step::More });
         }
         let next = log.clear_history_to(self.tier, self.next)?;
@@ -558,8 +559,7 @@ impl Erase {
         self.next = e.end();
         if e.kind == Kind::Events {
             let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
-            let repair = log.history().repair();
-            self.unsure |= repair.failed && repair.rewritten;
+            self.unsure |= log.history().repair().failed;
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -604,8 +604,7 @@ impl Erase {
             Some((read_state(&raws.concat())?, raws))
         });
         let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
-        let repair = log.history().repair();
-        self.unsure |= repair.failed && repair.rewritten;
+        self.unsure |= log.history().repair().failed;
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();

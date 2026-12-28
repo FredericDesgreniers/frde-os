@@ -679,7 +679,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let mut before = rt.into_device();
     let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();
-    let mut unsure = 0;
+    let (mut unsure, mut restarted) = (0, 0);
     let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
     // Until all that has it is in history, and the rewriting begins.
     let last = rt.state().events;
@@ -746,7 +746,8 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
                 check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
             }
         }
-        // The same for a block with a state that isn't history yet, if only one write fails.
+        // The same for a block with a state that isn't history yet, if only one write fails,
+        // or if it's still broken when the machine starts again.
         let ring = history::blocks(8192).unwrap().start as usize;
         for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
             let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
@@ -765,9 +766,23 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
                 unsure += 1;
             }
             check(rt.into_device(), &format!("{at} was broken"));
+            let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().broken = vec![*at as u64];
+            erase(&mut rt);
+            let Ok((mut rt, _)) = Runtime::open(rt.into_device(), 5000, &[]) else { continue };
+            let done = erase(&mut rt);
+            rt.device().broken.clear();
+            assert!(!done || !has(&all(rt.device())), "{at} was broken at the start, and has some of it");
+            restarted += 1;
         }
-        assert!(unsure > 0);
-        // It tries again by itself. Broken blocks of anything else make no difference.
+        assert!(unsure > 0 && restarted > 0);
+        // One failed write long ago makes no difference, once that area was cleared.
+        let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+        rt.device().broken = (0..ring as u64).collect();
+        assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
+        rt.device().broken.clear();
+        assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
+        // It tries again by itself.
         let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().broken = vec![places[part as usize] as u64];
         assert!(!erase(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
@@ -778,15 +793,16 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
             assert!(rt.pump(now).is_ok() && now < 720_000, "it never tries again");
         }
         check(rt.into_device(), "tried again");
-        // Only records of events, because a part of a state is written again with the others.
-        let start = |at: &usize| history::content_at(&was[at * BLOCK..]).is_some_and(|c| !has(&c)) && was[at * BLOCK + 17] == 2;
+        // Any other block that can't be read may have some of it too: it could be from before
+        // the record that should be there. The machine goes on, and only doesn't say it's gone.
+        let start = |at: &usize| history::content_at(&was[at * BLOCK..]).is_some_and(|c| !has(&c));
         let others: Vec<usize> = (0..8192).filter(start).skip(part as usize).step_by(9).collect();
         assert!(!others.is_empty());
         for at in others {
             let mut disk = disk.clone();
             disk.broken = vec![at as u64];
             let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
-            assert!(erase(&mut rt), "{at} is broken, and has nothing of the file");
+            assert!(!erase(&mut rt) && !rt.device().crashed, "nobody knows what {at} has");
             rt.device().broken.clear();
             check(rt.into_device(), &format!("{at} is broken"));
         }

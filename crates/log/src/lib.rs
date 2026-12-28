@@ -148,8 +148,9 @@ pub struct Log<D> {
     /// The other area has been overwritten in part.
     spoiled: bool,
     failed: bool,
-    /// A write outside of history reached only one mirror. Opening the log makes them the same again.
-    one_sided: bool,
+    /// The areas that may have something in one mirror that the other has replaced. Clearing
+    /// an area once it's spare makes them the same again.
+    one_sided: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -464,7 +465,7 @@ impl<D: BlockDevice> Log<D> {
         let dev = Ahead::new(dev);
         let mut log = Log {
             dev, layout, salt, gen: 0, area: 1, tail: 0, n: 0, base: first, next_seq: first, chain: 0,
-            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: false,
+            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: [false; 2],
         };
         log.checkpoint(snapshot, &[])?;
         Ok(log)
@@ -477,7 +478,7 @@ impl<D: BlockDevice> Log<D> {
                 let history = r.history;
                 let log = Log {
                     dev, layout: r.layout, salt: r.salt, gen: r.at.gen, area: r.at.area, tail: r.at.offset, n: r.at.n,
-                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: false,
+                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: r.one_sided,
                 };
                 Ok(Opened { log, snapshot: r.snapshot, events: r.events, report: r.report })
             }
@@ -536,17 +537,20 @@ impl<D: BlockDevice> Log<D> {
         Ok((blocks, header.crc))
     }
 
-    /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
-    /// Whether one mirror may still have what the other has replaced, until it's opened again.
+    /// Whether one mirror may still have what the other has replaced, outside of history.
     pub fn one_sided(&self) -> bool {
-        self.one_sided
+        self.one_sided != [false; 2]
     }
 
+    /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
     fn put(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
         let mirror = self.layout.mirror;
         let ok = (0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count();
         self.failed |= ok == 0;
-        self.one_sided |= ok == 1 && block < self.layout.ring(0);
+        // After the areas comes history, where reading a record finds out.
+        if let Some(area) = self.one_sided.get_mut((block.saturating_sub(1) / self.layout.area) as usize) {
+            *area |= ok == 1;
+        }
         if ok == 0 { Err(AppendError::Failed) } else { Ok(()) }
     }
 
@@ -769,6 +773,7 @@ struct Recovered {
     extra: Vec<Vec<u8>>,
     events: Vec<Vec<u8>>,
     history: History,
+    one_sided: [bool; 2],
     report: Report,
 }
 
@@ -820,7 +825,7 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
             report.repaired += 1;
         }
     }
-    repair(dev, &layout, area, 0, &snap, &mut report);
+    let mut same = repair(dev, &layout, area, 0, &snap, &mut report);
     while at.offset < layout.area {
         let start = at.offset;
         let Some(rec) = next(dev, &layout, salt, &mut at)? else { break };
@@ -829,7 +834,7 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
         } else {
             events.extend(split(rec.payload(), rec.header.count).ok_or(OpenError::Corrupt { seq: rec.header.seq })?);
         }
-        repair(dev, &layout, area, start, &rec, &mut report);
+        same &= repair(dev, &layout, area, start, &rec, &mut report);
     }
 
     if at.offset < layout.area {
@@ -849,7 +854,8 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
     // We're about to build on it, so make sure it is durable.
     dev.flush().map_err(|_| OpenError::Io)?;
     history.salt = salt;
-    Ok(Recovered { layout, salt, base, at, snapshot, extra, events, history, report })
+    let one_sided = [0, 1].map(|a| a == area && !same);
+    Ok(Recovered { layout, salt, base, at, snapshot, extra, events, history, one_sided, report })
 }
 
 fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<OpenError, OpenError> {
@@ -894,15 +900,20 @@ fn next<D: BlockDevice>(dev: &mut D, layout: &Layout, salt: u64, at: &mut Cursor
     Ok(rec)
 }
 
-fn repair<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, rec: &Record, report: &mut Report) {
-    for mirror in 0..2 {
-        // A mirror that can't be written stays bad; the other copy still counts.
-        if !rec.good[mirror as usize] && dev.write(layout.at(mirror, area, offset), &rec.raw).is_ok() {
+/// Make both copies like the good one. False if a mirror can't be written: it stays bad, and
+/// the other copy still counts.
+fn repair<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, rec: &Record, report: &mut Report) -> bool {
+    let mut same = true;
+    for mirror in (0..2).filter(|m| !rec.good[*m as usize]) {
+        if dev.write(layout.at(mirror, area, offset), &rec.raw).is_ok() {
             report.repaired += 1;
             // Never both copies at once. The flush that matters for errors comes at the end.
             let _ = dev.flush();
+        } else {
+            same = false;
         }
     }
+    same
 }
 
 /// Tables for eight bytes at a time.

@@ -529,8 +529,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Damage to both copies of an old record loses that part of history. The closest
   moment before it is shown instead, never something that wasn't so.
 - The content of an erased file is gone from the disk once the system says so.
-  If a part of the disk is broken that could still have some of it, the system doesn't say so,
-  and tries again every ten minutes and at every start.
+  It says so only when every block was checked or written again, in both copies. If a part
+  of the disk is broken, it goes on without saying so, and tries again every ten minutes and at every start.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.

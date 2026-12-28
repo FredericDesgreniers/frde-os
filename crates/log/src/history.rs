@@ -107,9 +107,8 @@ struct Jump {
 /// work again later, with what it had.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Repair {
+    /// A copy couldn't be written, so it can have anything that was there before.
     pub failed: bool,
-    /// The good copy was rewritten, so the other one can have what was there before.
-    pub rewritten: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +165,10 @@ pub enum Fits {
 #[derive(Clone, Debug, Default)]
 pub struct Wipe {
     from: u64,
-    /// Where history was, now and for the disk.
-    heads: (Heads, Heads),
+    /// Which area was live, and where history was, now and for the disk.
+    heads: (u64, Heads, Heads),
+    /// Not all of the spare area could be cleared.
+    failed: bool,
 }
 
 /// Note that `word` is inside. A search can skip records without its marks.
@@ -516,7 +517,6 @@ impl<D: BlockDevice> Log<D> {
 
     /// Make both copies of a record like the good one.
     fn settle(&mut self, good: &Copy, copies: &[Option<Copy>; 2]) -> Option<()> {
-        self.history.repair.rewritten |= good.entry.version != 0;
         // What can't be read now may be an old copy, which could come back later. Those that
         // aren't like it come first, so that there is always one that is.
         let like = |c: &Option<Copy>| c.as_ref().is_some_and(|c| c.entry == good.entry && c.content.bytes == good.content.bytes);
@@ -589,24 +589,44 @@ impl<D: BlockDevice> Log<D> {
         let mut pos = pos.max(r.tail);
         let (mut next, mut cleared) = (None, false);
         while pos < r.head {
-            // The start of a gap says how long it is, so that stays.
-            let unused = match self.entry(tier, pos) {
-                Some(e) if e.kind == Kind::Pad => e.pos + 1..e.end(),
+            match self.entry(tier, pos) {
+                Some(e) if e.kind == Kind::Pad => {
+                    self.clear_gap(&e)?;
+                    pos = e.end();
+                }
                 Some(e) => {
                     next = Some(e);
                     break;
                 }
-                None => pos..pos + 1,
-            };
-            pos = unused.end;
-            for m in 0..2 {
-                cleared |= self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start);
+                None => {
+                    for m in 0..2 {
+                        cleared |= self.clear(self.place(tier, pos) + m * self.layout.mirror, 1);
+                    }
+                    pos += 1;
+                }
             }
         }
         if cleared {
             self.flush()?;
         }
         Ok(next)
+    }
+
+    /// Leave nothing of a gap but its start, which says how long it is. That may have reached
+    /// only one mirror, so it's checked too.
+    fn clear_gap(&mut self, e: &Entry) -> Result<(), AppendError> {
+        let mut clean = vec![0u8; e.bytes()];
+        clean[..ENTRY].copy_from_slice(&e.encode(self.salt));
+        let mut b = vec![0u8; e.bytes()];
+        for m in 0..2 {
+            let block = self.place(e.tier, e.pos) + m * self.layout.mirror;
+            if self.dev.read(block, &mut b).is_err() || b != clean {
+                self.history.repair.failed |= self.dev.write(block, &clean).is_err();
+                // One at a time, or both could lose their start.
+                self.flush()?;
+            }
+        }
+        Ok(())
     }
 
     /// Clear some blocks. True if that has to be flushed: writing only where it's needed
@@ -688,10 +708,10 @@ impl<D: BlockDevice> Log<D> {
         }
         // First the spare area, then the end of the live one, and the free part of each ring.
         let area = self.layout.area;
-        let heads = (self.history.now, self.history.done);
+        let heads = (self.gen, self.history.now, self.history.done);
         if heads != wipe.heads {
             // Records that came or went have moved the unused space.
-            *wipe = Wipe { from: 0, heads };
+            *wipe = Wipe { from: 0, heads, failed: false };
         }
         let mut from = wipe.from;
         if (area..area + self.tail).contains(&from) {
@@ -721,6 +741,12 @@ impl<D: BlockDevice> Log<D> {
             }
         }
         wipe.from = from + n;
+        if from < area {
+            wipe.failed |= self.history.repair.failed;
+            if wipe.from == area && !wipe.failed {
+                self.one_sided[1 - self.area as usize] = false;
+            }
+        }
         Ok(false)
     }
 

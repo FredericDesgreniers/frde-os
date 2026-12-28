@@ -817,6 +817,44 @@ fn gaps_in_history_are_cleared_too() {
     cleared(&mut log, len);
 }
 
+/// The start of a gap can also go wrong in one mirror, and leave what was there before.
+#[test]
+fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
+    let ring = blocks(BLOCKS).unwrap().start;
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut rng = Rng::new(1);
+    let large = Packed::of(&(0..4 * BLOCK - 1000).map(|_| rng.below(256) as u8).collect::<Vec<_>>());
+    for m in 0..2 {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let len = log.history_size(0);
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+        assert_eq!(log.put_history(0, note, &Packed::of(b"secret")).unwrap(), Some(len - 3));
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+        let gap = ring + len - 3 + m * BLOCKS / 2;
+        log.device().broken = vec![gap];
+        assert_eq!(log.put_history(0, note, &large).unwrap(), Some(2 * len));
+        let all = |log: &mut Log<SimDisk>| {
+            let (mut at, mut failed) = (0, false);
+            while let Some(e) = log.clear_history_to(0, at).unwrap() {
+                failed |= log.history().repair().failed;
+                at = e.end();
+            }
+            failed
+        };
+        assert!(all(&mut log), "mirror {m}: nobody was told");
+        log.device().broken.clear();
+        assert!(log.device().holds("secret"));
+        assert!(!all(&mut log));
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        assert!(!disk.holds("secret"), "mirror {m}");
+    }
+}
+
 fn cleared(log: &mut Log<SimDisk>, last: u64) {
     let mut wipe = Wipe::default();
     while !log.wipe_unused(&mut wipe).unwrap() {}

@@ -136,9 +136,32 @@ without = "false"
 test = "crates/sim/tests/history.rs erased_for_good_broken_a"
 
 [[rule]]
+rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
+file = "crates/harness/src/archive.rs"
+code = '''
+self.unsure |= log.history().repair().failed;
+            let mut p = Packer::default();'''
+without = "let mut p = Packer::default();"
+test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+
+[[rule]]
+rule = "A block of the live area that can't be repaired isn't forgotten when the machine starts"
+file = "crates/log/src/lib.rs"
+code = "a == area && !same"
+without = "{ let _ = (a, area, same); false }"
+test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+
+[[rule]]
+rule = "Both mirrors have the start of a gap in history when something is erased"
+file = "crates/log/src/history.rs"
+code = "self.dev.read(block, &mut b).is_err() || b != clean"
+without = "self.dev.read(block, &mut b).is_err() || b[BLOCK..] != clean[BLOCK..]"
+test = "crates/sim/tests/log_chaos.rs the_start_of_a_gap_is_the_same_in_both_mirrors"
+
+[[rule]]
 rule = "What is left of a record that nobody can find is cleared when something is erased"
 file = "crates/log/src/history.rs"
-code = "self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start)"
+code = "self.clear(self.place(tier, pos) + m * self.layout.mirror, 1)"
 without = "false"
 test = "crates/sim/tests/history.rs erasing_clears_what_nobody_can_find"
 
