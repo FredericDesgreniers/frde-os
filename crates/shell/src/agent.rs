@@ -10,6 +10,8 @@ const PILL: i32 = 54;
 const PILL_W: i32 = 440;
 const OPEN_W: i32 = 640;
 pub const BOTTOM: i32 = 20;
+/// The same above a phone's keyboard.
+pub const OVER_KEYBOARD: i32 = 8;
 const RADIUS: i32 = 27;
 const CHIP: i32 = 32;
 /// Space for the line between the conversation and the prompt.
@@ -278,7 +280,7 @@ impl Touch {
 
 /// What the pill shows.
 pub struct Talk<'a> {
-    /// How much a phone's keyboard covers at the bottom, now and once it has moved.
+    /// How far a phone's keyboard lifts what is at the bottom, now and once it has moved.
     pub covered: (i32, i32),
     pub prompt: &'a str,
     pub marked: Selection,

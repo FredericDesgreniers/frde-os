@@ -121,8 +121,8 @@ publishes `main`, and needs the right to push to the website.
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
   Enter puts it away, and so does a tap anywhere else, such as on the button that sends.
-- What is at the bottom glides along with that keyboard, and an input that it would hide scrolls
-  into sight. A browser only says how high the keyboard is once it's there, so the page remembers
+- What is at the bottom glides along with that keyboard and ends close above it, and an input that
+  it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.

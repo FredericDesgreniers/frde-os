@@ -244,7 +244,7 @@ pub struct Shell {
     /// place only after the page is drawn, and drawing twice has to look the same.
     over_was: i32,
     hand: Hand,
-    /// How much a phone's keyboard covers at the bottom, on its way as the keyboard is.
+    /// How far a phone's keyboard lifts what is at the bottom, on its way as the keyboard is.
     covered: Ease,
     seen_open: u64,
     /// The opening that we said has ended. Elsewhere, it takes a while until the state shows that.
@@ -1332,6 +1332,8 @@ impl Shell {
     /// A keyboard on the screen covers this much of the bottom, or will in a
     /// moment. What is there moves along, and the picture keeps its size.
     pub fn cover(&mut self, height: i32) {
+        // Next to a keyboard, the pill needs less air than at the edge of the screen.
+        let height = (height - (agent::BOTTOM - agent::OVER_KEYBOARD)).max(0);
         if height != self.covered.target() {
             let opens = height > self.covered.target();
             self.covered.aim(height);

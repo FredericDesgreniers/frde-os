@@ -1319,7 +1319,8 @@ fn the_screen_moves_with_the_keyboard() {
     };
     let rest = pill(&mut p);
     let up = follow(&mut p, 300);
-    assert!(up.is_sorted_by(|a, b| a >= b) && up[60] == rest - 300, "{up:?}");
+    // Above the keyboard it has less air than at the edge of the screen: 8 instead of 20.
+    assert!(up.is_sorted_by(|a, b| a >= b) && up[60] == rest - 300 + 12, "{up:?}");
     smooth(&up);
     let down = follow(&mut p, 0);
     assert!(down.is_sorted() && down[60] == rest, "{down:?}");
@@ -1335,8 +1336,10 @@ fn the_screen_moves_with_the_keyboard() {
     assert!(places[1..].iter().any(|r| r.h == low.h && r.y > 100 && r.y + r.h <= places[0].y), "{places:?}");
 
     // However much is covered, the smallest screen stays free.
-    assert_eq!(follow(&mut p, i32::MAX)[60], rest - 380);
+    assert_eq!(follow(&mut p, i32::MAX)[60], rest - 380 + 12);
     assert_eq!(follow(&mut p, i32::MIN)[60], rest);
+    // A bar of the browser that is lower than that air moves nothing.
+    assert_eq!(follow(&mut p, 10)[60], rest);
 }
 
 /// A phone shows its keyboard for a tap in these places, so typing must work after it.
