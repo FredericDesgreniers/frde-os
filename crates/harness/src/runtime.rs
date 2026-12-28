@@ -144,6 +144,8 @@ struct Learned {
     actions: Vec<(String, String)>,
     /// The files that its code read, or asked for, as it started. `None` if any may matter.
     read: Option<BTreeSet<String>>,
+    /// What it says of itself may quote these, as they were then.
+    of: Quoted,
     /// One of them changed since. What it says of itself still counts for whoever can't wait.
     old: bool,
     /// When this was found out, and last of use, counted in `uses`.
@@ -771,9 +773,14 @@ impl<D: BlockDevice> Runtime<D> {
         let host = tools::Reading { host: self.host(), read: RefCell::new(Some(BTreeSet::new())) };
         let made = Program::new(&v.code, v.born, &host).map(Rc::new);
         let read = host.read.into_inner();
+        let of = Quoted::default();
+        match &read {
+            Some(read) => read.iter().for_each(|p| of.file(&self.state, p)),
+            None => of.any(),
+        }
         let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
         let program = made.as_ref().ok().cloned();
-        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, old: false, at: self.uses, used: self.uses };
+        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, of, old: false, at: self.uses, used: self.uses };
         self.learned.insert(name.into(), learned);
         let p = made?;
         // Better to read some again than to have no memory left. It's rare: this is
@@ -867,7 +874,7 @@ impl<D: BlockDevice> Runtime<D> {
         for (_, name) in names {
             // If there's no time to look again, something old is better than to wait.
             self.learned(&name);
-            let known = self.learned.get(&name).map(|l| &l.actions);
+            let known = self.learned.get(&name);
             let Some(known) = known else {
                 if now {
                     out.insert(name, UNKNOWN.into());
@@ -875,13 +882,9 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 return None;
             };
-            if !known.is_empty() {
-                // What an action is about can be from there.
-                match self.learned.get(&name).and_then(|l| l.read.as_ref()) {
-                    Some(read) => read.iter().for_each(|p| self.quoted.file(&self.state, p)),
-                    None => self.quoted.any(),
-                }
-                let known = known.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
+            if !known.actions.is_empty() {
+                self.quoted.add(&known.of);
+                let known = known.actions.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
             }
         }

@@ -37,10 +37,10 @@ impl Desk {
         Desk { rt, call, cost: (0, 0), counted: 0 }
     }
     /// The same, with so many others that the model isn't shown how these begin.
-    fn among_many(files: &[(&str, &str)]) -> Desk {
+    fn among_many(files: &[(&str, &str)], blocks: u64) -> Desk {
         let others: Vec<String> = (0..20).map(|n| format!("0{n:02}")).collect();
         let all: Vec<_> = others.iter().map(|n| (n.as_str(), "-")).chain(files.iter().copied()).collect();
-        let d = Desk::new(&all);
+        let d = Desk::with(&all, blocks);
         let shown = d.call.request["files"].to_string();
         assert!(files.iter().all(|(_, content)| !shown.contains(content)), "{shown}");
         d
@@ -460,7 +460,7 @@ fn erasing_a_file_takes_every_quote_along() {
     // A file may also look as if it was erased already.
     let diaries = ["dear xyzzy\nmore", "(this quoted a file that was erased)\ndear xyzzy"];
     for (way, diary) in ways.as_array().unwrap().iter().flat_map(|w| diaries.map(|d| (w, d))) {
-        let mut d = Desk::among_many(&[("diary", diary), ("part", "export const a = 'xyzzy'")]);
+        let mut d = Desk::among_many(&[("diary", diary), ("part", "export const a = 'xyzzy'")], 16384);
         d.step(way.clone());
         if !way.to_string().contains("file.erase") {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
@@ -654,7 +654,7 @@ fn code_may_have_words_of_deleted_files() {
                 if deleted == "long ago" && (code.starts_with("const name") || name != "diary") {
                     continue;
                 }
-                let mut d = Desk::among_many(&[(name, "dear xyzzy")]);
+                let mut d = Desk::among_many(&[(name, "dear xyzzy")], 16384);
                 let user = |d: &mut Desk, c| assert!(matches!(d.rt.submit(1000, Actor::User, c).unwrap(), Outcome::Done(_)));
                 if deleted != "no" {
                     user(&mut d, Command::FileDelete { path: name.into() });
@@ -706,7 +706,7 @@ fn code_may_have_words_that_apps_showed() {
     let screen = json!([{"do": "view.save", "name": "A", "code": "function view() { return read('diary').split(' ').map(w => ({type: 'button', label: w, action: {do: 'theme.set', name: 'dark'}})) }"}, {"do": "view.open", "name": "A"}]);
     let about = json!([{"do": "view.save", "name": "A", "code": "const actions = {a: {about: read('diary'), run() { return 1 }}}; function view() { return ['x'] }"}]);
     for shows in [screen, about] {
-        let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
         d.step(shows.clone());
         // Another request hasn't seen the code, only what comes of it.
         d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "ok", "commands": []}).to_string())).unwrap();
@@ -724,7 +724,7 @@ fn code_may_have_words_that_apps_showed() {
 /// A request that nobody knows the end of is shown to the agent, with all that was sent.
 #[test]
 fn code_may_have_words_of_requests_in_doubt() {
-    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
     let post = json!({"do": "run", "code": "os({do: 'web.request', method: 'POST', url: 'https://a.b', body: read('diary')})"});
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [post], "done": true}).to_string())).unwrap();
     let asked = d.rt.pump(1000).unwrap().pop().unwrap();
@@ -749,7 +749,7 @@ fn code_may_have_words_of_requests_in_doubt() {
 fn what_apps_say_may_have_words_of_files() {
     let app = "const w = 'xyz' + 'zy'; const actions = {go: {about: 'go', run() { os({do: 'web.request', tag: 't', url: 'https://a.b'}) }}}; function view() { return [{type: 'button', label: w, action: {do: 'theme.set', name: 'dark'}}] } function event(e) { if (e.type == 'web') return w }";
     for command in [json!({"do": "app.run", "name": "A", "action": "go"}), json!({"do": "view.read", "name": "A"}), json!({"do": "history.read", "ago": 0, "view": "A"})] {
-        let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
         d.step(json!([{"do": "view.save", "name": "A", "code": app}, {"do": "file.read", "path": "diary", "from": 9}]));
         d.step(json!([command]));
         assert!(d.call.request["results"].to_string().contains("xyzzy"), "{command}: {}", d.call.request["results"]);
@@ -761,8 +761,17 @@ fn what_apps_say_may_have_words_of_files() {
 
 /// An agent whose script asked a site about the diary, and what the file with the long answer is called.
 fn answered() -> (Desk, String) {
+    answered_beside(false)
+}
+
+/// The same, maybe with an older request that has seen nothing of it.
+fn answered_beside(other: bool) -> (Desk, String) {
     let web = json!({"do": "run", "code": "os({do: 'web.request', url: 'https://a.b/?q=' + read('diary').slice(5, 8)})"});
-    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 131_072);
+    if other {
+        d.rt.submit(1000, Actor::User, Command::Prompt { text: "and this".into() }).unwrap();
+        d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+    }
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [web]}).to_string())).unwrap();
     let asked = d.rt.pump(1000).unwrap().pop().unwrap();
     d.rt.effect_done(1000, asked.id, EffectResult::Answer { status: 200, body: format!("once {}", "xyzzy here. ".repeat(4000)), truncated: false }).unwrap();
@@ -847,10 +856,27 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
 /// Also if nothing else says so: the request hasn't seen the file, or the answer is gone.
 #[test]
 fn what_was_made_from_a_file_is_known_after_it_is_gone() {
-    for case in ["app", "deleted, then said", "deleted, erased, then said"] {
-        let (mut d, path) = answered();
+    leaves_with_the_file(&["app", "deleted, then said", "deleted, erased, then said", "beside another, deleted, then said"]);
+}
+
+/// An app that has to wait for others is shown as it was before.
+#[test]
+fn what_an_app_said_before_leaves_with_the_file() {
+    leaves_with_the_file(&["app that waits"]);
+}
+
+fn leaves_with_the_file(cases: &[&str]) {
+    for &case in cases {
+        let (mut d, path) = answered_beside(case.starts_with("beside"));
         let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
-        if case == "app" {
+        if case.starts_with("app") {
+            let waits = case == "app that waits";
+            if waits {
+                // They take so long that others can't be asked again right away.
+                let slow = slow_to_start("const k = read('k'); const actions = {go: {about: 'x', run() {}}}; function view() { return ['x'] }");
+                d.rt.submit(1000, Actor::User, Command::FileWrite { path: "a.js".into(), content: slow }).unwrap();
+                d.save_many("H", 28);
+            }
             let app = format!("const actions = {{look: {{about: 'has ' + (read('{path}') || 'nothing').slice(5, 10), run() {{}}}}}}; function view() {{ return ['x'] }}");
             let reply = json!({"commands": [{"do": "view.save", "name": "R", "code": app}], "done": true});
             d.rt.effect_done(1000, d.call.id, EffectResult::Ok(reply.to_string())).unwrap();
@@ -858,19 +884,25 @@ fn what_was_made_from_a_file_is_known_after_it_is_gone() {
             for n in 0..20 {
                 d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("0{n:02}"), content: "new".into() }).unwrap();
             }
-            while let Some(call) = d.rt.pump(1000).unwrap().pop() {
-                d.rt.effect_done(1000, call.id, EffectResult::Ok(json!({"done": true}).to_string())).unwrap();
+            for _ in 0..4 {
+                for call in d.rt.pump(1000).unwrap() {
+                    d.rt.effect_done(1000, call.id, EffectResult::Ok(json!({"done": true}).to_string())).unwrap();
+                }
             }
             assert!(d.rt.state().turns.is_empty());
+            if waits {
+                d.rt.submit(1000, Actor::User, Command::FileDelete { path: path.clone() }).unwrap();
+                d.rt.submit(1000, Actor::User, Command::FileWrite { path: "k".into(), content: "new".into() }).unwrap();
+            }
             d.rt.submit(1000, Actor::User, Command::Prompt { text: "again".into() }).unwrap();
-            d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+            d.call = (0..4).find_map(|_| d.rt.pump(1000).unwrap().pop()).unwrap();
             assert_eq!(d.call.request["actions"]["R"]["look"], "has xyzzy");
             d.give(json!({"do": "run", "code": "print('it says xyzzy')"}));
             erase(&mut d);
         } else {
             d.rt.submit(1000, Actor::User, Command::FileDelete { path: path.clone() }).unwrap();
             let edit = json!({"do": "file.edit", "path": path, "old": "xyzzy here. xyzzy", "new": "b"});
-            if case == "deleted, then said" {
+            if case.ends_with("deleted, then said") {
                 d.give(edit);
                 erase(&mut d);
             } else {
@@ -903,7 +935,7 @@ fn trying_out_leaves_nothing_out_in_silence() {
 /// So does what the agent hears when nobody connects the account that it needs for one.
 #[test]
 fn going_without_an_account_brings_nothing_back() {
-    let mut d = Desk::among_many(&[("diary", "dear xyzzy")]);
+    let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
     let code = "os({do: 'web.request', sign_in: 'google', url: 'https://a.b/?q=' + read('diary').slice(5)})";
     d.rt.missing(Some("google"));
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
@@ -924,7 +956,7 @@ fn long_answers_leave_with_the_file() {
     let app = "const actions = {say: {about: 'say it', run(w) { return (w.what + 'zy').repeat(10000) }}}; function view() { return ['x'] }";
     let web = json!({"do": "run", "code": "os({do: 'web.request', url: 'https://a.b/?q=' + read('diary').slice(5, 8)})"});
     for (what, command) in [("app", json!({"do": "app.run", "name": "A", "action": "say", "with": {"what": "xyz"}})), ("web", web)] {
-        let mut d = Desk::among_many(&[("diary", "dear xyzzy"), ("other", "qqq")]);
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy"), ("other", "qqq")], 16384);
         d.step(json!([{"do": "view.save", "name": "A", "code": app}, {"do": "file.read", "path": "diary"}]));
         d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [command]}).to_string())).unwrap();
         let mut now = 1000;

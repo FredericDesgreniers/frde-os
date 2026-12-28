@@ -433,8 +433,22 @@ test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_
 [[rule]]
 rule = "What an app says of itself may quote what the files it read were made from"
 file = "crates/harness/src/runtime.rs"
-code = "read.iter().for_each(|p| self.quoted.file(&self.state, p))"
-without = "self.quoted.list(&read.iter().cloned().collect::<Vec<_>>())"
+code = "read.iter().for_each(|p| of.file(&self.state, p))"
+without = "of.list(&read.iter().cloned().collect::<Vec<_>>())"
+test = "crates/sim/tests/tools.rs what_was_made_from_a_file_is_known_after_it_is_gone"
+
+[[rule]]
+rule = "What an app said of itself before still quotes what it was from then"
+file = "crates/harness/src/runtime.rs"
+code = "self.quoted.add(&known.of);"
+without = "known.read.iter().flatten().for_each(|p| self.quoted.file(&self.state, p));"
+test = "crates/sim/tests/tools.rs what_an_app_said_before_leaves_with_the_file"
+
+[[rule]]
+rule = "Every request that knew a deleted file counts, not only the first"
+file = "crates/harness/src/quoted.rs"
+code = "t.seen.iter().any(|p| p == path || p == ANY)"
+without = "(t.seen.iter().any(|p| p == path || p == ANY) && !self.0.borrow().contains(path))"
 test = "crates/sim/tests/tools.rs what_was_made_from_a_file_is_known_after_it_is_gone"
 
 [[rule]]
@@ -598,7 +612,7 @@ test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_bac
 [[rule]]
 rule = "Code that looks for a file that is gone may quote it"
 file = "crates/harness/src/tools.rs"
-code = 'self.named.missing(self.live.0, path);'
+code = 'self.missing(path);'
 without = ''
 test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
@@ -995,8 +1009,8 @@ test = "crates/sim/tests/tools.rs files_change_what_apps_can_do"
 [[rule]]
 rule = "What was known of an app is good enough for a request that would have to wait"
 file = "crates/harness/src/runtime.rs"
-code = "self.learned.get(&name).map(|l| &l.actions)"
-without = "self.learned.get(&name).filter(|l| !l.old).map(|l| &l.actions)"
+code = "self.learned.get(&name)"
+without = "self.learned.get(&name).filter(|l| !l.old)"
 test = "crates/sim/tests/tools.rs changing_files_hold_nobody_up"
 
 [[rule]]

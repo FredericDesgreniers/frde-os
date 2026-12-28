@@ -281,12 +281,12 @@ impl Names<'_> {
         if text.is_empty() || text.len() > MAX_PATH {
             return;
         }
-        let (named, state) = (self.host.named, self.host.live.0);
+        let state = self.host.live.0;
         let look = |n: &str, place: bool| {
             if state.files.contains_key(n) || self.forgot.contains(n) {
-                named.file(state, n);
+                self.host.named.file(state, n);
             } else if place {
-                named.missing(state, n);
+                self.host.missing(n);
             }
         };
         look(text, place);
@@ -307,7 +307,7 @@ impl Names<'_> {
         // It can be gone, and be erased later.
         let name = parts(text).join("/");
         for n in [name.clone(), format!("{name}.js"), format!("apps/{name}"), format!("apps/{name}.js")] {
-            self.host.named.missing(self.host.live.0, &n);
+            self.host.missing(&n);
         }
     }
 
@@ -423,6 +423,11 @@ pub struct Noting<'a> {
     pub named: &'a Quoted,
     pub steps: &'a Cell<u64>,
 }
+impl Noting<'_> {
+    fn missing(&self, path: &str) {
+        self.spent(self.named.missing(self.live.0, path));
+    }
+}
 impl Host for Noting<'_> {
     fn now(&self) -> u64 {
         self.live.now()
@@ -431,7 +436,7 @@ impl Host for Noting<'_> {
         let Some(text) = Host::read(&self.live, path) else {
             // Whoever wrote this can have seen it, before it was erased.
             if path.len() <= MAX_PATH {
-                self.named.missing(self.live.0, path);
+                self.missing(path);
             }
             return None;
         };
