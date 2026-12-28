@@ -1452,6 +1452,7 @@ impl Shell {
                 if let Some((by, width)) = self.slid.take() {
                     self.history.slide(by, width, state);
                 }
+                self.history.now = state.events;
                 self.history.page(state, widest.min(READING))
             }
             page => built_in_page(page, &live, self.demo.as_ref(), widest.min(PAGE)),

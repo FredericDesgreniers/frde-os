@@ -47,6 +47,8 @@ pub enum Event {
     Back,
     /// Someone who hears the screen presses the one with this number, which said this.
     Choose(usize, String),
+    /// They are on it, and what comes next is a key.
+    Stand(usize, String),
     /// The pointer moved with its button down.
     Drag(i32, i32),
     /// A wheel or a finger here moves things by this many pixels, to the right and downwards.

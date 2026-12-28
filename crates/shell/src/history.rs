@@ -38,6 +38,8 @@ pub struct History {
     oldest: u64,
     /// When that was.
     since: u64,
+    /// How much has happened by now, as it was last drawn.
+    pub now: u64,
     found: Option<Vec<Hit>>,
     /// What was looked for.
     sought: String,
@@ -134,6 +136,20 @@ impl History {
         format!("Timeline, {}", self.past.as_ref().map_or("now".into(), |p| date(p.state.now)))
     }
 
+    /// How far along the timeline this is, from 0 to 100.
+    pub fn part(&self) -> u8 {
+        let whole = self.now.saturating_sub(self.oldest).max(1);
+        (self.at(self.now).saturating_sub(self.oldest).saturating_mul(100) / whole).min(100) as u8
+    }
+
+    /// The knob is where the hand is, also while that moment is still being fetched.
+    fn at(&self, now: u64) -> u64 {
+        match self.want {
+            Some(Look::At(Moment::Event(n))) => n.min(now),
+            _ => self.state().map_or(now, |s| s.events),
+        }
+    }
+
     /// What someone who can't see it should hear when it changes: which moment this is, and what was found.
     pub fn news(&self) -> Vec<String> {
         let moment = self.past.as_ref().map(|p| how_it_was(&p.state));
@@ -154,11 +170,7 @@ impl History {
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
-        // The knob is where the hand is, also while that moment is still being fetched.
-        let at = match self.want {
-            Some(Look::At(Moment::Event(n))) => n.min(now.events),
-            _ => shown.events,
-        };
+        let at = self.at(now.events);
         let pad = if width >= 560 { 20 } else { 16 };
         let width = width - 2 * pad;
         let x = (at.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;

@@ -357,6 +357,7 @@ fn number(e: &Event) -> usize {
         Event::Touch(..) => 21,
         Event::Back => 22,
         Event::Choose(..) => 23,
+        Event::Stand(..) => 24,
     }
 }
 
@@ -364,7 +365,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 24];
+    let mut sent = [0; 25];
     let mut moved = 0;
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
@@ -380,15 +381,16 @@ fn a_hostile_page_changes_nothing() {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(24) {
+            let e = match rng.below(25) {
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),
                 22 => Event::Back,
-                23 => {
+                what @ 23.. => {
                     let i = rng.below(p.m().words().len() as u64 + 1) as usize;
                     let said = p.m().words().get(i).map_or(String::new(), |w| w.text.clone());
-                    Event::Choose(if rng.below(4) == 0 { rng.next() as usize } else { i }, said)
+                    let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
+                    if what == 23 { Event::Choose(i, said) } else { Event::Stand(i, said) }
                 }
                 16 => Event::Sharp(any(&mut rng)),
                 17 => Event::Hover(any(&mut rng), any(&mut rng)),

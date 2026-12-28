@@ -132,6 +132,7 @@ impl Surface {
             Event::Up(x, y) => return self.shell.up(x, y, state),
             Event::Touch(x, y) => self.shell.finger((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
             Event::Back => return self.shell.back(),
+            Event::Stand(n, said) => self.shell.stand(n, &said, state),
             Event::Choose(n, said) => return self.shell.choose(n, &said, state),
             Event::Drag(x, y) => {
                 let (x, y) = on_screen(x, y);

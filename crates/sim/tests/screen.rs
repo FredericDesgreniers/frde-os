@@ -3179,9 +3179,11 @@ fn history_is_walked_with_the_keyboard() {
     assert!(d.shell.choose(line, &said, d.rt.state()).is_none());
     d.draw();
     assert!(d.shell.read()[line].here && d.shell.moment().is_none());
+    assert_eq!(d.shell.read()[line].role, Role::Timeline(100));
     d.key(Key::Left);
     d.draw();
     assert!(d.shell.moment().is_some());
+    assert!(matches!(d.shell.read()[line].role, Role::Timeline(1..100)));
     let back = at(&d, "Back to now").unwrap();
     let press = d.shell.choose(back, "Back to now", d.rt.state());
     d.carry_out(press);
@@ -3189,6 +3191,12 @@ fn history_is_walked_with_the_keyboard() {
     d.draw();
     assert!(d.shell.moment().is_none());
     assert!(at(&d, "Search").is_some_and(|i| !d.shell.read()[i].here));
+
+    // Whoever hears it and then uses the keyboard goes on from what was heard.
+    let earlier = at(&d, "Earlier").unwrap();
+    d.shell.stand(earlier, "Earlier", d.rt.state());
+    d.draw();
+    assert!(d.shell.read()[earlier].here && d.shell.moment().is_none());
 
     // By keyboard, Tab goes on where the button was, and what a search finds is said.
     let press = |d: &mut Desk, wanted: &str| {

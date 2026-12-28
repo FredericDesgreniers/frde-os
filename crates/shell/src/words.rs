@@ -19,8 +19,8 @@ pub enum Role {
     /// Something to type in.
     Input,
     Picture,
-    /// Where in time History is. The arrow keys move it.
-    Timeline,
+    /// Where in time History is, from 0 to 100. The arrow keys move it.
+    Timeline(u8),
     /// What the agent just said, or asks.
     Said,
     /// The same, while more of it is still coming.
@@ -57,26 +57,31 @@ impl Shell {
     /// Press the one with this number in what was read. If another has taken its place since, nothing happens.
     pub fn choose(&mut self, n: usize, text: &str, state: &State) -> Option<Intent> {
         self.sync(state);
-        let (_, what) = self.all().into_iter().nth(n).filter(|(read, _)| read.text == text)?;
-        match what? {
-            What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) => {
-                (self.focus, self.pick, self.field_marked) = (Some(i), None, Selection::ALL);
-                self.reveal_focus();
-                None
-            }
+        match self.find(n, text)? {
             // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
-            What::Hit(i) if is_timeline(&self.scene.hits[i].target) => {
-                (self.focus, self.pick) = (Some(i), None);
-                self.reveal_focus();
-                None
-            }
-            What::Hit(i) => self.press(i, None, state),
-            What::Own(own) => self.press_own(own, state),
-            What::Prompt => {
-                (self.focus, self.pick, self.playing) = (None, None, false);
-                None
-            }
+            What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || is_timeline(&self.scene.hits[i].target) => {}
+            What::Hit(i) => return self.press(i, None, state),
+            What::Own(own) => return self.press_own(own, state),
+            What::Prompt => self.playing = false,
         }
+        self.stand(n, text, state);
+        None
+    }
+
+    /// Give it the focus, but don't press it. The next Tab goes on from there.
+    pub fn stand(&mut self, n: usize, text: &str, state: &State) {
+        self.sync(state);
+        let Some(what) = self.find(n, text) else { return };
+        (self.focus, self.pick, self.field_marked) = match what {
+            What::Hit(i) => (Some(i), None, Selection::ALL),
+            What::Own(own) => (None, Some(own), Selection::ALL),
+            What::Prompt => (None, None, Selection::ALL),
+        };
+        self.reveal_focus();
+    }
+
+    fn find(&self, n: usize, text: &str) -> Option<What> {
+        self.all().into_iter().nth(n).filter(|(read, _)| read.text == text)?.1
     }
 
     fn all(&self) -> Vec<(Read, Option<What>)> {
@@ -145,7 +150,7 @@ impl Shell {
                     Some(n) => out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0.text = label,
                     None => {
                         let role = match hit.target {
-                            _ if is_timeline(&hit.target) => Role::Timeline,
+                            _ if is_timeline(&hit.target) => Role::Timeline(self.history.part()),
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,

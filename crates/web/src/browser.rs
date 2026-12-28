@@ -258,13 +258,13 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Button => "button",
                 Role::Input => "input",
                 Role::Picture => "picture",
-                Role::Timeline => "timeline",
+                Role::Timeline(_) => "timeline",
                 Role::News => "news",
                 Role::Said => "said",
                 Role::Saying => "saying",
                 Role::Page => "page",
             };
-            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here])
+            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
         };
         let json = serde_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.

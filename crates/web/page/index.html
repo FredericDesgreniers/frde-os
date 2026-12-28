@@ -300,7 +300,14 @@ addEventListener("keydown", (e) => {
   // What is typed in the warning isn't for the machine.
   if (warning.open || e.isComposing || e.target.closest("#off button")) return;
   // A screen reader is on something to press, and the browser presses it.
-  if (e.target.closest("#words button") && (e.key === "Enter" || e.key === " ")) return;
+  const on = e.target.closest("#words button"), types = on?.ariaRoleDescription;
+  if (on && !types && (e.key === "Enter" || e.key === " ")) return;
+  if (on && e.key === "Tab") {
+    // The machine goes on from there, and from now on the keys are for what it's on.
+    send({ stand: [[...words.children].indexOf(on), on.textContent] });
+    heard = on.textContent;
+    typeAt();
+  } else if (types && !e.ctrlKey && !e.metaKey && e.key !== "Escape") on.click();
   const does = edit(e);
   if (does) {
     if (does === "Copy" || does === "Cut") copy();
@@ -363,7 +370,7 @@ function describe(all) {
   // What has the focus, so that it can have it again if it moves or leaves.
   const was = [...words.children].find((one) => one === document.activeElement), count = words.children.length;
   const before = was && { tag: was.localName, text: was.textContent, at: was.getAttribute("style"), last: was === lastButton(), line: was.role === "slider" };
-  all.forEach(([role, text, [x, y, wide, high]], i) => {
+  all.forEach(([role, text, [x, y, wide, high], , part], i) => {
     let one = words.children[i];
     if (one?.localName !== TAGS[role]) {
       const other = document.createElement(TAGS[role]);
@@ -375,8 +382,8 @@ function describe(all) {
     if (one.textContent !== text) one.textContent = text;
     if (role === "input") one.ariaRoleDescription = "text field";
     else one.removeAttribute("aria-roledescription");
-    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueText] = ["slider", "Timeline", text.replace("Timeline, ", "")];
-    else for (const name of ["role", "aria-label", "aria-valuetext"]) one.removeAttribute(name);
+    if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueNow, one.ariaValueText] = ["slider", "Timeline", part, text.replace("Timeline, ", "")];
+    else for (const name of ["role", "aria-label", "aria-valuenow", "aria-valuetext"]) one.removeAttribute(name);
     const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
     if (one.getAttribute("style") !== style) one.setAttribute("style", style);
   });
@@ -413,8 +420,9 @@ words.addEventListener("click", (e) => {
   if (n < 0) return;
   e.stopPropagation();
   send({ choose: [n, words.children[n].textContent] });
-  if (!words.children[n].ariaRoleDescription) return;
-  typed.ariaLabel = words.children[n].textContent;
+  const { ariaRoleDescription, textContent } = words.children[n], again = asking === `${PROMPT}: ${textContent}`;
+  if (!ariaRoleDescription && !again) return;
+  typed.ariaLabel = again ? asking : textContent;
   typed.focus({ preventScroll: true });
 });
 
