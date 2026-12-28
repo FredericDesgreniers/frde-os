@@ -241,11 +241,6 @@ fn run_at(runs: &Runs, at: usize) -> usize {
     runs.partition_point(|r| r.0 <= at).max(1) - 1
 }
 
-fn baseline(style: Style) -> i32 {
-    let size = style.size as i32;
-    (style.line_height() - size) / 2 + size - size / 6
-}
-
 /// The pads of a frame this wide, which never take more than half of it.
 fn sides(f: &Frame, w: i32) -> (i32, i32) {
     let [_, r, _, l] = f.pad.0;
@@ -321,9 +316,10 @@ fn starts(sizes: &[i32], gap: i32) -> Vec<i32> {
 
 impl<'a> Ctx<'a> {
     fn longest(&mut self, text: &str, runs: &Runs, breaks: fn(char) -> bool) -> i32 {
-        let (mut most, mut now) = (0, 0);
+        let (mut most, mut now, mut before) = (0, 0, None);
         for (i, c) in text.char_indices() {
-            now = if breaks(c) { 0 } else { self.fonts.advance(runs[run_at(runs, i)].1, c).saturating_add(now) };
+            let step = self.fonts.step(runs[run_at(runs, i)].1, before.replace(c), c);
+            now = if breaks(c) { 0 } else { step.saturating_add(now) };
             most = most.max(now);
         }
         most.saturating_add(63) >> 6
@@ -451,7 +447,7 @@ impl<'a> Ctx<'a> {
                 }
                 let runs = runs(&t, style);
                 let fonts = &mut *self.fonts;
-                let mut lines = breaks_by(&text, w, |i, c| fonts.advance(runs[run_at(&runs, i)].1, c));
+                let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
                 if t.lines > 0 {
                     lines.truncate(t.lines as usize);
                 }
@@ -463,7 +459,7 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 h = lines.len() as i32 * style.line_height();
-                base = baseline(style);
+                base = style.baseline();
                 how = How::Lines(lines, style);
                 Kind::Text(t)
             }
@@ -474,7 +470,7 @@ impl<'a> Ctx<'a> {
             }
             Kind::Input(n) => {
                 h = self.input_height(n, w);
-                base = h - 13;
+                base = h - crate::layout::FIELD_FOOT;
                 Kind::Input(n)
             }
             Kind::Canvas(n) => {
@@ -878,8 +874,8 @@ impl<'a> Ctx<'a> {
         let t = *self.theme;
         match &p.item.kind {
             Kind::Frame(f, _) => {
-                let fills: Vec<u32> = f.fill.0.iter().filter_map(|c| t.color(c)).collect();
-                let edge = t.color(&f.border);
+                let fills: Vec<u32> = f.fill.0.iter().filter_map(|c| t.fill(c)).collect();
+                let edge = t.fill(&f.border);
                 let radius = f.radius.clamp(0, 2000);
                 match (&fills[..], edge) {
                     ([], None) => {}
@@ -960,7 +956,10 @@ impl<'a> Ctx<'a> {
     #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
     fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (bg, color): (u32, u32)) {
         let mut text = plain[line.clone()].trim_end().to_string();
-        let mut wide = |s: &str| s.char_indices().map(|(i, c)| self.fonts.advance(runs[run_at(runs, line.start + i)].1, c)).sum::<i32>();
+        let mut wide = |s: &str| {
+            let mut before = None;
+            s.char_indices().map(|(i, c)| self.fonts.step(runs[run_at(runs, line.start + i)].1, before.replace(c), c)).sum::<i32>()
+        };
         let mut width = wide(&text);
         if more {
             let dots = wide("…");
@@ -987,7 +986,7 @@ impl<'a> Ctx<'a> {
             let (_, style, own) = &runs[run];
             let color = if own.is_empty() { color } else { self.color(own, bg, None) };
             self.line(from + (pen >> 6), r.y, *style, color, &text[at..end]);
-            pen += text[at..end].chars().map(|c| self.fonts.advance(*style, c)).sum::<i32>();
+            pen += self.fonts.long(*style, &text[at..end]);
             at = end;
         }
         if t.strike && width > 0 {

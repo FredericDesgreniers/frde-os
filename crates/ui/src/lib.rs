@@ -24,5 +24,6 @@ pub use glass::{unfocus, wallpaper, REACH};
 pub use layout::{fill_action, breaks, layout, layout_scrolled, span, stops, wrap, Data, FileRow, Hit, InputLine, Op, Scene, Selection, Target, TimerRow};
 pub use node::{Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
 pub use draw::icon_names;
+pub use preset::amount;
 pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use theme::Theme;

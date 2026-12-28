@@ -27,6 +27,21 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
     Ok(Photo { width, height, pixels })
 }
 
+/// This screen as it is, at a fixed size and with `scale` pixels to a unit, once everything on it
+/// has stopped moving.
+pub fn snap(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32, i32), saying: Option<&str>, fonts: &mut Fonts) -> Photo {
+    let (wide, high) = (width * scale, height * scale);
+    let mut pixels = vec![0; (wide * high) as usize];
+    for _ in 0..3 {
+        let mut c = Canvas::sharp(&mut pixels, width, height, wide as usize, scale);
+        shell.forget();
+        shell.draw(state, state.now, Status { durable: true, saying }, &mut c, fonts);
+        // The ring never stops while the agent works.
+        (0..40).take_while(|_| shell.glide(40)).count();
+    }
+    Photo { width: wide, height: high, pixels }
+}
+
 impl Photo {
     /// As a PNG file, which isn't made smaller.
     pub fn png(&self) -> Vec<u8> {

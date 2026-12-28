@@ -7,7 +7,7 @@ use crate::{
 use alloc::{vec, vec::Vec};
 
 /// Blurs are kept at a quarter of the size, since nobody can see the difference.
-const SCALE: i32 = 4;
+const CELL: i32 = 4;
 /// How far from its edge glass bends the light.
 const LENS: i32 = 9;
 /// How far the light or shade around a panel reaches.
@@ -22,11 +22,13 @@ fn wave(angle: i32) -> i32 {
 }
 
 /// How far a change on the screen can show in a blurred copy, and a bit, in whole cells.
-const SPREAD: i32 = 8 * SCALE;
+const SPREAD: i32 = 8 * CELL;
 
-/// A blurred copy of part of the screen.
+/// A blurred copy of part of the screen, all in pixels.
 struct Blur {
     area: Rect,
+    /// How many pixels one of its own is wide and high.
+    cell: i32,
     w: i32,
     h: i32,
     px: Vec<u32>,
@@ -34,29 +36,35 @@ struct Blur {
 
 impl Blur {
     /// `area` has to be inside the picture. Two areas that start at multiples of
-    /// four look the same where both are further than `SPREAD` from their edges.
-    fn of(pixels: &[u32], stride: usize, area: Rect) -> Blur {
-        let (w, h) = ((area.w + SCALE - 1) / SCALE, (area.h + SCALE - 1) / SCALE);
+    /// a cell look the same where both are further than `SPREAD` from their edges.
+    fn of(pixels: &[u32], stride: usize, area: Rect, scale: i32) -> Blur {
+        let cell = CELL * scale;
+        let (w, h) = ((area.w + cell - 1) / cell, (area.h + cell - 1) / cell);
         let mut px = Vec::with_capacity((w * h) as usize);
         let mut sums = vec![(0u32, 0u32); w as usize];
         for y in 0..h {
             sums.fill((0, 0));
-            for dy in 0..SCALE {
-                let sy = (area.y + (y * SCALE + dy).min(area.h - 1)) as usize;
+            for dy in 0..cell {
+                let sy = (area.y + (y * cell + dy).min(area.h - 1)) as usize;
                 let row = &pixels[sy * stride + area.x as usize..][..area.w as usize];
-                let (whole, rest) = row.as_chunks::<{ SCALE as usize }>();
+                let (whole, rest) = row.as_chunks::<{ CELL as usize }>();
                 let mut add = |i: usize, four: [u32; 4]| {
-                    sums[i].0 += four.iter().map(|p| p & 0xff00ff).sum::<u32>();
-                    sums[i].1 += four.iter().map(|p| p & 0x00ff00).sum::<u32>();
+                    let sum = &mut sums[i / scale as usize];
+                    sum.0 += four.iter().map(|p| p & 0xff00ff).sum::<u32>();
+                    sum.1 += four.iter().map(|p| p & 0x00ff00).sum::<u32>();
                 };
                 whole.iter().enumerate().for_each(|(i, four)| add(i, *four));
-                if let Some(last) = rest.last() {
-                    add(whole.len(), core::array::from_fn(|i| *rest.get(i).unwrap_or(last)));
+                // The last one goes on as the picture ends.
+                if let Some(last) = row.last() {
+                    for i in whole.len()..(w * scale) as usize {
+                        add(i, core::array::from_fn(|k| *rest.get((i - whole.len()) * CELL as usize + k).unwrap_or(last)));
+                    }
                 }
             }
-            px.extend(sums.iter().map(|(rb, g)| rb >> 4 & 0xff00ff | g >> 4 & 0x00ff00));
+            let all = (cell * cell) as u32;
+            px.extend(sums.iter().map(|(rb, g)| ((rb >> 16) / all) << 16 | ((g >> 8) / all) << 8 | (rb & 0xffff) / all));
         }
-        let mut blur = Blur { area, w, h, px };
+        let mut blur = Blur { area, cell, w, h, px };
         if !blur.px.is_empty() {
             blur.smooth();
             blur.smooth();
@@ -98,32 +106,29 @@ impl Blur {
         if self.px.is_empty() {
             return;
         }
-        // Where a pixel's centre falls between two blurred ones, in eighths.
-        let v = (2 * (y - self.area.y) - 3).clamp(0, (self.h - 1) * 8);
+        // Where the middle of a pixel falls between those of two blurred ones, in 1/256.
+        let v = ((2 * (y - self.area.y) + 1) * 128 / self.cell - 128).clamp(0, (self.h - 1) * 256);
         let row = |y: i32| &self.px[(y.min(self.h - 1) * self.w) as usize..][..self.w as usize];
         line.clear();
-        line.extend(row(v >> 3).iter().zip(row((v >> 3) + 1)).map(|(a, b)| mix(*a, *b, ((v & 7) * 32) as u32)));
-        // Across, that place goes through the same four steps from each to the next.
-        let x = x - self.area.x - 2;
+        line.extend(row(v >> 8).iter().zip(row((v >> 8) + 1)).map(|(a, b)| mix(*a, *b, (v & 255) as u32)));
+        // Across, that place goes through the same steps from each to the next.
+        let x = x - self.area.x - self.cell / 2;
+        let (mut from, mut step) = (x.div_euclid(self.cell), x.rem_euclid(self.cell));
         let at = |cell: i32| line[cell.clamp(0, self.w - 1) as usize];
-        let four = |cell: i32| {
-            let (a, b) = (at(cell), at(cell + 1));
-            [mix(a, b, 32), mix(a, b, 96), mix(a, b, 160), mix(a, b, 224)]
-        };
-        let first = x.div_euclid(SCALE);
-        let skip = x.rem_euclid(SCALE) as usize;
-        let (head, rest) = out.split_at_mut(out.len().min(SCALE as usize - skip));
-        head.copy_from_slice(&four(first)[skip..][..head.len()]);
-        let (whole, tail) = rest.as_chunks_mut::<{ SCALE as usize }>();
-        let after = first + 1 + whole.len() as i32;
-        whole.iter_mut().zip(first + 1..).for_each(|(o, cell)| *o = four(cell));
-        tail.copy_from_slice(&four(after)[..tail.len()]);
+        let mut rest = out;
+        while !rest.is_empty() {
+            let (now, later) = rest.split_at_mut(rest.len().min((self.cell - step) as usize));
+            let (a, b) = (at(from), at(from + 1));
+            now.iter_mut().zip(step..).for_each(|(o, i)| *o = mix(a, b, ((2 * i + 1) * 128 / self.cell) as u32));
+            (rest, from, step) = (later, from + 1, 0);
+        }
     }
 }
 
 /// Bring `far`, a copy of a whole page that is dimmer and out of focus, up to
 /// date with a change in the part `r` of the page. Returns where that shows.
-pub fn unfocus(page: &[u32], full: Rect, r: Rect, far: &mut [u32], t: &Theme) -> Rect {
+/// Both are pictures as large as `full`, with `scale` pixels to a unit.
+pub fn unfocus(page: &[u32], (full, scale): (Rect, i32), r: Rect, far: &mut [u32], t: &Theme) -> Rect {
     // Blurred copies only agree when their cells do.
     let around = |r: Rect| {
         let down = |v: i32| (v - SPREAD).div_euclid(SPREAD) * SPREAD;
@@ -132,12 +137,13 @@ pub fn unfocus(page: &[u32], full: Rect, r: Rect, far: &mut [u32], t: &Theme) ->
         Rect::new(x, y, up(r.x + r.w) - x, up(r.y + r.h) - y).intersect(&full)
     };
     let shows = around(r);
-    let width = full.w as usize;
-    let blur = Blur::of(page, width, around(shows)).map(|p| mix(p, t.bg, 80));
+    let width = (full.w * scale) as usize;
+    let blur = Blur::of(page, width, around(shows).times(scale), scale).map(|p| mix(p, t.bg, 80));
     let mut room = Vec::new();
-    for y in shows.y..shows.y + shows.h {
-        let row = &mut far[y as usize * width + shows.x as usize..][..shows.w as usize];
-        blur.row(shows.x, y, row, &mut room);
+    let px = shows.times(scale);
+    for y in px.y..px.y + px.h {
+        let row = &mut far[y as usize * width + px.x as usize..][..px.w as usize];
+        blur.row(px.x, y, row, &mut room);
     }
     shows
 }
@@ -160,18 +166,21 @@ impl Canvas<'_> {
     /// Glass over whatever has been drawn so far. However bright or dark that
     /// is, text on the glass stays readable: see `Theme::limit`.
     pub fn glass(&mut self, r: Rect, radius: i32, t: &Theme) {
-        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let n = self.scale();
         let clear = 256 - (t.glass >> 24);
-        let back = Blur::of(self.pixels, self.stride, r.inset(-REACH).intersect(&self.size));
-        let back = back.map(|p| limited(mix(p, t.glass, clear), t));
-        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 50 } else { 120 });
+        let back = Blur::of(self.pixels, self.stride, r.inset(-REACH).intersect(&self.size).times(n), n);
+        let back = back.map(|p| limited(mix(vivid(p), t.glass, clear), t));
+        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 40 } else { 120 });
+        let (all, wide) = (r, radius);
+        let (r, radius) = (r.times(n), radius * n);
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         let (mut line, mut room) = (vec![0; r.w.max(0) as usize], Vec::new());
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let (above, below) = (y - r.y, r.y + r.h - 1 - y);
-            let bend = |d: i32| (LENS - d).max(0).pow(2) / 5;
+            let bend = |d: i32| (LENS * n - d).max(0).pow(2) / (5 * n);
             back.row(r.x, y - bend(above) + bend(below), &mut line, &mut room);
             // Light gathers just inside the upper edge, and a little at the lower one.
-            let sheen = soft(above, 15, 26) + soft(below, 9, 10);
+            let sheen = soft(above, 15 * n, 26) + soft(below, 9 * n, 10);
             if sheen > 0 {
                 line.iter_mut().for_each(|p| *p = mix(*p, 0xffffff, sheen));
             }
@@ -184,14 +193,17 @@ impl Canvas<'_> {
             }
             self.copy(r.x + round, y, &line[round as usize..(r.w - round) as usize]);
         }
-        self.outline(r, radius, t.rim);
+        self.outline(all, wide, t.rim);
     }
 
     /// Light or shade around a panel, up to `REACH` away from it.
     pub fn around(&mut self, r: Rect, radius: i32, down: i32, color: u32, strength: u32) {
+        let n = self.scale();
+        let (r, radius, down, reach) = (r.times(n), radius * n, down * n, REACH * n);
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         let core = Rect { y: r.y + down, ..r }.inset(radius);
-        let all = r.inset(-REACH).intersect(&self.clip);
-        let fades: Vec<u32> = (0..=radius + REACH).map(|d| soft((d - radius).max(0), REACH, strength)).collect();
+        let all = r.inset(-reach).intersect(&self.clip);
+        let fades: Vec<u32> = (0..=radius + reach).map(|d| soft((d - radius).max(0), reach, strength)).collect();
         let fade = |d: i32| fades.get(d as usize).copied().unwrap_or(0);
         let (left, right) = (core.x, core.x + core.w);
         for y in all.y..all.y + all.h + down {
@@ -220,6 +232,7 @@ impl Canvas<'_> {
 
     /// An oval of light, brightest in the middle.
     pub fn glow(&mut self, r: Rect, color: u32, strength: u32) {
+        let r = r.times(self.scale());
         let seen = r.intersect(&self.clip);
         // How far out, from 0 in the middle to 1024 at the rim.
         let out = |v: i32, start: i32, size: i32| {
@@ -242,15 +255,17 @@ impl Canvas<'_> {
         // In sixteenths of a pixel, like F.
         const RADIUS: i32 = 136;
         const HALF: i32 = 15;
-        let color = mix(t.text, t.accent, open as u32);
+        let color = mix(t.text, t.fills[0], open as u32);
         let light = (wave(angle + 0x4000), wave(angle));
         let letter = letter(open);
-        for py in -11..11 {
-            for px in -11..11 {
-                let (dx, dy) = (px * 16 + 8, py * 16 + 8);
+        let n = self.scale();
+        let (x, y) = (x * n, y * n);
+        for py in -11 * n..11 * n {
+            for px in -11 * n..11 * n {
+                let (dx, dy) = ((px * 16 + 8) / n, (py * 16 + 8) / n);
                 let d = length(dx, dy);
                 let near = letter.iter().map(|(a, b)| from_line((dx, dy), *a, *b)).fold((d - RADIUS).abs(), i32::min);
-                let covered = ((HALF + 8 - near) * 16).clamp(0, 256);
+                let covered = ((HALF - near) * 16 * n + 128).clamp(0, 256);
                 if covered > 0 {
                     let facing = ((dx * light.0 + dy * light.1) / d).clamp(-256, 256);
                     let lit = 40 + (facing + 256) * 216 / 512;
@@ -297,6 +312,14 @@ fn from_line(p: Spot, a: Spot, b: Spot) -> i32 {
     length(off.0 - to.0 * along / 256, off.1 - to.1 * along / 256)
 }
 
+/// More of its own colour, as what is behind frosted glass has.
+fn vivid(p: u32) -> u32 {
+    let part = |by: u32| (p >> by & 255) as i32;
+    let grey = (part(16) * 3 + part(8) * 6 + part(0)) / 10;
+    let more = |by: u32| ((grey + (part(by) - grey) * 3 / 2).clamp(0, 255) as u32) << by;
+    more(16) | more(8) | more(0)
+}
+
 /// Hold back a colour that text would be hard to read on.
 fn limited(p: u32, t: &Theme) -> u32 {
     let p = if t.light { !p & 0xffffff } else { p & 0xffffff };
@@ -305,34 +328,49 @@ fn limited(p: u32, t: &Theme) -> u32 {
     if t.light { !p & 0xffffff } else { p }
 }
 
-/// Hills under a sky, as far as the eye can see.
+/// Hills under a sky, as far as the eye can see, `w` by `h` pixels. Mist lies
+/// between them, so that each stands out from the one behind it.
 pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     // Each hill: how far down it starts, its height, how wide its waves are, and where they start.
-    const HILLS: [(i32, i32, i32, i32); 3] = [(135, 18, 52000, 9000), (172, 16, 44000, 40000), (212, 14, 60000, 21000)];
+    const HILLS: [(i32, i32, i32, i32); 3] = [(142, 16, 52000, 9000), (176, 15, 44000, 40000), (212, 14, 60000, 21000)];
     let line = |x: i32, (top, tall, wide, from): (i32, i32, i32, i32)| {
         let at = |part: i32| wave(((x as i64 * part as i64 / w.max(1) as i64) as i32).wrapping_add(from));
         // In 1/256 pixel.
         h * top + tall * h / 256 * (at(wide) + at(wide * 5 / 2) / 3)
     };
     let lines: Vec<[i32; 3]> = (0..w).map(|x| HILLS.map(|hill| line(x, hill))).collect();
-    // Each hill's colour, by how far below its top. The crest catches a little of the sky's light.
-    let deepest = h / 4;
-    let shades = t.hills.map(|color| -> Vec<u32> {
-        (0..=deepest).map(|d| mix(color, t.sky[2], soft(d, deepest, 60))).collect()
+    // Colours in 1/256 of what a screen can show, which `grain` then hides the steps between.
+    type Fine = [u32; 3];
+    let fine = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v << 8);
+    let between = |a: Fine, b: Fine, part: i64, of: i64| -> Fine {
+        core::array::from_fn(|i| (a[i] as i64 + (b[i] as i64 - a[i] as i64) * part.clamp(0, of) / of.max(1)) as u32)
+    };
+    let grain = |x: i32, y: i32, c: Fine| {
+        let n = ((x * 4398 + y * 382 & 0xffff) * 53 >> 8 & 255) as u32;
+        let part = |v: u32| (v + n >> 8).min(255);
+        part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
+    };
+    let deepest = (h / 4).max(1);
+    let shades = t.hills.map(|(top, below)| -> Vec<Fine> {
+        (0..=deepest).map(|d| between(fine(top), fine(below), d as i64, deepest as i64)).collect()
     });
+    let sky = t.sky.map(fine);
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
-        let part = y * 512 / h;
-        let sky = if part < 256 { mix(t.sky[0], t.sky[1], part as u32) } else { mix(t.sky[1], t.sky[2], part as u32 - 256) };
-        out.extend(lines.iter().map(|tops| {
-            tops.iter().zip(&shades).fold(sky, |p, (top, shades)| {
+        // It ends where the first hills begin.
+        let (part, half) = (y as i64, h as i64 * 5 / 16);
+        let sky = if part < half { between(sky[0], sky[1], part, half) } else { between(sky[1], sky[2], part - half, half) };
+        for (x, tops) in lines.iter().enumerate() {
+            let mut p = sky;
+            for (top, shades) in tops.iter().zip(&shades) {
                 let inside = y * 256 + 128 - top;
-                if inside <= 0 {
-                    return p;
+                if inside > 0 {
+                    let shade = shades[(inside >> 8).min(deepest) as usize];
+                    p = if inside >= 256 { shade } else { between(p, shade, inside as i64, 256) };
                 }
-                mix(p, shades[(inside >> 8).min(deepest) as usize], inside.min(256) as u32)
-            })
-        }));
+            }
+            out.push(grain(x as i32, y, p));
+        }
     }
     out
 }

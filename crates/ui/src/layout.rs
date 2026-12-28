@@ -16,8 +16,12 @@ use serde_json::Value;
 
 pub const GAP: i32 = 12;
 const RADIUS: i32 = 16;
-const CONTROL_RADIUS: i32 = 11;
-const CONTROL: i32 = 36;
+pub(crate) const CONTROL_RADIUS: i32 = 12;
+pub(crate) const CONTROL: i32 = 40;
+/// Above the text in something to type in or press.
+const FIELD_TOP: i32 = 9;
+/// Below what the last line in an input stands on.
+pub(crate) const FIELD_FOOT: i32 = CONTROL - FIELD_TOP - Style::BODY.baseline();
 const MOST_LINES: i32 = 20;
 
 /// The height of an input with this many lines.
@@ -182,7 +186,7 @@ impl Scene {
 
     /// Show or hide the caret, so that it can blink. Returns the part to draw again.
     pub fn show_caret(&mut self, shown: bool, t: &Theme) -> Rect {
-        let new = if shown { t.accent } else { CLEAR };
+        let new = if shown { t.fills[0] } else { CLEAR };
         match self.caret.and_then(|i| self.ops.get_mut(i)) {
             Some(Op::Fill { rect, color }) if *color != new => {
                 *color = new;
@@ -198,7 +202,7 @@ impl Scene {
             let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
             c.around(r, RADIUS, 0, t.lamp, light * 90 / 256);
             c.rounded(r, RADIUS, see_through(t.lamp, 100 - light * 9 / 256));
-            c.outline(r, RADIUS, t.accent | (255 - (light * 255 / 256)) << 24);
+            c.outline(r, RADIUS, t.fills[0] | (255 - (light * 255 / 256)) << 24);
         }
     }
 
@@ -230,7 +234,7 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
             Op::Icon { rect, name, color } => {
                 let r = shift(rect);
                 if visible(&r) {
-                    c.stamp(fonts.icon(name, r.w), r, *color)
+                    c.icon(fonts, name, r, *color)
                 }
             }
             Op::Shade { rect, radius, from, to } => {
@@ -284,9 +288,10 @@ impl Selection {
 pub fn stops(fonts: &mut Fonts, style: Style, text: &str, part: Range<usize>) -> Vec<(usize, i32)> {
     let (mut at, mut pen) = (part.start, 0);
     let mut stops = vec![(at, 0)];
+    let mut before = None;
     for c in text[part].chars() {
         at += c.len_utf8();
-        pen += fonts.advance(style, c);
+        pen += fonts.step(style, before.replace(c), c);
         stops.push((at, (pen + 63) >> 6));
     }
     stops
@@ -306,30 +311,32 @@ pub fn wrap(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Stri
 
 /// Where each line of `wrap` is in the text, with the spaces at its end.
 pub fn breaks(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> Vec<Range<usize>> {
-    breaks_by(text, width, |_, c| fonts.advance(style, c))
+    breaks_by(text, width, |_, before, c| fonts.step(style, before, c))
 }
 
 /// The same, when not all of it looks the same: `advance` gets where in the text a
-/// character is, and says how wide that one is, in 1/64 pixel.
-pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, char) -> i32) -> Vec<Range<usize>> {
+/// character is and which one it stands after, and says how wide it is, in 1/64 pixel.
+pub(crate) fn breaks_by(text: &str, width: i32, mut advance: impl FnMut(usize, Option<char>, char) -> i32) -> Vec<Range<usize>> {
     let limit = width.max(1) << 6;
     let mut lines = Vec::new();
     let (mut start, mut at) = (0, 0);
     for para in text.split('\n') {
         let mut used = 0;
         for word in para.split_inclusive(' ') {
-            let trimmed: i32 = word.trim_end().char_indices().fold(0, |sum, (i, c)| advance(at + i, c).saturating_add(sum));
+            let mut before = None;
+            let trimmed: i32 = word.trim_end().char_indices().fold(0, |sum, (i, c)| advance(at + i, before.replace(c), c).saturating_add(sum));
             if used > 0 && trimmed.saturating_add(used) > limit {
                 lines.push(start..at);
                 start = at;
                 used = 0;
             }
+            let mut before = None;
             for c in word.chars() {
-                let a = advance(at, c);
+                let mut a = advance(at, before.replace(c), c);
                 if used > 0 && used + a > limit && c != ' ' {
                     lines.push(start..at);
                     start = at;
-                    used = 0;
+                    (used, a) = (0, advance(at, None, c));
                 }
                 at += c.len_utf8();
                 used += a;
@@ -405,7 +412,7 @@ pub fn layout_scrolled(
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled };
-    let item = cx.item(node);
+    let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();
     cx.settle(&mut page, h);
@@ -438,10 +445,10 @@ impl Ctx<'_> {
     /// One line, cut with an ellipsis if it doesn't fit.
     fn fitted(&mut self, text: &str, style: Style, w: i32) -> String {
         let first = text.lines().next().unwrap_or("");
-        let dots = self.fonts.advance(style, '…');
-        let mut used = 0;
+        let dots = self.fonts.step(style, None, '…');
+        let (mut used, mut before) = (0, None);
         for (i, c) in first.char_indices() {
-            used += self.fonts.advance(style, c);
+            used += self.fonts.step(style, before.replace(c), c);
             if used + dots > w << 6 && self.fonts.width(style, first) > w {
                 return format!("{}…", &first[..i]);
             }
@@ -489,14 +496,14 @@ impl Ctx<'_> {
         let shown = if *lines > 1 { self.rows(&typed, room, *lines, marked) } else { vec![self.one_row(&typed, room, marked)] };
         let shown: Vec<InputLine> = shown.into_iter().zip(0..).map(|(mut stops, i)| {
             stops.iter_mut().for_each(|(_, x)| *x += 12);
-            InputLine { y: 8 + i * Style::BODY.line_height(), stops }
+            InputLine { y: FIELD_TOP + i * Style::BODY.line_height(), stops }
         }).collect();
         let focused = self.hit(rect, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
-        let border = if focused { t.accent } else { t.muted };
+        let border = if focused { t.fills[0] } else { t.edge };
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
         if typed.is_empty() && !focused {
             let hint = self.fitted(placeholder, Style::BODY, room);
-            self.line(x + 12, rect.y + 8, Style::BODY, t.muted, &hint);
+            self.line(x + 12, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
             return;
         }
         let mut caret = None;
@@ -510,11 +517,11 @@ impl Ctx<'_> {
             self.line(x + 12, ty, Style::BODY, t.text, &typed[part]);
             // At the end of one line and the start of the next, it's on the next.
             let at = marked.and_then(|m| l.stops.iter().find(|(at, _)| *at == m.caret));
-            caret = at.map(|(_, at)| Rect::new(x + 1 + at, ty + 1, 2, 18)).or(caret);
+            caret = at.map(|(_, at)| Rect::new(x + at, ty + 1, 2, 19)).or(caret);
         }
         if let Some(rect) = caret {
             self.scene.caret = Some(self.scene.ops.len());
-            self.scene.ops.push(Op::Fill { rect, color: t.accent });
+            self.scene.ops.push(Op::Fill { rect, color: t.fills[0] });
         }
     }
 
@@ -561,11 +568,11 @@ impl Ctx<'_> {
         if !action.is_null() {
             self.hit(rect, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] });
         }
-        let fill = t.color(background).unwrap_or(t.bg);
+        let fill = t.fill(background).unwrap_or(t.bg);
         let mut ops = Vec::with_capacity(shapes.len() + 1);
         ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
         for shape in shapes {
-            let color = t.color(&shape.color).unwrap_or(t.text);
+            let color = if shape.text.is_some() { t.color(&shape.color) } else { t.fill(&shape.color) }.unwrap_or(t.text);
             if let Some([x, y, w, h]) = shape.rect {
                 // Scale the edges, so that neighbours still touch.
                 let end = (s(x.saturating_add(w)), sy(y.saturating_add(h)));

@@ -1,4 +1,5 @@
 use crate::{canvas::mix, see_through};
+use alloc::format;
 
 /// What WCAG asks of normal text.
 const READABLE: f32 = 4.5;
@@ -23,6 +24,9 @@ pub struct Theme {
     pub good: u32,
     pub warn: u32,
     pub bad: u32,
+    /// What accent, good, warn and bad are where they fill something in. Words need
+    /// more contrast than a bar or a button, which would look muddy in those.
+    pub fills: [u32; 4],
     // See-through ones, which let the wallpaper come through.
     pub card: u32,
     pub edge: u32,
@@ -37,63 +41,75 @@ pub struct Theme {
     pub light: bool,
     /// The light the agent gives off while it works.
     pub lamp: u32,
+    /// From the top down to the horizon.
     pub sky: [u32; 3],
-    pub hills: [u32; 3],
+    /// From the farthest to the nearest: the colour of its ridge, and of the mist at its foot.
+    pub hills: [(u32, u32); 3],
 }
 
 impl Theme {
     pub const NAMES: [&'static str; 2] = ["dark", "light"];
 
     pub const DARK: Theme = Theme {
-        bg: 0x111a19,
-        surface: 0x1a2624,
-        raised: 0x293735,
-        border: 0x3d4c49,
-        text: 0xf1f3ef,
-        muted: 0xb9c2bb,
+        bg: 0x0d181d,
+        surface: 0x17252b,
+        raised: 0x24363d,
+        border: 0x3a4d55,
+        text: 0xf3f6f6,
+        muted: 0xb3c0c3,
         accent: 0xf2b84b,
         on_accent: 0x1c1405,
-        good: 0x8fdcaa,
-        warn: 0xf4bd6c,
-        bad: 0xffaa9e,
-        card: see_through(0x16211f, 38),
-        edge: see_through(0xffffff, 86),
-        control: see_through(0xffffff, 89),
-        well: see_through(0x000000, 72),
-        glass: see_through(0x44534f, 52),
+        good: 0x86dfa8,
+        warn: 0xf6b56e,
+        bad: 0xffa79d,
+        fills: [0xf2b84b, 0x3fcf7f, 0xf39a3d, 0xff6b5f],
+        card: see_through(0x20323a, 24),
+        edge: see_through(0xffffff, 90),
+        control: see_through(0xffffff, 88),
+        well: see_through(0x000000, 74),
+        glass: see_through(0x44545a, 52),
         rim: see_through(0xffffff, 55),
         limit: 52,
         light: false,
         lamp: 0xf2b84b,
-        sky: [0x0e1a1e, 0x24403d, 0x57482f],
-        hills: [0x1e3836, 0x172b29, 0x101f1d],
+        sky: [0x0a1319, 0x14303a, 0x37605f],
+        hills: [(0x1d3f45, 0x2b5557), (0x142e35, 0x1f4247), (0x0d1f26, 0x0a171d)],
     };
     pub const LIGHT: Theme = Theme {
-        bg: 0xf0f4f2,
+        bg: 0xeef3f5,
         surface: 0xffffff,
-        raised: 0xe2e9e6,
-        border: 0xc3cfca,
-        text: 0x16201d,
-        muted: 0x46524d,
-        accent: 0x6e4600,
-        on_accent: 0xffffff,
-        good: 0x14562d,
-        warn: 0x6e4600,
-        bad: 0x8f2318,
-        card: see_through(0xffffff, 38),
-        edge: see_through(0x0c2a24, 88),
-        control: see_through(0x0c2a24, 92),
-        well: see_through(0xffffff, 40),
+        raised: 0xe3eaed,
+        border: 0xc3ced3,
+        text: 0x12191c,
+        muted: 0x47545a,
+        accent: 0x7a4800,
+        on_accent: 0x1c1405,
+        good: 0x0c5a30,
+        warn: 0x7f3d00,
+        bad: 0x9a2018,
+        fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
+        card: see_through(0xffffff, 26),
+        edge: see_through(0x0c2a34, 90),
+        control: see_through(0x0c2a34, 92),
+        well: see_through(0x0c2a34, 94),
         glass: see_through(0xffffff, 50),
         rim: see_through(0xffffff, 15),
         limit: 34,
         light: true,
         lamp: 0xffd78c,
-        sky: [0xdbe8e8, 0xe4edea, 0xf6e6c8],
-        hills: [0xcfe0db, 0xc3d7d1, 0xb8cfc8],
+        sky: [0xcfdfea, 0xe3ecf0, 0xfbeedd],
+        hills: [(0xccdce3, 0xe4ecec), (0xbfd3da, 0xd6e3e5), (0xb3cad1, 0xc3d6da)],
     };
 
-    /// A colour as an app writes it. Tones follow the theme.
+    /// A colour as an app writes it, for something that is filled in. Tones follow the theme.
+    pub fn fill(&self, name: &str) -> Option<u32> {
+        let (tone, part) = name.split_once('/').map_or((name, None), |(tone, part)| (tone, Some(part)));
+        let Some(i) = ["accent", "good", "warn", "bad"].iter().position(|t| *t == tone) else { return self.color(name) };
+        let same = format!("#{:06x}{}{}", self.fills[i], if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
+        self.color(&same)
+    }
+
+    /// The same for words.
     pub fn color(&self, name: &str) -> Option<u32> {
         // `blue/20` is 20% of it, over whatever is there.
         if let Some((name, part)) = name.split_once('/') {
@@ -267,7 +283,7 @@ mod tests {
                     }
                 }
             }
-            assert!(contrast(t.on_accent, t.accent) >= 4.5);
+            assert!(contrast(t.on_accent, t.fills[0]) >= 4.5);
         }
     }
 

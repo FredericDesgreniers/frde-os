@@ -2,14 +2,16 @@
 //! Nothing here can do what a model couldn't write itself.
 use crate::{
     arrange::{Item, Kind},
-    layout::{clock, Ctx, GAP},
+    layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
     prim::{Align, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Text, Tracks},
-    Node, Tone,
+    Node, Style, Tone,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use serde_json::Value;
 
 const MIN_BUTTON: i32 = 44;
+/// Above the words on a button.
+const ABOVE: i32 = 9;
 
 fn frame<'a>(f: Frame, kids: Vec<Item<'a>>) -> Item<'a> {
     let place = f.place.clone();
@@ -80,12 +82,51 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         if !side.is_empty() {
             both.push(short(side, if tone == Tone::Normal { Tone::Muted } else { tone }));
         }
-        kids.push(row(Align::Start, both));
+        kids.push(row(Align::Baseline, both));
     }
-    stack(7, kids)
+    stack(10, kids)
+}
+
+/// How much a file holds, as people say it.
+pub fn amount(bytes: usize) -> String {
+    match bytes {
+        1 => "1 byte".into(),
+        ..1000 => format!("{bytes} bytes"),
+        ..1_000_000 => format!("{}.{} KB", bytes / 1000, bytes / 100 % 10),
+        _ => format!("{}.{} MB", bytes / 1_000_000, bytes / 100_000 % 10),
+    }
+}
+
+/// The name of a tone, as a colour.
+fn named(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Normal => "text",
+        Tone::Muted => "muted",
+        Tone::Accent => "accent",
+        Tone::Good => "good",
+        Tone::Warn => "warn",
+        Tone::Bad => "bad",
+    }
 }
 
 impl<'a> Ctx<'a> {
+    /// A whole page. What it starts with is its title.
+    pub(crate) fn page(&self, n: &'a Node) -> Item<'a> {
+        let Node::Column { children } = n else { return self.item(n) };
+        let [Node::Heading { text }, rest @ ..] = &children[..] else { return self.item(n) };
+        let mut top = vec![words(text, 28, Tone::Normal)];
+        // A line that says more about it belongs to it.
+        let rest = match rest {
+            [Node::Text(t), rest @ ..] if t.size == 0 => {
+                top.push(self.item(&children[1]));
+                rest
+            }
+            _ => rest,
+        };
+        let title = frame(Frame { pad: Pad([8, 0, 4, 0]), gap: Gap(4, 4), ..Default::default() }, top);
+        stack(GAP, core::iter::once(title).chain(rest.iter().map(|c| self.item(c))).collect())
+    }
+
     pub(crate) fn item(&self, n: &'a Node) -> Item<'a> {
         let all = |children: &'a [Node]| -> Vec<Item<'a>> { children.iter().map(|c| self.item(c)).collect() };
         match n {
@@ -112,43 +153,49 @@ impl<'a> Ctx<'a> {
                 let title = (!title.is_empty()).then(|| strong(title));
                 panel(title.into_iter().chain(all(children)).collect(), GAP)
             }
-            Node::Heading { text } => words(text, 20, Tone::Normal),
+            Node::Heading { text } => {
+                let title = Frame { pad: Pad([8, 0, 0, 0]), ..Default::default() };
+                frame(title, vec![words(text, 20, Tone::Normal)])
+            }
             Node::Stat { label, value, detail, tone } => {
                 let mut kids = vec![words(label, 13, Tone::Muted), words(value, 28, *tone)];
                 if !detail.is_empty() {
                     kids.push(words(detail, 13, Tone::Muted));
                 }
-                panel(kids, 0)
+                panel(kids, 2)
             }
             Node::Badge { text, tone } => {
                 let place = Place { width: Some(Size::Fit), ..Default::default() };
-                let look = Frame { fill: Fill(vec!["control".into()]), radius: 12, pad: Pad([3, 8, 3, 8]), place, ..Default::default() };
+                let fill = match tone {
+                    Tone::Normal | Tone::Muted => "control".into(),
+                    tone => format!("{}/18", named(*tone)),
+                };
+                let look = Frame { fill: Fill(vec![fill]), radius: 12, pad: Pad([3, 9, 3, 9]), place, ..Default::default() };
                 frame(look, vec![short(text, *tone)])
             }
             Node::Progress { label, value } => {
                 let value = (*value).clamp(0, 100);
-                let top = row(Align::Start, vec![wide(words(label, 0, Tone::Normal)), short(format!("{value}%"), Tone::Muted)]);
-                stack(4, vec![top, bar(value, 100, 8)])
+                let top = row(Align::Baseline, vec![wide(words(label, 0, Tone::Normal)), short(format!("{value}%"), Tone::Muted)]);
+                stack(6, vec![top, bar(value, 100, 6)])
             }
             Node::Chart { label, points } => {
                 let most = points.iter().map(|p| p.value).max().unwrap_or(0);
                 let cells = points.iter().flat_map(|p| {
                     let mut name = short(&p.label, Tone::Muted);
                     name.place.max = Some(Size::Px(140));
-                    [name, bar(p.value, most, 12), short(p.value.to_string(), Tone::Normal)]
+                    [name, bar(p.value, most, 8), short(p.value.to_string(), Tone::Normal)]
                 });
                 let columns = Some(Tracks::Each(vec![Size::Fit, Size::Fill(1), Size::Fit]));
-                let grid = Frame { columns, gap: Gap(6, GAP), align: Some(Align::Center), ..Default::default() };
-                panel(vec![strong(label), frame(grid, cells.collect())], 8)
+                let grid = Frame { columns, gap: Gap(8, GAP), align: Some(Align::Center), ..Default::default() };
+                panel(vec![strong(label), frame(grid, cells.collect())], GAP)
             }
             Node::List { items } => rows(items.iter().map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone)).collect(), "Nothing here yet."),
             Node::Divider => line(),
             Node::Button { label, primary, action } => {
                 let look = Frame {
                     fill: Fill(vec![if *primary { "accent" } else { "control" }.into()]),
-                    border: if *primary { "" } else { "edge" }.into(),
-                    radius: 11,
-                    pad: Pad([8, 14, 8, 14]),
+                    radius: CONTROL_RADIUS,
+                    pad: Pad([ABOVE, 16, CONTROL - ABOVE - Style::BODY.line_height(), 16]),
                     // Always something that can be pressed, even without a command.
                     action: if action.is_null() { Value::Bool(false) } else { action.clone() },
                     // So that buttons with a letter or nothing on them still line up, as on a board.
@@ -160,7 +207,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Files => {
                 let files = self.data.files().into_iter();
-                rows(files.map(|f| (f.path, String::new(), format!("{} B", f.bytes), Tone::Normal)).collect(), "No files yet.")
+                rows(files.map(|f| (f.path, String::new(), amount(f.bytes), Tone::Normal)).collect(), "No files yet.")
             }
             Node::Timers => {
                 let timers = self.data.timers().into_iter();

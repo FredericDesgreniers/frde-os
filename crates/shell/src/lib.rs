@@ -19,12 +19,12 @@ mod demo;
 mod ease;
 mod edit;
 mod history;
+mod pages;
 
 use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
 use agent::{nearest, Agent, Offer, Talk, Touch, FOOT, PACE};
@@ -32,10 +32,11 @@ use apps::Shown;
 pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{Command, Effect, EffectKind, EffectState, Live, Past, State, Tour, Web, When, FILES_LISTED};
-use fos_ui::{fill_action, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme, Tone};
+use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When};
+use fos_ui::{fill_action, layout_scrolled, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme};
 use history::{History, Look};
-use serde_json::{json, Value};
+use pages::built_in_page;
+use serde_json::Value;
 
 /// Height of the status line.
 const TOP: i32 = 48;
@@ -146,8 +147,8 @@ pub struct Shell {
     arrived: Ease,
     /// The last event when we last looked for changes.
     noticed: u64,
-    /// The wallpaper with its theme and size, and the page drawn on it.
-    wall: (String, Rect, Vec<u32>),
+    /// The wallpaper with its theme, size and scale, and the page drawn on it.
+    wall: (String, (Rect, i32), Vec<u32>),
     drawn: Vec<u32>,
     /// What `drawn` shows of the light in the room, the touched cards, the scroll and the page coming in.
     look: (i32, i32, i32, i32),
@@ -645,6 +646,8 @@ impl Shell {
                     return None;
                 }
                 match self.scene_page {
+                    Page::Home | Page::Files if action["show"].is_string() => return self.go(Page::Show(action["show"].as_str()?.into())),
+                    Page::Home if action["go"].is_string() => return self.named(action["go"].as_str()?, &State::default()).and_then(|p| self.go(p)),
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
                     Page::Home if action["connect"] == true => {
@@ -933,8 +936,8 @@ impl Shell {
     pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         self.sync(state);
         let t = Theme::named(&state.theme);
-        if self.wall.0 != state.theme || self.wall.1 != c.size {
-            self.wall = (state.theme.clone(), c.size, wallpaper(&t, c.size.w, c.size.h));
+        if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
+            self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
             self.forget();
         }
         self.agent.hear(status.saying);
@@ -951,7 +954,7 @@ impl Shell {
 
     /// The canvas is a new one, so the next time draw all of it.
     pub fn forget(&mut self) {
-        self.stale = self.wall.1;
+        self.stale = self.wall.1 .0;
     }
 
     /// Draw again what `glide` moved, when nothing else is new.
@@ -971,7 +974,8 @@ impl Shell {
         let stale = core::mem::take(&mut self.stale).intersect(&c.size);
         let mut drawn = core::mem::take(&mut self.drawn);
         drawn.resize(self.wall.2.len(), 0);
-        Canvas::new(&mut drawn, c.size.w, c.size.h, c.size.w as usize).clipped(stale, |c| self.paint(stale, c, fonts, &t));
+        let n = c.scale();
+        Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(stale, |c| self.paint(stale, c, fonts, &t));
         self.drawn = drawn;
         let hint = state.tour.and_then(|t| self.hint(t, state));
         let talk = Talk {
@@ -1009,7 +1013,7 @@ impl Shell {
 
     /// The content, and the light around its cards.
     fn around_content(&self) -> Rect {
-        let size = self.wall.1;
+        let size = self.wall.1 .0;
         self.content.inset(-PAD).intersect(&Rect::new(0, TOP, size.w, size.h - TOP))
     }
 
@@ -1062,10 +1066,7 @@ impl Shell {
 
     /// Paint the page and what is behind it. Nothing outside `r` changes.
     fn paint(&self, r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-        let wall = |x: i32, y: i32, w: i32| &self.wall.2[(y * self.wall.1.w + x) as usize..][..w as usize];
-        for y in r.y..r.y + r.h {
-            c.copy(r.x, y, wall(r.x, y, r.w));
-        }
+        c.put(r, c.size, &self.wall.2);
         let (glow, touch, scroll, arrived) = self.look;
         if glow > 0 {
             c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
@@ -1080,16 +1081,10 @@ impl Shell {
         }
         if arrived < 256 {
             let page = c.read(r);
-            for (i, (empty, page)) in empty.chunks(r.w.max(1) as usize).zip(page.chunks(r.w.max(1) as usize)).enumerate() {
-                c.fade(r.x, r.y + i as i32, empty, page, arrived as u32);
-            }
+            c.fade(r, r, &empty, &page, arrived as u32);
         }
         // What scrolls out at the top fades into the wallpaper.
-        for i in 0..scroll.min(16) {
-            let row = Rect::new(r.x, TOP + i, r.w, 1);
-            let page = c.read(row);
-            c.fade(r.x, row.y, wall(r.x, row.y, r.w), &page, i as u32 * 16);
-        }
+        c.emerge(Rect::new(0, TOP, c.size.w, scroll.clamp(0, 16)), &self.wall.2);
         for (x, color, text) in &self.line {
             c.text(fonts, Style::CAPTION, *x, 14, *color, text);
         }
@@ -1140,8 +1135,8 @@ type Word = (i32, u32, String);
 
 /// One quiet line at the top: what the machine itself is doing.
 fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Fonts, t: &Theme) -> Vec<Word> {
-    let secs = now / 1000 % 86400;
-    let clock = format!("{:02}:{:02} UTC", secs / 3600, secs / 60 % 60);
+    let date = date(now);
+    let (day, clock) = date.split_once(", ").unwrap_or(("", &date));
     let mut line = Vec::new();
     let mut x = PAD;
     let mut item = |color: u32, text: &str| {
@@ -1153,7 +1148,7 @@ fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Font
         x = next;
     };
     match &state.network {
-        Some(_) => item(t.muted, "Online"),
+        Some(_) => item(t.muted, day),
         None => item(t.warn, "No network"),
     }
     if !status.durable {
@@ -1169,154 +1164,10 @@ fn status_line(state: &State, now: u64, status: Status, w: i32, fonts: &mut Font
         item(t.warn, &format!("{unsure} to settle on Home"));
     }
     // The time matters least.
-    let at = w - PAD - fonts.width(Style::CAPTION, &clock);
+    let at = w - PAD - fonts.width(Style::CAPTION, clock);
     if x <= at {
-        line.push((at, t.text, clock));
+        line.push((at, t.text, clock.into()));
     }
     line
 }
 
-fn text(s: impl Into<String>, tone: Tone) -> Node {
-    Node::text(s, tone)
-}
-fn button(label: impl Into<String>, action: Value) -> Node {
-    Node::Button { label: label.into(), primary: false, action }
-}
-fn card(title: &str, children: Vec<Node>) -> Node {
-    Node::Card { title: title.into(), children }
-}
-fn stat(label: &str, value: String, detail: &str) -> Node {
-    Node::Stat { label: label.into(), value, detail: detail.into(), tone: Tone::Normal }
-}
-
-/// What a new machine suggests to make: a title, what it is, and how to ask for it.
-const IDEAS: [(&str, &str, &str); 3] = [
-    ("Grocery list", "Tick things off as you shop.", "Make a grocery list I can tick off, with milk, eggs and bread"),
-    ("Habits", "Small things to do every day.", "Make a habit tracker I can tick off, with reading and a walk"),
-    ("Your day", "A plan, and a timer to focus.", "Plan my day"),
-];
-
-/// Our own pages use the same components as generated ones.
-fn built_in_page(page: &Page, s: &State, demo: Option<&Demo>) -> Node {
-    let mut children = Vec::new();
-    match page {
-        Page::About => children.extend(demo.into_iter().flat_map(Demo::page)),
-        Page::Files => {
-            children.push(Node::Heading { text: "Files".into() });
-            if s.files.len() > FILES_LISTED {
-                let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
-                children.push(text(note, Tone::Muted));
-            }
-            children.push(card("", vec![Node::Files]));
-        }
-        Page::Help => {
-            children.push(Node::Heading { text: "Help".into() });
-            let cmd = |t: &str, d: &str| fos_ui::Item {
-                title: t.into(),
-                detail: d.into(),
-                badge: String::new(),
-                tone: Tone::Normal,
-            };
-            children.push(card(
-                "Commands that work without a model",
-                vec![Node::List {
-                    items: vec![
-                        cmd("/write name text", "Save a file"),
-                        cmd("/show name", "Read a file"),
-                        cmd("/mv name newname", "Rename a file"),
-                        cmd("/rm name", "Delete a file"),
-                        cmd("/undo", "Undo what the agent changed in its last request"),
-                        cmd("/back seconds", "Put everything back as it was that long ago"),
-                        cmd("/erase name", "Delete a file and remove its content from history too"),
-                        cmd("/get address [name]", "Download a web page into a file and show it"),
-                        cmd("/timer seconds label", "Start a timer"),
-                        cmd("/open view", "Open a saved view"),
-                        cmd("/install name", "Add an app that comes with the system"),
-                        cmd("/send person text", "Send a message"),
-                        cmd("/tour", "Be shown around again"),
-                        cmd("/theme dark or /theme light", "Change the theme"),
-                        cmd("/stop", "Stop what the agent is doing"),
-                        cmd("/reboot and /off", "Restart or shut down"),
-                    ],
-                }],
-            ));
-            children.push(card(
-                "Keys",
-                vec![Node::List {
-                    items: vec![
-                        cmd("Super", "Talk to the agent. Press it again for the whole conversation"),
-                        cmd("The name of a screen", "Type it and press Enter to go there"),
-                        cmd("F1 to F4", "Home, Files, History, Help"),
-                        cmd("Left and Right, in History", "Go back and forward in time"),
-                        cmd("Tab and Shift+Tab", "Move between controls. Esc returns to the prompt"),
-                        cmd("Up, Down, Page Up, Page Down", "Scroll"),
-                        cmd("Left, Right, Home, End", "Move in what you type. With Shift they select, and with Ctrl they go by word"),
-                        cmd("Ctrl+A, C, X and V", "Select all, copy, cut and paste"),
-                    ],
-                }],
-            ));
-        }
-        Page::Show(path) => {
-            children.push(Node::Heading { text: path.clone() });
-            let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
-            children.push(if s.files.contains_key(path) {
-                card("", vec![Node::File { path: path.clone() }])
-            } else if s.effects.values().any(coming) {
-                text(if s.network.is_some() { "Loading…" } else { "Waiting for the network…" }, Tone::Muted)
-            } else {
-                text("There's no file with this name.", Tone::Muted)
-            });
-        }
-        Page::Home | Page::History | Page::View(_) => {
-            for (id, e) in &s.effects {
-                if e.state != EffectState::Unknown {
-                    continue;
-                }
-                let (title, body) = match &e.kind {
-                    EffectKind::Send { to, body } => (format!("Was this message to {to} sent?"), body),
-                    EffectKind::Web(w) => (format!("Did {} go through?", w.describe()), &w.body),
-                    _ => continue,
-                };
-                let shown = body.chars().take(500).collect::<String>();
-                children.push(card(
-                    &title,
-                    vec![
-                        text(shown, Tone::Normal),
-                        text("It was interrupted partway, so I can't tell.", Tone::Muted),
-                        Node::Row {
-                            children: vec![
-                                button("Send it again", json!({"do": "effect.resolve", "id": id, "again": true})),
-                                button("Leave it", json!({"do": "effect.resolve", "id": id, "again": false})),
-                            ],
-                        },
-                    ],
-                ));
-            }
-            let views: Vec<Node> =
-                s.views.keys().map(|v| button(v.clone(), json!({"do": "view.open", "name": v}))).collect();
-            let new = views.is_empty();
-            children.push(Node::Heading { text: if new { "What should we make first?" } else { "Home" }.into() });
-            if !new {
-                children.push(card("Your screens", vec![Node::Row { children: views }]));
-            }
-            if new || s.tour == Some(Tour::Ask) {
-                let idea = |(title, what, ask): (&str, &str, &str)| card(title, vec![text(what, Tone::Muted), button("Try this", json!({"suggest": ask}))]);
-                children.push(Node::Row { children: IDEAS.map(idea).into() });
-            }
-            if !s.timers.is_empty() {
-                children.push(card("Timers", vec![Node::Timers]));
-            }
-            if !new {
-                children.push(Node::Row {
-                    children: vec![
-                        stat("Events recorded", s.events.to_string(), "Since this system was created"),
-                        stat("Starts", s.boots.to_string(), "Everything here survived them"),
-                        stat("Files", s.files.len().to_string(), "Kept in the event log"),
-                    ],
-                });
-            }
-            children.extend(demo.map(Demo::card));
-        }
-    }
-    Node::Column { children }
-}

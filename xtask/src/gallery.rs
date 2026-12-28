@@ -1,9 +1,10 @@
 //! Lets a real model design screens from the primitives alone, and takes pictures
 //! of what it made: on a computer, in the light theme, and on a phone. The harness
 //! and the screen are the real ones, and nothing in here says how anything looks.
+//! `--system` takes pictures of the system's own screens instead, for free.
 use crate::{model::{Model, DEFAULT}, vm::root};
 use fos_harness::*;
-use fos_sim::{disk::SimDisk, photo::photo};
+use fos_sim::{looks::{looks, machine}, photo::photo};
 use fos_ui::{Fonts, Node};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
@@ -59,16 +60,6 @@ fn names(node: &Node, out: &mut BTreeSet<String>) {
     node.walk(&mut |n| {
         out.insert(serde_json::to_value(n).unwrap()["type"].as_str().unwrap().into());
     });
-}
-
-fn machine(theme: &str) -> (Runtime<SimDisk>, u64) {
-    let now = 1_798_365_600_000;
-    let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
-    rt.network(now, Some("10.0.0.7".into())).unwrap();
-    rt.submit(now, Actor::User, Command::Tour { on: false }).unwrap();
-    rt.submit(now, Actor::User, Command::ThemeSet { name: theme.into() }).unwrap();
-    (rt, now)
 }
 
 fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, String> {
@@ -148,8 +139,21 @@ fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<
     Ok(used)
 }
 
+/// The system's own screens, in the states that people see them in.
+fn system() {
+    let folder = root().join("run/gallery/system");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, photo) in looks() {
+        fs::write(folder.join(format!("{name}.png")), photo.png()).unwrap();
+    }
+    println!("{}", folder.display());
+}
+
 /// `--again` takes new pictures of what was made before, without a model.
 pub fn run(args: &[String]) {
+    if args.iter().any(|a| a == "--system") {
+        return system();
+    }
     let only: Option<Vec<&str>> = args.iter().find_map(|a| a.strip_prefix("--only=")).map(|o| o.split(',').collect());
     let name = args.iter().find(|a| !a.starts_with("--")).map_or(DEFAULT, |a| a);
     let folder: PathBuf = root().join("run/gallery").join(name.replace(['/', '@'], "-"));

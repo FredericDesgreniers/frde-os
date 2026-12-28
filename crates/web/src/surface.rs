@@ -134,7 +134,7 @@ impl Surface {
         };
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
-            self.fonts.warm();
+            self.fonts.warm(1);
         }
         (!drawn.is_empty()).then_some(drawn)
     }

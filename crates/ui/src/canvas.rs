@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -32,6 +32,9 @@ impl Rect {
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
         Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
     }
+    pub(crate) fn times(&self, n: i32) -> Rect {
+        Rect { x: self.x * n, y: self.y * n, w: self.w * n, h: self.h * n }
+    }
     pub fn inset(&self, d: i32) -> Rect {
         Rect { x: self.x + d, y: self.y + d, w: (self.w - 2 * d).max(0), h: (self.h - 2 * d).max(0) }
     }
@@ -44,7 +47,7 @@ pub enum Font {
     Mono,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Style {
     pub font: Font,
     pub size: u8,
@@ -53,13 +56,37 @@ impl Style {
     pub const CAPTION: Style = Style { font: Font::Regular, size: 13 };
     pub const BODY: Style = Style { font: Font::Regular, size: 15 };
     pub const STRONG: Style = Style { font: Font::Semibold, size: 15 };
-    pub const HEADING: Style = Style { font: Font::Semibold, size: 20 };
-    pub const FIGURE: Style = Style { font: Font::Semibold, size: 28 };
+    pub const TITLE: Style = Style { font: Font::Semibold, size: 28 };
     pub const MONO: Style = Style { font: Font::Mono, size: 13 };
 
+    /// Small text needs air between its lines, and large text looks torn apart by it.
     pub const fn line_height(self) -> i32 {
         let s = self.size as i32;
-        s + s / 2 - s / 10
+        if s < 20 { s + s / 2 - s / 10 } else { s + s / 5 }
+    }
+
+    /// From the top of a line to what its letters stand on, for letters this many times as large.
+    const fn stands(self, scale: i32) -> i32 {
+        let size = self.size as i32 * scale;
+        (self.line_height() * scale - size) / 2 + size - size / 6
+    }
+    pub(crate) const fn baseline(self) -> i32 {
+        self.stands(1)
+    }
+
+    /// How much closer letters stand than in the font, in 1/64 pixel. It is drawn for small
+    /// text, so the larger the text, the closer.
+    const fn tracking(self) -> i32 {
+        let thousandths = match (self.font, self.size) {
+            (Font::Mono, _) | (_, ..=11) => 0,
+            (_, ..=13) => 3,
+            (_, ..=15) => 9,
+            (_, ..=18) => 14,
+            (_, ..=20) => 17,
+            (_, ..=28) => 20,
+            _ => 22,
+        };
+        (self.size as i32 * 64 * thousandths + 500) / 1000
     }
 }
 
@@ -68,14 +95,18 @@ struct Glyph {
     h: i32,
     left: i32,
     top: i32,
-    /// Advance in 1/64 pixel.
-    advance: i32,
     coverage: Vec<u8>,
 }
 
+/// Letters can start at any third of a pixel, or they would stand unevenly.
+const THIRDS: i32 = 3;
+
 pub struct Fonts {
     faces: [fontdue::Font; 3],
-    cache: BTreeMap<(Font, u8, char), Glyph>,
+    /// By font, size in pixels, which third of a pixel it starts at, and character.
+    cache: BTreeMap<(Font, u16, u8, char), Glyph>,
+    /// How far each character moves the pen, in 1/64 pixel.
+    advances: BTreeMap<(Style, char), i32>,
     icons: BTreeMap<(&'static str, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
@@ -101,25 +132,40 @@ impl Fonts {
                 load(include_bytes!("../../../assets/fonts/mono.ttf")),
             ],
             cache: BTreeMap::new(),
+            advances: BTreeMap::new(),
             icons: BTreeMap::new(),
             warmed: 0,
         }
     }
 
-    fn glyph(&mut self, style: Style, c: char) -> &Glyph {
-        let face = &self.faces[style.font as usize];
-        // Everything the font lacks shares one placeholder, which also bounds the cache.
-        let c = if c == ' ' || face.lookup_glyph_index(c) != 0 { c } else { '\u{0}' };
-        self.cache.entry((style.font, style.size, c)).or_insert_with(|| {
-            let (m, coverage) = face.rasterize(c, style.size as f32);
-            Glyph {
-                w: m.width as i32,
-                h: m.height as i32,
-                left: m.xmin,
-                top: m.height as i32 + m.ymin,
-                advance: (m.advance_width * 64.0) as i32,
-                coverage,
+    /// Everything the font lacks shares one placeholder, which also bounds the caches.
+    fn known(&self, font: Font, c: char) -> char {
+        if c == ' ' || self.faces[font as usize].lookup_glyph_index(c) != 0 { c } else { '\u{0}' }
+    }
+
+    /// A letter `size` pixels large, moved right by so many thirds of a pixel.
+    fn glyph(&mut self, font: Font, size: i32, third: i32, c: char) -> &Glyph {
+        let c = self.known(font, c);
+        let face = &self.faces[font as usize];
+        self.cache.entry((font, size as u16, third as u8, c)).or_insert_with(|| {
+            // Three times as large, and then each pixel is the average of nine.
+            let (m, fine) = face.rasterize(c, (size * THIRDS) as f32);
+            let (fw, fh) = (m.width as i32, m.height as i32);
+            if fw == 0 || fh == 0 {
+                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new() };
             }
+            let (x, top) = (m.xmin + third, fh + m.ymin);
+            let (left, high) = (x.div_euclid(THIRDS), -(-top).div_euclid(THIRDS));
+            let (dx, dy) = (x - left * THIRDS, high * THIRDS - top);
+            let (w, h) = ((dx + fw + THIRDS - 1) / THIRDS, (dy + fh + THIRDS - 1) / THIRDS);
+            let mut sums = vec![0u32; (w * h) as usize];
+            for (y, row) in fine.chunks(fw as usize).enumerate() {
+                let start = (y as i32 + dy) / THIRDS * w;
+                for (x, a) in row.iter().enumerate() {
+                    sums[(start + (x as i32 + dx) / THIRDS) as usize] += *a as u32;
+                }
+            }
+            Glyph { w, h, left, top: high, coverage: sums.iter().map(|s| (s / 9) as u8).collect() }
         })
     }
 
@@ -130,33 +176,65 @@ impl Fonts {
 
     /// Prepare the common characters of one more style, so that nothing
     /// stutters on first use. Says whether there was one.
-    pub fn warm(&mut self) -> bool {
+    pub fn warm(&mut self, scale: i32) -> bool {
         use Style as S;
-        let styles = [S::BODY, S::CAPTION, S::STRONG, S::HEADING, S::FIGURE, S::MONO];
-        let Some(style) = styles.get(self.warmed) else { return false };
+        let styles = [S::BODY, S::CAPTION, S::STRONG, S::TITLE, S::MONO];
+        let n = self.warmed;
+        let Some(style) = styles.get(n / THIRDS as usize) else { return false };
         self.warmed += 1;
         (' '..='~').for_each(|c| {
-            self.glyph(*style, c);
+            self.glyph(style.font, style.size as i32 * scale, n as i32 % THIRDS, c);
         });
         true
     }
 
     pub fn width(&mut self, style: Style, text: &str) -> i32 {
-        let units: i32 = text.chars().map(|c| self.glyph(style, c).advance).sum();
-        (units + 63) >> 6
+        (self.long(style, text) + 63) >> 6
     }
 
-    /// Advance of one character in 1/64 pixel.
-    pub fn advance(&mut self, style: Style, c: char) -> i32 {
-        self.glyph(style, c).advance
+    /// How long a text is, in 1/64 pixel.
+    pub(crate) fn long(&mut self, style: Style, text: &str) -> i32 {
+        let mut before = None;
+        text.chars().map(|c| self.step(style, before.replace(c), c)).fold(0, i32::saturating_add)
+    }
+
+    /// How far `c` moves the pen when it stands after another character, in 1/64 pixel.
+    pub fn step(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
+        let face = &self.faces[style.font as usize];
+        let size = style.size as f32;
+        // Digits of small text are equally wide, so that numbers line up and a clock stands still.
+        let digit = |c: char| c.is_ascii_digit() && style.size < 20;
+        let kern = match before {
+            Some(b) if !(digit(b) && digit(c)) => face.horizontal_kern(b, c, size).unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let known = self.known(style.font, if digit(c) { '0' } else { c });
+        let face = &self.faces[style.font as usize];
+        let own = *self.advances.entry((style, known)).or_insert_with(|| (face.metrics(known, size).advance_width * 64.0) as i32 - style.tracking());
+        own + (kern * 64.0) as i32
+    }
+
+    /// Where a narrow digit stands in the space of a wide one, in 1/64 pixel.
+    fn inset(&self, style: Style, c: char) -> i32 {
+        if !c.is_ascii_digit() || style.size >= 20 {
+            return 0;
+        }
+        let wide = |c| self.faces[style.font as usize].metrics(c, style.size as f32).advance_width;
+        ((wide('0') - wide(c)) * 32.0) as i32
     }
 }
 
 /// A clipped view onto a 32-bit XRGB framebuffer.
+///
+/// Everything outside this crate counts in units that are as large on every
+/// screen. On a sharp one, each is `scale` pixels wide and high.
 pub struct Canvas<'a> {
-    pub pixels: &'a mut [u32],
-    pub stride: usize,
+    pub(crate) pixels: &'a mut [u32],
+    pub(crate) stride: usize,
+    /// In units.
     pub size: Rect,
+    scale: i32,
+    /// In pixels.
     pub(crate) clip: Rect,
 }
 
@@ -179,22 +257,33 @@ pub(crate) fn mix(under: u32, over: u32, a: u32) -> u32 {
 }
 
 impl<'a> Canvas<'a> {
+    /// One where a unit is a pixel.
     pub fn new(pixels: &'a mut [u32], width: i32, height: i32, stride: usize) -> Self {
-        assert!(width >= 0 && height >= 0 && width as usize <= stride);
-        assert!(pixels.len() >= stride * height as usize);
+        Self::sharp(pixels, width, height, stride, 1)
+    }
+
+    /// Width and height are in units, and the stride in pixels.
+    pub fn sharp(pixels: &'a mut [u32], width: i32, height: i32, stride: usize, scale: i32) -> Self {
+        assert!(width >= 0 && height >= 0 && scale > 0 && (width * scale) as usize <= stride);
+        assert!(pixels.len() >= stride * (height * scale) as usize);
         let size = Rect::new(0, 0, width, height);
-        Canvas { pixels, stride, size, clip: size }
+        Canvas { pixels, stride, size, scale, clip: size.times(scale) }
+    }
+
+    pub fn scale(&self) -> i32 {
+        self.scale
     }
 
     /// Draw with everything outside `r` protected. Nested clips only shrink.
     pub fn clipped<R>(&mut self, r: Rect, f: impl FnOnce(&mut Self) -> R) -> R {
         let old = self.clip;
-        self.clip = old.intersect(&r);
+        self.clip = old.intersect(&r.times(self.scale));
         let out = f(self);
         self.clip = old;
         out
     }
 
+    /// Part of a row of pixels.
     pub(crate) fn row(&mut self, x: i32, y: i32, w: i32) -> &mut [u32] {
         let r = Rect::new(x, y, w, 1).intersect(&self.clip);
         if r.w == 0 || r.h == 0 {
@@ -211,26 +300,17 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Part of a row, as it is.
-    pub fn copy(&mut self, x: i32, y: i32, from: &[u32]) {
+    /// Part of a row of pixels, as it is.
+    pub(crate) fn copy(&mut self, x: i32, y: i32, from: &[u32]) {
         let clip = self.clip;
         let row = self.row(x, y, from.len() as i32);
         let skip = (clip.x - x).max(0) as usize;
         row.copy_from_slice(&from[skip.min(from.len())..][..row.len()]);
     }
 
-    /// Part of a row, `part` of the way from `a` to `b`, in 1/256.
-    pub fn fade(&mut self, x: i32, y: i32, a: &[u32], b: &[u32], part: u32) {
-        let most = a.len().min(b.len());
-        let skip = ((self.clip.x - x).max(0) as usize).min(most);
-        let row = self.row(x, y, most as i32);
-        for (p, (a, b)) in row.iter_mut().zip(a[skip..].iter().zip(&b[skip..])) {
-            *p = mix(*a, *b, part);
-        }
-    }
-
+    /// The pixels in this part of the picture, for `put` and `fade`.
     pub fn read(&self, r: Rect) -> Vec<u32> {
-        let r = r.intersect(&self.size);
+        let r = r.intersect(&self.size).times(self.scale);
         let mut out = Vec::with_capacity((r.w * r.h) as usize);
         for y in r.y..r.y + r.h {
             out.extend_from_slice(&self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize]);
@@ -238,12 +318,45 @@ impl<'a> Canvas<'a> {
         out
     }
 
+    /// Put back the part `r` of what `read(of)` gave, or of a whole picture where `of` is all of it.
+    pub fn put(&mut self, r: Rect, of: Rect, from: &[u32]) {
+        self.fade(r, of, from, from, 0);
+    }
+
+    /// The same, but `part` of the way from `a` to `b`, in 1/256.
+    pub fn fade(&mut self, r: Rect, of: Rect, a: &[u32], b: &[u32], part: u32) {
+        let of = of.intersect(&self.size).times(self.scale);
+        let r = r.times(self.scale).intersect(&of).intersect(&self.clip);
+        for y in r.y..r.y + r.h {
+            let at = ((y - of.y) * of.w + r.x - of.x) as usize..;
+            let (a, b) = (&a[at.clone()][..r.w as usize], &b[at][..r.w as usize]);
+            let row = self.row(r.x, y, r.w);
+            match part {
+                0 => row.copy_from_slice(a),
+                256 => row.copy_from_slice(b),
+                _ => row.iter_mut().zip(a.iter().zip(b)).for_each(|(p, (a, b))| *p = mix(*a, *b, part)),
+            }
+        }
+    }
+
+    /// Let what is in `r` come out of a whole picture `under`, from its top to its bottom.
+    pub fn emerge(&mut self, r: Rect, under: &[u32]) {
+        let (all, wide) = (r.times(self.scale), self.size.w * self.scale);
+        let seen = all.intersect(&self.clip);
+        for y in seen.y..seen.y + seen.h {
+            let part = ((y - all.y) * 256 / all.h) as u32;
+            let from = &under[(y * wide + seen.x) as usize..][..seen.w as usize];
+            self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*u, *p, part));
+        }
+    }
+
     /// Whether drawing here can change anything.
     pub fn shows(&self, r: &Rect) -> bool {
-        !self.clip.intersect(r).is_empty()
+        !self.clip.intersect(&r.times(self.scale)).is_empty()
     }
 
     pub fn fill(&mut self, r: Rect, color: u32) {
+        let r = r.times(self.scale);
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             self.span(r.x, y, r.w, color);
         }
@@ -260,42 +373,49 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn rounded(&mut self, r: Rect, radius: i32, color: u32) {
+        let (r, radius) = (r.times(self.scale), radius.saturating_mul(self.scale));
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
-            if from_edge >= radius {
-                self.span(r.x, y, r.w, color);
-                continue;
+            let mut side = 0;
+            while side < radius && from_edge < radius {
+                let covered = corner_coverage(radius, side, from_edge);
+                if covered == 256 {
+                    break;
+                }
+                let a = (covered * (256 - (color >> 24))) >> 8;
+                self.blend(r.x + side, y, color, a);
+                self.blend(r.x + r.w - 1 - side, y, color, a);
+                side += 1;
             }
-            for i in 0..radius {
-                let a = (corner_coverage(radius, i, from_edge) * (256 - (color >> 24))) >> 8;
-                self.blend(r.x + i, y, color, a);
-                self.blend(r.x + r.w - 1 - i, y, color, a);
-            }
-            self.span(r.x + radius, y, r.w - 2 * radius, color);
+            self.span(r.x + side, y, r.w - 2 * side, color);
         }
     }
 
-    /// A line one pixel wide around a panel. A see-through one is brighter at
-    /// the top, as if lit from above.
+    /// A thin line around a panel. A see-through one is as fine as the screen can
+    /// show, and brighter at the top, as if lit from above.
     pub fn outline(&mut self, r: Rect, radius: i32, color: u32) {
-        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         let solid = 256 - (color >> 24);
+        let scale = self.scale;
+        let thick = if solid == 256 { scale } else { 1 };
+        let (r, radius) = (r.times(scale), radius.saturating_mul(scale));
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
-            let lit = if solid == 256 { 256 } else { (solid * (256 - (y - r.y).min(20) as u32 * 8)) >> 8 };
-            for i in 0..radius.max(1).min(r.w) {
-                let covered = if from_edge >= radius || radius == 0 {
-                    if i == 0 { 256 } else { break }
+            let lit = if solid == 256 { 256 } else { (solid * (256 - ((y - r.y) / scale).min(20) as u32 * 8)) >> 8 };
+            for i in 0..radius.max(thick).min(r.w) {
+                let covered = if from_edge >= radius {
+                    if i < thick || from_edge < thick { 256 } else { break }
                 } else {
-                    let inner = if i > 0 && from_edge > 0 { corner_coverage(radius - 1, i - 1, from_edge - 1) } else { 0 };
-                    corner_coverage(radius, i, from_edge) - inner.min(corner_coverage(radius, i, from_edge))
+                    let inner = if i >= thick && from_edge >= thick { corner_coverage(radius - thick, i - thick, from_edge - thick) } else { 0 };
+                    let outer = corner_coverage(radius, i, from_edge);
+                    outer - inner.min(outer)
                 };
                 self.blend(r.x + i, y, color, (covered * lit) >> 8);
                 self.blend(r.x + r.w - 1 - i, y, color, (covered * lit) >> 8);
             }
-            if from_edge == 0 {
-                let side = radius.max(1);
+            if from_edge < thick {
+                let side = radius.max(thick);
                 self.row(r.x + side, y, r.w - 2 * side).iter_mut().for_each(|p| *p = mix(*p, color, lit));
             }
         }
@@ -303,6 +423,10 @@ impl<'a> Canvas<'a> {
 
     /// A straight line, `width` pixels thick, with smooth edges.
     pub fn line(&mut self, from: (i32, i32), to: (i32, i32), width: i32, color: u32) {
+        let scale = self.scale;
+        // A point is the middle of its unit.
+        let at = |v: i32| v * scale + (scale - 1) / 2;
+        let (from, to, width) = ((at(from.0), at(from.1)), (at(to.0), at(to.1)), width.saturating_mul(scale));
         let (dx, dy) = ((to.0 - from.0) as i64, (to.1 - from.1) as i64);
         let steep = dy.abs() > dx.abs();
         // Walk along the longer side, and fill across it.
@@ -341,39 +465,43 @@ impl<'a> Canvas<'a> {
 
     /// Draw one line of text with its box's top-left corner at `x, y`. Returns its width.
     pub fn text(&mut self, fonts: &mut Fonts, style: Style, x: i32, y: i32, color: u32, text: &str) -> i32 {
-        let size = style.size as i32;
-        let baseline = y + (style.line_height() - size) / 2 + size - size / 6;
-        let mut pen = x << 6;
+        let scale = self.scale;
+        let size = style.size as i32 * scale;
+        let baseline = y * scale + style.stands(scale);
+        // Light letters on something dark look thinner than dark ones on something light.
+        let light = color & 0xff00 > 0x9000;
+        let stronger = |a: u32| if light { a + ((a * (256 - a)) >> 10) } else { a };
+        let mut pen = (x * scale) << 6;
+        let mut before = None;
         for c in text.chars() {
-            let g = fonts.glyph(style, c);
-            let (gx, gy) = (((pen + 32) >> 6) + g.left, baseline - g.top);
+            let step = fonts.step(style, before, c);
+            // What brings two letters closer comes before the second.
+            let kern = if before.is_some() { step - fonts.step(style, None, c) } else { 0 };
+            before = Some(c);
+            let at = ((pen + (kern + fonts.inset(style, c)) * scale) * THIRDS + 32) >> 6;
+            let g = fonts.glyph(style.font, size, at.rem_euclid(THIRDS), c);
+            let (gx, gy) = (at.div_euclid(THIRDS) + g.left, baseline - g.top);
             let skip = (self.clip.x - gx).max(0) as usize;
             for y in gy.max(self.clip.y)..(gy + g.h).min(self.clip.y + self.clip.h) {
                 let coverage = &g.coverage[((y - gy) * g.w) as usize..][..g.w as usize];
                 for (p, a) in self.row(gx, y, g.w).iter_mut().zip(coverage.iter().skip(skip)) {
                     if *a != 0 {
-                        *p = mix(*p, color, *a as u32 + (*a as u32 >> 7));
+                        *p = mix(*p, color, stronger(*a as u32 + (*a as u32 >> 7)));
                     }
                 }
             }
-            pen += g.advance;
+            pen += step * scale;
         }
-        ((pen + 63) >> 6) - x
+        ((pen - ((x * scale) << 6)) / scale + 63) >> 6
     }
 }
 
-/// How much of a corner pixel lies inside the circle, 0..=256, from 4x4 samples.
+/// How much of a corner pixel lies inside the circle, 0..=256.
 pub(crate) fn corner_coverage(radius: i32, x: i32, y: i32) -> u32 {
-    let r = radius * 8;
-    let mut hits = 0;
-    for sy in 0..4 {
-        for sx in 0..4 {
-            let dx = r - (x * 8 + sx * 2 + 1);
-            let dy = r - (y * 8 + sy * 2 + 1);
-            hits += (dx * dx + dy * dy <= r * r) as u32;
-        }
-    }
-    hits * 16
+    // From the middle of the circle to that of the pixel, in half pixels.
+    let (dx, dy) = ((2 * (radius - x) - 1) as i64, (2 * (radius - y) - 1) as i64);
+    let far = (((dx * dx + dy * dy) as u64) << 14).isqrt() as i64;
+    ((radius as i64 * 256 + 128 - far).clamp(0, 256)) as u32
 }
 
 #[cfg(test)]

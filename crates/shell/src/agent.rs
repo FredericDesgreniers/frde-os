@@ -509,9 +509,9 @@ impl Agent {
             self.far.clear();
         } else if self.far.len() != page.len() {
             self.far.resize(page.len(), 0);
-            unfocus(page, full, full, &mut self.far, t);
+            unfocus(page, (full, c.scale()), full, &mut self.far, t);
         } else if !fresh.is_empty() {
-            dirty = unfocus(page, full, fresh, &mut self.far, t);
+            dirty = unfocus(page, (full, c.scale()), fresh, &mut self.far, t);
         }
         if opened != self.glass.opened {
             dirty = full;
@@ -544,10 +544,7 @@ impl Agent {
         let mut undo = Vec::new();
         c.clipped(on, |c| {
             if keep {
-                for y in on.y..on.y + on.h {
-                    let start = (y - covers.y) * covers.w + on.x - covers.x;
-                    c.copy(on.x, y, &self.glass.px[start as usize..][..on.w as usize]);
-                }
+                c.put(on, covers, &self.glass.px);
             }
             c.clipped(panel.inset(1), |c| {
                 for (r, page, name) in &self.above.chips {
@@ -575,15 +572,9 @@ impl Agent {
 
     /// The page, further out of focus and dimmer the more the conversation is open.
     fn behind(&self, page: &[u32], r: Rect, c: &mut Canvas) {
-        let opened = self.opened.get() as u32;
-        let width = c.size.w as usize;
-        for y in r.y..r.y + r.h {
-            let row = y as usize * width + r.x as usize..y as usize * width + (r.x + r.w) as usize;
-            match opened {
-                0 => c.copy(r.x, y, &page[row]),
-                256 => c.copy(r.x, y, &self.far[row]),
-                _ => c.fade(r.x, y, &page[row.clone()], &self.far[row], opened),
-            }
+        match self.opened.get() as u32 {
+            0 => c.put(r, c.size, page),
+            opened => c.fade(r, c.size, page, &self.far, opened),
         }
     }
 
@@ -711,7 +702,7 @@ impl Agent {
                     _ if self.working => "Working…",
                     _ => "Ask for anything",
                 };
-                c.text(fonts, body, x + if talk.active { 5 } else { 0 }, y, t.muted, hint);
+                c.text(fonts, body, x + 5, y, t.muted, hint);
             }
             // Where a line wraps, the caret goes to the start of the next.
             let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
@@ -725,21 +716,12 @@ impl Agent {
             let sends = self.sends.get();
             let r = 17 * sends / 256;
             c.rounded(Rect::new(x - r, y - r, 2 * r, 2 * r), r, t.text);
-            if sends >= 128 {
-                // An arrow up.
-                c.line((x, y - 6), (x, y + 7), 2, t.bg);
-                c.line((x - 5, y - 1), (x, y - 6), 2, t.bg);
-                c.line((x, y - 6), (x + 5, y - 1), 2, t.bg);
-            } else if self.open {
-                c.line((x - 5, y - 3), (x, y + 3), 2, t.text);
-                c.line((x, y + 3), (x + 5, y - 3), 2, t.text);
-            } else {
-                // A speech bubble, with what was said in it.
-                c.rounded(Rect::new(x - 8, y - 7, 17, 12), 4, t.text);
-                (0..4).for_each(|i| c.fill(Rect::new(x - 4, y + 5 + i, 4 - i, 1), t.text));
-                c.fill(Rect::new(x - 5, y - 4, 11, 2), t.bg);
-                c.fill(Rect::new(x - 5, y, 7, 2), t.bg);
-            }
+            let (sign, color) = match () {
+                _ if sends >= 128 => ("arrow-up", t.bg),
+                _ if self.open => ("chevron-down", t.text),
+                _ => ("message-circle", t.text),
+            };
+            c.icon(fonts, sign, Rect::new(x - 9, y - 9, 18, 18), color);
         }
     }
 
@@ -869,8 +851,6 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
     if b.visible < 256 {
         let after = c.read(area);
-        for (i, (old, new)) in before.chunks(area.w as usize).zip(after.chunks(area.w as usize)).enumerate() {
-            c.fade(area.x, area.y + i as i32, old, new, b.visible);
-        }
+        c.fade(area, area, &before, &after, b.visible);
     }
 }

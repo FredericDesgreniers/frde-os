@@ -1,7 +1,6 @@
 //! The History page: any moment that is kept, as it was, and a way to bring it back.
-use crate::{button, card, text};
+use crate::pages::{boxed, button, card, small, strong, text};
 use alloc::{
-    boxed::Box,
     format,
     string::{String, ToString},
     vec,
@@ -9,13 +8,15 @@ use alloc::{
 };
 use fos_app::Program;
 use fos_harness::{date, Hit, Live, Moment, Past, State};
-use fos_ui::{Node, Shape, Text, Tone};
+use fos_ui::{Flow, Frame, Gap, Node, Shape, Size, Tone, Tracks};
 use serde_json::{json, Value};
 
 const LINES: usize = 40;
 /// Buttons for files that were different then.
 const OFFERED: usize = 6;
 const BAR: i32 = 28;
+/// How large the knob on the timeline is.
+const KNOB: i32 = 9;
 
 /// What someone wants to see.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,14 +122,14 @@ impl History {
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
-        let x = (shown.events.saturating_sub(self.oldest).saturating_mul(width as u64 - 12) / whole) as i32 + 6;
-        let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 3, w, 6]), color: color.into(), radius: 3, ..Default::default() };
-        let knob = Shape { circle: Some([x, BAR / 2, 8]), color: "accent".into(), ..Default::default() };
+        let x = (shown.events.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
+        let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
+        let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
         children.push(Node::Canvas {
             width,
             height: BAR,
             background: "clear".into(),
-            shapes: vec![bar(0, width, "muted"), bar(0, x, "accent"), knob],
+            shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), knob(KNOB, "accent"), knob(KNOB - 2, "white")],
             wide: false, stretch: false,
             action: json!({"see": "line", "width": width}),
         });
@@ -143,7 +144,7 @@ impl History {
             children.extend(self.offers(&p.state, now));
         }
         let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
-        let mut search = vec![Node::Row { children: vec![input, button("Search", json!({"see": "find"}))] }];
+        let mut search = vec![boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() })];
         for h in self.found.iter().flatten() {
             search.push(button(format!("{}: {}", date(h.at), h.line), json!({"see": h.event})));
         }
@@ -151,9 +152,8 @@ impl History {
             search.push(text("Nothing found.", Tone::Muted));
         }
         children.push(card("", search));
-        let lines: Vec<&str> = shown.recent.iter().rev().take(LINES).map(String::as_str).collect();
-        let title = if self.past.is_some() { "What had just happened, newest first" } else { "What just happened, newest first" };
-        children.push(card(title, vec![Node::Text(Box::new(Text { text: lines.join("\n"), mono: true, ..Default::default() }))]));
+        children.push(Node::Heading { text: if self.past.is_some() { "What had just happened" } else { "What just happened" }.into() });
+        children.push(card("", happened(shown)));
         Node::Column { children }
     }
 
@@ -179,6 +179,35 @@ impl History {
         out.extend(back.chunks(3).map(|c| Node::Row { children: c.to_vec() }));
         out
     }
+}
+
+/// The latest events, newest first, with who caused them. How an effect went is left out unless
+/// it went wrong, since what came of it is there too. Searching finds everything.
+fn happened(s: &State) -> Vec<Node> {
+    let quiet = |what: &str| what.starts_with("result: ") || what.starts_with("effect ") && [" requested: ", " started", ": ok"].iter().any(|w| what.contains(w));
+    let lines = s.recent.iter().rev().filter_map(|l| l.split_once(' ')).map(|(by, what)| (by, what.trim_start()));
+    let mut out: Vec<Node> = vec![];
+    let mut last = "";
+    for (by, what) in lines.filter(|(_, what)| !quiet(what)).take(LINES) {
+        let who = match by.split_once([':', '#']) {
+            Some(("press" | "view", name)) => name,
+            Some(_) => "Agent",
+            None if by == "user" => "You",
+            None => "System",
+        };
+        let mut what = what.to_string();
+        if let Some(first) = what.get(..1).map(str::to_uppercase) {
+            what.replace_range(..1, &first);
+        }
+        // Said once for all that it did in a row.
+        let who = if who == core::mem::replace(&mut last, who) { text("", Tone::Muted) } else { strong(who) };
+        out.extend([who, small(what, Tone::Muted)]);
+    }
+    if out.is_empty() {
+        return vec![text("Nothing yet.", Tone::Muted)];
+    }
+    let columns = Some(Tracks::Each(vec![Size::Px(96), Size::Fill(1)]));
+    vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap(6, 12), align: Some(fos_ui::Align::Baseline), children: out, ..Default::default() })]
 }
 
 /// The view that was open, drawn from the state then.
