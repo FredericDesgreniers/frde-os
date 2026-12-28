@@ -326,15 +326,15 @@ test = "crates/sim/tests/screen.rs apps_that_break"
 [[rule]]
 rule = "Files can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "after <= self.budget"
+code = "(self.state.kept_bytes() - was).saturating_add(size) <= self.budget"
 without = "true"
-test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
+test = "crates/sim/tests/extensions.rs nothing_grows_past_the_storage"
 
 [[rule]]
 rule = "Going back can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "self.state.stored_bytes() - size(&self.state) + size(then) > self.budget"
-without = "false"
+code = "self.room(size(&self.state), size(then))"
+without = "Ok::<(), String>(())"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
 
 # One machine in many tabs
@@ -599,6 +599,99 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+[[rule]]
+rule = "A small page can't show so much that it doesn't fit in memory"
+file = "crates/ui/src/preset.rs"
+code = "self.live.get() == 0"
+without = "false"
+test = "crates/sim/tests/screen.rs live_data_shares_the_room_of_a_page"
+
+[[rule]]
+rule = "JSON from outside is counted while it's read, not after"
+file = "crates/app/src/lib_calls.rs"
+code = "self.to.work(1)"
+without = "self.to.work(0)"
+test = "crates/app/tests/language.rs nothing_fills_the_memory"
+
+[[rule]]
+rule = "Code of an app can't take more memory than there is"
+file = "crates/app/src/parse.rs"
+code = "take(PER_TOKEN, line)"
+without = "take(0, line)"
+test = "crates/app/tests/language.rs nothing_fills_the_memory"
+
+[[rule]]
+rule = "Very many tiny files count for what they take"
+file = "crates/harness/src/state.rs"
+code = "AROUND_FILE + name + content"
+without = "name + content"
+test = "crates/sim/tests/extensions.rs many_tiny_things_fit_in_a_snapshot"
+
+[[rule]]
+rule = "What is kept counts as it's written, where some characters take six bytes"
+file = "crates/harness/src/state.rs"
+code = "b < 32"
+without = "false"
+test = "crates/sim/tests/extensions.rs whatever_is_accepted_can_be_saved"
+
+# What an agent sees
+
+[[rule]]
+rule = "A request isn't over while an app still waits for an answer"
+file = "crates/harness/src/runtime.rs"
+code = "!self.state.unseen(turn)"
+without = "true"
+test = "crates/sim/tests/extensions.rs an_agent_sees_what_its_app_shows"
+
+[[rule]]
+rule = "An answer too long to show at once is kept whole"
+file = "crates/harness/src/runtime.rs"
+code = "asked && body.chars().nth(SHOWN).is_some()"
+without = "false"
+test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
+
+[[rule]]
+rule = "Only what nobody asked to keep makes way for something else"
+file = "crates/harness/src/state.rs"
+code = "matches!(f, File { fetched: true, .. })"
+without = "true"
+test = "crates/sim/tests/extensions.rs a_long_answer_is_kept_whole"
+
+[[rule]]
+rule = "What is left out for the model is said"
+file = "crates/harness/src/state.rs"
+code = "clip(old) + GONE"
+without = "clip(old)"
+test = "crates/sim/tests/extensions.rs nothing_is_left_out_in_silence"
+
+[[rule]]
+rule = "A batch that is too large for the log is still saved"
+file = "crates/log/src/lib.rs"
+code = "blocks_for(size) + self.layout.reserve() <= self.layout.area"
+without = "true"
+test = "crates/sim/tests/extensions.rs a_flood_from_an_app_is_saved"
+
+[[rule]]
+rule = "Events that only a snapshot knows of keep their numbers"
+file = "crates/log/src/lib.rs"
+code = "w.seq += extra.len() as u64"
+without = "w.seq += 0"
+test = "crates/sim/tests/log_chaos.rs crash_at_every_op_a"
+
+[[rule]]
+rule = "Losing what arrived during a snapshot is damage, not a torn write"
+file = "crates/log/src/lib.rs"
+code = "snap.header.count > 0 && at.n == 1"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs double_rot_is_never_silent"
+
+[[rule]]
+rule = "An app that always asks for more doesn't keep a request going forever"
+file = "crates/harness/src/runtime.rs"
+code = "t.asked < MAX_AWAITED"
+without = "true"
+test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever"
 
 # JSON
 

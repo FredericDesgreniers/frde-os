@@ -12,7 +12,7 @@ const MAX_DEPTH: u32 = 1500;
 /// Bytes one call may allocate.
 const MAX_ALLOC: usize = 48 << 20;
 pub const MAX_LIST: usize = 100_000;
-pub const MAX_STR: usize = 1 << 20;
+pub const MAX_STR: usize = 8 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Value {

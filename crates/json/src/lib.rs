@@ -26,7 +26,9 @@ use core::fmt;
 pub use fos_json_derive::{FromJson, ToJson};
 pub use map::Map;
 pub use number::Number;
-pub use read::{beside, once, read_fields, set, unknown_field, unknown_variant, FromFields, FromJson, List, Object, Source};
+pub use read::{
+    beside, once, read_fields, read_str, set, unknown_field, unknown_variant, FromFields, FromJson, Inside, List, Object, Opened, Source, Text,
+};
 pub use value::Value;
 pub use write::{ListOut, ObjectOut, Sink, ToFields, ToJson};
 
@@ -66,7 +68,7 @@ impl core::error::Error for Error {}
 pub type Result<T> = core::result::Result<T, Error>;
 
 pub fn from_str<T: FromJson>(text: &str) -> Result<T> {
-    read::whole(text)
+    read_str(text, |text| T::read(text))
 }
 
 pub fn from_slice<T: FromJson>(text: &[u8]) -> Result<T> {

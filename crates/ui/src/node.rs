@@ -2,10 +2,11 @@ use crate::{draw::CURVE, icon_names, prim::{unknown, Frame, Icon, Place, Rest, S
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
-/// Enough for a month of days with something in each, or a year of squares.
-pub const MAX_NODES: usize = 1200;
+/// What a page shows at once, so that it's laid out in well under a tenth of a second.
+pub const MAX_NODES: usize = 10_000;
 pub const MAX_DEPTH: usize = 14;
-pub const MAX_TEXT: usize = 4000;
+/// Bytes, of all text in a view together.
+pub const MAX_TEXT: usize = 512 << 10;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
@@ -217,6 +218,7 @@ pub struct TreeError(pub String);
 /// What a view has so far.
 #[derive(Default)]
 struct Count {
+    text: usize,
     nodes: usize,
     points: usize,
 }
@@ -408,22 +410,25 @@ impl Node {
         let err = |s: String| Err(TreeError(s));
         count.nodes += 1;
         if count.nodes > MAX_NODES {
-            return err(format!("more than {MAX_NODES} components"));
+            return err(format!("a page can show at most {MAX_NODES} components at once: show a part, with buttons for the rest"));
         }
         if depth > MAX_DEPTH {
             return err(format!("nested deeper than {MAX_DEPTH}"));
         }
-        let long = |s: &String| s.len() > MAX_TEXT;
+        let text = core::cell::Cell::new(0);
+        let add = |s: &String| text.set(text.get() + s.len());
         let color = |what: &str, c: &String| match c.is_empty() || Theme::DARK.color(c).is_some() {
             true => Ok(()),
             false => Err(TreeError(format!("{what}: there is no colour \"{c}\". Use a tone, a common name or #rrggbb, with /20 behind it for 20% of it"))),
         };
-        let too_long = match self {
+        match self {
             Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => {
                 for c in children {
                     c.check(depth + 1, count, action_ok)?;
                 }
-                matches!(self, Node::Card { title, .. } if long(title))
+                if let Node::Card { title, .. } = self {
+                    add(title);
+                }
             }
             Node::Frame(f) => {
                 unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
@@ -445,14 +450,15 @@ impl Node {
                 for c in &f.children {
                     c.check(depth + 1, count, action_ok)?;
                 }
-                long(&f.label)
+                add(&f.label);
             }
             Node::Text(t) => {
                 unknown("text", &t.rest, Text::HAS).map_err(TreeError)?;
                 color("text", &t.color)?;
                 t.spans.iter().try_for_each(|s| color("text", &s.color))?;
                 count.nodes += t.spans.len();
-                long(&t.text) || t.spans.iter().any(|s| long(&s.text))
+                add(&t.text);
+                t.spans.iter().for_each(|s| add(&s.text));
             }
             Node::Icon(i) => {
                 unknown("an icon", &i.rest, Icon::HAS).map_err(TreeError)?;
@@ -460,31 +466,31 @@ impl Node {
                 if !icon_names().any(|n| n == i.name) {
                     return err(format!("there is no icon \"{}\", only: {}", i.name, icon_names().collect::<Vec<_>>().join(" ")));
                 }
-                false
             }
-            Node::Heading { text } | Node::Badge { text, .. } => long(text),
-            Node::Stat { label, value, detail, .. } => long(label) || long(value) || long(detail),
-            Node::Progress { label, .. } => long(label),
+            Node::Heading { text } | Node::Badge { text, .. } => add(text),
+            Node::Stat { label, value, detail, .. } => [label, value, detail].into_iter().for_each(add),
+            Node::Progress { label, .. } => add(label),
             Node::Chart { label, points } => {
                 if points.len() > 60 {
                     return err("chart has more than 60 points".into());
                 }
-                long(label) || points.iter().any(|p| long(&p.label))
+                add(label);
+                points.iter().for_each(|p| add(&p.label));
             }
             Node::List { items } => {
                 count.nodes += items.len();
-                items.iter().any(|i| long(&i.title) || long(&i.detail) || long(&i.badge))
+                items.iter().flat_map(|i| [&i.title, &i.detail, &i.badge]).for_each(add);
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
                 unknown("an input", rest, "name, label, placeholder, value, lines").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }
-                long(label) || long(placeholder) || long(value)
+                [label, placeholder, value].into_iter().for_each(add);
             }
             Node::Button { label, action, .. } => {
                 action_ok(action).map_err(|e| TreeError(format!("button \"{label}\": {e}")))?;
-                long(label)
+                add(label);
             }
             Node::Canvas { width, height, shapes, action, .. } => {
                 if !(1..=MAX_SIDE).contains(width) || !(1..=MAX_SIDE).contains(height) {
@@ -503,13 +509,17 @@ impl Node {
                 if count.points > MAX_POINTS {
                     return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc has up to 181, and a smooth path 8 for each of its own"));
                 }
-                shapes.iter().any(|s| s.text.as_ref().is_some_and(long))
+                shapes.iter().filter_map(|s| s.text.as_ref()).for_each(add);
             }
-            Node::File { path } => long(path),
-            Node::Divider | Node::Files | Node::Timers => false,
-        };
-        if too_long || count.nodes > MAX_NODES {
-            return err("text or list too long".into());
+            Node::File { path } => add(path),
+            Node::Divider | Node::Files | Node::Timers => {}
+        }
+        count.text += text.get();
+        if count.text > MAX_TEXT {
+            return err(format!("a page can show at most {} KB of text at once: show a part, with buttons for the rest", MAX_TEXT >> 10));
+        }
+        if count.nodes > MAX_NODES {
+            return err(format!("a page can show at most {MAX_NODES} things at once: show a part, with buttons for the rest"));
         }
         Ok(())
     }

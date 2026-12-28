@@ -339,3 +339,33 @@ struct Color {
 fn a_field_can_be_written_in_its_own_way() {
     assert_eq!(same::<Color>(r#"{"rgb":"ff00aa"}"#).rgb, 0xff00aa);
 }
+
+/// Whoever reads a text in pieces gets all of it, and sees the same mistakes.
+#[test]
+fn a_text_can_be_read_in_pieces() {
+    use fos_json::{List as _, Object as _};
+    fn all(from: &mut Text) -> fos_json::Result<Value> {
+        Ok(match from.open()? {
+            Opened::Other(v) => v,
+            Opened::List(mut from) => {
+                let mut out = vec![];
+                while let Some(v) = from.next()? {
+                    out.push(all(v)?);
+                }
+                out.into()
+            }
+            Opened::Object(mut from) => {
+                let mut out = vec![];
+                while let Some(key) = from.key()? {
+                    out.push((key.into(), all(from.value())?));
+                }
+                Value::Object(out.into_iter().collect())
+            }
+        })
+    }
+    let deep = "[".repeat(200);
+    for text in ["1", " \"a\\n\" ", "[]", "{}", "[1, [], {\"a\": [null, true], \"b\": {}}, -0.5]", "", "[1", "[1,]", "{\"a\"}", "{\"a\": 1,}", "1 2", "[x]", &deep] {
+        let say = |r: fos_json::Result<Value>| r.map(|v| v.to_string()).map_err(|e| e.to_string());
+        assert_eq!(say(read_str(text, all)), say(fos_json::from_str(text)), "{text}");
+    }
+}
