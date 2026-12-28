@@ -51,6 +51,8 @@ struct Follower {
     /// Since when we wait for the machine to answer.
     waiting: Option<u64>,
     full: bool,
+    /// It said so since we last asked, so ask again in a while.
+    refused: bool,
     /// The machine is on another computer. The way there loses nothing while it's open, and says so when it isn't.
     linked: bool,
     /// What the machine hasn't confirmed, by number, in words.
@@ -64,13 +66,13 @@ impl Follower {
     fn new(screen: Option<u64>, linked: bool) -> Self {
         Follower {
             surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
-            asked: None, waiting: None, full: false, sent: BTreeMap::new(), queue: vec![], count: 0,
+            asked: None, waiting: None, full: false, refused: false, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
 
     /// The machine we knew is gone. Whether it still did the last things, only the person can find out.
     fn lose(&mut self) {
-        (self.joined, self.asked) = (false, None);
+        (self.joined, self.asked, self.full) = (false, None, false);
         let lost: Vec<String> = std::mem::take(&mut self.sent).into_values().flatten().collect();
         if !lost.is_empty() {
             let what = if self.linked { "The connection broke" } else { "The machine stopped" };
@@ -105,7 +107,7 @@ impl Follower {
                     self.want(wanted, me, out);
                 }
             }
-            Note::Full { tab } if tab == me => self.full = true,
+            Note::Full { tab } if tab == me => (self.full, self.refused) = (true, true),
             Note::Events { after, events, beat, saying } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
                     // We missed something, so start from the state again.
@@ -128,9 +130,9 @@ impl Follower {
     fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         // On a slow connection, asking again would only get the whole state twice.
-        let once = self.linked && !self.full;
+        let once = self.linked && !self.refused;
         if !self.joined && self.asked.is_none_or(|at| !once && up >= at + ASK_MS) {
-            self.asked = Some(up);
+            (self.asked, self.refused) = (Some(up), false);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
         }
         if self.joined && self.sent.is_empty() && !self.past.asking() {

@@ -233,6 +233,22 @@ fn the_state_is_asked_for_once() {
         hellos += Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len();
     }
     assert_eq!(hellos, 1);
+    // Without room it asks once more, a while after each time that it hears so.
+    for _ in 0..3 {
+        w.screens.get_mut("a").unwrap().inbox.push_back(fos_json::to_string(&Note::Full { tab: "a".into() }));
+        for _ in 0..200 {
+            w.up += 16;
+            w.step("a");
+        }
+        assert!(w.screens["a"].trouble.unwrap().contains("too many places"));
+    }
+    assert_eq!(Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 3);
+    w.connect("a");
+    for _ in 0..1000 {
+        w.up += 16;
+        w.step("a");
+    }
+    assert_eq!(Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
 }
 
 /// Everyone comes back at once after a restart, and all their states together are more than can wait.

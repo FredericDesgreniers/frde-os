@@ -31,7 +31,7 @@ struct Browser {
 
 #[derive(Default)]
 struct There {
-    /// The machine can hear us. Before that, its firmware would.
+    /// The machine can hear us. Before that, its firmware would, as it may for a moment when the machine restarts. A note is only text, so it does nothing there.
     started: bool,
     last: u32,
     browsers: BTreeMap<u32, Browser>,
