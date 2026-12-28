@@ -23,8 +23,16 @@ pub struct Answer {
     pub secs: f64,
     pub tokens_in: u64,
     pub tokens_out: u64,
-    /// In dollars.
-    pub cost: f64,
+    /// In dollars, if we heard.
+    pub cost: Option<f64>,
+}
+
+impl Answer {
+    /// As the machine gets it: the answer, and a last line that says what it cost.
+    pub fn told(&self) -> String {
+        // Always, or a model could end its answer with a line like that itself.
+        format!("{}\ncost {}", self.text, self.cost.map_or("unknown".into(), |c| c.to_string()))
+    }
 }
 
 impl Model {
@@ -82,7 +90,7 @@ impl Model {
             secs: start.elapsed().as_secs_f64(),
             tokens_in: usage["prompt_tokens"].as_u64().unwrap_or(0),
             tokens_out: usage["completion_tokens"].as_u64().unwrap_or(0),
-            cost: usage["cost"].as_f64().unwrap_or(0.0),
+            cost: usage["cost"].as_f64(),
         })
     }
 }
@@ -105,6 +113,13 @@ fn question(name: &str, effort: &str, instructions: &str, request: &Value) -> Va
         body["reasoning"] = json!({"effort": effort});
     }
     body
+}
+
+#[cfg(test)]
+#[test]
+fn what_it_cost_is_always_the_last_line() {
+    let told = |cost| Answer { text: "{}".into(), cost, ..Default::default() }.told();
+    assert_eq!((told(Some(0.0012)), told(None)), ("{}\ncost 0.0012".into(), "{}\ncost unknown".into()));
 }
 
 #[cfg(test)]

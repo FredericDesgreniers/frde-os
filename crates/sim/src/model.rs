@@ -268,7 +268,9 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
         52 | 53 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
         // These are rare, and with one draw for all of them the seeds still do nearly what they did.
-        48 => match rng.below(6) {
+        48 => match rng.below(8) {
+            6 => json!({"do": "timer.find", "text": "T"}),
+            7 => json!({"do": "budget.set", "dollars": rng.below(4) as f64 / 10.0}),
             0 => json!({"do": "account.skip", "account": "google"}),
             1 => json!({"do": "notice", "text": format!("Look at {path}")}),
             n => json!({"do": "tour", "on": n % 3 > 0}),
