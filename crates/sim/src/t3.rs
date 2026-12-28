@@ -11,6 +11,8 @@ pub struct Thread {
     pub title: String,
     pub status: String,
     pub items: Vec<Value>,
+    /// What it has from the thread that it was forked from.
+    pub inherited: Vec<Value>,
     pub runs: Vec<Value>,
     /// Messages of the person that wait for their turn. They become items only when it comes.
     pub early: Vec<Value>,
@@ -60,7 +62,7 @@ impl T3 {
     }
 
     pub fn add(&mut self, id: &str, title: &str) {
-        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, hidden: 0, points: vec![], copy: false };
+        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, inherited: Vec::new(), hidden: 0, points: vec![], copy: false };
         self.threads.insert(id.into(), t);
         self.show(id);
     }
@@ -113,7 +115,8 @@ impl T3 {
 
     fn snapshot(&self, id: &str) -> Value {
         let t = &self.threads[id];
-        let items: Vec<Value> = t.items.iter().enumerate().skip(t.hidden).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i})).collect();
+        let own = t.items.iter().enumerate().skip(t.hidden).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i}));
+        let items: Vec<Value> = t.inherited.iter().cloned().chain(own).collect();
         json!({
             "kind": "snapshot", "snapshotSequence": 1, "hasMoreHistory": t.hidden > 0, "historyCursor": if t.hidden > 0 { json!("before") } else { Value::Null },
             "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": self.requests(t), "checkpoints": t.points, "checkpointScopes": [{"id": "scope:root"}, {"id": "scope:beside", "repositoryPath": "lib"}], "messages": t.early, "visibleTurnItems": items},
@@ -148,7 +151,7 @@ impl T3 {
         let run = t.runs.iter().rfind(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map(|r| r["id"].clone());
         let ordinal = run.as_ref().map_or(0, |_| t.runs.iter().rposition(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map_or(1, |n| n + 1)) * 1_000_000 + t.items.len() + 1;
         if item["id"].is_null() {
-            item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.items.len()));
+            item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.inherited.len() + t.items.len()));
         }
         for (k, v) in [("threadId", json!(id)), ("runId", json!(run)), ("ordinal", json!(ordinal)), ("status", json!("completed")), ("updatedAt", json!(now))] {
             if item[k].is_null() {
@@ -323,6 +326,12 @@ impl T3 {
             let run = t.runs.iter().position(|r| r["id"] == p["sourcePoint"]["runId"] && r["status"] != "running").ok_or("That turn isn't over.")?;
             t.runs.truncate(run + 1);
             t.items.retain(|i| t.runs.iter().any(|r| r["id"] == i["runId"]));
+            // Its own turns and their items count from 1 again.
+            let marker = json!({"visibility": "synthetic", "item": {"id": format!("turn-item:fork:{to}"), "threadId": to, "runId": null, "ordinal": 0, "type": "fork", "status": "completed"}});
+            t.inherited.extend(t.items.drain(..).map(|i| json!({"visibility": "inherited", "item": i})));
+            t.inherited.push(marker);
+            t.runs.clear();
+            t.points.clear();
             (t.id, t.title, t.status) = (to.into(), p["title"].as_str().unwrap().into(), "completed".into());
             self.threads.insert(to.into(), t);
             self.done.push(p.clone());

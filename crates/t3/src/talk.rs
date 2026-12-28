@@ -239,7 +239,7 @@ impl Bridge {
                 p["runtimeRequests"].as_array().into_iter().flatten().for_each(|r| open.decide(r));
                 open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
-                let mut items: Vec<Item> = raw.filter_map(|i| Item::new(&i["item"], version)).collect();
+                let mut items: Vec<Item> = raw.filter_map(|i| Item::placed(i, version)).collect();
                 let was = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
                 let old = core::mem::take(&mut open.items);
                 let before = was(&old);

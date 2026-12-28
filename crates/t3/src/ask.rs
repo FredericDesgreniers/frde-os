@@ -79,15 +79,19 @@ impl Bridge {
             ("GET", ["threads", id, "before", item]) => self.before(now, id, item),
             ("GET", ["threads", id, "items", item]) => {
                 let from = given("from").and_then(|f| f.parse().ok()).unwrap_or(0);
-                let (machine, real) = (self.place(id)?, self.item(id, item)?.real.clone());
-                Ok(self.wait(now, machine, "orchestration.getTurnItem", json!({"threadId": id, "itemId": real}), Reading::Item { from }))
+                let (machine, item) = (self.place(id)?, self.item(id, item)?);
+                let (home, real) = (item.from.clone().unwrap_or(id.to_string()), item.real.clone());
+                Ok(self.wait(now, machine, "orchestration.getTurnItem", json!({"threadId": home, "itemId": real}), Reading::Item { from }))
             }
             ("GET", ["threads", id, "changes"]) => {
                 let (machine, file) = (self.place(id)?, given("file"));
                 if let Some(item) = given("item") {
-                    let turn = self.item(id, &item)?.run.as_ref().and_then(|r| self.open.get(*id)?.runs.get(r)?["ordinal"].as_u64()).filter(|t| *t > 0);
+                    let item = self.item(id, &item)?;
+                    let own = || item.run.as_ref().and_then(|r| self.open.get(*id)?.runs.get(r)?["ordinal"].as_u64());
+                    let turn = if item.from.is_some() { Some(item.ordinal / rows::TURN) } else { own() }.filter(|t| *t > 0);
+                    let home = item.from.clone().unwrap_or(id.to_string());
                     let turn = turn.ok_or((404, "T3 Code didn't keep what that turn changed".to_string()))?;
-                    let payload = json!({"threadId": id, "fromTurnCount": turn - 1, "toTurnCount": turn});
+                    let payload = json!({"threadId": home, "fromTurnCount": turn - 1, "toTurnCount": turn});
                     return Ok(self.wait(now, machine, "orchestration.getTurnDiff", payload, Reading::Turn { file }));
                 }
                 let folder = self.folder(machine, id).ok_or((404, "its folder isn't known".to_string()))?;
@@ -289,7 +293,7 @@ impl Bridge {
         let Some(open) = self.open.get_mut(thread) else { return (503, "that thread isn't open any more".into()) };
         // Nobody has to be told about these: they are older than all that was shown.
         let version = open.since;
-        let old = page_of["items"].as_array().into_iter().flatten().filter_map(|i| rows::Item::new(&i["item"], version));
+        let old = page_of["items"].as_array().into_iter().flatten().filter_map(|i| rows::Item::placed(i, version));
         let old: Vec<rows::Item> = old.filter(|o| !open.items.iter().any(|i| i.id == o.id)).collect();
         open.items.splice(..0, old);
         open.history = id_text(&page_of["nextCursor"]).filter(|_| page_of["hasMoreHistory"] == true);

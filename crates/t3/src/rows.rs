@@ -181,6 +181,8 @@ pub struct Item {
     /// The version in which it came.
     pub born: u64,
     pub ordinal: u64,
+    /// The thread that it was forked from with this in it. Turns have their own numbers there.
+    pub from: Option<String>,
     pub run: Option<String>,
     /// A message whose turn hasn't come yet. T3 Code has no item for it until then.
     pub early: bool,
@@ -205,6 +207,7 @@ impl Item {
             request: id_text(&raw["requestId"]),
             born: version,
             ordinal: raw["ordinal"].as_u64().unwrap_or(0),
+            from: None,
             run: id_text(&raw["runId"]),
             early: false,
             fields: Published::default(),
@@ -216,9 +219,20 @@ impl Item {
         Some(item)
     }
 
+    /// An item as it stands in a conversation, which can have come along from another thread.
+    pub fn placed(row: &Value, version: u64) -> Option<Item> {
+        let mut item = Item::new(&row["item"], version)?;
+        if row["visibility"] == "inherited" {
+            item.from = id_text(&row["item"]["threadId"]);
+            let turn = item.run.as_deref().map(short);
+            item.fields.value["t"] = json!(turn);
+        }
+        Some(item)
+    }
+
     /// Take over another state of the same item. True if anything changed.
     pub fn take(&mut self, other: Item, version: u64) -> bool {
-        (self.ordinal, self.run, self.early) = (other.ordinal, other.run, other.early);
+        (self.ordinal, self.from, self.run, self.early) = (other.ordinal, other.from, other.run, other.early);
         self.update(other.fields.value, other.text, version)
     }
 
@@ -527,6 +541,7 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
         "run_interrupt_result" => note("Stopped.".into()),
         "system_notice" => note(clip(text(&raw["message"]), 1000)),
         "notification" => note(clip(text(&raw["summary"]), 1000)),
+        "fork" => note("Forked from another thread.".into()),
         "compaction" => note("The conversation got long, so what came before was summarized for the agent.".into()),
         "handoff" => note(alloc::format!("Handed over to {}.", raw["toModel"].as_str().or(raw["toProviderInstanceId"].as_str()).map_or("another agent".into(), |s| clip(s, 100)))),
         kind @ ("secret_request" | "link_request" | "handoff_request" | "feedback_request") if open => {

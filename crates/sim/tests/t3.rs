@@ -1023,15 +1023,28 @@ fn other_ways_on() {
     d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "It's green", "streaming": false}));
     d.w.t3.end(THREAD, "completed");
     d.pass(500);
-    d.press("Fork from this answer", json!({}));
-    d.pass(1000);
-    assert!(d.shows().contains("Fix the login page fork") && d.shows().contains("It's green"), "{}", d.shows());
+    // A fork counts its turns from 1 again, and so does a fork of that one.
+    for (n, (say, answer)) in [("Darker please", "It's dark"), ("Lighter please", "It's light")].into_iter().enumerate() {
+        let known: Vec<String> = d.w.t3.threads.keys().cloned().collect();
+        d.press("Fork from this answer", json!({}));
+        d.pass(1000);
+        assert!(d.shows().contains(&"Fix the login page fork fork"[..23 + 5 * n]) && d.shows().contains("It's green"), "{}", d.shows());
+        let fork = d.w.t3.threads.keys().find(|k| !known.contains(k)).unwrap().clone();
+        d.press("Send", json!({"text": say}));
+        d.pass(200);
+        d.w.t3.item(&fork, json!({"type": "assistant_message", "text": answer, "streaming": false}));
+        d.w.t3.end(&fork, "completed");
+        d.pass(500);
+    }
+    let shows = d.shows();
+    let places: Vec<_> = ["Green please", "It's green", "Forked from another thread", "Darker please", "It's dark", "Lighter please", "It's light"].iter().map(|s| shows.find(s)).collect();
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{places:?} {shows}");
     d.press("More", json!({}));
     d.press("Delete", json!({}));
     d.press("Delete it", json!({}));
     d.pass(500);
-    assert_eq!(d.w.t3.threads.len(), 1);
-    assert!(!d.shows().contains("fork") && d.shows().contains("Fix the login page"), "{}", d.shows());
+    assert_eq!(d.w.t3.threads.len(), 2);
+    assert!(!d.shows().contains("fork fork") && d.shows().contains("Fix the login page fork"), "{}", d.shows());
 }
 
 /// Whoever refuses can say what to do instead, in the same breath.
