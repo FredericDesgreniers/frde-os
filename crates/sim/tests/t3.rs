@@ -666,12 +666,23 @@ fn a_terminal() {
         assert_eq!(w.ask(&write("type-2", &words["cursor"], body.clone())).0, status, "{body}");
     }
     assert_eq!(w.ask(&get(&format!("t3://threads/{THREAD}/terminal/a%2Fb"))).0, 400);
+    // While the connection was gone, something else may have begun to run there.
+    let ran = w.t3.ran.len();
+    w.cut();
+    w.connect();
+    let early = w.bridge.ask(w.now, &write("type-3", &words["cursor"], json!({"text": "rm", "key": "enter"})));
+    assert_eq!(w.bridge.answer(w.now, early).unwrap().0, 409, "nothing of it has arrived yet");
+    w.settle();
+    assert_eq!(w.ask(&write("type-4", &words["cursor"], json!({"text": "rm", "key": "enter"}))).0, 409);
+    let anew = w.good(&get(&address));
+    assert_eq!(w.t3.ran.len(), ran);
+    w.good(&write("type-5", &anew["cursor"], json!({"text": "pwd", "key": "enter"})));
     // The program next to the machine starts again, and no longer knows what was typed.
     w.bridge = Bridge::new("two", &["laptop".into()]);
     w.connect();
     w.good(&get(&address));
     assert_eq!(w.ask(&ls).0, 409);
-    assert_eq!(w.t3.ran, ["ls"]);
+    assert_eq!(w.t3.ran, ["ls", "pwd"]);
     // Its shell ends, and it can begin again.
     w.t3.exits(THREAD, "term-1", 1);
     w.settle();
@@ -826,6 +837,8 @@ fn hostile_answers() {
         w.t3.end(THREAD, "completed");
         w.t3.threads.get_mut(THREAD).unwrap().hidden = 3;
         w.t3.messages.push((THREAD.into(), "the login".into()));
+        // Spaces and letters of several bytes, also around what is looked for.
+        w.t3.says(THREAD, None, &format!("{}\u{3000}{} basket", "日本".repeat(12), "語".repeat(1 + round as usize % 24)));
         let t = w.good(&get(&format!("t3://threads/{THREAD}")));
         let (first, last) = (t["items"][0]["id"].as_str().unwrap(), t["items"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap());
         // Each way to read an answer, and a question that leads to it.
@@ -836,7 +849,7 @@ fn hostile_answers() {
             ("Changes", get(&format!("t3://threads/{THREAD}/changes?file=login.ts"))),
             ("Turn", get(&format!("t3://threads/{THREAD}/changes?item={last}"))),
             ("Found", get("t3://search?q=login")),
-            ("Seek", get(&format!("t3://threads/{THREAD}/find?q=nowhere"))),
+            ("Seek", get(&format!("t3://threads/{THREAD}/find?q=basket"))),
             ("Folders", get("t3://folders?path=~/")),
             ("Branches", get(&format!("t3://branches?project={project}"))),
             ("History", get(&format!("t3://threads/{THREAD}/before/{first}"))),
@@ -865,6 +878,7 @@ fn hostile_answers() {
         for (kind, ticket) in asked {
             let Some((status, text)) = w.bridge.answer(w.now, ticket) else { continue };
             assert!(text.len() < 200_000, "round {round}, {kind}: {} bytes", text.len());
+            assert!(round > 0 || kind != "Seek" || text.contains("basket"), "{text}");
             if status == 200 {
                 *good.entry(kind).or_insert(0) += 1;
             }

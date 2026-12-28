@@ -65,7 +65,9 @@ pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
     thread::spawn(move || {
         for s in listener.incoming().flatten() {
             let v = v.clone();
-            thread::spawn(move || v.serve(s));
+            // A pairing link is a key, and this page isn't encrypted. So only where nobody can read along it may be asked for.
+            let private = s.peer_addr().is_ok_and(|a| fos_t3::trust::may_reach(false, a.ip()));
+            thread::spawn(move || v.serve(s, private));
         }
     });
     Ok(address)
@@ -105,7 +107,7 @@ fn host() -> String {
 }
 
 impl Viewer {
-    fn serve(&self, s: TcpStream) {
+    fn serve(&self, s: TcpStream, private: bool) {
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         let Some(r) = web::read(&s) else { return };
@@ -117,7 +119,7 @@ impl Viewer {
             ("/live", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 if web::accept_socket(&s, key).is_ok() {
-                    self.live(&s);
+                    self.live(&s, private);
                 }
             }
             _ => web::answer(&s, "404 Not Found", "text/plain", b""),
@@ -125,15 +127,15 @@ impl Viewer {
     }
 
     /// One browser: frames go out on one thread while input comes in on this one.
-    fn live(&self, s: &TcpStream) {
+    fn live(&self, s: &TcpStream, private: bool) {
         // It may be a new visitor or a restarted machine, so find the pointer again.
         *self.mouse.lock().unwrap() = None;
         let (closed, waiting) = (AtomicBool::new(false), Mutex::new(VecDeque::new()));
         // What to tell the page about computers with T3 Code.
-        let news: Mutex<Vec<Value>> = Mutex::default();
+        let news: Mutex<Vec<Value>> = Mutex::new(vec![json!({"private": private})]);
         thread::scope(|t| {
             t.spawn(|| {
-                self.send_frames(s, &closed, &waiting, &news, self.t3.page());
+                self.send_frames(s, &closed, &waiting, &news, private.then(|| self.t3.page()));
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
@@ -143,7 +145,7 @@ impl Viewer {
                     waiting.lock().unwrap().pop_front();
                 } else if let Ok(events) = fos_json::from_slice::<Vec<Value>>(&m) {
                     self.input(&events);
-                } else if let Ok(v) = fos_json::from_slice::<Value>(&m) {
+                } else if let Some(v) = fos_json::from_slice::<Value>(&m).ok().filter(|_| private) {
                     // It asks another computer, which can take a while.
                     let news = &news;
                     t.spawn(move || {
@@ -160,7 +162,7 @@ impl Viewer {
         });
     }
 
-    fn send_frames(&self, mut s: &TcpStream, closed: &AtomicBool, waiting: &Mutex<VecDeque<usize>>, news: &Mutex<Vec<Value>>, mut page: Page) {
+    fn send_frames(&self, mut s: &TcpStream, closed: &AtomicBool, waiting: &Mutex<VecDeque<usize>>, news: &Mutex<Vec<Value>>, mut page: Option<Page>) {
         let mut encoder = Encoder::default();
         let mut last = None;
         let mut shown = vec![];
@@ -168,7 +170,7 @@ impl Viewer {
         let mut texts = vec![];
         while !closed.load(SeqCst) {
             let mut tell = std::mem::take(&mut *news.lock().unwrap());
-            if page.wanted() {
+            if page.as_mut().is_some_and(Page::wanted) {
                 tell.push(json!({"ask": true, "computers": self.t3.computers().unwrap_or_default()}));
             }
             for v in tell {
@@ -279,6 +281,82 @@ impl Viewer {
         }
         *at = Some(to);
     }
+}
+
+/// What decides in the page whether a text holds a pairing link, run by our own interpreter.
+#[cfg(test)]
+#[test]
+fn links_are_noticed() {
+    struct Nothing;
+    impl fos_app::Host for Nothing {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, _: &str) -> Option<String> { None }
+        fn files(&self) -> Vec<String> { vec![] }
+    }
+    let code = PAGE.split("// <links>").nth(1).unwrap();
+    let find = |text: &str| {
+        let code = format!("{code}\nlet found = findLink({}); function view() {{ return [] }}", json!(text));
+        let (app, _) = fos_app::App::start(&code, &json!({}), &Nothing).unwrap();
+        app.vars["found"].as_str().unwrap().to_string()
+    };
+    let links = [
+        "http://127.0.0.1:3773/pair#token=ABC", "https://box.example/pair?token=A%20B", "https://box.example/#token=X", "HTTPS://BOX.EXAMPLE/pair#token=X",
+        "https://app.t3.codes/pair?host=https%3A%2F%2Fbox.example%2F#token=X", "t3code://pair?pairingUrl=http%3A%2F%2F100.64.3.4%3A3773%2Fpair%23token%3DX",
+    ];
+    for link in links {
+        for (before, after) in [("", ""), ("Pairing URL: ", ""), ("one\ntwo ", "\nthree"), (" ", " \n"), ("(", "")] {
+            assert!(find(&format!("{before}{link}{after}")).ends_with(link), "{before}{link}{after}");
+        }
+    }
+    for text in ["", "hello", "https://frde.me/os", "a pair of tokens", "token=5", "https://box.example/pair", "https://box.example/list?page=2#top"] {
+        assert_eq!(find(text), "", "{text}");
+    }
+}
+
+/// The page over a real socket: who could be overheard is never asked for a link, and one from there isn't used.
+#[cfg(test)]
+#[test]
+fn links_only_from_where_nobody_reads_along() {
+    let file = std::env::temp_dir().join(format!("fos-viewer-link-{}", std::process::id()));
+    let memory = std::env::temp_dir().join(format!("fos-viewer-memory-{}", std::process::id()));
+    let t3 = Arc::new(T3::default());
+    t3.paired_in(file.clone());
+    let v = Arc::new(Viewer {
+        qmp: Qmp::nobody(),
+        key: "key".into(),
+        memory: Arc::new(fs::File::create(&memory).unwrap()),
+        picture: Arc::default(),
+        mouse: Mutex::new(None),
+        t3: t3.clone(),
+    });
+    for private in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let (v, s) = (v.clone(), listener.accept().unwrap().0);
+        thread::spawn(move || v.serve(s, private));
+        let (mut page, _) = tungstenite::client("ws://localhost/key/live", tcp).unwrap();
+        let mut hear = || page.read().ok().map(|m| fos_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        assert_eq!(hear(), Some(json!({"private": private})));
+        let (status, _) = t3.answer(&json!({"method": "PUT", "url": "t3://pairing", "body": "{}"}));
+        assert_eq!(status, if private { 200 } else { 409 });
+        assert_eq!(hear(), private.then(|| json!({"ask": true, "computers": []})));
+        page.send(tungstenite::Message::text(json!({"link": "https://CODE"}).to_string())).unwrap();
+        let said = page.read().ok().map(|m| m.to_string());
+        assert_eq!(said.is_some(), private);
+        assert!(!said.unwrap_or_default().contains("CODE"));
+        // Nonsense does no harm either.
+        for junk in ["{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
+            page.send(tungstenite::Message::text(junk)).unwrap();
+        }
+        page.send(tungstenite::Message::text("{}")).unwrap();
+        let mut last = None;
+        while let Ok(m) = page.read() {
+            last = Some(m.to_string());
+        }
+        assert_eq!(last.is_some(), private, "{last:?}");
+    }
+    fs::remove_file(&memory).unwrap();
 }
 
 #[cfg(test)]

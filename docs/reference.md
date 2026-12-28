@@ -579,7 +579,9 @@ computers are added the same way, one link each, and **Computers** below the lis
 
 That box belongs to the page that shows the screen in a browser, and not to the system: the link is a key,
 and never gets into the system or its log. For the same reason, a pairing link that you paste anywhere
-else on that page opens the box. Without a browser, or by hand:
+else on that page opens the box. The page itself is plain HTTP, so it only takes a link on the computer that
+runs the system, or over Tailscale. What passes a page with `--port` on to others has to be private too.
+Without a browser, or by hand:
 
 ```sh
 t3 pair                                    # on the computer that runs T3 Code. It prints a link

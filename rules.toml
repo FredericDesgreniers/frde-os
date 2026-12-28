@@ -801,11 +801,11 @@ without = 'what == "write" && false'
 test = "crates/sim/tests/t3.rs typed_once"
 
 [[rule]]
-rule = "Nobody types in a terminal that they haven't seen since we connected"
+rule = "Nobody types in a terminal with what they knew before it was connected again"
 file = "crates/t3/src/shells.rs"
-code = 'self.version_of(body["seen"].as_str()).is_none()'
-without = "false"
-test = "crates/sim/tests/t3.rs typed_once"
+code = "since.is_some_and(|since| seen >= since)"
+without = "{ let _ = since; seen < u64::MAX }"
+test = "crates/sim/tests/t3.rs a_terminal"
 
 [[rule]]
 rule = "Only threads can be watched, because a website could hold on to us"

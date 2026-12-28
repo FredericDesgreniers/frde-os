@@ -62,6 +62,11 @@ pub struct Outside {
 #[derive(Clone)]
 pub struct Qmp(Arc<Mutex<BufReader<UnixStream>>>);
 impl Qmp {
+    /// One that nobody answers on.
+    #[cfg(test)]
+    pub fn nobody() -> Qmp {
+        Qmp(Arc::new(Mutex::new(BufReader::new(UnixStream::pair().unwrap().0))))
+    }
     pub fn call(&self, command: &str, args: Value) -> Result<Value, String> {
         let mut q = self.0.lock().unwrap();
         writeln!(q.get_mut(), "{}", json!({"execute": command, "arguments": args})).map_err(|e| e.to_string())?;

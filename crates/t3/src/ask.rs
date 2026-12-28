@@ -420,7 +420,7 @@ fn around(s: &str, words: &str) -> String {
     let low = s.to_lowercase();
     // Some letters get longer in lower case, and then it's only about there.
     let at = s.floor_char_boundary(low.find(words).unwrap_or(0).saturating_sub(60));
-    let from = if at == 0 { 0 } else { s[at..].find(char::is_whitespace).map_or(at, |n| if n < 40 { at + n + 1 } else { at }) };
+    let from = if at == 0 { 0 } else { s[at..].find(char::is_whitespace).map_or(at, |n| if n < 40 { at + n } else { at }) };
     format!("{}{}", if from > 0 { "…" } else { "" }, clip(s[from..].trim_start(), 240))
 }
 

@@ -16,6 +16,8 @@ const MAX_SHELLS: usize = 4;
 const MAX_TYPED: usize = 500;
 /// How much a terminal says about before we came, in bytes.
 const HISTORY: u64 = 96 << 10;
+/// The most to read of what arrives at once, in bytes.
+const MOST: usize = 256 << 10;
 /// When nothing came for this long, a command is probably done.
 const QUIET_MS: u64 = 800;
 /// Most of a terminal as plain text.
@@ -34,6 +36,8 @@ pub(crate) struct Shell {
     start: bool,
     /// What it shows has arrived.
     ready: bool,
+    /// The version in which it arrived over the connection there is now.
+    since: Option<u64>,
     /// Why it can't be shown.
     pub refused: Option<(u16, String)>,
     pub wanted: u64,
@@ -48,6 +52,11 @@ pub(crate) struct Typed {
     pub machine: usize,
     pub request: String,
     pub result: Option<(u16, String)>,
+}
+
+/// The end of a text, which is all that anyone would still see. Reading it takes time for each letter.
+fn last(s: &str) -> &str {
+    &s[s.ceil_char_boundary(s.len().saturating_sub(MOST))..]
 }
 
 fn size(v: &Value) -> Option<(u64, u64)> {
@@ -72,7 +81,7 @@ impl Bridge {
             }
             self.version += 1;
             let screen = Screen::new(SIZE.0, SIZE.1, self.version);
-            let shell = Shell { machine, request: String::new(), start: false, ready: false, refused: None, wanted: now, screen, about: Default::default(), still: (0, 0) };
+            let shell = Shell { machine, request: String::new(), start: false, ready: false, since: None, refused: None, wanted: now, screen, about: Default::default(), still: (0, 0) };
             self.shells.insert(key.clone(), shell);
         }
         let Some(s) = self.shells.get_mut(key) else { return };
@@ -141,7 +150,7 @@ impl Bridge {
         let keys: Vec<Key> = self.shells.iter().filter(|(_, s)| s.machine == machine).map(|(k, _)| k.clone()).collect();
         for key in keys {
             if let Some(s) = self.shells.get_mut(&key) {
-                (s.request, s.refused) = (String::new(), None);
+                (s.request, s.since, s.refused) = (String::new(), None, None);
             }
             self.look_at(&key);
         }
@@ -200,17 +209,17 @@ impl Bridge {
                 let of = &v["snapshot"];
                 let (cols, rows) = size(of).unwrap_or(SIZE);
                 s.screen = Screen::new(cols, rows, version);
-                s.screen.write(text(&of["history"]), version);
+                s.screen.write(last(text(&of["history"])), version);
                 // Whoever asked something in there has its answer by now.
                 s.screen.reply();
-                (s.ready, s.start, s.refused) = (true, false, None);
+                (s.ready, s.start, s.refused, s.since) = (true, false, None, Some(version));
                 self.version = version;
                 self.tell_about(key, |a| {
                     *a = json!({"state": word(&of["status"]), "code": of["exitCode"].as_i64(), "why": of["error"].as_str().map(|e| clip(e, 300)), "label": clip(text(&of["label"]), 60)});
                 });
             }
             "output" => {
-                s.screen.write(text(&v["data"]), version);
+                s.screen.write(last(text(&v["data"])), version);
                 self.version = version;
                 let reply = s.screen.reply();
                 if !reply.is_empty() {
@@ -310,8 +319,10 @@ impl Bridge {
                 Ok(self.wait(now, machine, "terminal.close", payload, crate::Reading::Done(json!({}))))
             }
             "write" => {
-                // What we remember is gone when we start again, and then the same could come twice.
-                if self.version_of(body["seen"].as_str()).is_none() {
+                // What we remember is gone when we start again, and then the same could come twice. And while the
+                // connection was gone, something else may have begun to run there.
+                let since = self.shells.get(&key).and_then(|s| s.since);
+                if !self.version_of(body["seen"].as_str()).is_some_and(|seen| since.is_some_and(|since| seen >= since)) {
                     return Err((409, "look at the terminal first, and say as `seen` which cursor that gave".into()));
                 }
                 let open = self.shells.get(&key).filter(|s| s.ready && s.refused.is_none() && !s.request.is_empty() && s.about.value["state"] == "running");
@@ -324,8 +335,11 @@ impl Bridge {
                     return Err((400, "give a `text`, a `key`, or both, and not too long".into()));
                 }
                 while self.typed.len() >= MAX_TYPED {
-                    let Some(oldest) = self.typed_order.pop_front() else { break };
-                    self.typed.remove(&oldest);
+                    // What has no answer yet could still be asked again.
+                    let Some(at) = self.typed_order.iter().position(|id| self.typed.get(id).is_none_or(|t| t.result.is_some())) else {
+                        return Err((503, "too much is on its way to terminals already".into()));
+                    };
+                    self.typed_order.remove(at).map(|oldest| self.typed.remove(&oldest));
                 }
                 let request = self.machines[machine].request("terminal.write", &json!({"threadId": key.0, "terminalId": key.1, "data": data}));
                 self.typed.insert(id.into(), Typed { machine, request, result: None });

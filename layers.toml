@@ -119,4 +119,6 @@ attacks = [
     "xtask/src/main.rs t3::tests::servers_that_give_it_away",
     "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
     "xtask/src/main.rs t3::tests::a_link_pasted_on_the_page",
+    "xtask/src/main.rs viewer::links_only_from_where_nobody_reads_along",
+    "xtask/src/main.rs viewer::links_are_noticed",
 ]
