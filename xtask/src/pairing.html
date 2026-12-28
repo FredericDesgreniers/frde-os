@@ -38,8 +38,8 @@
 </dialog>
 <script>
 // Connecting a computer with T3 Code. Every page that shows the machine has this. It has a
-// connection of its own, and hears what is pasted before the page does.
-{
+// connection of its own, and hears what is pasted before the page does. A function, so that the page's own names stay its own.
+(() => {
 const dialog = document.querySelector("#pairing"), link = dialog.querySelector("input"), said = dialog.querySelector("output"), go = dialog.querySelector("[value=go]");
 let socket;
 function connect() {
@@ -106,5 +106,5 @@ for (const type of ["input", "compositionend"]) addEventListener(type, e => {
   if (type === "input") e.stopImmediatePropagation();
 }, true);
 connect();
-}
+})();
 </script>
