@@ -991,8 +991,7 @@ impl<D: BlockDevice> Runtime<D> {
                     need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
                     need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
                 }
-                let watches = || s.effects.values().filter(|e| e.kind.watches()).count();
-                need(!w.watch || watches() < WATCHES_AT_ONCE, "too much is being watched already")
+                Ok(())
             }
             Command::Power { .. } => {
                 let already = s.effects.values().any(|e| matches!(e.kind, EffectKind::Power { .. }));
@@ -1030,18 +1029,19 @@ impl<D: BlockDevice> Runtime<D> {
         told
     }
 
-    /// What stays of a text in the conversation. All of a long one goes to a file.
-    fn start_of(&mut self, mut text: String, what: &str) -> String {
+    /// What stays of a text in the conversation. All of a long one goes to a file. What a person
+    /// asks stays there, and what an agent says can make way for something else.
+    fn start_of(&mut self, mut text: String, what: &str, fetched: bool) -> String {
+        text.retain(printable);
         if text.len() <= MAX_PROMPT {
             return text;
         }
-        text.retain(printable);
         let all = text.chars().count();
         text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0))));
-        let path = format!("web/{what} {}", self.state.events);
+        let path = format!("{what}/{}", self.state.events);
         let start = crate::state::cut(&text, MAX_PROMPT / 2);
         let left = if text.chars().count() < all { ", as far as there was room" } else { "" };
-        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: true });
+        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched });
         format!("{start}\n(This is only the start. All {all} characters are in {path}{left}.)")
     }
 
@@ -1065,8 +1065,12 @@ impl<D: BlockDevice> Runtime<D> {
         let mut done = command.describe();
         match command {
             Command::Prompt { text } => {
-                let prompt = self.start_of(text, "asked");
+                let prompt = self.start_of(text, "asked", false);
+                let before = self.state.turns.len();
                 self.emit(by, Body::TurnStarted { id, prompt });
+                if before >= TURNS_AT_ONCE && *by == Actor::User {
+                    self.emit(&Actor::System, Body::Noticed { text: format!("That comes after others: {before} requests aren't done yet. /stop ends the last one.") });
+                }
             }
             Command::TimerFind { text } => return Outcome::Done(self.find_timers(&text)),
             Command::BudgetSet { dollars } => self.emit(by, Body::BudgetChanged { millionths: millionths(dollars) }),
@@ -1238,6 +1242,10 @@ impl<D: BlockDevice> Runtime<D> {
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
                 }
+                // Only here, where what it watched before is gone and what is watched already was found.
+                if w.watch && self.state.effects.values().filter(|e| e.kind.watches()).count() >= WATCHES_AT_ONCE {
+                    return self.reject(by, &done, "too much is being watched already".into());
+                }
                 self.request(by, kind)
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
@@ -1335,6 +1343,10 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let mut result = result;
         if let Some(reason) = retry {
+            if let EffectKind::Model { turn } = effect.kind {
+                // Nobody knows whether it was paid for.
+                self.emit(&Actor::System, Body::Spent { turn, millionths: STEP_GUESS });
+            }
             if effect.attempts < MAX_ATTEMPTS {
                 let not_before = self.now + (1000 << effect.attempts.min(5));
                 self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason });
@@ -1420,8 +1432,7 @@ impl<D: BlockDevice> Runtime<D> {
         match reply {
             Err(why) => self.emit(&by, Body::TurnFeedback { turn, text: why }),
             Ok(reply) => {
-                let text = reply.say.trim().chars().filter(|c| printable(*c)).collect();
-                let text = self.start_of(text, "said");
+                let text = self.start_of(reply.say.trim().into(), "said", true);
                 if !text.is_empty() {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }

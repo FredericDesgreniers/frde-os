@@ -131,6 +131,8 @@ const FEW_TO_ERASE: usize = 100;
 const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
 /// The same for each timer.
 const AROUND_TIMER: usize = 80;
+/// How much of a timer's label apps hear when it goes off.
+const LABEL_TOLD: usize = 2000;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -220,9 +222,13 @@ pub struct Turn {
     /// Requests that apps made for it in this step.
     #[json(default)]
     pub asked: u32,
-    /// What its steps cost so far, in millionths of a dollar.
+    /// What its steps cost so far, in millionths of a dollar, together with those of all that it
+    /// started and that started it. Or an agent could go on forever by asking itself to.
     #[json(default)]
     pub spent: u64,
+    /// The first of these.
+    #[json(default)]
+    pub root: u64,
     /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
     #[json(default = "yes")]
     pub wanted: bool,
@@ -590,6 +596,8 @@ impl State {
             v.measure();
         }
         self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind));
+        // One from before they had a root is its own.
+        self.turns.iter_mut().filter(|(_, t)| t.root == 0).for_each(|(id, t)| t.root = *id);
         self.timer_bytes = self.timers.values().map(|t| timer_size(&t.label)).sum();
         let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len());
         self.fetched_bytes = self.fetched().map(size).sum();
@@ -820,7 +828,8 @@ impl State {
                 // One that a turn starts is wanted as much as that turn is.
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
                 let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0, spent: 0, wanted };
+                let (root, spent) = by.map_or((*id, 0), |t| (t.root, t.spent));
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0, spent, root, wanted };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -877,8 +886,8 @@ impl State {
             }
             Body::TimerFired { id } => {
                 if let Some(t) = self.set_timer(*id, None) {
-                    self.signal(json!({"type": "timer", "label": t.label}));
-                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, 300)));
+                    self.signal(json!({"type": "timer", "label": cut(&t.label, LABEL_TOLD)}));
+                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
                 }
             }
             Body::ViewSaved { name, tree, code, vars, data } => {
@@ -996,7 +1005,8 @@ impl State {
             }
             Body::BudgetChanged { millionths } => self.budget = *millionths,
             Body::Spent { turn, millionths } => {
-                if let Some(t) = self.turns.get_mut(turn) {
+                let root = self.turns.get(turn).map(|t| t.root);
+                for t in self.turns.values_mut().filter(|t| Some(t.root) == root) {
                     t.spent = t.spent.saturating_add(*millionths);
                 }
             }

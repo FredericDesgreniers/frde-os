@@ -948,6 +948,26 @@ fn a_request_stops_at_its_budget() {
     }
 }
 
+/// Whoever asks itself to go on doesn't get a new budget with that, however many it starts.
+#[test]
+fn an_agent_that_asks_itself_stops_too() {
+    let mut rt = runtime();
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let mut n = 0;
+    while !rt.state().turns.is_empty() {
+        for s in rt.pump(NOW).unwrap() {
+            n += 1;
+            assert!(n < 100, "it goes on forever");
+            let again = json!({"do": "prompt", "text": "go on"});
+            rt.effect_done(NOW, s.id, EffectResult::Ok(json!({"commands": [again, again], "done": true}).to_string() + "\ncost 0.1")).unwrap();
+        }
+    }
+    assert!(n >= 10, "{n}");
+    // What the person asks next does.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    assert_eq!(rt.pump(NOW).unwrap()[0].request["budget"]["spent"], "$0.00");
+}
+
 /// However much an agent starts at once, all of it happens, only not all at the same time.
 #[test]
 fn what_is_too_much_at_once_waits() {
@@ -1015,8 +1035,16 @@ fn long_words_are_kept_whole() {
 /// What waits, and timers, count for what they take, so that they can always be saved.
 #[test]
 fn what_waits_fits_in_a_snapshot() {
+    // What everyone hears when a timer goes off isn't as long as its label.
+    let mut rt = big();
+    for n in 0..60 {
+        assert!(matches!(user(&mut rt, NOW + n * 2000, json!({"do": "timer.set", "secs": 1, "label": "x".repeat(1_900_000)})), Outcome::Done(_)));
+        rt.pump(NOW + n * 2000 + 1500).unwrap();
+    }
+    assert!(rt.state().timers.is_empty() && fos_json::to_vec(rt.state()).len() < 1 << 20);
     for command in [
         json!({"do": "prompt", "text": "\"".repeat(8000)}),
+        json!({"do": "prompt", "text": format!("go{}", "\u{1}".repeat(8000))}),
         json!({"do": "timer.set", "secs": 9000, "label": "t"}),
         json!({"do": "timer.set", "secs": 9000, "label": "\n".repeat(5000)}),
         json!({"do": "message.send", "to": "amy", "body": "\"".repeat(1900)}),

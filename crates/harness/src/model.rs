@@ -130,7 +130,7 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
 }
 
 /// What a step cost, in millionths of a dollar. Whoever asks the model for us says so in a last line,
-/// as in `cost 0.0012`. A model that writes one itself changes nothing, because theirs comes after it.
+/// as in `cost 0.0012`. A model that writes one itself changes nothing then, because theirs comes after it.
 pub(crate) fn cost(text: &str) -> u64 {
     let said = text.lines().next_back().and_then(|l| l.strip_prefix("cost "));
     let dollars = said.and_then(|c| c.trim().parse().ok()).filter(|d: &f64| d.is_finite() && *d >= 0.0);

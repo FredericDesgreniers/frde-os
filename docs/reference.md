@@ -634,11 +634,13 @@ shown at once is limited, and then it's told how much there is and how to see th
 - A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
   agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
   request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last
-  line after the answer: `cost 0.0012`. A step that nobody knows the price of counts for a cent, and none for less than a twentieth of one.
-- However many requests there are, the agent works on 8 at once, and 64 messages and web requests are on their way at once. The rest wait.
-  An app can watch for news of 32 things at once.
+  line after the answer: `cost 0.0012`. A step that nobody knows the price of, or that failed, counts for a cent, and none for less than a twentieth of one.
+  What a request starts by asking the agent again is paid from the same budget.
+- However many requests there are, the agent works on 8 at once, and 64 messages and web requests are on their way at once. The rest wait,
+  and a person is told so. All apps together can watch for news of 32 things at once.
 - There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
-- What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file under `web/`.
+- What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
+  asked under `asked/`, and what an agent said under `said/`, until something else needs the room. Of a timer's label, apps hear the first 2000 bytes.
 - When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
 - A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
   timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.

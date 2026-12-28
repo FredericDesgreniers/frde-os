@@ -389,7 +389,7 @@ test = "crates/sim/tests/extensions.rs nothing_grows_past_the_storage"
 [[rule]]
 rule = "Going back can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "self.room(size(&self.state), size(then))"
+code = "self.room(size(&self.state) + timers(&self.state), size(then) + timers(then))"
 without = "Ok::<(), String>(())"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
 
@@ -934,6 +934,20 @@ file = "crates/harness/src/runtime.rs"
 code = "free > 0"
 without = "true"
 test = "crates/sim/tests/extensions.rs what_is_too_much_at_once_waits"
+
+[[rule]]
+rule = "The agent works on few requests at the same time"
+file = "crates/harness/src/runtime.rs"
+code = "self.state.turns.iter().take(TURNS_AT_ONCE)"
+without = "self.state.turns.iter().take(99)"
+test = "crates/sim/tests/extensions.rs what_is_too_much_at_once_waits"
+
+[[rule]]
+rule = "What a request starts is paid from the same budget"
+file = "crates/harness/src/state.rs"
+code = "by.map_or((*id, 0), |t| (t.root, t.spent))"
+without = "(*id, 0)"
+test = "crates/sim/tests/extensions.rs an_agent_that_asks_itself_stops_too"
 
 [[rule]]
 rule = "Requests that wait count for what they take"

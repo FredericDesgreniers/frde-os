@@ -85,14 +85,14 @@ fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, St
                         request["results"].as_array_mut().unwrap().push(json!(why));
                         made.refused.push(format!("used {t}"));
                         if let Ok(a) = &answer {
-                            (made.secs, made.cost, made.tokens, made.steps) = (made.secs + a.secs, made.cost + a.cost, made.tokens + a.tokens_out, made.steps + 1);
+                            (made.secs, made.cost, made.tokens, made.steps) = (made.secs + a.secs, made.cost + a.cost.unwrap_or(0.0), made.tokens + a.tokens_out, made.steps + 1);
                         }
                         answer = model.ask(&request);
                     }
                     match answer {
                         Ok(a) => {
                             made.secs += a.secs;
-                            made.cost += a.cost;
+                            made.cost += a.cost.unwrap_or(0.0);
                             made.tokens += a.tokens_out;
                             EffectResult::Ok(a.text)
                         }
