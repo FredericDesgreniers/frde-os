@@ -164,6 +164,8 @@ pub struct Shell {
     page: Page,
     /// Index into the page's hits. `None` means the prompt has focus.
     focus: Option<usize>,
+    /// Where what had the focus was, if it's gone. The next Tab goes on from there.
+    gone: Option<usize>,
     /// What has it instead that isn't on the page.
     pick: Option<Own>,
     fields: BTreeMap<String, String>,
@@ -277,6 +279,7 @@ impl Shell {
             marked: Selection::default(),
             page: page.clone(),
             focus: None,
+            gone: None,
             pick: None,
             fields: BTreeMap::new(),
             field_marked: Selection::default(),
@@ -543,7 +546,10 @@ impl Shell {
                 stops.extend(line.iter().filter(|(_, r)| !open && r.w > 0).map(|(own, _)| Err(*own)));
                 stops.extend((0..self.agent.buttons().len()).map(|i| Err(Own::Agent(i))));
                 let now = self.focus.map(Ok).or(self.pick.map(Err));
+                let gone = self.gone.take().filter(|_| now.is_none() && !open);
                 let next = match (now.and_then(|n| stops.iter().position(|s| *s == n)), key == Key::Tab) {
+                    (None, true) if gone.is_some() => gone.and_then(|i| stops.get(i)),
+                    (None, false) if gone.is_some() => gone.and_then(|i| i.checked_sub(1)).and_then(|i| stops.get(i)),
                     (None, true) => stops.first(),
                     (None, false) => stops.last(),
                     (Some(i), true) => stops.get(i + 1),
@@ -1190,6 +1196,20 @@ impl Shell {
         texts
     }
 
+    /// Where the caret is, with the room that the line has after it. Nothing, if there is none.
+    pub fn caret(&self) -> Rect {
+        if !self.typing() {
+            return Rect::default();
+        }
+        let Some(i) = self.focus else { return self.agent.caret_at(self.marked.caret) };
+        let Some(Hit { rect, target: Target::Input { lines, .. }, .. }) = self.scene.hits.get(i) else { return Rect::default() };
+        let caret = self.field_marked.caret;
+        let line = lines.iter().rev().find(|l| l.stops.first().is_some_and(|s| s.0 <= caret)).or(lines.first());
+        let Some(line) = line else { return Rect::default() };
+        let x = line.stops.iter().find(|s| s.0 >= caret).or(line.stops.last()).map_or(0, |s| s.1);
+        self.on_screen(Rect::new(rect.x + x, rect.y + line.y, (rect.w - x).max(0), Style::BODY.line_height()))
+    }
+
     fn caret_shown(&self) -> bool {
         (self.caret_ms / BLINK_MS).is_multiple_of(2)
     }
@@ -1443,6 +1463,17 @@ impl Shell {
         let top = if self.tree.is_titled() { TOP } else { TOP + BARE };
         self.content = Rect::new((full.w - w) / 2, top, w, full.h - top);
         let mut scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);
+        if self.scene_page != self.page {
+            self.gone = None;
+        } else if let Some(i) = self.focus {
+            self.focus = follow(&self.scene, i, &scene);
+            if self.focus.is_none() {
+                self.gone = Some(i);
+            }
+            if self.focus != Some(i) {
+                scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.focus.map(|i| (i, self.field_marked)), &self.scrolled);
+            }
+        }
         scene.show_caret(self.caret_shown(), t);
         let old_scene = core::mem::replace(&mut self.scene, scene);
         let changed = self.scene.changed(&old_scene);
@@ -1576,6 +1607,35 @@ fn large(r: Rect) -> Rect {
     let more = |size: i32| ((TOUCH - size) / 2).clamp(0, 8);
     let (x, y) = (more(r.w), more(r.h));
     Rect::new(r.x - x, r.y - y, r.w + 2 * x, r.h + 2 * y)
+}
+
+/// Which thing to press in the `new` scene is the one that was at `i`, so that the focus stays on it
+/// when others come or go. Nothing, if it's gone: the next Enter would press something else.
+fn follow(old: &Scene, i: usize, new: &Scene) -> Option<usize> {
+    let was = old.hits.get(i)?;
+    // An app only numbers what can be pressed, so there it's known by what it says, and by what stands next to it.
+    let says = |s: &Scene, h: &Hit| -> String {
+        let (top, foot) = (h.rect.y, h.rect.y + h.rect.h);
+        let beside = |r: &Rect| r.y + r.h / 2 >= top && r.y + r.h / 2 < foot;
+        s.words().into_iter().filter(|(r, _, _)| beside(r)).map(|(_, _, text)| text + " ").collect::<String>() + s.sign(h.rect).unwrap_or("")
+    };
+    let said = says(old, was);
+    let same = |s: &Scene, h: &Hit| match (&h.target, &was.target) {
+        (Target::Input { name, .. }, Target::Input { name: other, .. }) => name == other,
+        (Target::Button { action, .. }, Target::Button { action: other, .. }) | (Target::Canvas { action, .. }, Target::Canvas { action: other, .. }) => {
+            if action["do"] == fos_app::CALL { other["do"] == fos_app::CALL && says(s, h) == said } else { action == other }
+        }
+        _ => false,
+    };
+    let stayed = |h: &Hit| old.hits.len() == new.hits.len() && (h.rect.x, h.rect.y) == (was.rect.x, was.rect.y) && core::mem::discriminant(&h.target) == core::mem::discriminant(&was.target);
+    let there = new.hits.get(i).filter(|h| stayed(h));
+    if there.is_some_and(|h| same(new, h)) {
+        return Some(i);
+    }
+    let nth = old.hits[..i].iter().filter(|h| same(old, h)).count();
+    let found = new.hits.iter().enumerate().filter(|(_, h)| same(new, h)).nth(nth).map(|(i, _)| i);
+    // One that stayed where it is can do or say something else now, such as a switch.
+    found.or(there.map(|_| i))
 }
 
 /// Where the agent's light falls into the room while it works.

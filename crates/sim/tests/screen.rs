@@ -3125,3 +3125,68 @@ fn a_conversation_is_heard_where_it_is() {
     let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
     assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
 }
+
+/// The focus stays on the same button when others come or go. If it's gone, Enter presses nothing
+/// else, and Tab goes on from where it was.
+#[test]
+fn the_focus_follows_what_it_is_on() {
+    let code = "let state = {rows: ['a', 'b', 'c'], done: false};
+        function view() { return [...state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r, width: 90}, {type: 'button', label: 'Remove', action: () => { state.rows = state.rows.filter(o => o !== r) }}]})),
+            {type: 'button', label: state.done ? 'Done' : 'Do it', action: () => { state.done = !state.done }},
+            {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }}] }";
+    let mut d = Desk::new("Rows", code);
+    let on = |d: &mut Desk| {
+        d.draw();
+        let all = d.shell.read();
+        let at = all.iter().position(|r| r.here)?;
+        Some(if all[at].text == "Remove" { all[at - 1].text.clone() } else { all[at].text.clone() })
+    };
+    let tab = |d: &mut Desk| {
+        d.key(Key::Tab);
+        on(d)
+    };
+    assert_eq!(on(&mut d), None);
+    assert_eq!((tab(&mut d).as_deref(), tab(&mut d).as_deref()), (Some("a"), Some("b")));
+    // Something comes above it.
+    d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press: serde_json::from_value(serde_json::json!({"button": "New"})).unwrap() }).unwrap();
+    d.pass(50);
+    assert_eq!(on(&mut d).as_deref(), Some("b"));
+    // It goes away itself.
+    d.key(Key::Enter);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(["new", "a", "c"]));
+    assert_eq!(on(&mut d), None);
+    d.key(Key::Enter);
+    assert_eq!(d.data("Rows")["rows"], serde_json::json!(["new", "a", "c"]));
+    assert_eq!(tab(&mut d).as_deref(), Some("c"));
+    // It says something else.
+    assert_eq!(tab(&mut d).as_deref(), Some("Do it"));
+    d.key(Key::Enter);
+    assert_eq!(on(&mut d).as_deref(), Some("Done"));
+}
+
+/// In the past, going back to now takes away the button that did it. And the timeline is heard
+/// above what it's for, where pressing it doesn't go to a time that nobody chose.
+#[test]
+fn history_is_walked_with_the_keyboard() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    ["one", "two", "three"].iter().for_each(|n| d.typed(&format!("/rm {n}")));
+    d.key(Key::F(3));
+    d.draw();
+    let at = |d: &Desk, text: &str| d.shell.read().iter().position(|r| r.text.starts_with(text));
+    let (line, search) = (at(&d, "Timeline").unwrap(), at(&d, "Search").unwrap());
+    assert!(0 < line && line < search, "{:?}", d.shell.read());
+    let said = d.shell.read()[line].text.clone();
+    assert!(d.shell.choose(line, &said, d.rt.state()).is_none());
+    d.draw();
+    assert!(d.shell.read()[line].here && d.shell.moment().is_none());
+    d.key(Key::Left);
+    d.draw();
+    assert!(d.shell.moment().is_some());
+    let back = at(&d, "Back to now").unwrap();
+    let press = d.shell.choose(back, "Back to now", d.rt.state());
+    d.carry_out(press);
+    d.pass(50);
+    d.draw();
+    assert!(d.shell.moment().is_none());
+    assert!(at(&d, "Search").is_some_and(|i| !d.shell.read()[i].here));
+}

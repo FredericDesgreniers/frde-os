@@ -121,6 +121,17 @@ pub struct Fonts {
     warmed: usize,
 }
 
+/// What stands for a character that the font lacks, and for one that is never seen.
+const LACKING: char = '\u{0}';
+const NOTHING: char = '\u{200b}';
+
+/// An empty box, so that it can be seen that there is something.
+fn lacking(size: i32) -> Glyph {
+    let (w, h, line) = ((size * 11 / 20).max(3), (size * 7 / 10).max(3), (size / 14).max(1));
+    let edge = |i: i32| i % w < line || i % w >= w - line || i / w < line || i / w >= h - line;
+    Glyph { w, h, left: size / 20, top: h, coverage: (0..w * h).map(|i| if edge(i) { 200 } else { 0 }).collect() }
+}
+
 impl Default for Fonts {
     fn default() -> Self {
         Self::new()
@@ -149,7 +160,13 @@ impl Fonts {
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.
     fn known(&self, font: Font, c: char) -> char {
-        if c == ' ' || self.faces[font as usize].lookup_glyph_index(c) != 0 { c } else { '\u{0}' }
+        match c {
+            _ if c.is_control() || c.is_whitespace() => ' ',
+            // These only say something about the characters around them.
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0000}'..='\u{e0fff}' => NOTHING,
+            _ if self.faces[font as usize].lookup_glyph_index(c) != 0 => c,
+            _ => LACKING,
+        }
     }
 
     /// A letter `size` pixels large, moved right by so many thirds of a pixel.
@@ -157,6 +174,12 @@ impl Fonts {
         let c = self.known(font, c);
         let face = &self.faces[font as usize];
         self.cache.entry((font, size as u16, third as u8, c)).or_insert_with(|| {
+            if c == LACKING {
+                return lacking(size);
+            }
+            if c == NOTHING {
+                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new() };
+            }
             // Three times as large, and then each pixel is the average of nine.
             let (m, fine) = face.rasterize(c, (size * THIRDS) as f32);
             let (fw, fh) = (m.width as i32, m.height as i32);
@@ -218,7 +241,11 @@ impl Fonts {
         };
         let known = self.known(style.font, if digit(c) { '0' } else { c });
         let face = &self.faces[style.font as usize];
-        let own = *self.advances.entry((style, known)).or_insert_with(|| (face.metrics(known, size).advance_width * 64.0) as i32 - style.tracking());
+        let own = *self.advances.entry((style, known)).or_insert_with(|| match known {
+            NOTHING => 0,
+            LACKING => style.size as i32 * 42,
+            _ => (face.metrics(known, size).advance_width * 64.0) as i32 - style.tracking(),
+        });
         own + (kern * 64.0) as i32
     }
 
@@ -410,6 +437,10 @@ impl<'a> Canvas<'a> {
 
     fn span(&mut self, x: i32, y: i32, w: i32, color: u32) {
         let solid = 256 - (color >> 24);
+        // Nothing to see. Even a little of it would show where it ends.
+        if solid == 1 {
+            return;
+        }
         let row = self.row(x, y, w);
         if solid == 256 {
             row.fill(color);
@@ -421,6 +452,9 @@ impl<'a> Canvas<'a> {
     pub fn rounded(&mut self, r: Rect, radius: i32, color: u32) {
         let (r, radius) = (r.times(self.scale), radius.saturating_mul(self.scale));
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        if color >> 24 == 255 {
+            return;
+        }
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
             let mut side = 0;
@@ -565,6 +599,25 @@ pub(crate) fn corner_coverage(radius: i32, x: i32, y: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever pastes a language that we have no letters for still sees that something is there.
+    #[test]
+    fn every_character_can_be_seen() {
+        let mut fonts = Fonts::new();
+        for font in [Font::Regular, Font::Semibold, Font::Mono] {
+            for c in "aПриветΕλλάδαTiếngĐ日本ไทยعرب😀→".chars() {
+                assert!(fonts.glyph(font, 15, 0, c).coverage.iter().any(|a| *a > 60), "{c} is drawn as nothing");
+            }
+            for c in "\n\t \u{3000}\u{200d}\u{fe0f}".chars() {
+                assert!(fonts.glyph(font, 15, 0, c).coverage.iter().all(|a| *a == 0), "{c:?} is drawn");
+            }
+            // These have letters of their own, and what is missing has a box.
+            assert!("ПриветΕλλάδαTiếngĐ".chars().all(|c| fonts.known(font, c) == c));
+            assert_eq!(fonts.known(font, '日'), LACKING);
+        }
+        assert_eq!(fonts.width(Style::BODY, "a\u{200d}\u{fe0f}"), fonts.width(Style::BODY, "a"));
+        assert!(fonts.width(Style::BODY, "日本") > 15);
+    }
 
     #[test]
     fn mixing_is_exact() {

@@ -22,6 +22,8 @@
   #words > * { position: absolute; margin: 0; padding: 0; border: 0; min-height: 0; overflow: hidden; font-size: 13px; }
   .heard { position: absolute; margin: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
   #typed { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  /* What is still being put together, such as Japanese. The browser has the letters for it. */
+  #typed.composing { z-index: 1; opacity: 1; width: auto; min-width: 8.5em; height: 26px; margin-top: -3px; padding: 0 6px; border-radius: 6px; outline: none; background: #2a2e35; color: #fff; field-sizing: content; transform: translateY(var(--lift, 0)); }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
   #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
@@ -118,7 +120,10 @@ async function start() {
       on.hidden = over.hidden = true;
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
-    else if (data.texts) placeField(texts = data.texts);
+    else if (data.texts) {
+      [caret, ...texts] = data.texts;
+      placeField();
+    }
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.open) open(data.open, "_blank", "noopener");
@@ -328,7 +333,12 @@ typed.addEventListener("input", (e) => {
   else type(typed.value.slice(1));
   typed.value = " ";
 });
+typed.addEventListener("compositionstart", () => {
+  typed.classList.add("composing");
+  placeField();
+});
 typed.addEventListener("compositionend", () => {
+  typed.classList.remove("composing");
   type(typed.value.slice(1));
   typed.value = " ";
 });
@@ -340,11 +350,15 @@ const words = $("#words"), said = $("#said");
 const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p", saying: "p" };
 const here = $("#here");
 let heard = "", told = "", titled;
+const lastButton = () => [...words.querySelectorAll("button")].at(-1);
 function describe(all) {
   const title = all.pop()[1], turned = titled !== undefined && titled !== title;
   titled = title;
   document.title = `${title} – frde_os`;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
+  // What has the focus, so that it can have it again if it moves or leaves.
+  const was = [...words.children].find((one) => one === document.activeElement), count = words.children.length;
+  const before = was && { tag: was.localName, text: was.textContent, at: was.getAttribute("style"), last: was === lastButton() };
   all.forEach(([role, text, [x, y, wide, high]], i) => {
     let one = words.children[i];
     if (one?.localName !== TAGS[role]) {
@@ -360,13 +374,19 @@ function describe(all) {
     const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
     if (one.getAttribute("style") !== style) one.setAttribute("style", style);
   });
-  const lost = turned && words.contains(document.activeElement);
   while (words.children.length > all.length) words.lastChild.remove();
-  // What had the focus is something else on this page, so begin at its top.
-  if (lost) words.querySelector("h2")?.focus({ preventScroll: true });
+  if (was) {
+    // One that stayed where it is can say something else now, such as a switch.
+    const [now, then] = [was.getAttribute("style"), before.at].map((s) => s.split(";").slice(0, 2).join());
+    const kept = !turned && was.isConnected && was.localName === before.tag && (was.textContent === before.text || (count === all.length && now === then));
+    const same = !turned && [...words.children].find((one) => one.localName === before.tag && one.textContent === before.text);
+    // The last button opens and closes the conversation. Otherwise, begin at the top.
+    const next = kept ? was : same || (!turned && before.last && lastButton()) || words.querySelector("h2") || words.firstChild;
+    if (next !== document.activeElement) next?.focus({ preventScroll: true });
+  }
   // Say where someone gets to, and apart from that what the agent says, once all of it is there.
   const now = [...(turned ? [title] : []), ...all.filter(([, , , on]) => on).map(([, text]) => text)].join(". ");
-  if (now !== heard && (now || turned)) here.textContent = now;
+  if (now !== heard) here.textContent = now || "Ask for anything";
   heard = now;
   if (all.some(([role]) => role === "saying")) return;
   const says = all.filter(([role]) => role === "said").map(([, text]) => text).join(". ");
@@ -404,7 +424,7 @@ const place = (e) => {
 };
 // Where the machine has texts to type in. It works elsewhere, and a phone only
 // shows its keyboard if we ask during the tap, so we have to know this before.
-let texts = [];
+let texts = [], caret = [0, 0, 0, 0];
 const isText = (x, y) => texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch, flung;
@@ -479,13 +499,14 @@ screen.addEventListener("pointermove", (e) => {
 screen.addEventListener("mousedown", (e) => off.hidden && e.preventDefault());
 // An iPhone only shows its keyboard for a click.
 screen.addEventListener("click", (e) => MAC && touch && !touch.moved && off.hidden && typeAt(place(e)));
-/** What a keyboard offers to choose from shows up next to the field, so that is where the prompt is. */
-function placeField([prompt]) {
-  if (PHONE || !prompt) return;
-  const [x, y, , high] = prompt;
-  const [w, h] = size();
-  typed.style.left = `${(x + 54) * screen.clientWidth / w}px`;
-  typed.style.top = `${(y + high / 2) * screen.clientHeight / h}px`;
+/** What a keyboard offers to choose from shows up next to the field, so that is where the caret is. */
+function placeField() {
+  const [x, y, wide, high] = caret;
+  if (!high || PHONE && !typed.classList.contains("composing")) return;
+  const [w, h] = size(), scale = screen.clientWidth / w;
+  typed.style.left = `${x * scale}px`;
+  typed.style.top = `${y * screen.clientHeight / h}px`;
+  typed.style.maxWidth = `${Math.max(80, wide * scale)}px`;
 }
 function typeAt(at) {
   typed.ariaLabel = "Ask for anything";
@@ -513,6 +534,11 @@ screen.addEventListener("wheel", (e) => {
   turned = turned.map((t, i) => t - whole[i]);
   if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
 }, { passive: true });
+
+// Who zoomed in moves sideways along a line with one finger, as everywhere else.
+visualViewport?.addEventListener("resize", () => {
+  screen.style.touchAction = visualViewport.scale > 1.01 ? "pan-x pinch-zoom" : "";
+});
 
 new ResizeObserver(() => {
   send({ size: size() });

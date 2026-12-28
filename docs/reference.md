@@ -204,12 +204,12 @@ The page fills the screen, and the agent is a layer on top of it.
 - You talk to it in the pill at the bottom. The f in it opens into an
   amber ring and the room lights up while it works. Your request stays above the pill until it
   answers. The button at the end of the pill stops it. What it says shows there for a moment,
-  and problems stay until you press Esc or their ×.
+  or as long as you point at it, and problems stay until you press Esc or their ×.
 - The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
   that lie on top, and never leaves a page. A page remembers how far it was scrolled.
 - A page comes in from a little below while the one before it fades, and going back comes from
   above. What the agent just made or changed glows. If you asked your system for less motion,
-  the page in a browser only fades. Your browser's Back does the same as the way back.
+  everything in a browser only fades. Your browser's Back does the same as the way back.
 - In a browser, a screen reader hears what the picture shows, and can press all of it. What the
   agent says is read out (`shell/src/words.rs`).
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
@@ -219,6 +219,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - Space and Enter press what has the focus. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
+  The focus stays on its button when others come or go. If that is gone, Tab goes on from there.
+- Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
@@ -505,6 +507,9 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in
   to. Nothing can reach the system from outside, so apps have to look for news.
+- **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as
+  Japanese, Arabic or emoji, is kept and sent as it is, but shows as an empty box. A browser
+  shows it while it's being put together.
 - **Larger text.** In a browser, zoom the page, on a phone with two fingers. There is no setting
   of our own yet.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks

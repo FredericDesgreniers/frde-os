@@ -136,6 +136,8 @@ pub struct Step {
     pub drawn: Option<Rect>,
     /// Where the texts are that can be typed in, if that changed.
     pub texts: Option<Vec<Rect>>,
+    /// Where the caret is, with the room after it.
+    pub caret: Rect,
     /// The screen in words, if that changed.
     pub words: Option<Vec<Read>>,
     /// How many steps back there are now, if that changed.
@@ -419,7 +421,7 @@ impl<D: BlockDevice> Machine<D> {
             let status = Status { durable: self.durable, saying: self.rt.saying() };
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
-        out.texts = self.surface.take_texts();
+        (out.texts, out.caret) = (self.surface.take_texts(), self.surface.caret);
         (out.words, out.depth) = self.surface.take_words(up);
         Ok(out)
     }

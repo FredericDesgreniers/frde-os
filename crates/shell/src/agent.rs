@@ -19,7 +19,7 @@ pub const FOOT: i32 = PILL + 2 * BOTTOM + 20;
 /// How far the middle of the pill is above the bottom.
 pub const PILL_MIDDLE: i32 = BOTTOM + PILL / 2;
 pub const PACE: i64 = 70;
-const FADE: i64 = 110;
+const FADE: i64 = 90;
 /// How fast other words take the place of those in the bubble.
 const SWAP_MS: i64 = 60;
 /// Lines that the bubble has room for.
@@ -493,6 +493,13 @@ impl Agent {
         [Rect::new(p.x, top, p.w - side, h), Rect::new(p.x + p.w - side, top, side, h - PILL)]
     }
 
+    /// Where the caret is in the prompt, with the room after it.
+    pub fn caret_at(&self, caret: usize) -> Rect {
+        let Some(l) = self.lines.iter().rev().find(|l| l.part.start <= caret).or(self.lines.first()) else { return Rect::default() };
+        let x = l.stops.iter().find(|s| s.0 >= caret).or(l.stops.last()).map_or(self.panel.x + PILL, |s| s.1);
+        Rect::new(x, l.y, (self.panel.x + self.panel.w - PILL - x).max(0), Style::BODY.line_height())
+    }
+
     /// The parts of `r` that neither the pill nor the bubble is in front of.
     pub fn uncovered(&self, r: Rect) -> Vec<Rect> {
         let bubble = if self.bubble.target() > 0 { self.bubble_at } else { Rect::default() };
@@ -731,7 +738,9 @@ impl Agent {
         self.bubble_w.aim(bubble_w);
         self.bubble_h.aim(bubble_h);
         self.bubble_w.clamp(0, full.w - 32);
-        let visible = self.bubble.get() as u32;
+        // First the page makes room, then the bubble comes, and it leaves the other way round. Together,
+        // two texts would be read through each other.
+        let visible = (2 * self.bubble.get() - 256).clamp(0, 256) as u32;
         for (r, _) in &mut self.offers {
             (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
         }
@@ -755,7 +764,7 @@ impl Agent {
         let picked = talk.pick.and_then(|i| self.buttons().into_iter().nth(i));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
-        self.over = if visible > 0 { (bottom - PILL_MIDDLE - at.y) * visible as i32 / 256 } else { 0 };
+        self.over = (bottom - PILL_MIDDLE - at.y) * (2 * self.bubble.get()).clamp(0, 256) / 256;
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let lit = |in_bubble: bool| -> Vec<Glow> {
             let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);
@@ -928,7 +937,7 @@ impl Agent {
             let (text, w) = (sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
             // Words that are still coming stay where they are.
             let coming = item.at == 0 && item.turn.is_none();
-            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, body, &text, w, false) };
+            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, body, &text, w, item.from == Chat::User) };
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
             Told { item: (*item).clone(), lines, w: widest, did }

@@ -255,10 +255,11 @@ fn run_at(runs: &Runs, at: usize) -> usize {
     runs.partition_point(|r| r.0 <= at).max(1) - 1
 }
 
-/// The pads of a frame this wide, which never take more than half of it.
-fn sides(f: &Frame, w: i32) -> (i32, i32) {
+/// The pads of a frame this wide. They never take more than half of it from `content`, which is
+/// as wide as what is inside would like to be.
+fn sides(f: &Frame, w: i32, content: i32) -> (i32, i32) {
     let [_, r, _, l] = f.pad.0;
-    if l + r <= w / 2 { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
+    if l + r <= (w / 2).max(w - content) { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
 }
 
 /// What the columns or rows are. More than were given are as large as they need to be.
@@ -430,6 +431,55 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A text in lines of at most this width, and how large it is then.
+    fn broken(&mut self, t: &Text, w: i32) -> (String, Style, Vec<Range<usize>>) {
+        let text = t.plain();
+        let mut style = style_of(t);
+        // Rather a smaller text than a broken word.
+        while style.size > SIZES[0] && self.longest(&text, &runs(t, style), char::is_whitespace) > w {
+            style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
+        }
+        let runs = runs(t, style);
+        let fonts = &mut *self.fonts;
+        let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+        if t.lines > 0 {
+            lines.truncate(t.lines as usize);
+        } else {
+            lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
+        }
+        // Where there is no room for a word, its start says more than a column of letters.
+        if w < NARROW {
+            let space = |s: &str, end: bool| if end { s.ends_with(char::is_whitespace) } else { s.is_empty() || s.starts_with(char::is_whitespace) };
+            if let Some(broken) = lines.iter().position(|l| !space(&text[..l.end], true) && !space(&text[l.end..], false)) {
+                lines.truncate(broken + 1);
+            }
+        }
+        (text, style, lines)
+    }
+
+    /// The width of a box around nothing but texts, once they are broken to fit in `room`. Lines
+    /// end before the edge, and a bubble that is wider than its words looks like a mistake.
+    fn hugged(&mut self, item: &Item<'a>, room: i32) -> i32 {
+        let Kind::Frame(f, kids) = &item.kind else { return room };
+        let plain = |k: &Item| matches!(&k.kind, Kind::Text(t) if t.lines == 0) && k.place.width.is_none() && !matches!(k.place.x, Some(Pos::Px(_)));
+        if f.is_grid() || f.scroll.is_some() || !matches!(f.flow, Flow::Column) && kids.len() > 1 || kids.is_empty() || !kids.iter().all(plain) {
+            return room;
+        }
+        let (left, right) = sides(f, room, room);
+        let mut widest = 0;
+        for k in kids {
+            let Kind::Text(t) = &k.kind else { continue };
+            let (text, style, lines) = self.broken(t, room - left - right);
+            let runs = runs(t, style);
+            for l in lines {
+                let mut before = None;
+                let long: i32 = text[l.clone()].trim_end().char_indices().map(|(i, c)| self.fonts.step(runs[run_at(&runs, l.start + i)].1, before.replace(c), c)).sum();
+                widest = widest.max((long + 63) >> 6);
+            }
+        }
+        room.min(widest + left + right)
+    }
+
     /// The width of something that has `room` for itself. `whole` is what a percentage is of.
     fn width(&mut self, item: &mut Item<'a>, whole: i32, room: i32, stretch: bool) -> i32 {
         let (_, best) = self.needs(item);
@@ -439,6 +489,7 @@ impl<'a> Ctx<'a> {
             Some(Size::Part(n)) => part(whole, n),
             Some(Size::Fill(_)) => room,
             None if stretch && !fixed => room,
+            _ if best > room => self.hugged(item, room),
             _ => best,
         };
         w.min(px(item.place.max).unwrap_or(i32::MAX)).max(px(item.place.min).unwrap_or(0)).min(room).max(0)
@@ -453,27 +504,7 @@ impl<'a> Ctx<'a> {
         let mut inside = None;
         item.kind = match kind {
             Kind::Text(t) => {
-                let text = t.plain();
-                let mut style = style_of(&t);
-                // Rather a smaller text than a broken word.
-                while style.size > SIZES[0] && self.longest(&text, &runs(&t, style), char::is_whitespace) > w {
-                    style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
-                }
-                let runs = runs(&t, style);
-                let fonts = &mut *self.fonts;
-                let mut lines = breaks_by(&text, w, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
-                if t.lines > 0 {
-                    lines.truncate(t.lines as usize);
-                } else {
-                    lines = well_broken(&text, w, lines, style.size >= 20, |i, before, c| fonts.step(runs[run_at(&runs, i)].1, before, c));
-                }
-                // Where there is no room for a word, its start says more than a column of letters.
-                if w < NARROW {
-                    let space = |s: &str, end: bool| if end { s.ends_with(char::is_whitespace) } else { s.is_empty() || s.starts_with(char::is_whitespace) };
-                    if let Some(broken) = lines.iter().position(|l| !space(&text[..l.end], true) && !space(&text[l.end..], false)) {
-                        lines.truncate(broken + 1);
-                    }
-                }
+                let (_, style, lines) = self.broken(&t, w);
                 h = lines.len() as i32 * style.line_height();
                 base = style.baseline();
                 how = How::Lines(lines, style);
@@ -502,7 +533,8 @@ impl<'a> Ctx<'a> {
             }
             Kind::Frame(mut f, mut items) => {
                 let lone = matches!(&items[..], [Item { kind: Kind::Text(_) | Kind::Icon(_), .. }]);
-                let (left, right) = sides(&f, w);
+                let content = self.inner(&f, &mut items).1;
+                let (left, right) = sides(&f, w, content);
                 let mut room = w - left - right;
                 if let Some(keep) = f.scroll {
                     let (least, best) = self.inner(&f, &mut items);
@@ -646,7 +678,9 @@ impl<'a> Ctx<'a> {
                         Some(Align::Between) if n > 1 => (0, free / (n - 1)),
                         _ => (0, 0),
                     };
-                    for (k, w) in items.by_ref().take(line.len()).zip(widths) {
+                    for (mut k, w) in items.by_ref().take(line.len()).zip(widths) {
+                        let tight = k.place.width == Some(Size::Fit) && self.needs(&mut k).1 > w;
+                        let w = if tight { self.hugged(&k, w) } else { w };
                         let mut p = self.solve(k, w);
                         p.x = x;
                         x += w + gap + between;
@@ -1200,6 +1234,35 @@ mod tests {
         assert_eq!(page(json!({"type": "box", "max": 1600, "children": []})), 1600);
         assert_eq!(page(json!({"type": "box", "max": 600, "children": []})), 600);
         assert_eq!(page(json!({"type": "box", "max": 3999, "children": []})), 2000);
+    }
+
+    /// A bubble ends where its words do, also when they need more than one line.
+    #[test]
+    fn a_box_hugs_words_that_were_broken() {
+        let words = "Yes! It's about 14 km, so let's start early.";
+        let mut fonts = Fonts::new();
+        let mut bubble = |around: &str, w: i32| {
+            let v = json!({"type": around, "align": "end", "children": [
+                {"type": "box", "width": "fit", "pad": [8, 12], "fill": "#e5484d", "children": [{"type": "text", "text": words}]}]});
+            let s = layout(&node(v), w, &mut fonts, &Theme::DARK, &Nothing, &BTreeMap::new(), None);
+            let longest = texts(&s).iter().map(|l| fonts.width(crate::Style::BODY, l)).max().unwrap();
+            (red(&s)[0], texts(&s), longest)
+        };
+        for w in (130..500).step_by(3) {
+            for around in ["column", "row"] {
+                let (r, lines, longest) = bubble(around, w);
+                assert_eq!(lines.join(" "), words);
+                assert!((longest + 24..=longest + 26).contains(&r.w), "{} around {longest} in {w}", r.w);
+                assert!(around == "row" || r.x + r.w == w);
+            }
+        }
+    }
+
+    /// Pads that leave enough room for what is inside stay as they were asked for.
+    #[test]
+    fn one_letter_stands_in_the_middle() {
+        let s = show(json!({"type": "row", "children": [{"type": "box", "width": 37, "pad": [8, 14], "fill": "#0000ff", "children": [{"type": "box", "height": 9, "fill": "#e5484d", "width": 9}]}]}), 300);
+        assert_eq!((red(&s)[0].x, red(&s)[0].w), (14, 9));
     }
 
     #[test]

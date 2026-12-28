@@ -60,6 +60,12 @@ impl Shell {
                 self.reveal_focus();
                 None
             }
+            // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
+            What::Hit(i) if is_timeline(&self.scene.hits[i].target) => {
+                (self.focus, self.pick) = (Some(i), None);
+                self.reveal_focus();
+                None
+            }
             What::Hit(i) => self.press(i, None, state),
             What::Own(own) => self.press_own(own, state),
             What::Prompt => {
@@ -88,6 +94,7 @@ impl Shell {
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
             let mut last = Rect::default();
+            let (top, mut inserted) = (out.len(), Vec::new());
             for (r, title, text) in self.scene.words() {
                 // What is on a button is its name.
                 if let Some(i) = hits.iter().rposition(|h| h.rect.contains(r.x + r.w / 2, r.y + r.h / 2)) {
@@ -123,21 +130,31 @@ impl Shell {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
                     Target::Input { called, value, .. } if value.is_empty() => called.clone(),
-                    Target::Canvas { action, .. } if action["see"] == "line" => self.history.place(),
+                    line if is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
                     Target::Button { .. } if label.is_empty() => self.scene.sign(hit.rect).map_or("Button".into(), signed),
                     _ => label,
                 };
                 match placed[i] {
-                    Some(n) => out[n].0.text = label,
+                    // Those that were put in before it moved it on.
+                    Some(n) => out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0.text = label,
                     None => {
                         let role = match hit.target {
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,
                         };
-                        out.push((Read { role, text: label, rect: shift(hit.rect), here: self.focus == Some(i) }, Some(What::Hit(i))));
+                        // Between what comes before and after it, and there at its height.
+                        let of = |(_, what): &(Read, Option<What>)| if let Some(What::Hit(n)) = what { Some(*n) } else { None };
+                        let rect = shift(hit.rect);
+                        let low = out.iter().rposition(|o| of(o).is_some_and(|n| n < i)).map_or(top, |at| at + 1);
+                        let high = out[low..].iter().position(|o| of(o).is_some_and(|n| n > i)).map_or(out.len(), |at| low + at);
+                        let middle = rect.y + rect.h / 2;
+                        let after = |(o, _): &(Read, Option<What>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
+                        let at = out[low..high].iter().position(after).map_or(high, |at| low + at);
+                        inserted.push(at);
+                        out.insert(at, (Read { role, text: label, rect, here: self.focus == Some(i) }, Some(What::Hit(i))));
                     }
                 }
             }
@@ -154,6 +171,10 @@ impl Shell {
         out.push((Read { role: Role::Page, text: self.page.name().into(), rect: Rect::default(), here: false }, None));
         out
     }
+}
+
+fn is_timeline(target: &Target) -> bool {
+    matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
 }
 
 /// What an icon says that has a button of its own.

@@ -38,6 +38,7 @@ pub struct Surface {
     drawn_second: u64,
     /// Where the page knows that texts are.
     pub texts: Vec<Rect>,
+    pub caret: Rect,
     /// What it last heard of the screen in words, when, and whether that may have changed since.
     pub words: Vec<Read>,
     worded: u64,
@@ -55,7 +56,7 @@ fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = shell(screen, state, false);
-        Surface { shell, texts: vec![], words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, texts: vec![], caret: Rect::default(), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -80,10 +81,11 @@ impl Surface {
         self.notify(if proven { "Connected to Google for an hour." } else { "Not connected. Google has to allow both calendar and mail." }.into());
     }
 
-    /// Where the texts are that can be typed in, if that changed.
+    /// Where the texts are that can be typed in, if that or the caret changed.
     pub fn take_texts(&mut self) -> Option<Vec<Rect>> {
-        let texts = self.shell.texts();
-        (texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
+        let (texts, caret) = (self.shell.texts(), self.shell.caret());
+        let moved = core::mem::replace(&mut self.caret, caret) != caret;
+        (moved || texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
     }
 
     /// The screen in words, and how many steps back there are, if those changed.

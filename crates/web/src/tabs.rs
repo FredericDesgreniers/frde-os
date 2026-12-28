@@ -179,7 +179,7 @@ impl Follower {
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
             let status = Status { durable: self.durable, saying: self.saying.as_deref() };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
-            step.texts = self.surface.take_texts();
+            (step.texts, step.caret) = (self.surface.take_texts(), self.surface.caret);
             (step.words, step.depth) = self.surface.take_words(up);
         }
         step
