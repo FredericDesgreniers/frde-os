@@ -133,8 +133,8 @@ impl Index {
 
 /// Whether there was a place for it that is near enough.
 fn put(slots: &mut [(u32, u32)], it: (u32, u32)) -> bool {
-    let mask = slots.len() - 1;
-    let free = (0..FAR).map(|n| (it.0 as usize + n) & mask).find(|at| slots[*at] == FREE);
+    let (from, mask) = (it.0 as usize, slots.len() - 1);
+    let free = (from..from + FAR).map(|n| n & mask).find(|at| slots[*at] == FREE);
     if let Some(at) = free {
         slots[at] = it;
     }
