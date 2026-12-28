@@ -45,6 +45,16 @@ use core::fmt;
 /// #[json(rename_all = "lowercase", tag = "b")]
 /// struct A { #[json(flatten)] a: fos_json::Map }
 /// ```
+/// ```compile_fail
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase", deny_unknown_fields)]
+/// struct A { #[json(flatten)] a: fos_json::Map }
+/// ```
+/// ```compile_fail
+/// #[derive(fos_json::FromJson)]
+/// #[json(rename_all = "lowercase")]
+/// struct A { #[json(skip, rename = "b")] a: fos_json::Map }
+/// ```
 pub use fos_json_derive::{FromJson, ToJson};
 pub use map::Map;
 pub use number::Number;

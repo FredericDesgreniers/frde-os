@@ -274,6 +274,10 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
         if f.flat && (named || !f.aliases.is_empty() || f.default.is_some() || f.with.is_some() || f.write_with.is_some()) {
             return Err(format!("the field {} is flat, so only its own fields have names and values", f.ident));
         }
+        let changed = named || !f.aliases.is_empty() || f.with.is_some() || f.write_with.is_some() || f.skip_if.is_some();
+        if f.skip && (changed || f.flat || f.silent) {
+            return Err(format!("the field {} is skipped, so nothing else can be said of it but its `default`", f.ident));
+        }
         out.push(f);
     }
 }
@@ -365,6 +369,14 @@ fn parse(s: TokenStream) -> Res<Type> {
         _ => {}
     }
     a.done(&out.ident)?;
+    let bodies = match &out.kind {
+        Kind::Struct(all) => vec![all],
+        Kind::Enum(all) => all.iter().filter_map(|v| if let Body::Fields(all) = &v.body { Some(all) } else { None }).collect(),
+        _ => vec![],
+    };
+    if out.strict && bodies.into_iter().flatten().any(|f| f.flat) {
+        return Err(format!("{} can't know which fields to deny, because one of them is flat", out.ident));
+    }
     Ok(out)
 }
 
