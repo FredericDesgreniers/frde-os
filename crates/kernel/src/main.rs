@@ -13,6 +13,9 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 extern crate alloc;
 
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap::new();
+
 // These are older than the rule that unsafe code explains itself. Once one does,
 // its `expect` fails and has to go. Don't add to them.
 #[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
@@ -41,7 +44,7 @@ use efi::Boot;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime};
 use fos_log::OpenError;
 use fos_shell::{Intent, Shell, Status};
-use fos_ui::Fonts;
+use fos_ui::{Fonts, TileId};
 use ps2::Input;
 use nic::Network;
 
@@ -238,12 +241,24 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         // `net` only hands over whole answers.
         let status = Status { durable, saying: None, asks: false };
         let up = cpu::uptime();
+        let maps = fonts.maps();
+        while let Some(TileId { z, x, y }) = maps.wanted() {
+            match &mut network {
+                Some(n) => n.part(up, (z, x, y)),
+                None => maps.put(TileId { z, x, y }, None),
+            }
+        }
+        for ((z, x, y), data) in network.as_mut().map(Network::parts).unwrap_or_default() {
+            maps.put(TileId { z, x, y }, data.as_deref());
+        }
         // While something moves, draw it at most this often.
         let mut moved = false;
         if up >= glided + FRAME_MS {
+            maps.pass(up - glided);
             moved = shell.glide(up - glided);
             glided = up;
         }
+        dirty |= fonts.maps().is_news();
         if dirty || now / 1000 != drawn_second || status != drawn_status {
             if let Some(d) = &mut display {
                 d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()));

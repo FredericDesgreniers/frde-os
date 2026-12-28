@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, model::Model, web};
+use crate::{connect::Google, model::Model, t3::T3, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -54,6 +54,8 @@ pub struct Outside {
     pub model: Arc<OnceLock<Model>>,
     /// The person's Google account, if they signed in to it.
     pub google: Arc<OnceLock<Google>>,
+    /// Their T3 Code, if it's paired.
+    pub t3: Arc<T3>,
 }
 
 /// QEMU's control connection.
@@ -362,6 +364,14 @@ impl Machine {
         self.button(false);
     }
 
+    /// Move, and press the button before the mouse had time to say so.
+    pub fn move_and_press(&mut self, dx: i32, dy: i32) {
+        let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
+        let down = json!({"type": "btn", "data": {"button": "left", "down": true}});
+        self.qmp("input-send-event", json!({"events": [axis("x", dx), axis("y", dy), down]}));
+        thread::sleep(Duration::from_millis(40));
+    }
+
     pub fn button(&mut self, down: bool) {
         let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
         self.qmp("input-send-event", json!({"events": [event]}));
@@ -373,6 +383,18 @@ impl Machine {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         self.qmp("screendump", json!({"filename": path.to_str(), "format": "png"}));
         path
+    }
+
+    /// The pixels in the middle of the screen, where nothing moves by itself.
+    pub fn middle(&mut self) -> Vec<u8> {
+        let path = root().join("run/shots").join(format!("middle-{}.ppm", std::process::id()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.qmp("screendump", json!({"filename": path.to_str()}));
+        let mut all = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        // From a quarter of its height to a half. A header of a few bytes makes no difference.
+        all.truncate(all.len() / 2);
+        all.split_off(all.len() / 2)
     }
 
     /// Pull the plug.
@@ -453,6 +475,10 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 Ok(pass) => web::answer(&s, "200 OK", "application/json", pass.to_string().as_bytes()),
                 Err(why) => web::answer(&s, "403 Forbidden", "text/plain", why.as_bytes()),
             }
+        }
+        "/t3" => {
+            let (status, text) = outside.t3.answer(&v);
+            web::answer(&s, &format!("{status} -"), "text/plain", text.as_bytes());
         }
         "/send" => {
             let text = format!("{}: {}", v["to"].as_str().unwrap_or("?"), v["body"].as_str().unwrap_or("?"));

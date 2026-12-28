@@ -108,7 +108,11 @@ impl Shell {
             if self.settle.w > 0 {
                 out.push(own(Own::Settle, "Something needs an answer".to_string(), self.settle));
             }
-            let shift = |r: Rect| Rect { x: r.x + self.content.x, y: r.y + self.content.y - self.scroll.target(), ..r };
+            if self.to_end.w > 0 {
+                out.push(own(Own::End, "To the end".to_string(), self.to_end));
+            }
+            let seat = self.seat(self.scroll.target(), self.covered.target());
+            let shift = |r: Rect| seat.place(r);
             let hits = &self.scene.hits;
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
@@ -122,8 +126,8 @@ impl Shell {
                         placed[i] = Some(out.len());
                         let role = match hits[i].target {
                             Target::Input { .. } => Role::Input,
-                            Target::Button { .. } => Role::Button,
-                            Target::Canvas { .. } => Role::Picture,
+                            Target::Button { .. } | Target::Zoom { .. } => Role::Button,
+                            Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
                         };
                         out.push((Read { role, rect: shift(hits[i].rect), here: self.keys == Keys::Page(i), ..Default::default() }, Some(Keys::Page(i))));
                     }
@@ -182,8 +186,8 @@ impl Shell {
                         let role = match hit.target {
                             _ if self.is_timeline(&hit.target) => Role::Timeline(self.history.part()),
                             Target::Input { .. } => Role::Input,
-                            Target::Button { .. } => Role::Button,
-                            Target::Canvas { .. } => Role::Picture,
+                            Target::Button { .. } | Target::Zoom { .. } => Role::Button,
+                            Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
                         };
                         // Between what comes before and after it, and there at its height.
                         let of = |(_, what): &(Read, Option<Keys>)| if let Some(Keys::Page(n)) = what { Some(*n) } else { None };

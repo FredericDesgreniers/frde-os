@@ -96,6 +96,8 @@ pub struct Agent {
     problem: String,
     panel: Rect,
     bubble_at: Rect,
+    /// What the bubble stands on: the middle of the pill, or the foot of the page.
+    stands_on: i32,
     /// The page dimmed and out of focus, for behind an open conversation.
     far: Vec<u32>,
     glass: Glass,
@@ -296,6 +298,8 @@ pub struct Talk<'a> {
     /// The conversation still fades away, for someone who wants no motion.
     pub fading: bool,
     pub page: &'a Page,
+    /// Where the part of the page begins that always stays in sight. The bubble goes above that.
+    pub foot: Option<i32>,
     /// What the tour says, and what can be pressed below that.
     pub hint: Option<(String, Vec<Offer>)>,
     /// That is a question, and work waits for the answer.
@@ -343,6 +347,7 @@ impl Agent {
             problem: String::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
+            stands_on: 0,
             far: Vec::new(),
             glass: Glass::default(),
             told: Vec::new(),
@@ -562,9 +567,9 @@ impl Agent {
         self.bubble.target() > 0 && !self.open && (self.said_ms == u64::MAX || !self.words.hint.is_empty())
     }
 
-    /// How far above the middle of the pill the bubble ends once it's there.
+    /// How far above what it stands on the bubble ends once it's there.
     pub fn stood(&self) -> i32 {
-        (self.panel.y + self.panel.h - PILL / 2 - self.bubble_at.y).max(0)
+        (self.stands_on - self.bubble_at.y).max(0)
     }
 
     /// What it says, in the bubble or in the conversation.
@@ -596,7 +601,7 @@ impl Agent {
         out
     }
 
-    /// How far above the bottom the page has to be gone, because something was said there.
+    /// How much earlier the page has to be gone at its end, because something was said there.
     pub fn stands(&self) -> i32 {
         self.over
     }
@@ -771,7 +776,11 @@ impl Agent {
         let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + foot_air(r.y)) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         // It's as large as its words will be, and what is drawn is on its way there.
-        self.bubble_at = Rect::new((full.w - bubble_w) / 2, bottom - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
+        let pill = bottom - BOTTOM - foot;
+        // On a low screen, not all of it may fit above the foot of the page.
+        let under = talk.foot.map_or(pill, |y| y.max(crate::TOP + bubble_h + 12).min(pill));
+        self.stands_on = talk.foot.unwrap_or(bottom - PILL_MIDDLE);
+        self.bubble_at = Rect::new((full.w - bubble_w) / 2, under - rise - bubble_h, bubble_w, bubble_h);
         if self.bubble.get() == 0 || !shown {
             (self.bubble_w, self.bubble_h, self.swap) = (Ease::rest(bubble_w), Ease::rest(bubble_h), Ease::rest(256));
         }
@@ -805,7 +814,7 @@ impl Agent {
         let picked = talk.pick.and_then(|t| self.button(t));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
-        self.over = (bottom - PILL_MIDDLE - at.y) * (2 * self.bubble.get()).clamp(0, 256) / 256;
+        self.over = (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256;
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let lit = |in_bubble: bool| -> Vec<Glow> {
             let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);

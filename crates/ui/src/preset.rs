@@ -3,10 +3,11 @@
 use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
-    prim::{Align, Fill, Flow, Frame, Gap, Pad, Place, Pos, Size, Text, Tracks},
+    markdown::{blocks, mark, Block, Change, DONE, OPEN},
+    prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
-use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::Value;
 
 const MIN_BUTTON: i32 = 44;
@@ -47,6 +48,12 @@ pub fn roomy(width: i32) -> bool {
 /// What a card looks like, for one that isn't laid out like the others.
 pub fn card(roomy: bool) -> Frame {
     Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), ..Default::default() }
+}
+/// A round button this large, which leads to the end of a conversation.
+pub fn to_end(size: i32) -> Node {
+    let icon = Node::Icon(crate::Icon { name: "arrow-down".into(), color: "text".into(), size: 18, ..Default::default() });
+    let place = Place { height: Some(Size::Px(size)), ..Default::default() };
+    Node::Frame(Box::new(Frame { fill: Fill(vec!["raised".into()]), border: "edge".into(), radius: size, justify: Some(Align::Center), align: Some(Align::Center), place, children: vec![icon], ..Default::default() }))
 }
 fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
     Item { card: true, ..frame(Frame { gap: Gap(gap, gap), ..card(roomy) }, kids) }
@@ -97,6 +104,123 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         kids.push(row(Align::Baseline, both));
     }
     stack(10, kids)
+}
+
+fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
+    Item::new(Kind::Text(Cow::Owned(Text { spans, ..look })), Place::default())
+}
+
+fn sign<'a>(name: &str, color: &str) -> Item<'a> {
+    let look = Frame { place: Place { width: Some(Size::Px(18)), ..Default::default() }, ..Default::default() };
+    frame(look, vec![Item::new(Kind::Icon(Cow::Owned(Icon { name: name.into(), size: 14, color: color.into(), ..Default::default() })), Place::default())])
+}
+
+/// Columns of a table that say no more than this, in letters, are as wide as that.
+const SHORT: usize = 18;
+
+/// What a language model wrote.
+fn written<'a>(all: Vec<Block>) -> Item<'a> {
+    let size = |size| Text { size, bold: Some(true), ..Default::default() };
+    // Points stand closer to each other than parts do.
+    let mut parts: Vec<Item> = vec![];
+    let mut points: Vec<Item> = vec![];
+    for b in all {
+        if !matches!(b, Block::Point(..)) && !points.is_empty() {
+            parts.push(stack(6, core::mem::take(&mut points)));
+        }
+        parts.push(match b {
+            Block::Point(far, mark, s) => {
+                let mut mark = match mark.as_str() {
+                    DONE => sign("square-check", "good"),
+                    OPEN => sign("square", "muted"),
+                    _ => words(mark, 0, Tone::Muted),
+                };
+                mark.place.min = Some(Size::Px(18));
+                let both = Frame { flow: Flow::Row, gap: Gap(6, 6), align: Some(Align::Baseline), pad: Pad([0, 0, 0, far * 20]), ..Default::default() };
+                points.push(frame(both, vec![mark, wide(spans(s, Text::default()))]));
+                continue;
+            }
+            Block::Heading(deep, s) => {
+                let above = Frame { pad: Pad([if parts.is_empty() { 0 } else { 8 }, 0, 0, 0]), ..Default::default() };
+                frame(above, vec![spans(s, size(match deep { 1 => 20, 2 => 18, _ => 15 }))])
+            }
+            Block::Words(s) => spans(s, Text::default()),
+            Block::Quote(all) => {
+                let bar = Frame { fill: Fill(vec!["edge".into()]), radius: 2, place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
+                let both = Frame { flow: Flow::Row, gap: Gap(12, 12), color: "muted".into(), ..Default::default() };
+                frame(both, vec![frame(bar, vec![]), wide(written(all))])
+            }
+            Block::Code(language, s) => {
+                let look = Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([10, 12, 10, 12]), gap: Gap(4, 4), ..Default::default() };
+                let name = (!language.is_empty()).then(|| short(language, Tone::Muted));
+                frame(look, name.into_iter().chain([spans(s, Text { mono: true, ..Default::default() })]).collect())
+            }
+            Block::Diff(lines) => changes(lines),
+            Block::Table(rows) => {
+                let count = rows.first().map_or(1, Vec::len);
+                // A column of numbers or names is as wide as they are, and those that say more share the rest.
+                let long = |i: usize| rows.iter().filter_map(|r| r.get(i)).map(|s| s.iter().map(|s| s.text.chars().count()).sum::<usize>()).max().unwrap_or(0);
+                let mut columns: Vec<Size> = (0..count).map(|i| if long(i) <= SHORT { Size::Fit } else { Size::Fill((long(i) / SHORT).min(3) as i32) }).collect();
+                if columns.iter().all(|c| *c == Size::Fit) {
+                    columns[count - 1] = Size::Fill(1);
+                }
+                let mut cells = vec![];
+                for (i, row) in rows.into_iter().enumerate() {
+                    cells.extend(row.into_iter().map(|s| spans(s, Text { bold: (i == 0).then_some(true), ..Default::default() })));
+                    let mut below = line();
+                    below.place.col = Some(Cell(1, count as i32));
+                    cells.push(below);
+                }
+                frame(Frame { columns: Some(Tracks::Each(columns)), gap: Gap(8, 20), pad: Pad([4, 0, 4, 0]), ..Default::default() }, cells)
+            }
+            Block::Line => line(),
+        });
+    }
+    if !points.is_empty() {
+        parts.push(stack(6, points));
+    }
+    stack(10, parts)
+}
+
+/// What was added and removed: each line with its number, on a little of the colour that says which.
+fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
+    // Above the first there is nothing left out that anyone should know of.
+    if lines.first().is_some_and(|l| l.mark == '@' && l.text.iter().all(|s| s.text.is_empty())) {
+        lines.remove(0);
+    }
+    let numbered = lines.iter().any(|l| l.line.is_some());
+    let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
+    let kids = lines.into_iter().map(|l| {
+        let fill = match l.mark {
+            '+' => "good",
+            '-' => "bad",
+            _ => "",
+        };
+        // Which lines they are is quicker to see at the edge than by a colour behind the words.
+        let mut edge = Frame { place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
+        if !fill.is_empty() {
+            edge.fill = Fill(vec![fill.into()]);
+        }
+        let mut parts = vec![frame(edge, vec![])];
+        if l.mark == '@' {
+            let about: String = l.text.iter().map(|s| s.text.as_str()).collect();
+            parts.push(wide(code(format!("… {about}"), "muted")));
+        } else {
+            if numbered {
+                let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.line.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
+                n.place.width = Some(Size::Px(32));
+                parts.push(n);
+            }
+            let mut mark = code(l.mark.to_string(), match l.mark { '+' => "good", '-' => "bad", _ => "" });
+            mark.place.width = Some(Size::Px(8));
+            parts.push(mark);
+            parts.push(wide(spans(l.text, Text { mono: true, ..Default::default() })));
+        }
+        let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![format!("{fill}/4")]) };
+        let above = if l.mark == '@' { 6 } else { 0 };
+        frame(Frame { flow: Flow::Row, gap: Gap(8, 8), align: Some(Align::Start), pad: Pad([above, 12, above, 0]), fill, ..Default::default() }, parts)
+    });
+    frame(Frame { pad: Pad([6, 0, 6, 0]), ..Default::default() }, kids.collect())
 }
 
 /// How much a file holds, as people say it.
@@ -167,9 +291,15 @@ impl<'a> Ctx<'a> {
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
-            Node::Icon(i) => Item::new(Kind::Icon(i), i.place.clone()),
+            Node::Markdown { text, mark: words } => {
+                let mut all = blocks(text);
+                mark(&mut all, &words.to_lowercase());
+                written(all)
+            }
+            Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
+            Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
 
             Node::Column { children } => stack(GAP, all(children)),
             Node::Row { children } => {

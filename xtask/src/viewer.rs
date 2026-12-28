@@ -231,17 +231,21 @@ impl Viewer {
     /// Put the machine's pointer somewhere. The browser draws its own, so this
     /// only matters for clicks.
     fn point(&self, to: (i32, i32)) {
+        // The mouse tells at most 127 pixels at a time and keeps only a few such reports, so what
+        // is further has to go in steps. Otherwise the press comes before the pointer is there.
         let shift = |dx: i32, dy: i32| {
             let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
-            self.push(&mut vec![axis("x", dx), axis("y", dy)]);
+            let steps = (dx.abs().max(dy.abs()) + 249) / 250;
+            for i in 0..steps {
+                let part = |d: i32| d * (i + 1) / steps - d * i / steps;
+                self.push(&mut vec![axis("x", part(dx)), axis("y", part(dy))]);
+                thread::sleep(Duration::from_millis(8));
+            }
         };
         let mut at = self.mouse.lock().unwrap();
         // The mouse only reports movement, so find a known place first: the corner.
         let from = at.unwrap_or_else(|| {
-            for _ in 0..8 {
-                shift(-500, -500);
-                thread::sleep(Duration::from_millis(12));
-            }
+            shift(-4000, -4000);
             (0, 0)
         });
         if from != to {

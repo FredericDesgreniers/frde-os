@@ -50,6 +50,8 @@ pub struct Decoder {
     wheel: bool,
     filled: usize,
     pressed: bool,
+    /// The rest of what the last packet said.
+    more: [Option<Input>; 2],
 }
 
 unsafe fn wait(mask: u8, want: u8) -> bool {
@@ -110,6 +112,9 @@ impl Decoder {
 
     pub fn next(&mut self) -> Option<Input> {
         loop {
+            if let Some(i) = self.more.iter_mut().find_map(Option::take) {
+                return Some(i);
+            }
             let (b, mouse) = quiet(|| unsafe {
                 let r = &mut *RX.get();
                 (r.head != r.tail).then(|| {
@@ -138,20 +143,19 @@ impl Decoder {
         self.filled = 0;
         let [flags, x, y, z] = self.packet;
         let down = flags & 1 != 0;
-        if core::mem::replace(&mut self.pressed, down) != down {
-            return Some(if down { Input::Down } else { Input::Up });
-        }
-        // Four bits, with a sign.
-        let turned = ((z << 4) as i8 >> 4) as i32;
-        if self.wheel && turned != 0 {
-            return Some(Input::Wheel(turned));
-        }
-        if flags & 0xc0 != 0 {
-            return None;
-        }
+        let held = core::mem::replace(&mut self.pressed, down);
+        // A quick turn takes more than the four bits that a slow one needs, and has its sign in the eighth.
+        let turned = (z as i8) as i32;
+        // One packet can say all of it at once. It moved before it was pressed or let go.
+        self.more = [
+            (held != down).then_some(if down { Input::Down } else { Input::Up }),
+            (self.wheel && turned != 0).then_some(Input::Wheel(turned)),
+        ];
         let dx = x as i32 - ((flags as i32) << 4 & 0x100);
         let dy = y as i32 - ((flags as i32) << 3 & 0x100);
-        Some(Input::Move { dx, dy: -dy, held: down })
+        // Too far to say how far.
+        let known = flags & 0xc0 == 0;
+        (known && (dx, dy) != (0, 0)).then_some(Input::Move { dx, dy: -dy, held })
     }
 
     /// Left, Right, Home and End, with what is held down beside them.
@@ -207,6 +211,7 @@ impl Decoder {
             0x0e => Key::Backspace,
             0x0f if self.shift => Key::BackTab,
             0x0f => Key::Tab,
+            0x1c if self.shift => Key::Edit(Edit::Insert('\n')),
             0x1c => Key::Enter,
             0x3b..=0x44 => Key::F(code - 0x3a),
             0x1e if self.ctrl => Key::Edit(Edit::All),

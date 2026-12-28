@@ -53,6 +53,8 @@ pub enum Event {
     Drag(i32, i32),
     /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
     Pan(i32, i32, i32, i32),
+    /// Two fingers here spread, or a wheel turned with Ctrl held. A hundred is twice as close, and less than 0 is further away.
+    Zoom(i32, i32, i32),
     /// How large the page is, in its own units.
     Size(i32, i32),
     /// How many pixels of the display there are to a unit, across and down.
@@ -93,6 +95,7 @@ fn key(name: &str) -> Option<Key> {
     }
     Some(match name {
         "Enter" => Key::Enter,
+        "NewLine" => Key::Edit(Edit::Insert('\n')),
         "Backspace" => Key::Backspace,
         "Tab" => Key::Tab,
         "BackTab" => Key::BackTab,
@@ -138,6 +141,8 @@ pub struct Step {
     pub drawn: Option<Rect>,
     /// Where the texts are that can be typed in, if that changed.
     pub texts: Option<Vec<Rect>>,
+    /// Where the maps are, if that changed.
+    pub maps: Option<Vec<Rect>>,
     /// Where the caret is, with the room after it.
     pub caret: Rect,
     /// Whether the page is at its top, and at its end.
@@ -284,6 +289,7 @@ impl<D: BlockDevice> Machine<D> {
     }
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
+        let Some(event) = self.surface.streets(event, body) else { return Ok(()) };
         match event {
             Event::Online(on) => self.online = on,
             Event::Seen(seen) => self.seen = seen,
@@ -434,6 +440,8 @@ impl<D: BlockDevice> Machine<D> {
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
         (out.words, out.depth) = self.surface.take_words(up);
+        out.maps = self.surface.take_maps();
+        out.requests.extend(self.surface.requests(up));
         Ok(out)
     }
 }

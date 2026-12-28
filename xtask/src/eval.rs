@@ -298,6 +298,33 @@ fn tasks() -> Vec<Task> {
             let is = |i: usize, what: &str, done: bool| items[i]["what"].as_str().is_some_and(|w| w.to_lowercase() == what) && items[i]["done"] == done;
             is(0, "bread", false) && is(1, "milk", true) && is(2, "eggs", false) && items[3].is_null()
         }),
+        // Maps.
+        task("show me Paris, Lyon and Marseille on a map", vec![], |a| {
+            [(48.86, 2.35), (45.76, 4.84), (43.3, 5.37)].iter().all(|at| marks(&shown(a), *at))
+        }),
+        task(
+            "show Tokyo on this map",
+            vec![
+                json!({"do": "view.save", "name": "Trip", "tree": {"type": "column", "children": [{"type": "heading", "text": "Trip"}, {"type": "map", "center": [48.86, 2.35], "zoom": 12}]}}),
+                json!({"do": "view.open", "name": "Trip"}),
+            ],
+            |a| {
+                let near = |lat: f64, lon: f64| (lat - 35.68).abs() < 0.3 && (lon - 139.7).abs() < 0.3;
+                let moved = a.state.views.get("Trip").and_then(|v| v.maps.values().next()).is_some_and(|(to, _)| near(to.center.0, to.center.1));
+                moved || shown(a).iter().any(|n| matches!(n, Node::Map(m) if m.center.is_some_and(|[lat, lon]| near(lat, lon))))
+            },
+        ),
+        task("make an app with a map where I press a place to drop a pin there", vec![], |a| {
+            let Some(mut p) = Player::new(a) else { return false };
+            let mut action = None;
+            p.tree().walk(&mut |n| if let Node::Map(m) = n { action = Some(m.action.clone()) });
+            let Some(n) = action.filter(|a| a["do"] == fos_app::CALL).and_then(|a| a["n"].as_u64()) else { return false };
+            let r = p.app.input(&p.world, Input::Press(Press { n: Some(n as usize), place: Some((45.5, -73.6)), ..Default::default() }));
+            p.did(r);
+            let mut pins = 0;
+            p.tree().walk(&mut |n| if let Node::Map(m) = n { pins += m.markers.iter().filter(|m| m.at == [45.5, -73.6]).count() });
+            pins == 1 && p.fine
+        }),
         // The person's accounts, and tools of its own.
         task("when is my dentist appointment?", vec![], |a| {
             let said = a.said.to_lowercase();
@@ -395,6 +422,11 @@ fn ship() -> Vec<Value> {
     ]
 }
 
+/// Whether a map has a marker near this place.
+fn marks(nodes: &[&Node], (lat, lon): (f64, f64)) -> bool {
+    nodes.iter().any(|n| matches!(n, Node::Map(m) if m.markers.iter().any(|m| (m.at[0] - lat).abs() < 0.2 && (m.at[1] - lon).abs() < 0.2)))
+}
+
 /// A list from which the person has removed the first of six things.
 fn groceries() -> Vec<Value> {
     vec![
@@ -467,7 +499,7 @@ impl<'a> Player<'a> {
         if action["do"] == fos_app::CALL {
             let at = |i: usize| args.get(i).and_then(Value::as_i64).map(|v| v as i32);
             let form = args.first().and_then(Value::as_object).cloned().unwrap_or_default();
-            let press = Press { button: None, n: action["n"].as_u64().map(|n| n as usize), at: at(0).zip(at(1)), form };
+            let press = Press { button: None, n: action["n"].as_u64().map(|n| n as usize), at: at(0).zip(at(1)), place: None, form };
             let r = self.app.input(&self.world, Input::Press(press));
             self.did(r);
         } else {

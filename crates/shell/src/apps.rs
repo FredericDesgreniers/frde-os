@@ -8,7 +8,7 @@ use alloc::{
 };
 use fos_app::{Press, Program};
 use fos_harness::{Command, Live, State, View};
-use fos_ui::{Node, Tone};
+use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
 
 pub struct Shown {
@@ -77,7 +77,7 @@ impl Shown {
 
     /// The command for pressing something that calls a function of the app.
     /// `None` if the action is a command of its own.
-    pub fn press(&self, tree: &Node, action: &Value, fields: &BTreeMap<String, String>, at: Option<(i32, i32)>) -> Option<Command> {
+    pub fn press(&self, tree: &Node, action: &Value, fields: &BTreeMap<String, String>, at: Option<At>) -> Option<Command> {
         if action["do"] != fos_app::CALL {
             return None;
         }
@@ -91,7 +91,12 @@ impl Shown {
         });
         let typed = fields.iter().filter(|(k, _)| inputs.contains(k));
         let form = typed.map(|(k, v)| (k.to_string(), Value::from(v.as_str()))).collect();
-        let press = Press { button: button.filter(|_| at.is_none()), n: action["n"].as_u64().map(|n| n as usize), at, form };
+        let mut press = Press { button: button.filter(|_| at.is_none()), n: action["n"].as_u64().map(|n| n as usize), form, ..Default::default() };
+        match at {
+            Some(At::Canvas(x, y)) => press.at = Some((x, y)),
+            Some(At::Map(lat, lon)) => press.place = Some((lat, lon)),
+            None => {}
+        }
         Some(Command::AppPress { name: self.name.clone(), press })
     }
 }

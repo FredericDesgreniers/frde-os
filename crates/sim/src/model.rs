@@ -240,11 +240,11 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
 }
 
 /// Writes a secret and erases it in the same breath, after so much else that
-/// it may not all fit in the log.
+/// it may not all fit in the log. With less than ten large files it always does.
 fn regret(rng: &mut Rng) -> String {
     // A name of its own: in a long life the others are nearly always being erased.
     let path = format!("secret {:x}", rng.next());
-    let mut commands: Vec<Value> = (0..rng.below(28)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
+    let mut commands: Vec<Value> = (0..10 + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
     commands.push(json!({"do": "file.write", "path": path, "content": format!("{} was a mistake", word(rng))}));
     commands.push(json!({"do": "file.read", "path": path}));
     commands.push(json!({"do": "file.erase", "path": path}));
@@ -263,7 +263,7 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(69) {
+    match rng.below(71) {
         48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
         50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
         51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
@@ -278,8 +278,10 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         58 => json!({"do": "plan", "text": "go on"}),
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
+        69 | 70 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
         63 => match rng.below(6) {
             0 => json!({"do": "account.skip", "account": "google"}),
+            1 => json!({"do": "notice", "text": format!("Look at {path}")}),
             n => json!({"do": "tour", "on": n % 3 > 0}),
         },
         // What was sent stays on the disk, so it's not all of the word. The site gives back the rest.
@@ -328,7 +330,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         15 | 16 => json!({"do": "web.request", "url": "a.test", "save": (*rng.pick(&[None, Some(&path)]))}),
         20 | 21 => {
             let bad = *rng.pick(&["", "", "nope()", "while (1) {}", "("]);
-            let code = format!("let state = {{n: 0}}; let every = 300; function tick() {{ state.n++; {bad} }} function key(k) {{ state.k = k }} function event(e) {{ if (e.type == 'timer') os({{do: 'file.write', path: 'f1', content: 'x'}}) }} function view() {{ return [{{type: 'button', label: 'go', action: () => {{ state.n = 0 }}}}, {{type: 'canvas', width: 9999 - {}, height: 90, shapes: [{{line: [-5, 1, 999999, state.n], color: 'red'}}, {{circle: [5, 5, 99999]}}], action: (x, y) => {{ state.x = x }}}}] }}", rng.below(2) * 9000);
+            let code = format!("let state = {{n: 0}}; let every = 300; function tick() {{ state.n++; {bad} }} function key(k) {{ state.k = k }} function event(e) {{ if (e.type == 'timer') os({{do: 'file.write', path: 'f1', content: 'x'}}) }} function view() {{ return [{{type: 'button', label: 'go', action: () => {{ state.n = 0 }}}}, {{type: 'canvas', width: 9999 - {}, height: 90, shapes: [{{line: [-5, 1, 999999, state.n], color: 'red'}}, {{circle: [5, 5, 99999]}}], action: (x, y) => {{ state.x = x }}}}, {{type: 'map', center: [48.86, 2.35 + state.n % 2], action: (lat, lon) => {{ state.x = lat }}}}] }}", rng.below(2) * 9000);
             json!({"do": "view.save", "name": *rng.pick(&["v", "app"]), "code": code})
         }
         22 => json!({"do": "view.open", "name": "app"}),
@@ -338,17 +340,55 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
     }
 }
 
+/// A map with anything on it, at places that may not be there.
+fn map(rng: &mut Rng, w: &dyn Fn(&mut Rng) -> String) -> Value {
+    fn at(rng: &mut Rng) -> [f64; 2] {
+        // Some are at the edges of the world, and few are outside of it.
+        let odd = if rng.below(20) == 0 { 91.0 } else { 1e-300 };
+        [*rng.pick(&[0.0, 48.85, 48.86, -33.9, 90.0, -90.0, 85.06, odd]), *rng.pick(&[0.0, 2.35, 2.36, 151.2, 180.0, -180.0, 179.9999])]
+    }
+    let action = json!({"do": "timer.set", "secs": 5, "label": "x"});
+    let markers: Vec<_> = (0..rng.below(6)).map(|_| json!({"at": at(rng), "label": format!("{}!", w(rng)), "icon": *rng.pick(&["", "house"]), "color": *rng.pick(&["", "red", "blue/20"]), "action": if rng.below(2) == 0 { action.clone() } else { Value::Null }})).collect();
+    let shapes: Vec<_> = (0..rng.below(4)).map(|_| match rng.below(2) {
+        0 => json!({"path": (0..2 + rng.below(9)).map(|_| at(rng)).collect::<Vec<_>>(), "color": "blue/50", "width": *rng.pick(&[None, Some(0.0), Some(4.5), Some(100.0)])}),
+        _ => { let [lat, lon] = at(rng); json!({"circle": [lat, lon, *rng.pick(&[0.0, 500.0, 2e7])], "color": "good/30"}) }
+    }).collect();
+    let mut m = json!({"type": "map", "markers": markers, "shapes": shapes});
+    if rng.below(2) == 0 {
+        m["center"] = json!(at(rng));
+    }
+    if rng.below(2) == 0 {
+        m["zoom"] = json!(*rng.pick(&[0.0, 1.5, 14.0, 20.0]));
+    }
+    if rng.below(2) == 0 {
+        m["action"] = action;
+    }
+    m
+}
+
 /// A page with a box that scrolls both ways, full of things to press and type in,
-/// and with more below it.
-pub fn scrolling() -> Value {
+/// and with more below it. With a foot, it's also read from its end.
+pub fn scrolling(foot: bool) -> Value {
     let row = |r: usize| json!({"type": "row", "children": (0..12).map(|c| match (r + c) % 3 {
         0 => json!({"type": "input", "name": format!("i{r}-{c}"), "width": 150}),
         _ => json!({"type": "box", "width": 150, "height": 60, "fill": "card", "label": "Go", "action": {"do": "timer.set", "secs": 5, "label": "x"}}),
     }).collect::<Vec<_>>()});
-    json!({"type": "box", "children": [
+    let mut page = json!({"type": "box", "children": [
         {"type": "box", "scroll": 2000, "height": 500, "children": (0..12).map(row).collect::<Vec<_>>()},
+        {"type": "map", "height": 200, "center": [48.86, 2.35], "markers": [{"at": [48.86, 2.35], "label": "Here", "action": {"do": "timer.set", "secs": 5, "label": "x"}}]},
         {"type": "box", "height": 2000, "fill": "card"},
-    ]})
+    ]});
+    if foot {
+        page["follow"] = json!("talk");
+        page["children"].as_array_mut().unwrap().extend([
+            json!({"type": "markdown", "text": "Some `code`:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```"}),
+            json!({"type": "box", "foot": true, "gap": 8, "pad": 8, "fill": "surface", "children": [
+                {"type": "input", "name": "text", "lines": 6, "send": true},
+                {"type": "button", "label": "Send", "primary": true, "action": {"do": "timer.set", "secs": 5, "label": "{{text}}"}}
+            ]}),
+        ]);
+    }
+    page
 }
 
 /// Random component trees, some of them invalid or absurd.
@@ -387,6 +427,9 @@ pub fn tree(rng: &mut Rng, depth: u32) -> Value {
     }
 }
 
+/// What Markdown is made of.
+const MARKS: [&str; 24] = ["*", "**", "_", "`", "```", "```diff\n@@ -1 +1 @@\n", "```rust\n", "\n", "\n\n", " ", "- ", "- [x] ", "9999. ", "> ", "|", "\n|-|-|\n", "[", "](", ")", "\\", "~~", "# ", "\n---\n", "\t"];
+
 /// A primitive with any of its properties, most of which make no sense together.
 fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value {
     fn any(rng: &mut Rng, of: &[Value]) -> Value {
@@ -397,12 +440,17 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
     let cells = [json!(1), json!(3), json!([2, 3]), json!([1, 7]), json!([400, 400]), json!(0)];
     let tracks = [json!(1), json!(7), json!(400), json!([40, "fill", "fit"]), json!({"count": 24, "size": 20}), json!({"min": 100}), json!(["20%", "2fr"])];
     let colors = [json!("accent"), json!("card"), json!("blue/20"), json!("#ffffff"), json!("red"), json!("")];
-    let mut n = match rng.below(if depth > 9 { 4 } else { 9 }) {
+    let mut n = match rng.below(if depth > 9 { 5 } else { 10 }) {
+        4 => {
+            let text: String = (0..rng.below(20)).map(|_| if rng.below(3) == 0 { w(rng) } else { rng.pick(&MARKS).to_string() }).collect();
+            json!({"type": "markdown", "text": text, "mark": (*rng.pick(&["", "a", "piece of", "漢"]))})
+        }
         0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
-        3 => match rng.below(3) {
+        3 => match rng.below(4) {
+            2 => map(rng, w),
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
-            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5)}),
+            1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5), "send": rng.below(2) == 0, "focus": rng.below(3) == 0}),
             _ => {
                 let mut shapes = vec![
                     json!({"text": w(rng), "at": [rng.below(900), 9]}), json!({"text": w(rng), "at": [rng.below(900), 9]}),
@@ -422,7 +470,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
-                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)])] {
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {
                     f[key] = any(rng, all);
                 }

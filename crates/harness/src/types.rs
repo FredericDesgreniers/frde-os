@@ -1,9 +1,10 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use fos_app::{Change, Input, Press};
-use fos_ui::Node;
+use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
 
 pub const MAX_PATH: usize = 120;
+pub const MAX_NOTICE: usize = 300;
 pub const MAX_TIMERS: usize = 64;
 /// Places to look at the machine, such as tabs of a browser.
 pub const MAX_SCREENS: usize = 16;
@@ -20,6 +21,10 @@ pub const MAX_WORK: u64 = 45_000_000;
 pub const LAST_WORK: u64 = 28_000_000;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
+/// Addresses of the person's threads in T3 Code. Our services know them, and no website is behind them.
+pub const T3: &str = "t3://";
+/// How long a request that watches waits before it leaves, so that news comes at most this often.
+pub const WATCH_GAP_MS: u64 = 250;
 /// Bytes of results that a request keeps, to show and to read again. The oldest are shortened first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
 /// Characters of one thing that the model is shown, unless it asks for more, and the most
@@ -63,6 +68,10 @@ pub struct Web {
     /// Sign in with this account. Only its name is ever here, never what proves it.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
+    /// For an app: the answer may take as long as it likes, until there is something new.
+    /// It takes the place of an earlier one with the same `tag`.
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
+    pub watch: bool,
 }
 fn get() -> String {
     "GET".into()
@@ -226,6 +235,16 @@ pub enum Command {
         #[json(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
+    /// Move a map that is on a view. Without a `zoom` it stays as close as it is.
+    #[json(rename = "map.move")]
+    MapMove {
+        name: String,
+        #[json(default = "map", skip_serializing_if = "is_map")]
+        map: String,
+        center: (f64, f64),
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        zoom: Option<f64>,
+    },
     #[json(rename = "view.delete")]
     ViewDelete { name: String },
     /// Press a key in an app.
@@ -267,6 +286,9 @@ pub enum Command {
     /// Hand a message to the outside world. Can't be undone or safely repeated.
     #[json(rename = "message.send")]
     MessageSend { to: String, body: String },
+    /// Tell the person about something, wherever they are.
+    #[json(rename = "notice")]
+    Notice { text: String },
     #[json(rename = "web.request")]
     Web(Web),
     #[json(rename = "power")]
@@ -393,10 +415,12 @@ impl Command {
             AppInstall { name } => format!("Install {name}"),
             ViewOpen { name, .. } => format!("Open the view {name}"),
             ViewDelete { name } => format!("Delete the view {name}"),
+            MapMove { name, center, .. } => format!("{name}: move the map to {}, {}", center.0, center.1),
             ThemeSet { name } => format!("Use the {name} theme"),
             Tour { on: true } => "Start the tour".into(),
             Tour { on: false } => "End the tour".into(),
             MessageSend { to, body } => format!("Send a message to {to}: {body}"),
+            Notice { text } => format!("Say: {text}"),
             Web(w) => w.describe(),
             Power { reboot: true } => "Restart the computer".into(),
             Power { reboot: false } => "Shut the computer down".into(),
@@ -418,9 +442,10 @@ impl Web {
         let site = site.rsplit('@').next().unwrap_or(site);
         site.strip_prefix("www.").unwrap_or(site)
     }
-    /// Only asks for something, so doing it twice is harmless.
+    /// Doing it twice is harmless: it only asks for something, or T3 Code knows
+    /// it by its `id` and does it once.
     pub fn repeatable(&self) -> bool {
-        matches!(self.method.as_str(), "GET" | "HEAD")
+        matches!(self.method.as_str(), "GET" | "HEAD") || (self.method == "PUT" && self.url.starts_with(T3))
     }
 }
 
@@ -443,6 +468,10 @@ impl EffectKind {
             EffectKind::Web(w) => w.repeatable(),
             _ => false,
         }
+    }
+    /// Waits for something new, which can take forever.
+    pub fn watches(&self) -> bool {
+        matches!(self, EffectKind::Web(w) if w.watch)
     }
     pub fn needs_network(&self) -> bool {
         !matches!(self, EffectKind::Power { .. })
@@ -564,6 +593,14 @@ pub enum Body {
     ScreenOpened,
     ScreenClosed,
     ViewDeleted { name: String },
+    /// Where a map on a view looks now, and where it did by itself.
+    MapMoved {
+        name: String,
+        #[json(default = "map", skip_serializing_if = "is_map")]
+        map: String,
+        to: Look,
+        home: Look,
+    },
     ThemeChanged { name: String },
     /// Someone new is shown around from the start, or that is over.
     Tour { on: bool },
@@ -597,6 +634,8 @@ pub enum Body {
         of: Vec<String>,
     },
     EffectResolved { id: u64, again: bool },
+    /// Something that the person should know, from whoever did this.
+    Noticed { text: String },
     /// Everything, or what is named, went back to how it was after event `to`, at
     /// that time. The events before this one, in the same batch, did it.
     /// For what came back, `back` has the event that had made it what it is again.
@@ -622,6 +661,32 @@ pub enum Body {
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     Erased { path: String },
+}
+
+/// What is in the middle of a map, and how close it is.
+#[derive(Clone, Copy, Debug, PartialEq, ToJson, FromJson)]
+pub struct Look {
+    pub center: (f64, f64),
+    pub zoom: f64,
+}
+
+impl From<Spot> for Look {
+    fn from(s: Spot) -> Look {
+        Look { center: (s.lat, s.lon), zoom: s.zoom }
+    }
+}
+impl From<Look> for Spot {
+    fn from(l: Look) -> Spot {
+        Spot { lat: l.center.0, lon: l.center.1, zoom: l.zoom }.tidy()
+    }
+}
+
+/// What a map is called that has no name.
+fn map() -> String {
+    "map".into()
+}
+fn is_map(name: &str) -> bool {
+    name == "map"
 }
 
 impl Event {

@@ -29,7 +29,7 @@ pub(crate) fn icon(name: &str, size: i32) -> Vec<u8> {
 }
 
 /// Sine and cosine of degrees, times 4096.
-fn turn(degrees: i32) -> (i64, i64) {
+pub(crate) fn turn(degrees: i32) -> (i64, i64) {
     let sine = |d: i32| {
         let d = d.rem_euclid(360);
         let (d, sign) = if d >= 180 { (d - 180, -1) } else { (d, 1) };

@@ -1198,7 +1198,7 @@ test = "crates/sim/tests/screen.rs undo_has_room_beside_every_answer"
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
 file = "crates/ui/src/arrange.rs"
-code = "width + dots > r.w << 6 && text.pop().is_some()"
+code = "used > r.w << 6"
 without = "false"
 test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"
 
@@ -1355,6 +1355,164 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# Maps
+
+[[rule]]
+rule = "The name of the map's newest edition can't lead anywhere else"
+file = "crates/effects/src/lib.rs"
+code = "plain.then(|| start.into())"
+without = "(plain || true).then(|| start.into())"
+test = "crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere"
+
+[[rule]]
+rule = "Nothing about maps follows a redirect"
+file = "crates/effects/src/lib.rs"
+code = "Request { only_here: true, ..Request::get(&url) }"
+without = "Request::get(&url)"
+test = "crates/sim/tests/effects.rs a_map_follows_nobody"
+
+[[rule]]
+rule = "How much work it is to draw a tile of a map is limited, whatever is in it"
+file = "crates/ui/src/ink.rs"
+code = "self.work == 0"
+without = "false"
+test = "crates/sim/tests/worst.rs a_tile_only_takes_so_much_work"
+
+[[rule]]
+rule = "All tiles of all maps on a page only take so much work together"
+file = "crates/ui/src/maps.rs"
+code = "*work -= most - ink.work"
+without = "()"
+test = "crates/sim/tests/worst.rs a_picture_only_takes_so_much_work"
+
+[[rule]]
+rule = "What is kept of all maps on a page together is at most two screens"
+file = "crates/ui/src/maps.rs"
+code = "takes <= room"
+without = "true"
+test = "crates/sim/tests/worst.rs maps_on_top_of_each_other_share_the_room"
+
+[[rule]]
+rule = "What is kept of a map is never larger than the screen, however large a view makes it"
+file = "crates/ui/src/maps.rs"
+code = "long.min(room)"
+without = "long"
+test = "crates/sim/tests/worst.rs a_picture_is_never_larger_than_the_screen"
+
+[[rule]]
+rule = "The shapes on a map only take so much work to draw, whatever way they go"
+file = "crates/ui/src/geo.rs"
+code = "takes > *work"
+without = "false"
+test = "crates/sim/tests/worst.rs shapes_only_take_so_much_work"
+
+[[rule]]
+rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
+file = "crates/ui/src/geo.rs"
+code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS"
+without = "0.0"
+test = "crates/sim/tests/worst.rs shapes_only_take_so_much_work"
+
+[[rule]]
+rule = "Of thousands of names on a map, only the first are ever kept"
+file = "crates/ui/src/maps.rs"
+code = "self.names.len() >= 2 * TRIED"
+without = "false"
+test = "crates/sim/tests/worst.rs only_the_first_names_are_kept"
+
+[[rule]]
+rule = "The pictures of names on maps only take so much memory together"
+file = "crates/ui/src/maps.rs"
+code = "self.sprite_room > SPRITE_ROOM"
+without = "false"
+test = "crates/sim/tests/worst.rs pictures_of_names_only_take_so_much"
+
+[[rule]]
+rule = "What is left out of a tile of a map doesn't keep its memory"
+file = "crates/map/src/tile.rs"
+code = "tile.labels.shrink_to_fit()"
+without = "()"
+test = "crates/map/tests/tiles.rs a_tile_weighs_what_it_keeps"
+
+[[rule]]
+rule = "Tiles that are on the screen don't push each other out, or they would be asked for forever"
+file = "crates/map/src/atlas.rs"
+code = "!self.wanted.contains(k)"
+without = "true"
+test = "crates/map/tests/tiles.rs what_is_on_the_screen_does_not_push_itself_out"
+
+[[rule]]
+rule = "Long values in a tile of a map aren't read, because everything in it can share them"
+file = "crates/map/src/tile.rs"
+code = "v.len() <= LONGEST_VALUE"
+without = "true"
+test = "crates/map/tests/tiles.rs what_many_things_share_is_short"
+
+[[rule]]
+rule = "How many points a tile of a map can have is limited"
+file = "crates/map/src/tile.rs"
+code = "self.points.len() > MOST_POINTS"
+without = "false"
+test = "crates/map/tests/tiles.rs a_tile_can_only_cost_so_much"
+
+[[rule]]
+rule = "Where a map is goes into the log once a hand lets go of it, not all the way there"
+file = "crates/shell/src/travel.rs"
+code = "h.still_ms < REST_MS || busy || send.is_some()"
+without = "h.still_ms < REST_MS && !busy && false || send.is_some()"
+test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
+
+[[rule]]
+rule = "Pulling a map along isn't a press on what is under it"
+file = "crates/shell/src/travel.rs"
+code = "self.travel.pulls.take().map(|p| p.far)"
+without = "self.travel.pulls.take().map(|p| p.far && false)"
+test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
+
+[[rule]]
+rule = "Nothing on a map can be pressed beyond its edge"
+file = "crates/ui/src/geo.rs"
+code = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28).intersect(&r)"
+without = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28)"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+# Threads of T3 Code
+
+[[rule]]
+rule = "What T3 Code should do has a name, by which it's done once"
+file = "crates/t3/src/ask.rs"
+code = 'body["id"].as_str().filter(plain)'
+without = 'Some(body["id"].as_str().unwrap_or("nameless"))'
+test = "crates/sim/tests/t3.rs asks_that_make_no_sense"
+
+[[rule]]
+rule = "Only what T3 Code does once is sent again by itself"
+file = "crates/harness/src/types.rs"
+code = "self.url.starts_with(T3)"
+without = "(self.url.starts_with(T3) || true)"
+test = "crates/sim/tests/t3.rs only_threads_are_told_again"
+
+[[rule]]
+rule = "Only threads can be watched, because a website could hold on to us"
+file = "crates/harness/src/runtime.rs"
+code = 'w.method == "GET" && w.url.starts_with(T3)'
+without = 'w.method == "GET"'
+test = "crates/sim/tests/t3.rs watching"
+
+[[rule]]
+rule = "What isn't encrypted only goes to where nobody can read along"
+file = "crates/t3/src/trust.rs"
+code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip))"
+without = "true"
+test = "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private"
+
+[[rule]]
+rule = "A sign-in to T3 Code is only good together with our key"
+file = "crates/t3/src/trust.rs"
+code = 'answer["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop"))'
+without = "true"
+test = "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused"
 
 [[rule]]
 rule = "A small page can't show so much that it doesn't fit in memory"

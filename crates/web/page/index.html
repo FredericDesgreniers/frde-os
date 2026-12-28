@@ -126,6 +126,7 @@ async function start() {
       placeField();
       reach();
     }
+    else if (data.maps) maps = data.maps;
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.open) open(data.open, "_blank", "noopener");
@@ -319,6 +320,7 @@ addEventListener("keydown", (e) => {
   }
   if (e.ctrlKey || e.metaKey) return;
   if (e.key === "Tab") send({ key: e.shiftKey ? "BackTab" : "Tab" });
+  else if (e.key === "Enter" && e.shiftKey) send({ key: "NewLine" });
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
   // That was sent, and a phone's keyboard would only cover what comes of it.
@@ -330,7 +332,12 @@ const type = (text) => {
 };
 addEventListener("paste", (e) => {
   if (warning.open) return;
-  type(e.clipboardData.getData("text"));
+  // Lines stay lines where there can be some, and Shift+Enter never sends what is there so far.
+  const lines = e.clipboardData.getData("text").trimEnd().split(/\r?\n/);
+  lines.forEach((l, i) => {
+    if (i) send({ key: "NewLine" });
+    for (const c of l.replaceAll("\t", "  ")) send({ key: c });
+  });
   e.preventDefault();
 });
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
@@ -462,27 +469,35 @@ const place = (e) => {
 // Where the machine has texts to type in. It works elsewhere, and a phone only
 // shows its keyboard if we ask during the tap, so we have to know this before.
 let texts = [], caret = [0, 0, 0, 0], ends = [true, true];
-const isText = (x, y) => texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
+const among = (all) => (x, y) => all.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
+const isText = (x, y) => among(texts)(x, y);
+// Where the machine shows maps. One finger moves those in every direction, and two bring them closer.
+let maps = [];
+const isMap = (x, y) => among(maps)(x, y);
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch, flung;
 /** After a finger lets go, what it moved goes on at that speed, ever slower. */
-function fling({ at, across, trail }) {
+function fling({ at, trail = [] }) {
   const now = performance.now(), recent = trail.filter(([t]) => now - t < 80);
   if (recent.length < 2) return;
   // Pixels in a millisecond.
-  let speed = recent.reduce((sum, [, d]) => sum + d, 0) / Math.max(16, now - recent[0][0]);
-  let last = now, left = 0;
+  const speed = [1, 2].map((i) => recent.reduce((sum, one) => sum + one[i], 0) / Math.max(16, now - recent[0][0]));
+  const fast = () => Math.max(...speed.map(Math.abs)), left = [0, 0];
+  let last = now;
   const step = (time) => {
     const ms = Math.min(50, Math.max(0, time - last));
     last = time;
-    left += speed * ms;
-    speed *= 0.998 ** ms;
-    const whole = Math.trunc(left);
-    left -= whole;
-    if (whole) send({ pan: [...at, across ? whole : 0, across ? 0 : whole] });
-    flung = Math.abs(speed) > 0.03 ? requestAnimationFrame(step) : undefined;
+    const whole = speed.map((one, i) => {
+      left[i] += one * ms;
+      speed[i] *= 0.998 ** ms;
+      const whole = Math.trunc(left[i]);
+      left[i] -= whole;
+      return whole;
+    });
+    if (whole[0] || whole[1]) send({ pan: [...at, ...whole] });
+    flung = fast() > 0.03 ? requestAnimationFrame(step) : undefined;
   };
-  if (Math.abs(speed) > 0.15) flung = requestAnimationFrame(step);
+  if (fast() > 0.15) flung = requestAnimationFrame(step);
 }
 const NOWHERE = [-1, -1];
 for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
@@ -507,7 +522,7 @@ screen.addEventListener("pointerdown", (e) => {
   touch = undefined;
   if (!off.hidden) return;
   if (e.pointerType === "touch") {
-    touch = { x: e.clientX, y: e.clientY, moved: false };
+    touch = { x: e.clientX, y: e.clientY, moved: false, free: isMap(...place(e)) };
     send({ touch: place(e) });
   } else if (e.button === 0) {
     screen.setPointerCapture(e.pointerId);
@@ -523,14 +538,41 @@ screen.addEventListener("pointermove", (e) => {
   }
   if (e.pointerType !== "touch" || !e.isPrimary || !touch) return;
   const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
+  if (spread) return Object.assign(touch, { x: e.clientX, y: e.clientY, trail: [] });
   if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
   // A finger is never quite straight, so the way it starts is the way it scrolls.
   const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
   const at = touch.at ?? place(e);
-  const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), across ? dx : dy]];
+  const by = touch.free ? [dx, dy] : across ? [dx, 0] : [0, dy];
+  const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), ...by]];
   // What was rounded off counts the next time, or what it moves would fall behind.
-  touch = { x: touch.x - dx, y: touch.y - dy, moved: true, across, at, trail };
-  if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
+  touch = { ...touch, x: touch.x - dx, y: touch.y - dy, moved: true, across, at, trail };
+  if (by[0] || by[1]) send({ pan: [...at, ...by] });
+});
+// Two fingers on a map are for the map. Anywhere else they are for the browser, and also once it's
+// closer itself, or there would be no way back. How far apart they were, and what was between them.
+let spread;
+const between = ({ touches: [a, b] }) => ({
+  far: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+  at: place({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 }),
+});
+screen.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 2 || !touch?.free || visualViewport?.scale > 1.01) return;
+  e.preventDefault();
+  spread = between(e);
+  touch.moved = true;
+}, { passive: false });
+screen.addEventListener("touchmove", (e) => {
+  if (!spread || e.touches.length !== 2) return;
+  e.preventDefault();
+  const { far, at } = between(e), by = Math.round(100 * Math.log2(far / spread.far));
+  if (by) send({ zoom: [...at, by] });
+  if (at[0] !== spread.at[0] || at[1] !== spread.at[1]) send({ pan: [...at, spread.at[0] - at[0], spread.at[1] - at[1]] });
+  // What was rounded off counts the next time.
+  spread = { far: by ? spread.far * 2 ** (by / 100) : spread.far, at };
+}, { passive: false });
+for (const end of ["touchend", "touchcancel"]) screen.addEventListener(end, (e) => {
+  if (e.touches.length < 2) spread = undefined;
 });
 // After a tap, the browser would take the focus from what we just gave it to.
 screen.addEventListener("mousedown", (e) => off.hidden && e.preventDefault());
@@ -563,16 +605,25 @@ function typeAt(at) {
 const less = matchMedia("(prefers-reduced-motion: reduce)");
 const calm = () => send({ calm: less.matches });
 less.addEventListener("change", calm);
-let turned = [0, 0];
+let turned = [0, 0], closer = 0;
 screen.addEventListener("wheel", (e) => {
-  // Two fingers that spread on a trackpad are for the browser.
-  if (e.ctrlKey) return;
   const step = [1, 20, 400][e.deltaMode];
+  // Two fingers that spread on a trackpad are for the browser, except on a map.
+  if (e.ctrlKey) {
+    const at = place(e);
+    if (!isMap(...at)) return;
+    e.preventDefault();
+    closer += Math.max(-50, Math.min(50, -1.5 * e.deltaY * step));
+    const by = Math.trunc(closer);
+    closer -= by;
+    if (by) send({ zoom: [...at, by] });
+    return;
+  }
   turned = [turned[0] + e.deltaX * step, turned[1] + e.deltaY * step];
   const whole = turned.map(Math.trunc);
   turned = turned.map((t, i) => t - whole[i]);
   if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
-}, { passive: true });
+}, { passive: false });
 
 /** Who zoomed in moves along a line with one finger, as everywhere else, and past the end of the page to what is below. */
 function reach() {

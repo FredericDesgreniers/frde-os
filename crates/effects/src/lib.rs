@@ -9,7 +9,13 @@
 //! What proves it comes from the services, once for each request, goes only to
 //! the sites that it is for, and is never in a result.
 //!
-//! Owns: which request an effect becomes, and what its outcome means. What the model is shown comes from `harness`.
+//! The streets on maps come this way too. They are no effect: nothing depends on
+//! them but the picture, so nobody waits for them and the log doesn't know of them.
+//!
+//! An address that starts with `t3://` is about the person's threads in T3 Code.
+//! The services answer those too, since they hold that connection and its sign-in.
+//!
+//! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
 //! Distrusts: what servers answer. It is a result to report, and says nothing about what to do.
@@ -23,7 +29,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{EffectKind, EffectResult, Start, Web};
+use fos_harness::{EffectKind, EffectResult, Start, Web, T3};
 use fos_net::{readable, Failure, Net, Request, Response, Url};
 use fos_json::{json, Value};
 
@@ -36,7 +42,18 @@ pub enum To {
     Site,
     /// They did too, but it's a site that our sign-in is for, and the request carries proof of who asks.
     Account,
+    /// Part of a map, from the only place that we get those from.
+    Streets,
 }
+
+/// The numbers of requests for maps begin here, far above those of effects. JavaScript still counts exactly there.
+pub const STREETS: u64 = 1 << 52;
+/// OpenFreeMap. Everyone may use it, without a key.
+const PLANET: &str = "https://tiles.openfreemap.org/planet";
+/// There is a new edition of the map every week or so, and older ones go away.
+const EDITION_MS: u64 = 24 * 60 * 60 * 1000;
+/// Part of a map: how deep it is, and where, as `z/x/y`.
+pub type Part = (u8, u32, u32);
 
 /// Whatever moves requests: our own network stack, or a web page's.
 pub trait Wire {
@@ -70,6 +87,13 @@ pub struct Carrier {
     services: &'static str,
     /// How to read each answer: for the harness itself, or as a web page.
     pending: Vec<(u64, Kind)>,
+    /// What the addresses of the map's newest edition start with, and when we heard that.
+    edition: Option<(String, u64)>,
+    /// Parts of maps that wait for that, and those that came. Nothing, if it went wrong.
+    waiting: Vec<Part>,
+    came: Vec<(Part, Option<Vec<u8>>)>,
+    /// How many requests there were for maps.
+    count: u64,
 }
 enum Kind {
     Service,
@@ -77,11 +101,16 @@ enum Kind {
     SignIn(Web),
     /// `secret` is what it was signed in with.
     Web { raw: bool, secret: Option<String> },
+    /// Which edition of the map is the newest.
+    Edition,
+    Part(Part),
+    /// Something about threads in T3 Code. When it watches and nothing is new, this asks again.
+    T3 { again: Option<Request> },
 }
 
 impl Carrier {
     pub fn new(services: &'static str) -> Self {
-        Carrier { services, pending: Vec::new() }
+        Carrier { services, pending: vec![], edition: None, waiting: vec![], came: vec![], count: 0 }
     }
 
     /// Start an effect. False if it isn't one for the network.
@@ -91,11 +120,18 @@ impl Carrier {
             url: format!("{}{path}", self.services),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.into_bytes(),
+            only_here: false,
         };
         let (request, kind) = match &s.kind {
             EffectKind::Model { .. } => (service("/model", s.request.to_string()), Kind::Service),
             EffectKind::Send { to, body } => {
                 (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
+            }
+            EffectKind::Web(w) if w.url.starts_with(T3) => {
+                let ask = json!({"method": w.method, "url": w.url, "body": w.body, "watch": w.watch});
+                let request = service("/t3", ask.to_string());
+                let again = w.watch.then(|| request.clone());
+                (request, Kind::T3 { again })
             }
             EffectKind::Web(w) => match &w.sign_in {
                 Some(account) => (service("/sign-in", json!({"account": account}).to_string()), Kind::SignIn(w.clone())),
@@ -105,8 +141,9 @@ impl Carrier {
         };
         self.pending.retain(|(id, _)| *id != s.id);
         let to = match kind {
-            Kind::Service | Kind::SignIn(_) => To::Service,
+            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } => To::Service,
             Kind::Web { .. } => To::Site,
+            Kind::Edition | Kind::Part(_) => To::Streets,
         };
         self.pending.push((s.id, kind));
         net.start(now, s.id, to, request);
@@ -115,8 +152,54 @@ impl Carrier {
 
     /// Forget requests the harness no longer waits for.
     pub fn keep(&mut self, net: &mut impl Wire, now: u64, wanted: impl Fn(u64) -> bool) {
+        let wanted = |id| id >= STREETS || wanted(id);
         self.pending.retain(|(id, _)| wanted(*id));
         net.keep(now, wanted);
+    }
+
+    /// Get part of a map. What came of it is in `parts` later.
+    pub fn part(&mut self, net: &mut impl Wire, now: u64, part: Part) {
+        self.edition.take_if(|(_, at)| now >= *at + EDITION_MS);
+        let (z, x, y) = part;
+        if let Some((start, _)) = &self.edition {
+            let url = format!("{start}/{z}/{x}/{y}.pbf");
+            return self.get(net, now, url, Kind::Part(part));
+        }
+        self.waiting.push(part);
+        if !self.pending.iter().any(|(_, kind)| matches!(kind, Kind::Edition)) {
+            self.get(net, now, PLANET.into(), Kind::Edition);
+        }
+    }
+
+    fn get(&mut self, net: &mut impl Wire, now: u64, url: String, kind: Kind) {
+        let id = STREETS + self.count;
+        self.count += 1;
+        self.pending.push((id, kind));
+        net.start(now, id, To::Streets, Request { only_here: true, ..Request::get(&url) });
+    }
+
+    /// Parts of maps that came, or `None` for those that didn't. Whoever reads them must not trust them.
+    pub fn parts(&mut self) -> Vec<(Part, Option<Vec<u8>>)> {
+        core::mem::take(&mut self.came)
+    }
+
+    fn mapped(&mut self, net: &mut impl Wire, now: u64, r: Result<Response, Failure>, part: Option<Part>) {
+        let good = r.ok().filter(|r| r.status == 200 && !r.truncated);
+        if let Some(part) = part {
+            if good.is_none() {
+                // That edition may be gone.
+                self.edition = None;
+            }
+            return self.came.push((part, good.map(|r| r.body)));
+        }
+        self.edition = good.and_then(|r| edition(&r.body)).map(|start| (start, now));
+        for part in core::mem::take(&mut self.waiting) {
+            if self.edition.is_some() {
+                self.part(net, now, part);
+            } else {
+                self.came.push((part, None));
+            }
+        }
     }
 
     /// The start of answers from our own services that are still coming.
@@ -132,6 +215,14 @@ impl Carrier {
             let Some(i) = self.pending.iter().position(|(p, _)| *p == id) else { continue };
             let (_, kind) = self.pending.swap_remove(i);
             let result = match (r, kind) {
+                (r, Kind::Edition) => {
+                    self.mapped(net, now, r, None);
+                    continue;
+                }
+                (r, Kind::Part(part)) => {
+                    self.mapped(net, now, r, Some(part));
+                    continue;
+                }
                 // Whatever went wrong, the request itself was never sent.
                 (Err(f), Kind::SignIn(_)) => EffectResult::Failed(f.reason),
                 (Ok(r), Kind::SignIn(w)) => match signed_in(&w, &r) {
@@ -142,6 +233,13 @@ impl Carrier {
                     }
                     Err(why) => EffectResult::Failed(why),
                 },
+                (Ok(r), Kind::T3 { again: Some(request) }) if r.status == 204 => {
+                    net.start(now, id, To::Service, request.clone());
+                    self.pending.push((id, Kind::T3 { again: Some(request) }));
+                    continue;
+                }
+                // It only asked for something.
+                (Err(f), Kind::T3 { again: Some(_) }) => EffectResult::Failed(f.reason),
                 (Ok(r), kind) => answer(&r, kind),
                 (Err(f), _) if f.maybe => EffectResult::Unknown,
                 // A site can lead us to an address made of what it was sent.
@@ -154,12 +252,23 @@ impl Carrier {
     }
 }
 
+/// What the addresses of the newest edition start with. A server that lies could send us
+/// anywhere, so it only gets to choose the edition. For the same reason nothing about maps follows a redirect.
+fn edition(body: &[u8]) -> Option<String> {
+    let about: Value = fos_json::from_slice(body).ok()?;
+    let start = about["tiles"][0].as_str()?.strip_suffix("/{z}/{x}/{y}.pbf")?;
+    let name = start.strip_prefix(PLANET)?.strip_prefix('/')?;
+    let plain = (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    plain.then(|| start.into())
+}
+
 fn plain(w: &Web) -> Request {
     Request {
         method: w.method.clone(),
         url: w.url.clone(),
         headers: w.headers.clone().into_iter().collect(),
         body: w.body.clone().into_bytes(),
+        only_here: false,
     }
 }
 
@@ -206,10 +315,11 @@ fn without(text: &str, secret: &str) -> String {
 fn answer(r: &Response, kind: Kind) -> EffectResult {
     match kind {
         Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
-        Kind::Service | Kind::SignIn(_) => {
+        Kind::Service | Kind::SignIn(_) | Kind::Edition | Kind::Part(_) => {
             let why = String::from_utf8_lossy(&r.body);
             EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
         }
+        Kind::T3 { .. } => EffectResult::Answer { status: r.status, body: String::from_utf8_lossy(&r.body).into_owned(), truncated: r.truncated },
         Kind::Web { raw, secret } => {
             let body = readable(r, raw).unwrap_or_else(|| {
                 let kind = r.header("content-type").unwrap_or("unknown type");

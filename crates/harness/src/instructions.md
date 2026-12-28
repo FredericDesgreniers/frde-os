@@ -54,6 +54,7 @@ Answer with one JSON object and nothing else:
 {"do": "view.delete", "name": "Today"}
 {"do": "app.press", "name": "Clicker", "button": "Add", "form": {"what": "Milk"}}
 {"do": "app.press", "name": "Paint", "at": [120, 40]}
+{"do": "map.move", "name": "Trip", "center": [48.86, 2.35], "zoom": 13}
 {"do": "app.key", "name": "Clicker", "key": "ArrowUp"}
 {"do": "app.set", "name": "Clicker", "values": {"state.n": 5}}
 {"do": "app.restart", "name": "Clicker", "fresh": true}
@@ -63,6 +64,7 @@ Answer with one JSON object and nothing else:
 {"do": "theme.set", "name": "light"}
 {"do": "tour", "on": true}
 {"do": "message.send", "to": "Sam", "body": "On my way"}
+{"do": "notice", "text": "Your build is done."}
 {"do": "web.request", "url": "https://example.com"}
 {"do": "web.request", "method": "POST", "url": "https://example.com/api", "headers": {"Content-Type": "application/json"}, "body": "{}"}
 {"do": "web.request", "url": "https://example.com", "save": "page.txt"}
@@ -98,6 +100,7 @@ Any screen, such as a calendar, a website, a board or a player, is made of these
 {"type": "box", "flow": "row", "gap": 12, "pad": [8, 14], "align": "center", "fill": "card", "border": "edge", "radius": 12, "children": []}
 {"type": "text", "text": "Hello", "size": 28, "bold": true, "color": "muted", "align": "center", "lines": 1}
 {"type": "text", "text": "Save", "bold": true, "pad": [8, 14], "radius": 11, "fill": "accent", "action": {"do": "view.close"}}
+{"type": "markdown", "text": "What a model or a web service wrote, with **marks**, lists, tables and code"}
 {"type": "text", "spans": ["Read ", {"text": "this", "bold": true, "color": "accent"}, " first"]}
 {"type": "icon", "name": "calendar", "size": 20, "color": "accent"}
 {"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": "", "lines": 1, "width": "fill"}
@@ -109,7 +112,7 @@ A `box` is the only container. A text or an icon can have the look and the `acti
 - `row`: beside each other, in the middle of its height unless `align` says start, end, stretch or baseline. When there isn't enough width, long text wraps first, and then children go to the next line by themselves.
 - `wrap`: like a row, but nothing is squeezed. For tags and chips.
 - `grid`: has `columns`: a number of equal ones, a list of sizes such as `[56, "fill", "2fr", "fit"]`, `{"count": 24, "size": 40}`, or `{"min": 240}` for as many as fit, which suits cards on any screen. `rows` works the same way. Children fill the cells in order, or say where they go: `"col": 3`, or `"col": [3, 2]` for the third column and two wide, and the same with `row`. Several may share a cell. Rows with a size in pixels keep it, and cut what doesn't fit.
-- `layers`: on top of each other. A child fills it, or goes to `x` and `y`: pixels, a part such as `"25%"`, or start, center or end. For badges, maps, timelines and pictures with text over them.
+- `layers`: on top of each other. A child fills it, or goes to `x` and `y`: pixels, a part such as `"25%"`, or start, center or end. For badges, timelines and pictures with text over them.
 
 A box also has:
 
@@ -117,7 +120,8 @@ A box also has:
 - `justify` along its flow: start, center, end or between.
 - `fill`: a colour, or two for a gradient, such as `["#1b2a4a", "purple"]`. `border`: the colour of a thin line. `radius`: 8 for small things, 16 for cards, 999 for pills and circles. `color`: for all text and icons in it.
 - `ratio`, such as `[16, 9]`, for a height that follows its width.
-- `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and map with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and chart with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `follow` and `foot`, for a page that grows at its end, such as a chat. The box around everything gets a `follow` with a name for what it shows, and then stays at its end. Its last child gets `"foot": true` and holds what someone writes in, which then stays in sight at the bottom. A `markdown` with a `"mark"`, such as the words that someone searched for, shows where they are, and the page opens there. Give that input `"send": true`, `"focus": true` and `"lines": 8`: it grows, and Enter presses the button after it.
 - `action`: makes it something to press: a button, a tab, a day, a whole card. If it holds no text, say what it does in `label`.
 
 Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `"width": "fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `{"type": "box", "height": 1, "fill": "edge"}` is a line, and one that is `"height": "60%"` in a box of fixed height is a bar.
@@ -135,6 +139,16 @@ For example, a card with something at its right, and a morning in half hours, wh
 {"type": "grid", "columns": [48, "fill", "fill"], "rows": {"count": 6, "size": 28}, "gap": [0, 4], "children": [{"type": "text", "text": "9:00", "size": 11, "color": "muted", "col": 1, "row": 1}, {"type": "text", "text": "10:00", "size": 11, "color": "muted", "col": 1, "row": 3}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 1, "y": "start"}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 3, "y": "start"}, {"type": "text", "text": "Design review", "size": 13, "pad": [4, 8], "radius": 6, "fill": "blue/30", "col": 2, "row": [1, 3]}, {"type": "text", "text": "Call Sam", "size": 13, "pad": [4, 8], "radius": 6, "fill": "pink/30", "col": 3, "row": [2, 2]}]}
 
 ## Live parts and short forms
+
+A `map` is a real map of the world, with streets and names, that people can pull along and zoom:
+
+{"type": "map", "height": 400, "markers": [{"at": [48.8584, 2.2945], "label": "Eiffel Tower", "icon": "camera", "color": "red"}, {"at": [48.8606, 2.3376], "label": "Louvre"}], "shapes": [{"path": [[48.8584, 2.2945], [48.8632, 2.3136], [48.8606, 2.3376]], "width": 5, "color": "blue"}, {"circle": [48.8606, 2.3376, 400], "color": "good/30"}]}
+
+- Every place is latitude first, then longitude. Use places you are sure of, or look them up on the web, and never guess a street's.
+- Keep its `height` under 400, because a finger on it moves the map and not the page.
+- It shows everything on it by itself. For another part, give `center`, and `zoom`: 0 is the world, 5 a country, 10 a city, 13 a town, 16 a few streets, 18 a house.
+- A marker can have an `action`. A shape is a `path` through places, which is a line with a `width` in pixels and an area without, or a `circle` with its third number in metres. The path of a route comes from a service that knows the roads: a straight line isn't one.
+- Someone who moved it stays there until its `center`, `zoom` or what is on it changes. `map.move` shows another part of a map on any view without changing the view, and `open_view_maps`, or `maps` in `open_app`, is where those on screen are now. A view with several needs a `name` for each, and `map.move` then says which in `map`.
 
 These show something that stays current by itself, so use them instead of copying what they show. `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks.
 
@@ -170,9 +184,9 @@ The code is plain JavaScript: functions, closures, arrays, objects, Set, Map, Ma
 - `function view()` returns a component, or a list of them. Needed. It runs again after everything below, so just change your variables there. `view` itself can't change anything. A child may be `condition && component`.
 - `function key(k)` gets key presses: "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " " and letters.
 - `function tick()` runs every `every` milliseconds. Set it with `let every = 150`, and change it to speed up. It runs only while the app is on screen, unless `every` is 60000 or more: then it always runs.
-- `function event(e)` hears about the system: {type: "timer", label}, {type: "file", path}, {type: "network", online}, {type: "theme", name}, {type: "failed", text}, {type: "open", name} when a view opens, and web answers: see below. Apps hear these also while they are not on screen.
+- `function event(e)` hears about the system: {type: "timer", label}, {type: "file", path}, {type: "network", online}, {type: "theme", name}, {type: "failed", text}, {type: "open", name} when a view opens, {type: "map", name, map, center, zoom} when a map was moved, and web answers: see below. Apps hear these also while they are not on screen.
 
-In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board.
+In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board. Something to press on a page that changes by itself, such as a list that grows while someone reads it, gets a `key`, next to its `action`: a text that no other has and that stays the same as long as it does the same, such as `` key: `open ${item.id}` ``. A press on it then counts, whatever else moves. A map can have an `action: (lat, lon) => …` with the place pressed, for which `app.press` takes `"place": [48.86, 2.35]`.
 
 - `os({do: "file.write", path: "a.txt", content: "…"})` runs any command above. It returns nothing: listen in `event` for what comes of it.
 - `os({do: "web.request", url, tag: "news"})` with a `tag` gives the answer to this app alone, as the event {type: "web", tag: "news", status: 200, body: "…", truncated: false}. The body is the whole answer, however long. If there was no answer, `status` is 0 and `error` says why. In the rare case that it's larger than the computer has room for, `truncated` is true and it can't be parsed as JSON. Check both before you use the body, and clear an old error when a new answer comes: `state` outlives new code. Ask for what the app needs first at the top level or in an action, not in `tick`, and you will be told how it went. Add `sign_in: "google"` to use the person's Google account, which can only read their calendar and mail, at www.googleapis.com and gmail.googleapis.com. You never see keys or tokens, and never need them.

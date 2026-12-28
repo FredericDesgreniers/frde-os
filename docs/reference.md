@@ -104,7 +104,7 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
-  for, and "About this demo" credits them. The page asks no other site, though
+  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
@@ -306,7 +306,7 @@ that is where a later layer could judge them.
 
 ## What screens are made of
 
-Five primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+Six primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
 will be familiar.
 
 | | |
@@ -316,6 +316,7 @@ will be familiar.
 | `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
+| `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
 
 - Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
   `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
@@ -323,12 +324,26 @@ will be familiar.
   `preset.rs` writes each one in the primitives.
 - A component of an app's own is a function that returns a box.
 - **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
-  a row that doesn't fit breaks, on any screen. Where that makes no sense, as in a week, a box has a
+  a row that doesn't fit breaks, on any screen. A button is as wide as its words, or can shrink to its `min`. Where that makes no sense, as in a week, a box has a
   `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
   With a fixed `height` it scrolls down too. One can't be inside another.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
-- An `input` can have several `lines`. Enter then starts a new one.
+- An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the
+  first button after it instead, Shift+Enter starts a line, and it grows from one line (or its `height`) up to `lines`.
+  With `focus`, it's ready to type in when it comes because someone pressed something, and never by itself.
+- **`markdown`** shows a text as agents write them: headings, lists, tables, quotes, links and code, with
+  colours for code whose language is named, and line numbers for ```` ```diff ````. What isn't finished yet
+  shows as far as it goes.
+- **A page that grows at its end**, such as a conversation, has `follow` on the box around everything, with
+  a name for what it shows. It begins at the end and stays there, unless someone scrolled up. After a look at
+  another page of the app, it's where it was. It opens at the first of the words in the `mark` of a `markdown`.
+- **The last child of that box can be its `foot`**, with `"foot": true`. It stays in sight at the bottom while
+  the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end, and so does a round button
+  above it that comes when someone reads further up. What the agent says shows above it too, so nothing moves.
+- **A press counts only if nothing around it changed meanwhile**, but for numbers, because an app's button
+  may be for something else by then. With a `key` next to its `action`, an app says that it always does the same,
+  and then a press counts whatever else moves.
 - A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
@@ -343,6 +358,39 @@ other than by drawing it again.
 `./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
 default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
+
+## Maps
+
+`{"type": "map"}` shows everything that is on it, or a `center` and a `zoom`. A hand moves it with a
+drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -, or two clicks.
+
+- **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
+  seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
+  after a restart, until the view itself says something else about where the map is. `open_view_maps`, or `maps` in
+  `open_app`, tells the agent where the maps on the screen are, the history shows a map where it was, and an app hears the event `{type: "map"}`.
+- **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
+  which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
+  the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
+  can't get any. OpenFreeMap sees which parts of the world someone looks at, from the address of the machine.
+- `map` (`crates/map`) reads tiles and knows where things are, `ui` draws them, and `effects` gets them, at
+  most 4 at a time, without following a redirect. In a browser each tab gets its own. A tile is refused if it's
+  damaged or has more than 600 000 points, and values longer than 256 bytes are left out. Drawing a tile stops after
+  8 million steps for each 512 pixels, about ten times what the densest city takes, and all maps on a page together after 64 million.
+- Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
+- Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
+- A map has at most 300 markers, and a view 4 maps. It's at most 4000 units wide and high, and of its picture only as
+  much is kept as fits on the screen, for all maps together at most twice that. Maps that
+  don't fit in there, such as many on top of each other, are plain. If the shapes on a map are too much
+  work to draw, they lose their fine corners, and then some are left out.
+- `assets/map/world.pbf` is the map that is built in. It's made from
+  [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
+  the sea, the borders, and the names of countries and large cities.
+
+The extension `Maps` finds places with [Photon](https://photon.komoot.io) and routes with
+[OSRM at FOSSGIS](https://routing.openstreetmap.de/about.html), for people and for the agent. Both are free, and ask
+for little use: it only asks after a press of a button or a request.
+
+What is missing: turning or tilting a map, live traffic, directions for each corner, and where you are.
 
 ## Apps
 
@@ -375,13 +423,13 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 
 - `os(command)` does anything an agent can do, including asking the agent.
   `read(path)` and `files()` read files. A `canvas` component draws shapes and
-  takes clicks.
+  takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
   a megabyte of it is too much for the memory, so data belongs in files.
-- A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240. There can be as many as fit.
+- A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240, with 200 for each map on it that was moved. There can be as many as fit.
 - Data of very many tiny values counts for more than its length as text, because it takes much more memory.
 - Only apps on a screen tick, unless their `every` is a minute or more: those
   always do. All of them hear `event(e)`, open or not.
@@ -431,6 +479,10 @@ const actions = {
   once. If an agent's request led to it, that request waits, and gets what `event` returns.
   A POST that was cut off by a power failure is the exception: as with any other,
   you or the agent decide first.
+- **`watch: true`** waits for news for as long as it takes. It's only for addresses that start with
+  `t3://`. A newer one with the same `tag` takes its place, a broken connection is made again without
+  the app hearing of it, and news comes at most 4 times a second.
+- **`os({do: "notice", text})`** tells you something above the pill, wherever you are.
 - **What an agent sees of it.** A request isn't over while an app still waits for an answer
   that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
   and sees what the page says, so that it notices an error that the app only shows.
@@ -524,6 +576,55 @@ Measured with Snake running all the time, on a PC:
 before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
+## Your threads in T3 Code
+
+**Threads** is an app for [T3 Code](https://t3.codes): the coding agents that work on your computers,
+with everything they say, ask and change. It isn't made by T3 Tools. The system signs in as a phone does,
+so T3 Code goes on running where it is.
+
+```sh
+t3 pair                                    # on the computer that runs T3 Code. It prints a link
+./os connect t3 '<the link>' [name]        # on the one that runs this system
+```
+
+A running system sees it at once: `/install Threads`, or ask for it. More computers can be added the
+same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` removes one.
+
+- What it does: read, search, send, queue, steer, stop and go on, approve, refuse with what to do instead, answer, look at changes,
+  reply to an answer or fork from it, go back to before a message, also with the files if the thread has a copy of its own, start
+  threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
+  may do, plan first, and pin, settle, snooze, archive, rename and delete.
+- After a stop, messages that wait stay where they are until you press Go on.
+- When a thread needs you or is done while you're elsewhere, it says so above the pill. That can be turned off.
+- The system's own agent can do the same through the actions of the app: `what are my threads doing?`,
+  `tell the login thread to add a test`.
+- Everything you send has a name of its own, by which T3 Code knows it. So it can be sent again after a
+  power cut or a lost connection, and still happens once.
+- **Who can use this system can run anything on that computer**, and so can whatever fools its agent. The
+  command says so first. To take it back, remove the device in T3 Code's settings too.
+- The sign-in is in `~/.config/frde-os/t3.json` on the computer that runs the system, readable only by you,
+  and is bound to a key that is in there too. The system never sees either.
+- The link has to be `https://`, or lead to this computer itself or over Tailscale. Anything else could be
+  read on its way.
+- What it shows is in the log, on a disk that isn't encrypted. The app keeps the list and the end of one
+  conversation, and gets the rest when you ask for it.
+- It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
+  says so, and skips what it doesn't know.
+- Not there: pictures and other attachments, the terminal, the browser preview, voice, adding projects,
+  suggestions for a next message, moving a thread to another project, and finding words within one thread
+  other than by searching all.
+  What asks for one of those says to answer it in T3 Code itself.
+- It isn't on the website, because a web page can't keep that sign-in safe.
+
+For other apps, the addresses are:
+
+| | |
+|---|---|
+| `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
+| `GET t3://threads/ID/before/ITEM`, `…/items/ITEM?from=N`, `…/changes` | What came before, all of one item, and the files that changed. |
+| `GET t3://search?q=`, `t3://agents?on=`, `t3://branches?project=` | Searching, and what a new thread can be started with. |
+| `PUT t3://threads`, `t3://threads/ID/VERB` | Start one, or do something with one: `send`, `stop`, `answer`, `settle` and so on. The body has an `id` of 6 to 80 letters, digits and hyphens. |
+
 ## Large things
 
 Nothing an agent may do has a limit on size, apart from the storage. Only what the model is
@@ -585,7 +686,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   It says so only when every block was checked or written again, in both copies. If a part
   of the disk is broken, it goes on without saying so, and tries again every ten minutes and at every start.
 - Messages and web requests that change something are never repeated by
-  themselves. If one is interrupted, the user or an agent decides.
+  themselves. If one is interrupted, the user or an agent decides. The exception is what goes to T3 Code,
+  which does each thing once, however often it's told.
 - An agent sees what its apps made of the answers they waited for, before its request is over.
 - What is left out of something for lack of room is said, to an agent and to an app.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
@@ -610,8 +712,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter.
-- **Other services.** Any that speaks HTTPS works, but only Google can be signed in
-  to. Nothing can reach the system from outside, so apps have to look for news.
+- **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
+  in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as
   Japanese, Arabic or emoji, is kept and sent as it is, but shows as an empty box. A browser
   shows it while it's being put together.

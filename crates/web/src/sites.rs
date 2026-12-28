@@ -42,7 +42,8 @@ fn sites() -> Vec<Site> {
 
 /// Many of them ask for a link to where their data is from: a text and an address.
 pub fn credits() -> Vec<(String, String)> {
-    sites().into_iter().map(|s| (s.credit.unwrap_or(s.name), s.link)).collect()
+    let maps = ("Maps by OpenFreeMap, © OpenMapTiles, data from OpenStreetMap".into(), "https://www.openstreetmap.org/copyright".into());
+    sites().into_iter().map(|s| (s.credit.unwrap_or(s.name), s.link)).chain([maps]).collect()
 }
 
 /// An address in full, written so that a browser can't read it as another.
@@ -185,7 +186,8 @@ impl Wire for Fetches {
         if to == To::Service && request.url.strip_prefix(SERVICES) == Some("/sign-in") {
             return self.done.push((id, Ok(self.pass(now, &request.body))));
         }
-        if to == To::Service {
+        // `effects` decides what that is, and gets it a few at a time.
+        if to == To::Service || to == To::Streets {
             self.parts.remove(&id);
             self.busy.insert(id, (request.clone(), None));
             return self.new.push((id, request));

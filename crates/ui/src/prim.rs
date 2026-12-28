@@ -336,6 +336,14 @@ pub struct Frame {
     /// this inside, and down if it has a `height` in pixels and more is in it.
     #[json(skip_serializing_if = "Option::is_none", deserialize_with = "scroll")]
     pub scroll: Option<i32>,
+    /// What the page is about, for one that is read from its end, such as a conversation. It
+    /// begins at its end, and stays there while it grows. Only for the box around everything.
+    #[json(skip_serializing_if = "is_default")]
+    pub follow: String,
+    /// It stays in sight at the bottom while the page scrolls behind it, such as what someone
+    /// writes in. Only for the last one in the box around everything.
+    #[json(skip_serializing_if = "is_default")]
+    pub foot: bool,
     /// Width to height.
     #[json(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
@@ -362,6 +370,9 @@ pub struct Span {
     pub mono: bool,
     #[json(skip_serializing_if = "is_default")]
     pub color: String,
+    /// Someone looks for this. Only the layout knows it.
+    #[json(skip)]
+    pub sought: bool,
 }
 impl FromJson for Span {
     fn read<S: Source>(from: S) -> fos_json::Result<Self> {
@@ -369,7 +380,7 @@ impl FromJson for Span {
         let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
         match (&v, &v["text"]) {
             (Value::String(s), _) => Ok(Span { text: s.clone(), ..Default::default() }),
-            (_, Value::String(text)) => Ok(Span { text: text.clone(), bold: v["bold"].as_bool(), mono: v["mono"] == true, color: word("color") }),
+            (_, Value::String(text)) => Ok(Span { text: text.clone(), bold: v["bold"].as_bool(), mono: v["mono"] == true, color: word("color"), sought: false }),
             _ => Err(Error::new(format!("{v} isn't a span: use a text, or {{\"text\": \"…\", \"bold\": true, \"color\": \"accent\"}}"))),
         }
     }
@@ -461,7 +472,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
 }
 
 impl Frame {
-    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, action, label, children";
+    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, foot, action, label, children";
     pub fn is_grid(&self) -> bool {
         self.flow == Flow::Grid || self.columns.is_some() || self.rows.is_some()
     }

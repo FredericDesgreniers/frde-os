@@ -372,7 +372,7 @@ pub unsafe fn start(boot: Boot, main: extern "efiapi" fn(&'static Boot) -> !) ->
     let stack = start + TABLE_POOL;
     load_tables();
     protect_memory(&boot, start, stack);
-    crate::heap::HEAP.init((stack + STACK) as usize, (end - stack - STACK) as usize);
+    crate::HEAP.init((stack + STACK) as usize, (end - stack - STACK) as usize);
     start_timer_and_irqs();
     *BOOT.get() = Some(boot);
     let boot = (*BOOT.get()).as_ref().unwrap_unchecked();

@@ -4,7 +4,7 @@ use crate::{
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
     state::{
-        clip, cut, date, file_size, filed, forget_answer, gone, kept, part, printable, request_size, view_size, whole_or_start, Changed, Effect, EffectState,
+        clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, request_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
     },
     tools,
@@ -21,7 +21,7 @@ use alloc::{
 use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
-use fos_ui::Theme;
+use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
 
 /// The disk stopped cooperating. The only safe move is to reopen from what is
@@ -427,10 +427,7 @@ impl<D: BlockDevice> Runtime<D> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
-        let size = |s: &State| {
-            let of_files: usize = files.iter().map(|p| s.kept_file(p)).sum();
-            of_files + views.iter().filter_map(|n| Some(s.views.get(n)?.size)).sum::<usize>()
-        };
+        let size = |s: &State| files.iter().map(|p| s.kept_file(p)).sum::<usize>() + views.iter().map(|n| s.kept_view(n)).sum::<usize>();
         self.room(size(&self.state), size(then)).map_err(|_| "storage is too full for that")?;
         let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
         let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
@@ -789,6 +786,25 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(p)
     }
 
+    /// The maps that a view shows now.
+    fn maps_on(&mut self, name: &str) -> Result<Vec<Map>, String> {
+        let shown;
+        let tree = if self.state.views[name].is_app() {
+            let program = self.program(name)?;
+            shown = program.view(&self.state.views[name].vars, &self.host())?;
+            &shown
+        } else {
+            &self.state.views[name].tree
+        };
+        let mut out = Vec::new();
+        tree.walk(&mut |n| {
+            if let Node::Map(m) = n {
+                out.push((**m).clone());
+            }
+        });
+        Ok(out)
+    }
+
     /// Commands that an app gave, in the same batch as the input that made it give them.
     fn obey(&mut self, name: &str, did: Did) {
         let actor = Actor::View { name: name.into() };
@@ -903,6 +919,9 @@ impl<D: BlockDevice> Runtime<D> {
     fn tell(&mut self, name: &str, w: &Web, result: EffectResult, effect: &Effect) {
         let turn = effect.turn;
         let mut event = fos_json::json!({"type": "web", "tag": w.tag, "status": 0, "body": ""});
+        if effect.kind.watches() {
+            event["watch"] = true.into();
+        }
         // An answer that may repeat a file isn't written down. What the app made of it is.
         let logged = (!effect.of.is_empty()).then(|| Input::Event(event.clone()));
         let what = effect.what();
@@ -963,14 +982,21 @@ impl<D: BlockDevice> Runtime<D> {
         let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
         let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
         let program = self.program(name);
+        // To go on watching after an answer is free, since that comes only when there's something new.
+        let watched = match &input {
+            Input::Event(e) if e["type"] == "web" => e["tag"].clone(),
+            _ => Value::Null,
+        };
+        let counts = |c: &&Value| watched.is_null() || c["watch"] != true || c["tag"] != watched || c["do"] != "web.request";
         let v = &self.state.views[name];
         let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&v.vars, &input, &self.host()));
         let ran = ran.and_then(|did: Did| {
-            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * did.commands.len() as u64;
-            if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
+            let gave = did.commands.iter().filter(counts).count() as u64;
+            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * gave;
+            if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(self.state.kept_view(name));
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -994,7 +1020,7 @@ impl<D: BlockDevice> Runtime<D> {
                     (_, Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
                     _ => format!("{what}. Nothing changed."),
                 };
-                let gave = if alone { did.commands.len() as u64 } else { 0 };
+                let gave = if alone { did.commands.iter().filter(counts).count() as u64 } else { 0 };
                 let input = logged.unwrap_or(input);
                 self.emit(by, Body::AppRan { name: name.into(), input, changes, heard, gave, times: 1 });
                 let mut did = did;
@@ -1043,7 +1069,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let names: Vec<&String> = old.as_object().into_iter().flat_map(|o| o.keys()).collect();
                 return Err(format!("there's no {} in {name}. Its variables: {names:?}", clip(&path)));
             }
-            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false }]);
+            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
         }
         self.room(fos_app::size(old), fos_app::size(&new))?;
         program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {e}"))?;
@@ -1203,7 +1229,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
                 check_name(name)?;
-                let old = s.views.get(name).map_or(0, |v| v.size);
+                let old = s.kept_view(name);
                 let tree = match tree {
                     Some(tree) if code.is_none() && file.is_none() => tree,
                     None if code.is_some() || file.is_some() => {
@@ -1239,6 +1265,11 @@ impl<D: BlockDevice> Runtime<D> {
                 })?;
                 self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()), file: None })
             }
+            Command::MapMove { name, center: (lat, lon), zoom, .. } => {
+                need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
+                need((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon), "the center of a map is its latitude, from -90 to 90, and its longitude, from -180 to 180")?;
+                need(zoom.is_none_or(|z| (0.0..=20.0).contains(&z)), "the zoom of a map goes from 0 to 20")
+            }
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
@@ -1257,6 +1288,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ThemeSet { name } => {
                 need(Theme::NAMES.contains(&name.as_str()), "themes are dark and light")
             }
+            Command::Notice { text } => need(!text.trim().is_empty() && text.len() <= MAX_NOTICE, "a notice is one or two short sentences"),
             Command::MessageSend { to, body } => {
                 need(!to.trim().is_empty() && to.len() <= 200 && clean(to), "who is it to?")?;
                 need(!to.contains('\n'), "who is it to?")?;
@@ -1274,6 +1306,7 @@ impl<D: BlockDevice> Runtime<D> {
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
+                need(!w.watch || (w.tag.is_some() && w.method == "GET" && w.url.starts_with(T3)), "only an app can watch, with a `tag`, and only an address that starts with t3://")?;
                 if let Some(account) = &w.sign_in {
                     need(token(account) && account.len() <= MAX_PATH, "that isn't the name of an account")?;
                     need(w.url.starts_with("https://"), "an account can only be used with an address that starts with https://")?;
@@ -1433,7 +1466,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&old, &host));
                 match begun {
                     Ok((vars, did)) => {
-                        let was = self.state.views.get(&name).map_or(0, |v| v.size);
+                        let was = self.state.kept_view(&name);
                         if let Err(why) = self.room(was, view_size(&code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
@@ -1477,7 +1510,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = self.host();
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(v.size, view_size(&v.code, fos_app::size(&vars))) {
+                        if let Err(why) = self.room(self.state.kept_view(&name), view_size(&v.code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });
@@ -1488,15 +1521,44 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
+            Command::MapMove { name, map, center: (lat, lon), zoom } => {
+                let maps = match self.maps_on(&name) {
+                    Ok(maps) => maps,
+                    Err(why) => return self.reject(by, &done, why),
+                };
+                let Some(m) = maps.iter().find(|m| m.id() == map) else {
+                    let known: Vec<&str> = maps.iter().map(|m| m.id()).collect();
+                    let why = if known.is_empty() { format!("there's no map on {name}") } else { format!("{name} has no map called {}, only: {}", clip(&map), known.join(", ")) };
+                    return self.reject(by, &done, why);
+                };
+                let home = m.says();
+                let now = self.state.views[&name].moved(m).unwrap_or(home);
+                let to = Spot { lat, lon, zoom: zoom.unwrap_or(now.zoom) }.tidy();
+                if to != now {
+                    let more = if self.state.views[&name].maps.contains_key(&map) { 0 } else { map_size(&map) };
+                    if let Err(why) = self.room(0, more) {
+                        return self.reject(by, &done, why);
+                    }
+                    self.emit(by, Body::MapMoved { name, map, to: to.into(), home: home.into() });
+                }
+            }
             Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
+            Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
+                // Whoever watches something else now has no use for what it watched before.
+                let older = |e: &Effect| w.watch && e.by == *by && e.kind != kind && matches!(&e.kind, EffectKind::Web(o) if o.watch && o.tag == w.tag);
+                let older: Vec<u64> = self.state.effects.iter().filter(|(_, e)| older(e)).map(|(id, _)| *id).collect();
+                for id in older {
+                    self.emit(by, Body::EffectResolved { id, again: false });
+                }
                 // An app that keeps asking while there's no network gets one answer when it's back.
                 let live = |t: &u64| self.state.turns.contains_key(t);
-                let turn = self.awaits(by);
+                // No turn waits for what someone watches: it only ends when there is news.
+                let turn = self.awaits(by).filter(|_| !w.watch);
                 // Only one turn can wait for an effect.
                 let taken = |e: &Effect| turn.is_some() && e.turn != turn && e.turn.as_ref().is_some_and(live);
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown && !taken(e);
@@ -1506,7 +1568,7 @@ impl<D: BlockDevice> Runtime<D> {
                     let turn = turn.filter(|_| e.turn != turn);
                     let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
                     let wanted = !e.wanted && self.state.personal(turn.or(self.asker), self.cause.unwrap_or(0));
-                    if turn.is_some() || others || wanted {
+                    if !w.watch && (turn.is_some() || others || wanted) {
                         self.emit(by, Body::EffectShared { id, turn });
                     }
                     return Outcome::Done(format!("{done}, which is on its way already"));
@@ -1521,6 +1583,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn request(&mut self, by: &Actor, effect: EffectKind) {
         let id = self.state.next_id();
+        if effect.watches() {
+            // What is new later is nobody's doing, and no turn waits for it.
+            let (asker, cause) = (self.asker.take(), self.cause.take());
+            let of = self.quotes(false);
+            self.emit(by, Body::EffectRequested { id, effect, turn: None, of });
+            (self.asker, self.cause) = (asker, cause);
+            return;
+        }
         let turn = self.awaits(by);
         // Where it goes may be from a file that was read, and what comes back says that too.
         let of = match effect {
@@ -1605,9 +1675,15 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
-            (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
+            (k, EffectResult::Unknown) if k.repeatable() && !k.watches() => Some("no answer".to_string()),
             _ => None,
         };
+        // Whoever watches has no use for hearing that it takes longer.
+        if let (true, EffectResult::Failed(_) | EffectResult::Unknown) = (effect.kind.watches(), &result) {
+            let not_before = self.now + (2000 << effect.attempts.min(5));
+            self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason: "no answer".to_string() });
+            return;
+        }
         if let Some(reason) = retry {
             if effect.attempts < MAX_ATTEMPTS {
                 let not_before = self.now + (1000 << effect.attempts.min(5));
@@ -1839,7 +1915,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {
-            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) {
+            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() {
                 overdue.push(*id);
             }
         }

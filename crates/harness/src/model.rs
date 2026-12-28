@@ -127,6 +127,14 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             }).collect::<Vec<_>>(),
         "now": state.now,
     });
+    if let Some(v) = open.filter(|v| !v.is_app()) {
+        let mut its = json!({});
+        crate::apps::maps(v, &v.tree, &mut its);
+        // Most views have none, and then there is nothing to say.
+        if let Some(maps) = its.get_mut("maps") {
+            shown["open_view_maps"] = maps.take();
+        }
+    }
     if state.screens.len() > 1 {
         shown["screens"] = state.screens.iter()
             .map(|(n, s)| json!({"screen": n, "open_view": s.open, "asked_here": *n == here})).collect();

@@ -1,4 +1,5 @@
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use crate::maps::Maps;
+use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -116,10 +117,19 @@ pub struct Fonts {
     cache: BTreeMap<(Font, u16, u8, char), Glyph>,
     /// How far each character moves the pen, in 1/64 pixel.
     advances: BTreeMap<(Style, char), i32>,
+    /// The same for each two characters of plain English after each other, by style. A page asks
+    /// for tens of thousands, so these are only looked up.
+    pairs: Vec<(Style, Vec<i16>)>,
     icons: BTreeMap<(&'static str, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
+    /// What maps are drawn from. Only gone while that happens.
+    pub(crate) maps: Option<Box<Maps>>,
 }
+
+/// From a space to `~`, and none at all.
+const PLAIN: usize = 96;
+const UNKNOWN: i16 = i16::MIN;
 
 /// What stands for a character that the font lacks, and for one that is never seen.
 const LACKING: char = '\u{0}';
@@ -152,10 +162,16 @@ impl Fonts {
                 load(include_bytes!("../../../assets/fonts/mono.ttf")),
             ],
             cache: BTreeMap::new(),
-            advances: BTreeMap::new(),
+            advances: BTreeMap::new(), pairs: Vec::new(),
             icons: BTreeMap::new(),
             warmed: 0,
+            maps: None,
         }
+    }
+
+    /// What maps are drawn from, which is there from the first one on.
+    pub fn maps(&mut self) -> &mut Maps {
+        self.maps.get_or_insert_default()
     }
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.
@@ -167,6 +183,11 @@ impl Fonts {
             _ if self.faces[font as usize].lookup_glyph_index(c) != 0 => c,
             _ => LACKING,
         }
+    }
+
+    /// Whether there is a letter for all of this.
+    pub(crate) fn can_write(&self, font: Font, text: &str) -> bool {
+        text.chars().all(|c| self.known(font, c) != LACKING)
     }
 
     /// A letter `size` pixels large, moved right by so many thirds of a pixel.
@@ -232,6 +253,24 @@ impl Fonts {
 
     /// How far `c` moves the pen when it stands after another character, in 1/64 pixel.
     pub fn step(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
+        let place = |c: char| (' '..='~').contains(&c).then(|| c as usize - ' ' as usize);
+        let (Some(b), Some(n)) = (before.map_or(Some(PLAIN - 1), place), place(c)) else { return self.measured(style, before, c) };
+        let table = self.pairs.iter().position(|(s, _)| *s == style).unwrap_or_else(|| {
+            self.pairs.push((style, vec![UNKNOWN; PLAIN * PLAIN]));
+            self.pairs.len() - 1
+        });
+        let at = b * PLAIN + n;
+        match self.pairs[table].1[at] {
+            UNKNOWN => {
+                let step = self.measured(style, before, c);
+                self.pairs[table].1[at] = i16::try_from(step).unwrap_or(UNKNOWN);
+                step
+            }
+            step => step.into(),
+        }
+    }
+
+    fn measured(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
         let face = &self.faces[style.font as usize];
         let size = style.size as f32;
         let digit = |c: char| c.is_ascii_digit() && style.even;
@@ -347,6 +386,10 @@ impl<'a> Canvas<'a> {
     pub fn read(&self, r: Rect) -> Vec<u32> {
         let r = r.intersect(&self.size).times(self.scale);
         let mut out = Vec::with_capacity((r.w * r.h) as usize);
+        // Nothing can be anywhere, also where there are no pixels.
+        if r.w == 0 {
+            return out;
+        }
         for y in r.y..r.y + r.h {
             out.extend_from_slice(&self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize]);
         }
@@ -362,6 +405,9 @@ impl<'a> Canvas<'a> {
     pub fn fade(&mut self, r: Rect, of: Rect, a: &[u32], b: &[u32], part: u32) {
         let of = of.intersect(&self.size).times(self.scale);
         let r = r.times(self.scale).intersect(&of).intersect(&self.clip);
+        if r.w == 0 {
+            return;
+        }
         for y in r.y..r.y + r.h {
             let at = ((y - of.y) * of.w + r.x - of.x) as usize..;
             let (a, b) = (&a[at.clone()][..r.w as usize], &b[at][..r.w as usize]);

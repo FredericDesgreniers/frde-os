@@ -1,9 +1,11 @@
 //! What one tab shows and hears: the shell with its picture. The same whether
 //! the machine is here or in another tab, because it only needs the state.
-use crate::{key, sites, Event};
+use crate::{key, sites::{self, Fetches}, Event};
+use fos_effects::{Carrier, STREETS};
 use fos_harness::State;
+use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
-use fos_ui::{Canvas, Fonts, Rect};
+use fos_ui::{Canvas, Fonts, Rect, TileId};
 use fos_json::FromJson;
 
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
@@ -50,6 +52,11 @@ pub struct Surface {
     /// Whether the page can connect a Google account.
     pub can_connect: bool,
     asked: bool,
+    /// Every tab gets the streets on its own maps by itself. They aren't part of the machine.
+    carrier: Carrier,
+    streets: Fetches,
+    /// Where the page knows that maps are.
+    maps: Vec<Rect>,
 }
 
 fn shell(screen: u64, state: &State) -> Shell {
@@ -60,7 +67,7 @@ fn shell(screen: u64, state: &State) -> Shell {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = shell(screen, state);
-        Surface { shell, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(sites::SERVICES), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -116,6 +123,39 @@ impl Surface {
         ((words != self.words).then(|| self.words.clone_from(&words)).map(|_| words), deeper)
     }
 
+    /// Where the maps are, if that changed: a finger moves those in every direction.
+    pub fn take_maps(&mut self) -> Option<Vec<Rect>> {
+        let maps = self.shell.maps();
+        (maps != self.maps).then(|| self.maps.clone_from(&maps)).map(|_| maps)
+    }
+
+    /// What the page should get for the maps.
+    pub fn requests(&mut self, up: u64) -> Vec<(u64, Request)> {
+        let maps = self.fonts.maps();
+        while let Some(TileId { z, x, y }) = maps.wanted() {
+            self.carrier.part(&mut self.streets, up, (z, x, y));
+        }
+        self.streets.due(up)
+    }
+
+    /// Take what the page got for the maps. Everything else isn't for here.
+    pub fn streets(&mut self, event: Event, body: &[u8]) -> Option<Event> {
+        match event {
+            Event::Answer { id, status, headers, truncated } if id >= STREETS => {
+                self.streets.answered(id, Response { status, headers, body: body.to_vec(), truncated });
+            }
+            Event::Failed { id, reason } if id >= STREETS => self.streets.failed(id, reason),
+            event => return Some(event),
+        }
+        let now = self.streets.now;
+        // None of these is an effect, so nothing comes out here.
+        self.carrier.finished(&mut self.streets, now);
+        for ((z, x, y), data) in self.carrier.parts() {
+            self.fonts.maps().put(TileId { z, x, y }, data.as_deref());
+        }
+        None
+    }
+
     /// How many pixels to a unit we draw.
     fn scale(&self) -> i32 {
         let (w, h) = self.size;
@@ -159,6 +199,10 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.pan(x, y, dx, dy);
             }
+            Event::Zoom(x, y, by) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.zoom(x, y, by);
+            }
             Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             Event::Sharp(n) => self.sharp = n.clamp(1, 3),
@@ -181,7 +225,10 @@ impl Surface {
         // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
         self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));
         // The page calls this once for every picture that the display shows.
-        let moved = self.shell.glide(up.saturating_sub(self.glided));
+        let ms = up.saturating_sub(self.glided);
+        let moved = self.shell.glide(ms);
+        self.fonts.maps().pass(ms);
+        self.dirty |= self.fonts.maps().is_news();
         self.glided = up;
         let ((w, h), n) = (self.size, self.scale());
         self.frame.resize((w * h * n * n) as usize, 0);

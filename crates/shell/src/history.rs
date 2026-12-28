@@ -63,6 +63,11 @@ impl History {
         self.want = Some(look);
     }
 
+    /// The view that is on the page as it was, which knows where its maps were.
+    pub fn view(&self) -> Option<&fos_harness::View> {
+        let then = self.past.as_ref()?;
+        then.state.views.get(then.view.as_ref()?).map(|v| &**v)
+    }
     /// The state that the page is about, if it's in the past.
     pub fn state(&self) -> Option<&State> {
         self.past.as_ref().map(|p| &p.state)
@@ -241,7 +246,7 @@ impl History {
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
-        let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
+        let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), send: false, focus: false, lines: 1, place: Default::default(), rest: Default::default() };
         children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
         let mut search = vec![];
         for h in self.found.iter().flatten() {
