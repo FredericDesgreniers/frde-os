@@ -1,8 +1,9 @@
 //! The most memory and work that maps can take, whatever a view or a tile says. It has a program of
 //! its own, because all of it runs on the kernel's own heap, as in a machine.
 use fos_harness::{Live, State};
-use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Op, Rect, Scene, Theme};
+use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
 use fos_json::{json, Value};
+use fos_sim::tiles::{drawn, field, hog, page, tile};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
@@ -87,25 +88,6 @@ fn alone() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn field(n: u8, value: &[u8]) -> Vec<u8> {
-    let (mut out, mut long) = (vec![n << 3 | 2], value.len());
-    while long > 127 {
-        out.push(long as u8 | 128);
-        long >>= 7;
-    }
-    out.push(long as u8);
-    out.extend(value);
-    out
-}
-
-/// A tile of this many of the same thing, all with one long name.
-fn tile(layer: &str, class: &str, kind: u8, geometry: &[u8], times: usize) -> Vec<u8> {
-    let one = field(2, &[field(2, &[0, 0, 1, 1]), vec![3 << 3, kind], field(4, geometry)].concat());
-    let says = |text: &str| field(4, &field(1, text.as_bytes()));
-    let extent = vec![5 << 3, 16];
-    field(3, &[field(1, layer.as_bytes()), one.repeat(times), field(3, b"class"), field(3, b"name"), says(class), says(&"Long name ".repeat(8)), extent].concat())
-}
-
 /// A machine has 512 MB, and maps are only a part of what it does.
 #[test]
 fn maps_only_take_so_much_memory() {
@@ -186,32 +168,9 @@ fn maps_only_take_so_much_memory() {
     assert!(most < 200, "{most} MB");
 }
 
-/// A page of this width with only this map on it. All tiles that it asks for are these.
-fn page(map: &Value, width: i32, fonts: &mut Fonts, tile: Option<&[u8]>) -> Scene {
-    let (node, state): (Node, _) = (fos_json::from_value(map.clone()).unwrap(), State::default());
-    loop {
-        let scene = layout_scrolled(&node, width, fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
-        let mut came = false;
-        while let Some(id) = tile.and_then(|_| fonts.maps().wanted()) {
-            fonts.maps().put(id, tile);
-            came = true;
-        }
-        if !came {
-            return scene;
-        }
-    }
-}
-
 /// A small map in the middle of the tile that is so far to the east, and all in it.
 fn in_a_tile(east: i32) -> Value {
     json!({"type": "map", "center": [-0.02197, (4278.5 + east as f64) / 8192.0 * 360.0 - 180.0], "zoom": 14.9, "height": 200})
-}
-
-/// What it looks like, with two pixels each way for each of the page.
-fn drawn(scene: &Scene, w: i32, h: i32, fonts: &mut Fonts) -> Vec<u32> {
-    let mut px = vec![0u32; (4 * w * h) as usize];
-    scene.draw(&mut Canvas::sharp(&mut px, w, h, 2 * w as usize, 2), fonts, Rect::new(0, 0, w, h), 0);
-    px
 }
 
 /// A view can make its map as large as it likes.
@@ -271,12 +230,6 @@ fn pictures_of_names_only_take_so_much() {
     assert!(more < 24 << 20, "{more} bytes");
 }
 
-/// Edges that all go from one side to the other, which is far too much to draw.
-fn hog(layer: &str, class: &str, kind: u8) -> Vec<u8> {
-    let line = [vec![9, 0, 0, 0x82, 0x89, 0x7a], [32u8, 32, 31, 31].repeat(125_000)].concat();
-    tile(layer, class, kind, &line, 1)
-}
-
 /// What comes after too much work is left out of a tile.
 #[test]
 fn a_tile_only_takes_so_much_work() {
@@ -293,44 +246,16 @@ fn a_tile_only_takes_so_much_work() {
     assert!(look(&[hog.clone(), road].concat()) == look(&hog), "nothing is left for it");
 }
 
-/// How many milliseconds of a processor this thread has used, whatever else the computer does.
-fn used() -> u64 {
-    let all = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-    all.split(' ').next().unwrap().parse::<u64>().unwrap() / 1_000_000
-}
-
-/// However many tiles there are, however large the screen is, and wherever their points are.
+/// However many tiles there are, and however large the screen is. How long it takes is tested in `xtask`.
 #[test]
 fn a_picture_only_takes_so_much_work() {
     let _alone = alone();
-    // As many points as a tile can have, all in one corner, or from one side to the other.
-    let many = |step: [u8; 4]| [vec![9, 0, 0, 0xc2, 0xbd, 0xa4, 2], step.repeat(299_500)].concat();
-    let streets = {
-        let street = field(2, &[field(2, &[0, 0, 1, 1]), vec![3 << 3, 2], field(4, &[9, 31, 31, 10, 64, 64])].concat());
-        let says = |text: &str| field(4, &field(1, text.as_bytes()));
-        field(3, &[field(1, b"transportation_name"), street.repeat(190_000), field(3, b"class"), field(3, b"name"), says("motorway"), says(&"Long name ".repeat(8)), vec![5 << 3, 16]].concat())
-    };
-    let hogs = [
-        (14.0, hog("transportation", "path", 2)), (14.0, hog("transportation", "motorway", 2)),
-        (14.0, tile("transportation", "motorway", 2, &many([2, 2, 1, 1]), 1)), (17.4, tile("transportation", "path", 2, &many([32, 32, 31, 31]), 1)),
-        (17.4, tile("building", "", 3, &many([32, 32, 31, 31]), 1)), (14.0, tile("transportation", "motorway", 2, &[9, 0, 0, 10, 2, 2], 190_000)), (14.0, streets),
-    ];
-    for (i, (zoom, tile)) in hogs.iter().enumerate() {
-        let mut fonts = Fonts::new();
-        let map = |east: i32| json!({"type": "map", "center": [48, 8 + east], "zoom": zoom, "height": 2000});
-        page(&map(0), 3800, &mut fonts, Some(tile));
-        let scene = page(&map(1), 3800, &mut fonts, Some(tile));
-        let before = used();
-        let px = drawn(&scene, 3800, 2000, &mut fonts);
-        let took = used() - before;
-        // It takes about 400, and 3000 when only drawing counts as work.
-        assert!(took < 1800, "{took} ms for tile {i}");
-        if i == 0 {
-            // Pictures are drawn from the top, and here nothing is on top of the ground.
-            let plain = |y: usize| px[y * 7600 + 100..][..6000].iter().all(|p| *p == px[y * 7600 + 100]);
-            assert!((0..200).any(|y| !plain(y)) && (3000..3800).all(plain), "nothing is left for the end");
-        }
-    }
+    let mut fonts = Fonts::new();
+    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14, "height": 1000}), 1900, &mut fonts, Some(&hog("transportation", "path", 2)));
+    let px = drawn(&scene, 1900, 1000, &mut fonts);
+    // Pictures are drawn from the top, and here nothing is on top of the ground.
+    let plain = |y: usize| px[y * 3800 + 100..][..3000].iter().all(|p| *p == px[y * 3800 + 100]);
+    assert!((0..200).any(|y| !plain(y)) && (1500..1900).all(plain), "nothing is left for the end");
 }
 
 /// Four maps on top of each other are more than there is room for. Some stay plain, and those that

@@ -23,6 +23,8 @@ mod connect;
 mod e2e;
 mod eval;
 mod gallery;
+#[cfg(test)]
+mod hostile;
 mod land;
 mod migrate;
 mod model;
