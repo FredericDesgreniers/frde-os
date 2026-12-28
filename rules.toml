@@ -749,6 +749,13 @@ code = "t.asked < MAX_AWAITED"
 without = "true"
 test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever"
 
+[[rule]]
+rule = "All that a request of the agent waits for counts, also what was on its way already"
+file = "crates/harness/src/state.rs"
+code = "t.asked = t.asked.saturating_add(1)"
+without = "()"
+test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever_for_what_it_shares"
+
 # JSON
 
 [[rule]]

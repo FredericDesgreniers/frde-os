@@ -903,9 +903,6 @@ impl State {
             }
             Body::EffectRequested { id, effect, turn } => {
                 used(*id);
-                if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
-                    t.asked = t.asked.saturating_add(1);
-                }
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps = t.steps.saturating_add(1);
@@ -914,7 +911,8 @@ impl State {
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, wanted, size: request_size(effect) });
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, size: request_size(effect) });
+                self.wait_for(*id, *turn);
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -940,9 +938,9 @@ impl State {
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
-                    e.turn = turn.or(e.turn);
                     e.wanted |= wanted;
                 }
+                self.wait_for(*id, *turn);
             }
             Body::UndoLost { turn, gone } => {
                 if let Some(d) = self.did_mut(*turn) {
@@ -987,6 +985,16 @@ impl State {
                 self.change_view(name, |v| v.touched = events);
             }
             self.settle_app(turn, name);
+        }
+    }
+
+    /// This turn, if there is one, now waits for an effect. That always counts, or an app could
+    /// keep it waiting forever.
+    fn wait_for(&mut self, effect: u64, turn: Option<u64>) {
+        let (Some(turn), Some(e)) = (turn, self.effects.get_mut(&effect)) else { return };
+        e.turn = Some(turn);
+        if let Some(t) = self.turns.get_mut(&turn) {
+            t.asked = t.asked.saturating_add(1);
         }
     }
 
