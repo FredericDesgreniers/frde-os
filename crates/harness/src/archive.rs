@@ -18,7 +18,7 @@ use alloc::{
 };
 use fos_app::Input;
 use fos_log::{
-    history::{mark, Entry, Fits, Kind, Note, Wipe, MARKS, TIERS},
+    history::{mark, Entry, Fits, Kind, Note, Rewrite, Wipe, MARKS, TIERS},
     AppendError, BlockDevice, Cursor, Log, Packed, Packer, Piece,
 };
 use serde::{Deserialize, Serialize};
@@ -532,14 +532,23 @@ struct Erase {
     next: u64,
     /// Then clear unused space, which still has what was there before.
     wipe: Option<Wipe>,
+    /// A part of the disk is broken, and could have some of it once it works again.
+    unsure: bool,
 }
+
+/// Until the next try to erase something, if a part of the disk is broken.
+const TRY_AGAIN_MS: u64 = 600_000;
 
 impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
         if let Some(wipe) = &mut self.wipe {
-            return Ok(if log.wipe_unused(wipe)? { Step::Done } else { Step::More });
+            let done = log.wipe_unused(wipe)?;
+            self.unsure |= log.history().repair().failed || log.one_sided();
+            return Ok(if done { Step::Done } else { Step::More });
         }
-        let Some(e) = log.clear_history_to(self.tier, self.next)? else {
+        let next = log.clear_history_to(self.tier, self.next)?;
+        self.unsure |= log.history().repair().failed;
+        let Some(e) = next else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
                 self.wipe = Some(Wipe::default());
@@ -549,6 +558,8 @@ impl Erase {
         self.next = e.end();
         if e.kind == Kind::Events {
             let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
+            let repair = log.history().repair();
+            self.unsure |= repair.failed && repair.rewritten;
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -566,17 +577,25 @@ impl Erase {
             }
             if found {
                 let content = p.finish();
-                // Older records have no room to spare.
-                if !log.rewrite_history(&[(e, content.clone())])? && !log.rewrite_history(&[(e, content.tighter())])? {
+                let mut done = log.rewrite_history(&[(e, content.clone())])?;
+                if done == Rewrite::TooLarge {
+                    // Older records have no room to spare.
+                    done = log.rewrite_history(&[(e, content.tighter())])?;
+                }
+                if done == Rewrite::TooLarge {
                     return self.empty(log, &[e]);
                 }
+                self.unsure |= done == Rewrite::Broken;
             }
             return Ok(Step::More);
         }
         // A key: put its parts together, and cut the same places out of each. What is
         // between them is cleared.
         let mut parts = vec![e];
-        while let Some(more) = log.clear_history_to(self.tier, self.next)?.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) {
+        loop {
+            let more = log.clear_history_to(self.tier, self.next)?;
+            self.unsure |= log.history().repair().failed;
+            let Some(more) = more.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) else { break };
             self.next = more.end();
             parts.push(more);
         }
@@ -585,21 +604,23 @@ impl Erase {
             Some((read_state(&raws.concat())?, raws))
         });
         let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
+        let repair = log.history().repair();
+        self.unsure |= repair.failed && repair.rewritten;
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
             // If nothing fits, it goes entirely, like what can't be read.
             let cut = cut_again(&new, &old).unwrap_or_else(|| vec![Packed::default(); parts.len()]);
             // Together, because a new part and an old one are no state.
-            log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())?;
+            self.unsure |= log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())? != Rewrite::Done;
         }
         Ok(Step::More)
     }
 
     /// What doesn't fit or can't be read goes entirely: erasing was asked for, and comes
     /// first. Nobody can say what is in there, and it's of no use to anyone else.
-    fn empty<D: BlockDevice>(&self, log: &mut Log<D>, records: &[Entry]) -> Result<Step, AppendError> {
-        log.rewrite_history(&records.iter().map(|e| (*e, Packed::default())).collect::<Vec<_>>())?;
+    fn empty<D: BlockDevice>(&mut self, log: &mut Log<D>, records: &[Entry]) -> Result<Step, AppendError> {
+        self.unsure |= log.rewrite_history(&records.iter().map(|e| (*e, Packed::default())).collect::<Vec<_>>())? != Rewrite::Done;
         Ok(Step::More)
     }
 }
@@ -611,6 +632,8 @@ pub(crate) struct Keeper {
     archive: Option<Archive>,
     thin: Option<Thin>,
     erase: Option<Erase>,
+    /// What couldn't be erased for sure, and when to try again.
+    again: Option<(Erasing, u64)>,
     /// Bytes of the latest snapshot.
     dumped: usize,
     written: usize,
@@ -694,15 +717,18 @@ impl Keeper {
             self.written = 0;
             return Ok(None);
         }
-        if !erasing.is_empty() {
-            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None };
+        if !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None, unsure: false };
             let e = self.erase.get_or_insert_with(new);
             if e.what != erasing {
                 *e = new();
             }
             if e.step(log)? == Step::Done {
-                self.erase = None;
                 self.moved += 1;
+                self.again = self.erase.take().filter(|e| e.unsure).map(|e| (e.what, now + TRY_AGAIN_MS));
+                if self.again.is_some() {
+                    return Ok(None);
+                }
                 return Ok(Some(erasing.0.into_iter().map(|(p, _)| p).collect()));
             }
             return Ok(None);

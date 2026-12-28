@@ -1,7 +1,7 @@
 //! The past must be exactly what happened: through snapshots, archiving,
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
-use fos_log::{history::{self, Kind}, old, BlockDevice, IoError, Log, Packed, BLOCK};
+use fos_log::{history::{self, Kind, Rewrite}, old, BlockDevice, IoError, Log, Packed, BLOCK};
 use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
@@ -291,7 +291,7 @@ fn an_emptied_record_shifts_no_numbers() {
         }
     }
     let e = records[records.len() / 2];
-    assert!(log.rewrite_history(&[(e, Packed::default())]).unwrap());
+    assert!(log.rewrite_history(&[(e, Packed::default())]).unwrap() == Rewrite::Done);
     let mut rt = open(log.into_device(), 9000);
     let (mut right, mut earlier) = (0, 0);
     for n in was.keys().copied().filter(|n| *n >= e.first).step_by(50) {
@@ -504,14 +504,24 @@ fn known(rt: &mut Runtime<SimDisk>, seen: &[(u64, std::rc::Rc<str>)]) -> usize {
     seen.iter().filter(|(n, was)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was)).count()
 }
 
-/// Until nothing is left to erase, or the power fails.
+/// Until nothing is left to erase. False if the power fails, or if it has to wait for a disk
+/// that is broken.
 fn erase(rt: &mut Runtime<SimDisk>) -> bool {
+    let mut idle = 0;
     for n in 0..20_000 {
         if rt.pump(5000 + n).is_err() {
             return false;
         }
+        if n % 7 == 3 {
+            // Somebody looks at the past meanwhile.
+            rt.past(Moment::Event(100 + n * 5));
+        }
         if rt.state().erasing.is_empty() && rt.tidy() {
             return true;
+        }
+        idle = if rt.tidy() { idle + 1 } else { 0 };
+        if idle > 10 {
+            return false;
         }
     }
     panic!("erasing never ends")
@@ -600,7 +610,7 @@ fn erasing_empties_what_nobody_can_read() {
             let content = half(last.1.open().unwrap());
             cut += content.windows(10).any(|w| w == b"dear diary") as u32;
             last.1 = Packed::of(&content);
-            assert!(log.rewrite_history(&parts).unwrap());
+            assert!(log.rewrite_history(&parts).unwrap() == Rewrite::Done);
         }
         let Some(next) = log.history_from(0, key.end()) else { break };
         key = next;
@@ -641,9 +651,18 @@ fn erasing_clears_what_nobody_can_find() {
     }
 }
 
+#[derive(PartialEq)]
+enum Wrong {
+    /// The power is cut, and then one copy is damaged, or a record loses its beginning.
+    Cut,
+    /// Some blocks can't be read or written for a while.
+    Broken,
+    Anything,
+}
+
 /// Everything that can go wrong with a disk, together and at any moment while a file is
 /// erased. Once the system says that it's gone, no block on the disk has any of it.
-fn erasing_is_for_good(part: u64) {
+fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     let mut rng = Rng::new(1);
     // A state of three parts, and the file is in the last two.
     let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
@@ -658,6 +677,10 @@ fn erasing_is_for_good(part: u64) {
     };
     let (mut rt, _) = with_past(8192, &files, 700, &mut rng);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let mut before = rt.into_device();
+    let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();
+    let mut unsure = 0;
+    let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
     // Until all that has it is in history, and the rewriting begins.
     let last = rt.state().events;
     while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
@@ -684,44 +707,93 @@ fn erasing_is_for_good(part: u64) {
             assert!(!history::content_at(&left[n * BLOCK..]).is_some_and(|c| has(&c)), "{what}: record {n} can be read");
         }
     };
-    // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
-    // are dangerous, so it's all of them.
-    for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(4) {
-        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
-        rt.device().crash_in = Some(cut);
-        assert!(!erase(&mut rt));
-        let mut disk = rt.into_device();
-        disk.cut_in_order(cut / 2 % 2 == 0);
-        disk.rot_at(at as u64, 0);
-        check(disk, &format!("cut {cut}, damage at {at}"));
-    }
-    // The beginning of any record, in both mirrors.
-    for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(4) {
-        let mut disk = disk.clone();
-        (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
-        check(disk, &format!("no beginning at {pos}"));
-    }
-    // A block that fails for as long as that takes, and then works again. Either the system
-    // doesn't say that the file is gone, or it is.
-    for at in places.iter().flat_map(|at| [*at, at + 1]).skip(part as usize).step_by(4) {
-        for cut in [None, Some(ops * 2 / 5)] {
+    if goes_wrong == Wrong::Cut {
+        // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
+        // are dangerous, so it's all of them.
+        for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(4) {
+            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().crash_in = Some(cut);
+            assert!(!erase(&mut rt));
+            let mut disk = rt.into_device();
+            disk.cut_in_order(cut / 2 % 2 == 0);
+            disk.rot_at(at as u64, 0);
+            check(disk, &format!("cut {cut}, damage at {at}"));
+        }
+        // The beginning of any record, in both mirrors.
+        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(4) {
             let mut disk = disk.clone();
-            (disk.crash_in, disk.broken) = (cut, Some(at as u64));
-            // It starts again when that failed.
-            for _ in 0..3 {
-                let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
-                let done = erase(&mut rt);
-                disk = rt.into_device();
-                disk.cut_in_order(false);
-                if done {
-                    break;
-                }
-            }
-            disk.broken = None;
-            check(disk, &format!("{at} is broken, cut {cut:?}"));
+            (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
+            check(disk, &format!("no beginning at {pos}"));
         }
     }
-    // And anything else.
+    if goes_wrong == Wrong::Broken {
+        // Blocks that fail for as long as that takes, and then work again. Either the system
+        // doesn't say that the file is gone, or it is. It never stops because of that.
+        let starts = places.iter().flat_map(|at| [*at as u64, *at as u64 + 1]);
+        for (n, at) in starts.enumerate().skip(part as usize).step_by(4) {
+            for cut in [None, Some(ops * 2 / 5)] {
+                let mut disk = disk.clone();
+                disk.broken = vec![at, places[(n + 3) % places.len()] as u64];
+                disk.crash_in = cut;
+                let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                for _ in 0..3 {
+                    erase(&mut rt);
+                    let mut disk = rt.into_device();
+                    disk.cut_in_order(false);
+                    rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                }
+                rt.device().broken.clear();
+                check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
+            }
+        }
+        // The same for a block with a state that isn't history yet, if only one write fails.
+        let ring = history::blocks(8192).unwrap().start as usize;
+        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
+            let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().broken = vec![*at as u64];
+            let mut now = 5000;
+            while now < 5400 && !rt.state().erasing.is_empty() {
+                now += 1;
+                rt.pump(now).unwrap();
+                if rt.device().refused > 0 {
+                    rt.device().broken.clear();
+                }
+            }
+            if rt.state().erasing.is_empty() {
+                assert!(!has(&all(rt.device())), "{at} was broken, and has some of it");
+            } else {
+                unsure += 1;
+            }
+            check(rt.into_device(), &format!("{at} was broken"));
+        }
+        assert!(unsure > 0);
+        // It tries again by itself. Broken blocks of anything else make no difference.
+        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        rt.device().broken = vec![places[part as usize] as u64];
+        assert!(!erase(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
+        rt.device().broken.clear();
+        let mut now = 700_000;
+        while !rt.state().erasing.is_empty() {
+            now += 1;
+            assert!(rt.pump(now).is_ok() && now < 720_000, "it never tries again");
+        }
+        check(rt.into_device(), "tried again");
+        // Only records of events, because a part of a state is written again with the others.
+        let start = |at: &usize| history::content_at(&was[at * BLOCK..]).is_some_and(|c| !has(&c)) && was[at * BLOCK + 17] == 2;
+        let others: Vec<usize> = (0..8192).filter(start).skip(part as usize).step_by(9).collect();
+        assert!(!others.is_empty());
+        for at in others {
+            let mut disk = disk.clone();
+            disk.broken = vec![at as u64];
+            let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+            assert!(erase(&mut rt), "{at} is broken, and has nothing of the file");
+            rt.device().broken.clear();
+            check(rt.into_device(), &format!("{at} is broken"));
+        }
+    }
+    if goes_wrong != Wrong::Anything {
+        return;
+    }
     let (mut cuts, mut damaged) = (0, 0);
     for seed in part * 12..part * 12 + 12 {
         let mut rng = Rng::new(seed);
@@ -750,10 +822,18 @@ fn erasing_is_for_good(part: u64) {
     println!("{cuts} cuts, {damaged} damaged");
     assert!(cuts > 5 && damaged > 10);
 }
-#[test] fn erasing_is_for_good_a() { erasing_is_for_good(0) }
-#[test] fn erasing_is_for_good_b() { erasing_is_for_good(1) }
-#[test] fn erasing_is_for_good_c() { erasing_is_for_good(2) }
-#[test] fn erasing_is_for_good_d() { erasing_is_for_good(3) }
+#[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0) }
+#[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1) }
+#[test] fn erased_for_good_cut_c() { erasing_is_for_good(Wrong::Cut, 2) }
+#[test] fn erased_for_good_cut_d() { erasing_is_for_good(Wrong::Cut, 3) }
+#[test] fn erased_for_good_broken_a() { erasing_is_for_good(Wrong::Broken, 0) }
+#[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1) }
+#[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2) }
+#[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3) }
+#[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0) }
+#[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1) }
+#[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2) }
+#[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3) }
 
 /// An agent has read a file in every way there is. Erasing it takes those copies along,
 /// whether the agent is still at it or not.

@@ -84,12 +84,12 @@ rule = "History is rewritten one mirror at a time"
 file = "crates/log/src/history.rs"
 code = '''
 for (e, content) in records {
-                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
             }
             self.flush()?;'''
 without = '''
 for (e, content) in records {
-                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
             }'''
 test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 
@@ -123,10 +123,17 @@ test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy can be neither read nor written"
-file = "crates/log/src/history.rs"
-code = "self.history.stale.is_some_and(|(t, at)| t == tier && at < pos)"
+file = "crates/harness/src/archive.rs"
+code = "self.erase.take().filter(|e| e.unsure)"
+without = "self.erase.take().filter(|_| false)"
+test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+
+[[rule]]
+rule = "Nothing counts as erased while one mirror may still have an old state"
+file = "crates/harness/src/archive.rs"
+code = "log.one_sided()"
 without = "false"
-test = "crates/sim/tests/history.rs erasing_is_for_good_a"
+test = "crates/sim/tests/history.rs erased_for_good_broken_a"
 
 [[rule]]
 rule = "What is left of a record that nobody can find is cleared when something is erased"

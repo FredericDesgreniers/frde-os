@@ -148,6 +148,8 @@ pub struct Log<D> {
     /// The other area has been overwritten in part.
     spoiled: bool,
     failed: bool,
+    /// A write outside of history reached only one mirror. Opening the log makes them the same again.
+    one_sided: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -462,7 +464,7 @@ impl<D: BlockDevice> Log<D> {
         let dev = Ahead::new(dev);
         let mut log = Log {
             dev, layout, salt, gen: 0, area: 1, tail: 0, n: 0, base: first, next_seq: first, chain: 0,
-            writing: None, extra: vec![], history, spoiled: false, failed: false,
+            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: false,
         };
         log.checkpoint(snapshot, &[])?;
         Ok(log)
@@ -475,7 +477,7 @@ impl<D: BlockDevice> Log<D> {
                 let history = r.history;
                 let log = Log {
                     dev, layout: r.layout, salt: r.salt, gen: r.at.gen, area: r.at.area, tail: r.at.offset, n: r.at.n,
-                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false,
+                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: false,
                 };
                 Ok(Opened { log, snapshot: r.snapshot, events: r.events, report: r.report })
             }
@@ -535,10 +537,16 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
+    /// Whether one mirror may still have what the other has replaced, until it's opened again.
+    pub fn one_sided(&self) -> bool {
+        self.one_sided
+    }
+
     fn put(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
         let mirror = self.layout.mirror;
         let ok = (0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count();
         self.failed |= ok == 0;
+        self.one_sided |= ok == 1 && block < self.layout.ring(0);
         if ok == 0 { Err(AppendError::Failed) } else { Ok(()) }
     }
 

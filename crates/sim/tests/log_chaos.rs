@@ -511,7 +511,7 @@ fn rewriting_history_survives_anything() {
             log.commit_history().unwrap();
             let e = log.entry(0, pos).unwrap();
             log.device().crash_in = Some(at);
-            let done = log.rewrite_history(&[(e, Packed::of(b"public"))]).is_ok();
+            let done = log.rewrite_history(&[(e, Packed::of(b"public"))]).is_ok_and(|done| done == Rewrite::Done);
             let mut disk = log.into_device();
             disk.power_cycle();
             let mut log = Log::open(disk).unwrap().log;
@@ -527,7 +527,7 @@ fn rewriting_history_survives_anything() {
             assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
             if is == b"public" { new += 1 } else { old += 1 }
             if is != b"public" {
-                assert!(log.rewrite_history(&[(e, Packed::of(b"public"))]).unwrap());
+                assert!(log.rewrite_history(&[(e, Packed::of(b"public"))]).unwrap() == Rewrite::Done);
             }
             assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
             // The new content is short, so nothing may be left after the first sector.
@@ -576,7 +576,7 @@ fn rewrite(log: &mut Log<SimDisk>, places: &[u64], word: &str) -> bool {
         None => places.iter().filter_map(|p| log.entry(0, *p)).collect(),
     };
     let records: Vec<_> = entries.iter().enumerate().map(|(n, e)| (*e, Packed::of(&part(word, n)))).collect();
-    log.rewrite_history(&records).is_ok_and(|fits| fits)
+    log.rewrite_history(&records).is_ok_and(|done| done == Rewrite::Done)
 }
 
 /// The same for a state in several records. Some old and some new ones are no state at all.
@@ -750,7 +750,7 @@ fn a_record_has_room_to_be_packed_again() {
         let pos = log.put_history(0, note, &Packed::of(&content)).unwrap().unwrap();
         let e = log.history_from(0, pos).unwrap();
         content.extend_from_slice(b"a few more");
-        assert!(log.rewrite_history(&[(e, Packed::of(&content))]).unwrap(), "{len}");
+        assert!(log.rewrite_history(&[(e, Packed::of(&content))]).unwrap() == Rewrite::Done, "{len}");
     }
 }
 

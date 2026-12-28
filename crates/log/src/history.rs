@@ -61,8 +61,8 @@ pub struct History {
     pub(crate) done: Heads,
     /// Events for the snapshot that is being written.
     pub(crate) extra: Vec<Vec<u8>>,
-    /// A record with a copy that could be neither read nor written again: its ring and place.
-    stale: Option<(usize, u64)>,
+    /// How repairing or clearing went, the last time that something was read or cleared.
+    repair: Repair,
 }
 
 /// What a record holds, without its content.
@@ -101,6 +101,24 @@ struct Jump {
     n: u64,
     first: u64,
     from: u64,
+}
+
+/// A copy that can't be written is no reason to fail, because there is another one. But it may
+/// work again later, with what it had.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repair {
+    pub failed: bool,
+    /// The good copy was rewritten, so the other one can have what was there before.
+    pub rewritten: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rewrite {
+    Done,
+    /// It doesn't fit there, so nothing was written.
+    TooLarge,
+    /// The disk didn't take all of it. What was there may still be.
+    Broken,
 }
 
 /// A record as one mirror has it.
@@ -188,18 +206,22 @@ impl History {
     pub(crate) fn new(salt: u64, through: u64) -> History {
         let ring = Ring { last: NOWHERE, ..Default::default() };
         let heads = Heads { through, rings: [ring; TIERS] };
-        History { salt, now: heads, done: heads, extra: vec![], stale: None }
+        History { salt, now: heads, done: heads, extra: vec![], repair: Repair::default() }
     }
     pub(crate) fn encode(&self) -> [u8; HEADS] {
         self.now.encode()
     }
     pub(crate) fn decode(b: &[u8]) -> History {
         let heads = Heads::decode(b);
-        History { salt: 0, now: heads, done: heads, extra: vec![], stale: None }
+        History { salt: 0, now: heads, done: heads, extra: vec![], repair: Repair::default() }
     }
     /// The last event that has moved here.
     pub fn through(&self) -> u64 {
         self.now.through
+    }
+    /// What came of repairing or clearing, the last time that something was read or cleared.
+    pub fn repair(&self) -> Repair {
+        self.repair
     }
     /// Whether there are changes that don't count yet.
     pub fn pending(&self) -> bool {
@@ -441,6 +463,7 @@ impl<D: BlockDevice> Log<D> {
         if e.kind != Kind::Events {
             return None;
         }
+        self.history.repair = Repair::default();
         let copies = self.copies(e);
         let good = copies.iter().flatten().next()?.clone();
         self.settle(&good, &copies)?;
@@ -454,6 +477,7 @@ impl<D: BlockDevice> Log<D> {
         if first.kind != Kind::Key || first.chapter != first.pos {
             return None;
         }
+        self.history.repair = Repair::default();
         let mut last = *first;
         let mut parts = vec![self.copies(first)];
         while !last.ends {
@@ -492,8 +516,7 @@ impl<D: BlockDevice> Log<D> {
 
     /// Make both copies of a record like the good one.
     fn settle(&mut self, good: &Copy, copies: &[Option<Copy>; 2]) -> Option<()> {
-        let at = (good.entry.tier, good.entry.pos);
-        self.history.stale.take_if(|s| *s == at);
+        self.history.repair.rewritten |= good.entry.version != 0;
         // What can't be read now may be an old copy, which could come back later. Those that
         // aren't like it come first, so that there is always one that is.
         let like = |c: &Option<Copy>| c.as_ref().is_some_and(|c| c.entry == good.entry && c.content.bytes == good.content.bytes);
@@ -502,13 +525,7 @@ impl<D: BlockDevice> Log<D> {
                 if alike && copy.as_ref().is_some_and(|c| c.clean) {
                     continue;
                 }
-                let written = self.put_again(m as u64, &good.entry, &good.content);
-                // Failing to repair a broken copy is no reason to fail: the good one is
-                // still there. But a whole one that is out of date must not stay.
-                self.failed |= copy.is_some() && written.is_err();
-                if written.is_err() {
-                    self.history.stale = Some(at);
-                }
+                self.history.repair.failed |= self.put_again(m as u64, &good.entry, &good.content).is_err();
                 // One copy at a time, also when the caller goes on to rewrite this record.
                 self.flush().ok()?;
             }
@@ -565,15 +582,13 @@ impl<D: BlockDevice> Log<D> {
     }
 
     /// The same, but what is on the way there is cleared: gaps of older versions, and what is
-    /// left of damaged records. Those are of no use, and can still have all the rest. Fails if
-    /// a record before this has a copy that couldn't be repaired.
+    /// left of damaged records. Those are of no use, and can still have all the rest.
     pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
         let r = self.history.now.rings[tier];
-        // A copy that is broken now may work again later, with all that it had.
-        self.failed |= self.history.stale.is_some_and(|(t, at)| t == tier && at < pos);
+        self.history.repair = Repair::default();
         let mut pos = pos.max(r.tail);
         let (mut next, mut cleared) = (None, false);
-        while pos < r.head && !self.failed {
+        while pos < r.head {
             // The start of a gap says how long it is, so that stays.
             let unused = match self.entry(tier, pos) {
                 Some(e) if e.kind == Kind::Pad => e.pos + 1..e.end(),
@@ -588,7 +603,7 @@ impl<D: BlockDevice> Log<D> {
                 cleared |= self.clear(self.place(tier, unused.start) + m * self.layout.mirror, unused.end - unused.start);
             }
         }
-        if cleared || self.failed {
+        if cleared {
             self.flush()?;
         }
         Ok(next)
@@ -601,7 +616,7 @@ impl<D: BlockDevice> Log<D> {
         let needed = n > 0 && (self.dev.read(block, &mut b).is_err() || b.iter().any(|x| *x != 0));
         if needed {
             b.fill(0);
-            self.failed |= self.dev.write(block, &b).is_err();
+            self.history.repair.failed |= self.dev.write(block, &b).is_err();
         }
         needed
     }
@@ -622,27 +637,31 @@ impl<D: BlockDevice> Log<D> {
         self.entry(e.tier, e.prev).or_else(|| self.last_before(e.tier, e.pos))
     }
 
-    /// Replace the content of a record, or of all parts of a key, where it is. False if it
-    /// doesn't fit there. One mirror at a time, so that there is a good copy of all of it at
+    /// Replace the content of a record, or of all parts of a key, where it is. One mirror at a time, so that there is a good copy of all of it at
     /// every moment. Read it first, which settles what an earlier try has left.
-    pub fn rewrite_history(&mut self, records: &[(Entry, Packed)]) -> Result<bool, AppendError> {
+    pub fn rewrite_history(&mut self, records: &[(Entry, Packed)]) -> Result<Rewrite, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
         if !records.iter().all(|(e, content)| e.fits(content)) {
-            return Ok(false);
+            return Ok(Rewrite::TooLarge);
         }
         // Made from all that is in it, so only the same content has the same version.
         let sum = records.iter().fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.raw.to_le_bytes()), &p.bytes));
         let version = 1 << 32 | sum as u64;
         // Reading looks at the first mirror first.
         for m in [1, 0] {
+            let mut written = true;
             for (e, content) in records {
-                self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
+                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
             }
             self.flush()?;
+            // Then the other mirror may have the only copy.
+            if !written {
+                return Ok(Rewrite::Broken);
+            }
         }
-        Ok(true)
+        Ok(Rewrite::Done)
     }
 
     fn put_again(&mut self, mirror: u64, e: &Entry, content: &Packed) -> Result<(), crate::IoError> {
@@ -662,6 +681,7 @@ impl<D: BlockDevice> Log<D> {
         if self.failed {
             return Err(AppendError::Failed);
         }
+        self.history.repair = Repair::default();
         match self.commit_history() {
             Err(AppendError::Full) => return Ok(false),
             r => r?,
