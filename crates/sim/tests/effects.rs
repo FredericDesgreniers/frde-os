@@ -351,6 +351,27 @@ fn a_map_can_not_lead_elsewhere() {
     }
 }
 
+/// Nor by saying that it has moved, on the real network.
+#[test]
+fn a_map_follows_nobody() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    i.online();
+    let mut c = Carrier::new(SERVICES);
+    let now = i.now();
+    c.part(&mut i.net, now, (1, 0, 0));
+    for _ in 0..50_000 {
+        i.step(4);
+        let now = i.now();
+        c.finished(&mut i.net, now);
+        let came = c.parts();
+        if !came.is_empty() {
+            assert_eq!(came, [((1, 0, 0), None)]);
+            return;
+        }
+    }
+    panic!("it never finished");
+}
+
 #[test]
 fn replay() {
     if let Ok(seed) = std::env::var("SEED") {

@@ -115,6 +115,7 @@ impl Carrier {
             url: format!("{}{path}", self.services),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.into_bytes(),
+            only_here: false,
         };
         let (request, kind) = match &s.kind {
             EffectKind::Model { .. } => (service("/model", s.request.to_string()), Kind::Service),
@@ -163,7 +164,7 @@ impl Carrier {
         let id = STREETS + self.count;
         self.count += 1;
         self.pending.push((id, kind));
-        net.start(now, id, To::Streets, Request { method: "GET".into(), url, headers: vec![], body: vec![] });
+        net.start(now, id, To::Streets, Request { only_here: true, ..Request::get(&url) });
     }
 
     /// Parts of maps that came, or `None` for those that didn't. Whoever reads them must not trust them.
@@ -234,7 +235,7 @@ impl Carrier {
 }
 
 /// What the addresses of the newest edition start with. A server that lies could send us
-/// anywhere, so it only gets to choose the edition.
+/// anywhere, so it only gets to choose the edition. For the same reason nothing about maps follows a redirect.
 fn edition(body: &[u8]) -> Option<String> {
     let about: Value = serde_json::from_slice(body).ok()?;
     let start = about["tiles"][0].as_str()?.strip_suffix("/{z}/{x}/{y}.pbf")?;
@@ -249,6 +250,7 @@ fn plain(w: &Web) -> Request {
         url: w.url.clone(),
         headers: w.headers.clone().into_iter().collect(),
         body: w.body.clone().into_bytes(),
+        only_here: false,
     }
 }
 

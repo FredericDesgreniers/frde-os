@@ -242,7 +242,7 @@ extern "C" fn step(now: f64, up: f64) {
     let out = tab(|t| t.step(now as u64, up as u64));
     for (id, r) in out.requests {
         let body = String::from_utf8_lossy(&r.body);
-        let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body}).to_string();
+        let json = serde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body, "onlyHere": r.only_here}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
     }

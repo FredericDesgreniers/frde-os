@@ -22,7 +22,7 @@ pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
 const START: u64 = 1_800_000_000_000;
 const SOCKETS: usize = 12;
 /// Sites that answer over TLS, and what is special about them.
-const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test"];
+const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test", "tiles.openfreemap.org"];
 
 struct Keys {
     authority: Vec<u8>,
@@ -456,7 +456,12 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         }
         return Some(evil(rng));
     }
-    let r = if path.starts_with("/hang") {
+    let r = if head.contains("Host: tiles.openfreemap.org\r\n") && path != "/planet" {
+        // Someone else has it now.
+        "HTTP/1.1 302 Found\r\nLocation: http://a.test/page\r\nContent-Length: 0\r\n\r\n".into()
+    } else if path == "/planet" {
+        plain("200 OK", r#"{"tiles": ["https://tiles.openfreemap.org/planet/new/{z}/{x}/{y}.pbf"]}"#)
+    } else if path.starts_with("/hang") {
         return None;
     } else if path == "/sign-in" {
         // Our own service, which knows one account.

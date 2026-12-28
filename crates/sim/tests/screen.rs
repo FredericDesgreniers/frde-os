@@ -4335,6 +4335,39 @@ fn a_map_can_be_moved_by_command() {
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
 }
 
+/// Leaving right after moving one doesn't lose that, and the past shows it where it was then.
+#[test]
+fn a_map_is_where_it_was() {
+    let mut d = Desk::new("Trip", ATLAS);
+    let r = d.map();
+    let at = |d: &mut Desk, lon: f64| {
+        let to = Command::MapMove { name: "Trip".into(), map: "map".into(), center: (10.0, lon), zoom: Some(5.0) };
+        d.rt.submit(d.now, Actor::User, to).unwrap();
+        d.live(100);
+    };
+    at(&mut d, 20.0);
+    let (x, y) = (r.x + r.w / 4, r.y + r.h / 4);
+    d.shell.down(x, y, d.rt.state());
+    (0..=20).for_each(|i| d.shell.drag(x + 10 * i, y));
+    d.shell.up(x + 200, y, d.rt.state());
+    d.draw();
+    d.key(Key::F(3));
+    d.live(100);
+    let ((_, lon), _) = d.moved("Trip").unwrap();
+    assert!((lon - (20.0 - 200.0 * 360.0 / 8192.0)).abs() < 0.05, "{lon}");
+
+    // The view was saved with its map in one place, and hands had it in two others.
+    while d.shell.glide(100) {}
+    let mut seen = vec![];
+    for _ in 0..40 {
+        d.key(Key::Left);
+        d.draw();
+        seen.extend(d.fonts.maps().shown().first().map(|v| v.spot().lon as i32));
+    }
+    seen.dedup();
+    assert_eq!(seen, [11, 20, 2], "from its newest place back to its first");
+}
+
 /// What a model may get wrong about a map is refused with words that help.
 #[test]
 fn slips_in_a_map_are_explained() {

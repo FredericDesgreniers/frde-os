@@ -426,7 +426,7 @@ impl Shell {
         }
         self.scroll.arrive();
         if self.page != page {
-            self.travel = Travel::default();
+            self.leaves_maps();
             self.fields.clear();
             let deep = |p: &Page| match p {
                 Page::Home => 0,
@@ -1655,7 +1655,11 @@ impl Shell {
             Some(then) => Live(then, then.now),
             None => live,
         };
-        let shown = if let Page::View(name) = &self.page { state.views.get(name).map(|v| &**v) } else { None };
+        let shown = match &self.page {
+            Page::View(name) => state.views.get(name).map(|v| &**v),
+            Page::History => self.history.view(),
+            _ => None,
+        };
         let live = Here { live: &live, view: shown, travel: &self.travel };
         let old = core::mem::replace(&mut self.tree, tree);
         let most = match self.page {

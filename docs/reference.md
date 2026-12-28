@@ -325,14 +325,15 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
   seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
   after a restart, until the view itself says something else about where the map is. `open_view_maps` tells the
-  agent where the maps on the screen are, and an app hears the event `{type: "map"}`.
+  agent where the maps on the screen are, the history shows a map where it was, and an app hears the event `{type: "map"}`.
 - **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
   which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
   the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
   can't get any. OpenFreeMap sees which parts of the world someone looks at, from the address of the machine.
 - `map` (`crates/map`) reads tiles and knows where things are, `ui` draws them, and `effects` gets them, at
-  most 4 at a time. In a browser each tab gets its own. A tile is refused if it's damaged or has more than
-  1.5 million points.
+  most 4 at a time, without following a redirect. In a browser each tab gets its own. A tile is refused if it's
+  damaged or has more than 600 000 points, and values longer than 256 bytes are left out. Drawing a tile stops after
+  8 million steps for each 512 pixels, about ten times what the densest city takes.
 - Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
 - Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
 - A map has at most 300 markers, and a view 4 maps.

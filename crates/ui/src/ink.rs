@@ -11,13 +11,20 @@ pub(crate) struct Ink {
     change: Vec<f32>,
     /// From where to where that isn't zero, in each row.
     used: Vec<(usize, usize)>,
+    /// How much more work this may take. Afterwards no edge is added.
+    work: u32,
 }
+
+/// In pixels that edges pass through, and one for each edge. A tile can have a million edges
+/// that all go from one side to the other, and drawing those would stop everything else.
+/// The centre of Tokyo takes less than one million.
+const MOST_WORK: u32 = 8_000_000;
 
 type Point = (f64, f64);
 
 impl Ink {
     pub fn new(w: usize, h: usize) -> Ink {
-        Ink { w, h, change: vec![0.0; (w + 2) * h], used: vec![(usize::MAX, 0); h] }
+        Ink { w, h, change: vec![0.0; (w + 2) * h], used: vec![(usize::MAX, 0); h], work: MOST_WORK }
     }
 
     /// A closed outline. What goes around a hole has to turn the other way.
@@ -65,7 +72,7 @@ impl Ink {
                     let (top, foot) = (from.1.min(p.1), from.1.max(p.1));
                     if high >= 0.0 && low <= self.w as f64 && foot >= 0.0 && top <= self.h as f64 && long < 20_000.0 {
                         let mut at = -(far % (on + off));
-                        while at < long {
+                        while at < long && self.work > 0 {
                             let (a, b) = (at.max(0.0), (at + on).min(long));
                             if b > a {
                                 self.band((from.0 + to.0 * a, from.1 + to.1 * a), (from.0 + to.0 * b, from.1 + to.1 * b), to, half);
@@ -107,6 +114,10 @@ impl Ink {
     }
 
     fn edge(&mut self, a: Point, b: Point) {
+        if self.work == 0 {
+            return;
+        }
+        self.work = self.work.saturating_sub(1);
         let (way, a, b) = if a.1 < b.1 { (1.0, a, b) } else { (-1.0, b, a) };
         let high = self.h as f64;
         if a.1 >= high || b.1 <= 0.0 || a.1 == b.1 || a.0.min(b.0) >= self.w as f64 {
@@ -116,6 +127,7 @@ impl Ink {
         let (mut y, end) = (a.1.max(0.0), b.1.min(high));
         let mut x = a.0 + (y - a.1) * slope;
         let mut row = y as usize;
+        self.work = self.work.saturating_sub((end - y) as u32);
         while y < end && row < self.h {
             let down = ((row + 1) as f64).min(end);
             let next = x + (down - y) * slope;
@@ -157,6 +169,7 @@ impl Ink {
             cells[first + 1] += (much * middle) as f32;
             return;
         }
+        self.work = self.work.saturating_sub((last - first) as u32);
         // How much is covered grows with every pixel that it goes through.
         let each = much / (high - low);
         let mut before = 0.0;
@@ -248,6 +261,23 @@ mod tests {
                 assert!(p.abs_diff(same) <= 1, "{p} and {same} at {}, {} of {x}, {y}", i % w, i / w);
             }
         }
+    }
+
+    /// All that a tile holds could go from one side to the other. What comes after too much of that is left out.
+    #[test]
+    fn it_only_does_so_much() {
+        let high = [(1.0, 0.0), (1.0, 500.0)];
+        let mut ink = Ink::new(500, 500);
+        (0..MOST_WORK / 500).for_each(|i| ink.edge(high[i as usize % 2], high[1 - i as usize % 2]));
+        assert_eq!(ink.work, 0);
+        let before = ink.change.clone();
+        ink.outline([(10.0, 10.0), (90.0, 10.0), (90.0, 90.0)].into_iter());
+        ink.line([(10.0, 200.0), (400.0, 200.0)].into_iter(), 4.0, Some((0.001, 0.001)));
+        assert!(ink.change == before);
+        // Wide counts as much as high.
+        let mut ink = Ink::new(500, 500);
+        (0..MOST_WORK / 500 + 1).for_each(|_| ink.edge((0.0, 1.2), (499.5, 1.8)));
+        assert_eq!(ink.work, 0);
     }
 
     #[test]

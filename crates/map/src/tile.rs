@@ -6,11 +6,13 @@ use core::ops::Range;
 
 /// How far it is across a tile, in the units of its points. They may be a little outside.
 pub const SIDE: i32 = 8192;
-/// No honest tile comes near these, and they bound what one can cost.
-const MOST_POINTS: usize = 1_500_000;
+/// No honest tile comes near these, and they bound what one can cost. The centre of Paris has 160 000 points.
+const MOST_POINTS: usize = 600_000;
 const MOST_FEATURES: usize = 200_000;
 const MOST_LABELS: usize = 6000;
 const LONGEST_NAME: usize = 80;
+/// In bytes. Thousands of things can share a value, and each looks at it again.
+const LONGEST_VALUE: usize = 256;
 
 /// A tile that isn't one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +190,7 @@ impl Tile {
             while !tags.is_empty() {
                 let (k, v) = (varint(&mut tags)? as usize, varint(&mut tags)? as usize);
                 if let Some(i) = known.iter().position(|have| *have == k) {
-                    says.0[i] = values.get(v).copied();
+                    says.0[i] = values.get(v).copied().filter(|v| v.len() <= LONGEST_VALUE);
                 }
             }
             self.feature(layer, &says, kind, geometry, extent as i64)?;
@@ -592,6 +594,23 @@ mod tests {
     fn a_tile_can_only_cost_so_much() {
         assert_eq!(Tile::read(&zigzag(1000)).unwrap().points.len(), 1001);
         assert_eq!(Tile::read(&zigzag(MOST_POINTS as u32 + 1)), Err(Damaged));
+    }
+
+    /// Everything in a tile can share one value, which is read again for each.
+    #[test]
+    fn what_many_things_share_is_short() {
+        let named = |name: &str| {
+            let field = |n: u8, value: &[u8]| {
+                let mut out = vec![n << 3 | 2, value.len() as u8 & 127 | 128, (value.len() >> 7) as u8];
+                out.extend(value);
+                out
+            };
+            let place = [field(2, &[0, 0, 1, 1]), vec![3 << 3, 1], field(4, &[9, 2, 2])].concat();
+            let says = |text: &str| field(4, &field(1, text.as_bytes()));
+            let layer = [field(1, b"place"), field(2, &place), field(3, b"class"), field(3, b"name"), says("city"), says(name)].concat();
+            Tile::read(&field(3, &layer)).unwrap().labels.len()
+        };
+        assert_eq!((named("Paris"), named(&"a ".repeat(120)), named(&"a ".repeat(LONGEST_VALUE / 2))), (1, 1, 0));
     }
 
     #[test]

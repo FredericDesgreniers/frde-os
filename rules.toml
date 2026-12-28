@@ -610,7 +610,28 @@ without = "(plain || true).then(|| start.into())"
 test = "crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere"
 
 [[rule]]
-rule = "What a tile of a map can cost is limited"
+rule = "Nothing about maps follows a redirect"
+file = "crates/effects/src/lib.rs"
+code = "only_here: true"
+without = "only_here: false"
+test = "crates/sim/tests/effects.rs a_map_follows_nobody"
+
+[[rule]]
+rule = "How much work it is to draw a tile of a map is limited, whatever is in it"
+file = "crates/ui/src/ink.rs"
+code = "if self.work == 0 {"
+without = "if self.work == 0 && false {"
+test = "crates/ui/src/lib.rs ink::tests::it_only_does_so_much"
+
+[[rule]]
+rule = "Long values in a tile of a map aren't read, because everything in it can share them"
+file = "crates/map/src/tile.rs"
+code = "v.len() <= LONGEST_VALUE"
+without = "v.len() <= LONGEST_VALUE || true"
+test = "crates/map/src/lib.rs tile::tests::what_many_things_share_is_short"
+
+[[rule]]
+rule = "How many points a tile of a map can have is limited"
 file = "crates/map/src/tile.rs"
 code = "self.points.len() > MOST_POINTS"
 without = "self.points.len() > MOST_POINTS && false"

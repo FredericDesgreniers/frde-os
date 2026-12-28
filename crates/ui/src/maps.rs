@@ -63,6 +63,11 @@ impl Maps {
         self.atlas.is_cut_off(self.shown.iter().flat_map(|v| v.tiles()).map(|t| t.0))
     }
 
+    /// Where the maps are on the page that was laid out last.
+    pub fn shown(&self) -> &[View] {
+        &self.shown
+    }
+
     /// A page is laid out, which says again what maps it has.
     pub(crate) fn begin(&mut self) {
         self.shown.clear();

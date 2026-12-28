@@ -52,6 +52,8 @@ pub(crate) struct Travel {
     pulls: Option<Pulls>,
     /// The map that a finger moves, and how long ago that was.
     glides: Option<(String, u64)>,
+    /// What the system hasn't heard yet of maps on a page that was left.
+    late: Vec<Command>,
     /// Something moved since the page was laid out.
     pub(crate) moved: bool,
 }
@@ -280,8 +282,23 @@ impl Shell {
         }
     }
 
+    /// The page goes away. Where a hand left its maps counts, also if that was just now.
+    pub(crate) fn leaves_maps(&mut self) {
+        let mut travel = core::mem::take(&mut self.travel);
+        if let Page::View(name) = &self.page {
+            for (map, h) in travel.held.into_iter().filter(|(_, h)| h.sent.is_none()) {
+                let view = h.to.map_or(h.view, |(zoom, (x, y))| h.view.zoomed(zoom - h.view.zoom, x, y));
+                travel.late.push(moves(name, &map, view.spot()));
+            }
+        }
+        self.travel.late = travel.late;
+    }
+
     /// Tell the system where a map came to rest, and let go of those that it has there.
     pub(crate) fn rested(&mut self, state: &State) -> Option<Command> {
+        if let Some(late) = self.travel.late.pop() {
+            return Some(late);
+        }
         let Page::View(name) = &self.page else { return None };
         if self.travel.held.is_empty() {
             return None;
@@ -310,6 +327,10 @@ impl Shell {
         if let Some(h) = self.travel.held.get_mut(&map) {
             (h.sent, h.still_ms) = (Some((spot, before)), 0);
         }
-        Some(Command::MapMove { name: name.clone(), map, center: (spot.lat, spot.lon), zoom: Some(spot.zoom) })
+        Some(moves(name, &map, spot))
     }
+}
+
+fn moves(view: &str, map: &str, to: Spot) -> Command {
+    Command::MapMove { name: view.into(), map: map.into(), center: (to.lat, to.lon), zoom: Some(to.zoom) }
 }
