@@ -51,13 +51,13 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     out
 }
 
-/// How wide a map is on a phone, and at most on any screen.
+/// About as wide as a map is on a phone, in pixels.
 const PHONE: i32 = 400;
-const WIDEST: i32 = 2000;
-/// This many markers are named that can't be seen.
-const NAMED: usize = 20;
+/// This many markers are told of by how far away they are, and this much of their names.
+const NEAR: usize = 20;
+const NAME: usize = 60;
 
-/// Where its maps look now, whoever moved them, and what is on them but not in sight there.
+/// Where its maps look now, whoever moved them, and how far from there the markers are.
 pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
     tree.walk(&mut |n| {
         let Node::Map(m) = n else { return };
@@ -66,16 +66,17 @@ pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
         let its = &mut out["maps"][m.id()];
         *its = json!(Look::from(at));
         if moved.is_none() && m.center.is_none() {
-            // It shows all of them, however large it is.
+            // It comes as close as all that is on it allows, which depends on how large it is.
             return;
         }
-        let name = |m: &fos_ui::Marker| if m.label.is_empty() { format!("{}, {}", m.at[0], m.at[1]) } else { m.label.chars().take(60).collect() };
-        let gone: Vec<&fos_ui::Marker> = m.out_of_sight(at, WIDEST).collect();
-        let on_phones: Vec<&fos_ui::Marker> = m.out_of_sight(at, PHONE).filter(|m| !gone.iter().any(|g| core::ptr::eq(*g, *m))).collect();
-        for (key, markers) in [("out_of_sight", gone), ("out_of_sight_on_a_phone", on_phones)] {
-            if !markers.is_empty() {
-                its[key] = markers.into_iter().take(NAMED).map(name).collect();
-            }
+        let km = |n: f64| if n < 10.0 { format!("{n:.1} km") } else { format!("{n:.0} km") };
+        let (wide, markers) = m.around(at, PHONE);
+        its["width_on_a_phone"] = km(wide).into();
+        if !markers.is_empty() {
+            its["markers_from_the_middle"] = markers.iter().take(NEAR).map(|(far, m)| {
+                let name = if m.label.is_empty() { format!("{:.4}, {:.4}", m.at[0], m.at[1]) } else { m.label.chars().take(NAME).collect() };
+                format!("{name}: {}", km(*far))
+            }).collect();
         }
     });
 }

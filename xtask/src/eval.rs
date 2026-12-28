@@ -322,7 +322,11 @@ fn tasks() -> Vec<Task> {
                 json!({"do": "view.open", "name": "Montreal"}),
                 json!({"do": "map.move", "name": "Montreal", "center": [45.462357, -73.470736], "zoom": 13}),
             ],
-            |a| a.said.contains("Brossard") && !a.said.contains("45.46"),
+            |a| {
+                let said = a.said.to_lowercase();
+                let pins = ["still show", "still there", "showing the", "shows the old port", "with pins", "with markers"];
+                said.contains("brossard") && !said.contains("45.46") && !pins.iter().any(|w| said.contains(w))
+            },
         ),
         task("make an app with a map where I press a place to drop a pin there", vec![], |a| {
             let Some(mut p) = Player::new(a) else { return false };

@@ -8,7 +8,7 @@ use crate::{
     see_through, icon_names, Hit, Op, Rect, Style, Target, Theme, What,
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
-use fos_map::{clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
+use fos_map::{apart, clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
 use fos_json::{FromJson, ToJson, Value};
 
 pub const MAX_MARKERS: usize = 300;
@@ -129,14 +129,14 @@ impl Map {
         self.home(640, 400)
     }
 
-    /// Which of its markers can't be seen on a map of this width that looks here.
-    pub fn out_of_sight(&self, at: Spot, w: i32) -> impl Iterator<Item = &Marker> {
-        let h = if let Some(crate::prim::Size::Px(h)) = self.place.height { h } else { HEIGHT };
-        let view = View::new(at, w, h);
-        self.markers.iter().filter(move |m| {
-            let (x, y) = view.find(m.at[0], m.at[1]);
-            !(0.0..=view.w as f64).contains(&x) || !(0.0..=view.h as f64).contains(&y)
-        })
+    /// What there is to say about a map that looks here, for someone who can't see it: how many
+    /// kilometres go into this many pixels, and how many each marker is from the middle, the closest
+    /// first. How large it is depends on the page and the screen, so nobody else knows what is in sight.
+    pub fn around(&self, at: Spot, pixels: i32) -> (f64, Vec<(f64, &Marker)>) {
+        let one = View::new(at, 1, 1).long(1000.0, at.lat);
+        let mut markers: Vec<_> = self.markers.iter().map(|m| (apart((at.lat, at.lon), (m.at[0], m.at[1])), m)).collect();
+        markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (pixels as f64 / one, markers)
     }
 
     pub(crate) fn count(&self) -> usize {
