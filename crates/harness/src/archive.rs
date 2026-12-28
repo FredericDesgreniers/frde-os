@@ -633,6 +633,8 @@ pub(crate) struct Keeper {
     erase: Option<Erase>,
     /// What couldn't be erased for sure, and when to try again.
     again: Option<(Erasing, u64)>,
+    /// There was a checkpoint to clear the area that was live, before this try.
+    moved_on: bool,
     /// Bytes of the latest snapshot.
     dumped: usize,
     written: usize,
@@ -709,14 +711,18 @@ impl Keeper {
         let waiting = erasing.0.iter().any(|(_, n)| *n >= log.live_from());
         let used = log.used_percent();
         let small = (self.dumped.max(state.stored_bytes()) as u64 * 100 / log.capacity_bytes()) * 2;
-        if waiting || self.stuck || used >= 50 && used > small {
+        let due = !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at);
+        // Once for each try, because the other area can be broken too.
+        let one_sided = due && self.erase.is_none() && !self.moved_on && log.live_one_sided();
+        if waiting || self.stuck || one_sided || used >= 50 && used > small {
+            self.moved_on |= one_sided;
             (self.archive, self.stuck) = (None, false);
             log.begin_checkpoint()?;
             self.freeze = Some(Dump::new(state));
             self.written = 0;
             return Ok(None);
         }
-        if !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+        if due {
             let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None, unsure: false };
             let e = self.erase.get_or_insert_with(new);
             if e.what != erasing {
@@ -724,6 +730,7 @@ impl Keeper {
             }
             if e.step(log)? == Step::Done {
                 self.moved += 1;
+                self.moved_on = false;
                 self.again = self.erase.take().filter(|e| e.unsure).map(|e| (e.what, now + TRY_AGAIN_MS));
                 if self.again.is_some() {
                     return Ok(None);

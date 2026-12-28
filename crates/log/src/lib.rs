@@ -542,6 +542,11 @@ impl<D: BlockDevice> Log<D> {
         self.one_sided != [false; 2]
     }
 
+    /// The same for the live area. Only another checkpoint makes that one spare.
+    pub fn live_one_sided(&self) -> bool {
+        self.one_sided[self.area as usize]
+    }
+
     /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
     fn put(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
         let mirror = self.layout.mirror;

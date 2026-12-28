@@ -746,17 +746,21 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
                 check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
             }
         }
-        // The same for a block with a state that isn't history yet, if only one write fails,
-        // or if it's still broken when the machine starts again.
+        // The same for a block with a state that isn't history yet, if only a few writes fail,
+        // or if it still can't be written when the machine starts again.
         let ring = history::blocks(8192).unwrap().start as usize;
         for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
             let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
-            rt.device().broken = vec![*at as u64];
+            // One in each area, until both were written once.
+            let area = |at: &usize| at % 4096 > ring / 2;
+            let other = live.iter().find(|o| **o % 4096 < ring && area(o) != area(at)).unwrap();
+            rt.device().broken = vec![*at as u64, *other as u64];
+            let start = rt.log().generation();
             let mut now = 5000;
             while now < 5400 && !rt.state().erasing.is_empty() {
                 now += 1;
                 rt.pump(now).unwrap();
-                if rt.device().refused > 0 {
+                if rt.log().generation() > start + 1 {
                     rt.device().broken.clear();
                 }
             }
@@ -767,21 +771,25 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
             }
             check(rt.into_device(), &format!("{at} was broken"));
             let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
-            rt.device().broken = vec![*at as u64];
-            erase(&mut rt);
-            let Ok((mut rt, _)) = Runtime::open(rt.into_device(), 5000, &[]) else { continue };
-            let done = erase(&mut rt);
-            rt.device().broken.clear();
-            assert!(!done || !has(&all(rt.device())), "{at} was broken at the start, and has some of it");
-            restarted += 1;
+            rt.device().stuck = vec![*at as u64];
+            while rt.log().generation() == start {
+                rt.pump(5000).unwrap();
+            }
+            restarted += rt.log().live_one_sided() as u32;
+            let mut rt = Runtime::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
+            rt.device().stuck.clear();
+            assert!(erase(&mut rt));
+            assert!(!has(&all(rt.device())), "{at} was broken at the start, and has some of it");
         }
         assert!(unsure > 0 && restarted > 0);
-        // One failed write long ago makes no difference, once that area was cleared.
-        let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
-        rt.device().broken = (0..ring as u64).collect();
-        assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
-        rt.device().broken.clear();
-        assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
+        // One failed write long ago makes no difference, whichever area it was in.
+        for disk in [&before, &disk] {
+            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().broken = (0..ring as u64).collect();
+            assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
+            rt.device().broken.clear();
+            assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
+        }
         // It tries again by itself.
         let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().broken = vec![places[part as usize] as u64];

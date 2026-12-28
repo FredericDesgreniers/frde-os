@@ -23,6 +23,8 @@ pub struct SimDisk {
     pub read_error_permille: u64,
     /// Blocks that can be neither read nor written.
     pub broken: Vec<u64>,
+    /// Blocks that can be read, but not written.
+    pub stuck: Vec<u64>,
     /// Writes that failed because of that.
     pub refused: u64,
     pub ops: u64,
@@ -43,6 +45,7 @@ impl SimDisk {
             io_error_permille: 0,
             read_error_permille: 0,
             broken: Vec::new(),
+            stuck: Vec::new(),
             refused: 0,
             ops: 0,
             torn: BTreeSet::new(),
@@ -113,8 +116,8 @@ impl SimDisk {
         has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))
     }
 
-    fn is_broken(&self, block: u64, buf: &[u8]) -> bool {
-        self.broken.iter().any(|b| (block..block + (buf.len() / BLOCK) as u64).contains(b))
+    fn has_any(blocks: &[u64], block: u64, buf: &[u8]) -> bool {
+        blocks.iter().any(|b| (block..block + (buf.len() / BLOCK) as u64).contains(b))
     }
 
     fn op(&mut self) -> Result<(), IoError> {
@@ -141,7 +144,7 @@ impl BlockDevice for SimDisk {
         self.blocks
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        if self.crashed || self.is_broken(block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
+        if self.crashed || Self::has_any(&self.broken, block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");
@@ -163,7 +166,7 @@ impl BlockDevice for SimDisk {
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "write out of range");
         let was_up = !self.crashed;
-        if self.is_broken(block, buf) {
+        if Self::has_any(&self.broken, block, buf) || Self::has_any(&self.stuck, block, buf) {
             self.refused += 1;
             return Err(IoError);
         }
