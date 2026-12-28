@@ -111,7 +111,7 @@ fn any_window_and_any_key_works() {
     for (w, h) in [(390, 700), (0, 0), (-5, 9), (5000, 5000), (1280, 800)] {
         p.event(Event::Size(w, h), b"").unwrap();
         p.run(3);
-        for key in ["F2", "F99", "F", "Shift", "", "é", "Dead", "Tab", "BackTab", "Meta", "PageDown", "Escape"] {
+        for key in ["F2", "F99", "F", "Shift", "", "é", "Dead", "Tab", "BackTab", "Agent", "Meta", "PageDown", "Escape"] {
             p.event(Event::Key(key.into()), b"").unwrap();
             p.run(1);
         }
@@ -573,7 +573,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
     for (i, ask) in ["/write one 1", "make a game", "plan my day", "/timer 5 tea"].iter().enumerate() {
         p.run(16);
         // An app on screen would get the letters, but not with the conversation open.
-        let first = if i > 1 { "Meta" } else { "" };
+        let first = if i > 1 { "Agent" } else { "" };
         for key in [first.to_string()].into_iter().chain(ask.chars().map(String::from)).chain(["Enter".into()]) {
             p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
         }
@@ -822,7 +822,7 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
     assert_eq!(items(&mut p)[0]["done"], true);
     at(&mut p, Tour::Look);
-    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.event(Event::Key("Agent".into()), b"").unwrap();
     p.run(2);
     assert_eq!(p.m().state().tour, None);
     p.restart();
@@ -844,7 +844,7 @@ fn words_show_while_the_answer_is_coming() {
         let mut p = Page::new(1);
         p.ask("make a game");
         if open {
-            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.event(Event::Key("Agent".into()), b"").unwrap();
         }
         for _ in 0..100 {
             p.step().unwrap();
@@ -1111,13 +1111,13 @@ fn the_page_knows_where_texts_are() {
     // An open conversation is in front of the page.
     p.event(Event::Key("Cut".into()), b"").unwrap();
     texts(&mut p);
-    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.event(Event::Key("Agent".into()), b"").unwrap();
     let input = both[1];
     let open = texts(&mut p).unwrap();
     assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
 
     // On a wide screen, inputs can be next to the pill, or partly behind it.
-    p.event(Event::Key("Meta".into()), b"").unwrap();
+    p.event(Event::Key("Agent".into()), b"").unwrap();
     p.event(Event::Size(1200, 420), b"").unwrap();
     p.ask("/open Many");
     texts(&mut p);

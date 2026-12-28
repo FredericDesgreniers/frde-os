@@ -295,9 +295,7 @@ function copy() {
   navigator.clipboard?.write([new ClipboardItem({ "text/plain": text })]).catch(() => {});
 }
 
-let alone = false; // Super counts only when nothing was pressed with it.
 addEventListener("keydown", (e) => {
-  alone = e.key === "Meta";
   // What is typed in the warning isn't for the machine.
   if (warning.open || e.isComposing || e.target.closest("#off button")) return;
   // A screen reader is on something to press, and the browser presses it.
@@ -309,6 +307,12 @@ addEventListener("keydown", (e) => {
     heard = on.textContent;
     typeAt();
   } else if (types && !e.ctrlKey && !e.metaKey && e.key !== "Escape") on.click();
+  // Both on every computer, so that what Help says is always true. Never a key by itself: switching to
+  // another window with Cmd+Tab looks just like Cmd alone from here.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    if (!e.repeat) send({ key: "Agent" });
+    return e.preventDefault();
+  }
   const does = edit(e);
   if (does) {
     if (does === "Copy" || does === "Cut") copy();
@@ -323,9 +327,6 @@ addEventListener("keydown", (e) => {
   // That was sent, and a phone's keyboard would only cover what comes of it.
   if (e.key === "Enter" && PHONE) typed.blur();
   e.preventDefault();
-});
-addEventListener("keyup", (e) => {
-  if (e.key === "Meta" && alone && !warning.open) send({ key: "Meta" });
 });
 const type = (text) => {
   for (const c of text.replace(/\s+/g, " ")) send({ key: c });
