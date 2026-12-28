@@ -478,7 +478,8 @@ impl Default for State {
             last_screen: 0,
             pressed: 0,
             open_view: None,
-            theme: "dark".into(),
+            // Every disk says which theme it has, so this is only for new machines.
+            theme: "light".into(),
             budget: BUDGET,
             tour: None,
             network: None,
