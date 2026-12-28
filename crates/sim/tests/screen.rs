@@ -2891,3 +2891,103 @@ fn nothing_stays_hidden_on_a_phone() {
     let inside = words.flat_map(|y| (36..right).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
     assert!(beyond == 0 && inside > 500, "{beyond} beyond, {inside} inside");
 }
+
+/// The conversation goes with a finger as a page does: at once, less and less past its end, and
+/// back once it's let go.
+#[test]
+fn a_finger_holds_the_conversation() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    (0..30).for_each(|n| d.typed(&format!("/rm {}", "no".repeat(n))));
+    d.key(Key::Agent);
+    let settle = |d: &mut Desk| for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    };
+    // How much of each line of the screen is lit by words. No two are as long.
+    let lit = |d: &mut Desk| -> Vec<i32> {
+        let px = d.draw();
+        let row = |y: i32| (W / 2 - 300..W / 2 + 300).filter(|x| px[(y * W + x) as usize] >> 8 & 0xff > 0xb0).count() as i32;
+        (0..H).map(row).collect()
+    };
+    let moved = |from: &[i32], to: &[i32]| (-200i32..200).min_by_key(|by| (300..450).map(|y: i32| (to[y as usize] - from[(y - by) as usize]).abs()).sum::<i32>()).unwrap();
+    settle(&mut d);
+    let rests = lit(&mut d);
+    let drag = |d: &mut Desk, by: i32| (0..by.abs() / 10).for_each(|_| d.shell.pan(W / 2, H / 2, 0, by.signum() * 10));
+    d.shell.finger(Some((W / 2, H / 2)));
+    drag(&mut d, -40);
+    assert_eq!(moved(&rests, &lit(&mut d)), 40, "it comes later than the finger");
+    drag(&mut d, 40);
+    assert_eq!(moved(&rests, &lit(&mut d)), 0);
+    drag(&mut d, 200);
+    settle(&mut d);
+    let held = moved(&rests, &lit(&mut d));
+    assert!((-150..-60).contains(&held), "{held}");
+    d.shell.finger(None);
+    settle(&mut d);
+    assert_eq!(moved(&rests, &lit(&mut d)), 0);
+}
+
+/// A finger that comes down on a page that still moves only stops it.
+#[test]
+fn a_moving_page_is_caught() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', height: 3000, label: 'More', fill: '#0000ff', action: () => state.n++}] }";
+    let mut d = Desk::new("Long", code);
+    d.draw();
+    let tap = |d: &mut Desk| {
+        d.shell.finger(Some((600, 300)));
+        d.shell.finger(None);
+        let done = d.shell.click(600, 300, d.rt.state());
+        d.carry_out(done);
+        d.data("Long")["n"].as_i64().unwrap()
+    };
+    assert_eq!(tap(&mut d), 1);
+    d.shell.pan(600, 300, 0, 30);
+    d.shell.glide(16);
+    assert_eq!(tap(&mut d), 1, "it was pressed");
+    d.shell.glide(100);
+    assert_eq!(tap(&mut d), 2);
+    // At its end nothing moves, however hard it was pushed.
+    d.shell.pan(600, 300, 0, i32::MAX);
+    while d.shell.glide(100) {}
+    d.shell.pan(600, 300, 0, 30);
+    assert_eq!(tap(&mut d), 3);
+}
+
+/// Space presses what has the focus, and other letters are for the agent, unless it's an input.
+#[test]
+fn no_letter_is_lost() {
+    let mut d = Desk::new("Count", "let state = {n: 0}; function view() { return [{type: 'button', label: 'More', action: () => state.n++}, {type: 'input', name: 'note'}] }");
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Char(' '));
+    assert_eq!(d.data("Count")["n"], 1);
+    d.key(Key::Char('h'));
+    d.key(Key::Char(' '));
+    d.key(Key::Char('o'));
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Input && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert_eq!(d.data("Count")["n"], 1);
+}
+
+/// What the agent says is put away or opened by a press, and that too can be taken back.
+#[test]
+fn a_press_on_the_bubble_waits() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/nonsense");
+    let said = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(5) {}
+        d.shell.read().into_iter().find(|r| r.role == Role::Said).map(|r| (r.rect.x + 9, r.rect.y + 9))
+    };
+    d.draw();
+    d.shell.glide(300);
+    d.draw();
+    let at = d.shell.read().into_iter().find(|r| r.role == Role::Said).map(|r| (r.rect.x + 9, r.rect.y + 9)).unwrap();
+    assert_eq!(d.shell.down(at.0, at.1, d.rt.state()), None);
+    d.shell.up(9, 400, d.rt.state());
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Said), "it's gone, though someone thought better of it");
+    d.shell.down(at.0, at.1, d.rt.state());
+    d.shell.up(at.0, at.1, d.rt.state());
+    assert_eq!(said(&mut d), None);
+}

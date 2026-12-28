@@ -201,6 +201,18 @@ impl Scene {
         out
     }
 
+    /// The first icon in this place, for something to press that has no words on it.
+    pub fn sign(&self, on: Rect) -> Option<&'static str> {
+        fn first(ops: &[Op], (x, y): (i32, i32), on: Rect) -> Option<&'static str> {
+            ops.iter().find_map(|op| match op {
+                Op::Icon { rect, name, .. } => on.contains(rect.x + x + rect.w / 2, rect.y + y + rect.h / 2).then_some(*name),
+                Op::Group { rect, ops, .. } => first(ops, (rect.x + x, rect.y + y), on),
+                _ => None,
+            })
+        }
+        first(&self.ops, (0, 0), on)
+    }
+
     /// Unless it's in one that already does. What is in a box comes right after it.
     pub(crate) fn lift_up(&mut self, r: Rect, radius: i32) {
         if self.lifted.last().is_none_or(|(l, _)| l.intersect(&r) != r) {
@@ -603,7 +615,8 @@ impl Ctx<'_> {
             InputLine { y: FIELD_TOP + i * Style::BODY.line_height(), stops }
         }).collect();
         let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
-        let border = if focused { t.accent } else { t.edge };
+        // White in a white card is only seen by its edge.
+        let border = if focused { t.accent } else if t.light { see_through(0x0c2a34, 74) } else { t.edge };
         if focused {
             // Thicker, so that it shows without relying on colour.
             self.scene.ops.push(Op::Ring { rect, radius: CONTROL_RADIUS, out: 1, color: border });

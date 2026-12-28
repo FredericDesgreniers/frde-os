@@ -21,6 +21,8 @@ pub enum Role {
     Picture,
     /// What the agent just said, or asks.
     Said,
+    /// The name of the whole page. It comes last.
+    Page,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,7 @@ pub struct Read {
 enum What {
     Hit(usize),
     Own(Own),
+    Prompt,
 }
 
 impl Shell {
@@ -57,6 +60,10 @@ impl Shell {
             }
             What::Hit(i) => self.press(i, None, state),
             What::Own(own) => self.press_own(own, state),
+            What::Prompt => {
+                (self.focus, self.pick, self.playing) = (None, None, false);
+                None
+            }
         }
     }
 
@@ -113,10 +120,12 @@ impl Shell {
             for (i, hit) in hits.iter().enumerate() {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
-                    Target::Input { name, value, .. } if value.is_empty() => name.clone(),
+                    // An empty one shows what goes in there.
+                    Target::Input { name, value, .. } if value.is_empty() => if label.is_empty() { name.clone() } else { label },
+                    Target::Canvas { action, .. } if action["see"] == "line" => self.history.place(),
                     Target::Input { name, value, .. } => format!("{name}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
-                    Target::Button { .. } if label.is_empty() => "Button".into(),
+                    Target::Button { .. } if label.is_empty() => self.scene.sign(hit.rect).map_or("Button".into(), signed),
                     _ => label,
                 };
                 match placed[i] {
@@ -133,12 +142,28 @@ impl Shell {
             }
         }
         out.truncate(MOST);
+        let prompt = if self.prompt.is_empty() { "Ask for anything".to_string() } else { format!("Ask for anything: {}", self.prompt) };
+        out.push((Read { role: Role::Input, text: prompt, rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
         for (role, text, rect) in self.agent.words() {
             out.push((Read { role, text, rect, here: false }, None));
         }
         for (i, (rect, touch)) in self.agent.buttons().into_iter().enumerate() {
             out.push(own(Own::Agent(i), touch.name(self.agent.is_open()), rect));
         }
+        out.push((Read { role: Role::Page, text: self.page.name().into(), rect: Rect::default(), here: false }, None));
         out
+    }
+}
+
+/// What an icon says that has a button of its own.
+fn signed(name: &str) -> String {
+    match name {
+        "square-check" | "circle-check" => "Checked".into(),
+        "square" | "circle" => "Not checked".into(),
+        "x" => "Close".into(),
+        "trash-2" | "trash" => "Delete".into(),
+        "plus" => "Add".into(),
+        "minus" => "Less".into(),
+        name => name.replace('-', " "),
     }
 }

@@ -59,7 +59,8 @@ pub struct Style {
 impl Style {
     /// The same, for this text: a number or a time gets even digits.
     pub fn about(self, text: &str) -> Style {
-        let number = text.contains(|c: char| c.is_ascii_digit()) && !text.contains(char::is_alphabetic);
+        // A single one has nothing to line up with, and would only look indented.
+        let number = text.matches(|c: char| c.is_ascii_digit()).count() > 1 && !text.contains(char::is_alphabetic);
         Style { even: number && (self.size < 20 || text.contains(':')), ..self }
     }
 
@@ -75,13 +76,11 @@ impl Style {
         if s < 20 { s + s / 2 - s / 10 } else { s + s / 5 }
     }
 
-    /// From the top of a line to what its letters stand on, for letters this many times as large.
-    const fn stands(self, scale: i32) -> i32 {
-        let size = self.size as i32 * scale;
-        (self.line_height() * scale - size) / 2 + size - size / 6
-    }
+    /// From the top of a line to what its letters stand on. A sharper screen shows it at the same
+    /// place, or words of two sizes in one row wouldn't stand on the same line there.
     pub(crate) const fn baseline(self) -> i32 {
-        self.stands(1)
+        let size = self.size as i32;
+        (self.line_height() - size) / 2 + size - size / 6
     }
 
     /// How much closer letters stand than in the font, in 1/64 pixel. It is drawn for small
@@ -526,7 +525,7 @@ impl<'a> Canvas<'a> {
     pub fn text(&mut self, fonts: &mut Fonts, style: Style, x: i32, y: i32, color: u32, text: &str) -> i32 {
         let scale = self.scale;
         let size = style.size as i32 * scale;
-        let baseline = y * scale + style.stands(scale);
+        let baseline = (y + style.baseline()) * scale;
         // Light letters on something dark look thinner than dark ones on something light.
         let light = color & 0xff00 > 0x9000;
         let stronger = |a: u32| if light { a + ((a * (256 - a)) >> 10) } else { a };

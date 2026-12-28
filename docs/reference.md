@@ -250,7 +250,7 @@ The page fills the screen, and the agent is a layer on top of it.
 
 Everything is drawn by the processor. While only the agent moves, only its part
 of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
-times in a browser, which lowers it again when drawing can't keep up, and twice on our own
+times in a browser, where a computer that can't keep up gets fewer while things move, and twice on our own
 kernel from 1600 lines on. Everything is laid out in the same pixels, so sizes don't change.
 
 `./os gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.

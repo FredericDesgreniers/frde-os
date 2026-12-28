@@ -11,6 +11,8 @@ const STAYS_MS: u64 = 60;
 const QUIET_MS: u64 = 150;
 /// How far a page that hits its end goes past that.
 const BOUNCE: i32 = 40;
+/// A finger that comes down this soon after the page moved by itself catches it, and presses nothing.
+const CATCH_MS: u64 = 50;
 /// A hand that shakes this much still means the same place.
 const SHAKES: i32 = 6;
 
@@ -22,6 +24,8 @@ pub(crate) enum On {
     /// The line at the top.
     Line,
     Agent,
+    /// The round button in the pill, which may be on its way to another place.
+    Round,
 }
 
 /// Something that is lit up, and how much.
@@ -70,6 +74,10 @@ pub(crate) struct Hand {
     /// The page has hit its end, and what still pushes it there doesn't count.
     bounced: bool,
     quiet_ms: u64,
+    /// For how long what a finger set in motion still counts as moving.
+    moving_ms: u64,
+    /// The finger only came down to stop that.
+    pub(crate) caught: bool,
 }
 
 /// How far a page follows a hand that pulls it this much past its end, on a screen this high.
@@ -80,12 +88,16 @@ fn gives(past: i32, high: i32) -> i32 {
 
 impl Shell {
     /// What a press here is for, if it can still be taken back. Text and pictures answer at once.
-    fn aim(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
+    pub(crate) fn aim(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
         let lit = |on, rect, radius| Lit { on, rect, radius, much: Ease::default() };
         if self.agent.is_open() || self.agent.covers(x, y) {
-            let (rect, touch) = self.agent.button_at(x, y)?;
+            let Some((rect, touch)) = self.agent.button_at(x, y) else {
+                let (rect, touch) = self.agent.bubble(x, y)?;
+                return Some((Aim::Agent(touch), lit(On::Agent, rect, 20)));
+            };
             let rect = touch.shape(rect);
-            return Some((Aim::Agent(touch), lit(On::Agent, rect, rect.h / 2)));
+            let on = if matches!(touch, Touch::Send | Touch::Stop | Touch::Switch) { On::Round } else { On::Agent };
+            return Some((Aim::Agent(touch), lit(on, rect, rect.h / 2)));
         }
         if self.back.contains(x, y) {
             return Some((Aim::Back, lit(On::Line, self.back_shape(), 16)));
@@ -114,6 +126,7 @@ impl Shell {
     /// The button of the mouse went down. What it's on lights up, and waits for it to come up again.
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
+        self.hand.caught = false;
         let Some((aim, lit)) = self.aim(x, y) else { return self.click(x, y, state) };
         (self.clicked, self.sliding) = (None, None);
         self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y))).filter(|_| lit.on == On::Page);
@@ -148,10 +161,13 @@ impl Shell {
     /// A finger is on the glass here, or no longer. A tap comes as a click after that.
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
         self.hand.finger = at.map(|at| (at, 0));
-        if at.is_none() {
-            // Now the page may go back to where it ends.
+        if at.is_some() {
+            self.hand.caught = self.hand.moving_ms > 0;
+        } else {
+            // Now what it held may go back to where it ends.
             self.hand.past = 0;
             self.pull.aim(0);
+            self.agent.pull.aim(0);
             self.pressed.much.aim(0);
         }
     }
@@ -168,12 +184,16 @@ impl Shell {
     pub(crate) fn wait(&mut self, ms: u64) -> bool {
         self.hand.quiet_ms = self.hand.quiet_ms.saturating_add(ms);
         self.hand.bounced &= self.hand.quiet_ms < QUIET_MS;
+        self.hand.moving_ms = self.hand.moving_ms.saturating_sub(ms);
         let Some((at, stayed)) = self.hand.finger.as_mut().filter(|(_, stayed)| *stayed < STAYS_MS) else { return false };
         *stayed += ms;
         if *stayed < STAYS_MS {
             return false;
         }
         let (x, y) = *at;
+        if self.hand.caught {
+            return false;
+        }
         let Some((_, lit)) = self.aim(x, y) else { return false };
         self.pressed = Lit { much: Ease::rest(256), ..lit };
         true
@@ -195,32 +215,42 @@ impl Shell {
         }
     }
 
+    /// Move the page this far down, or the conversation while it's open.
     pub(crate) fn scroll_by(&mut self, d: i32) {
-        if self.agent.is_open() {
-            let to = self.agent.scroll.target().saturating_sub(d);
-            return self.agent.scroll.aim(to.max(0));
-        }
-        let most = self.most_scroll(self.covered.target() + self.kept_free());
-        if d.unsigned_abs() < HELD || self.hand.finger.is_some() {
-            let at = self.scroll.target().saturating_add(self.hand.past).saturating_add(d);
-            let to = at.clamp(0, most);
-            self.scroll.push(to - self.scroll.target());
+        let open = self.agent.is_open();
+        let end = self.most_scroll(self.covered.target() + self.kept_free());
+        // The conversation begins at its end, and counts from there.
+        let (scroll, pull, from, to, way, high) = if open {
+            let most = self.agent.most;
+            (&mut self.agent.scroll, &mut self.agent.pull, -most, 0, -1, self.content.h)
+        } else {
+            (&mut self.scroll, &mut self.pull, 0, end, 1, self.content.h)
+        };
+        let held = self.hand.finger.is_some();
+        let was = scroll.target().saturating_mul(way);
+        if d.unsigned_abs() < HELD || held {
+            let at = was.saturating_add(self.hand.past).saturating_add(d);
+            let now = at.clamp(from, to);
+            scroll.push((now - was) * way);
             self.hand.quiet_ms = 0;
-            // Past its end, a page follows with less and less of its heart in it.
-            let past = if most == 0 || self.calm { 0 } else { at.saturating_sub(to).clamp(-9999, 9999) };
-            if self.hand.finger.is_some() {
+            if now != was && !held {
+                self.hand.moving_ms = CATCH_MS;
+            }
+            // Past its end, it follows with less and less of its heart in it.
+            let past = if from == to || self.calm { 0 } else { at.saturating_sub(now).clamp(-9999, 9999) };
+            if held {
                 self.hand.past = past;
-                self.pull = Ease::rest(gives(past, self.content.h));
+                *pull = Ease::rest(gives(past, high));
             } else if past == 0 {
                 self.hand.bounced = false;
             } else if !core::mem::replace(&mut self.hand.bounced, true) {
-                self.pull.push((past * 2 / 3).clamp(-BOUNCE, BOUNCE));
-                self.pull.aim(0);
+                pull.push((past * 2 / 3).clamp(-BOUNCE, BOUNCE));
+                pull.aim(0);
             }
         } else {
-            self.scroll.aim(self.scroll.target().saturating_add(d).clamp(0, most));
+            scroll.aim(was.saturating_add(d).clamp(from, to) * way);
         }
-        if most > 0 {
+        if end > 0 && !open {
             self.bar = Ease::rest(256);
             self.still_ms = 0;
         }
@@ -232,7 +262,7 @@ impl Shell {
             On::Page => self.stains(glow.rect),
             On::Line => glow.rect.inset(-RING),
             // That layer sees for itself.
-            On::Agent => Rect::default(),
+            On::Agent | On::Round => Rect::default(),
         }
     }
 

@@ -126,6 +126,11 @@ impl History {
         self.see(Look::At(Moment::Event(to as u64)));
     }
 
+    /// Where the timeline stands, for someone who can't see it.
+    pub fn place(&self) -> String {
+        format!("Timeline, {}", self.past.as_ref().map_or("now".into(), |p| date(p.state.now)))
+    }
+
     pub fn page(&self, now: &State, width: i32) -> Node {
         let shown = self.state().unwrap_or(now);
         let mut children = vec![Node::Heading { text: "History".into() }];
@@ -163,13 +168,20 @@ impl History {
         if let Node::Text(t) = &mut start {
             t.place.width = Some(Size::Fill(1));
         }
-        let ends = boxed(Frame { flow: Flow::Row, children: vec![start, small("Now", Tone::Muted)], ..Default::default() });
-        let mut steps = vec![button("Earlier", json!({"see": "earlier"}))];
-        if self.past.is_some() {
-            steps.push(button("Later", json!({"see": "later"})));
-            steps.push(button("Back to now", json!({"see": "now"})));
+        let mut end = small("Now", Tone::Muted);
+        if let Node::Text(t) = &mut end {
+            t.place.width = Some(Size::Fill(1));
+            t.align = Some(fos_ui::Align::End);
         }
-        let time = vec![line, ends, boxed(Frame { pad: Pad([12, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })];
+        let earlier = button("Earlier", json!({"see": "earlier"}));
+        let ends = |children| boxed(Frame { flow: Flow::Row, align: Some(fos_ui::Align::Center), children, ..Default::default() });
+        // There is nothing later than now, so its one button fits between the ends.
+        let time = if self.past.is_none() {
+            vec![line, ends(vec![start, earlier, end])]
+        } else {
+            let steps = vec![earlier, button("Later", json!({"see": "later"})), button("Back to now", json!({"see": "now"}))];
+            vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([12, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
+        };
         children.push(boxed(Frame { gap: Gap(0, 0), pad: Pad([8, pad, pad, pad]), radius: 16, fill: fos_ui::Fill(vec!["card".into()]), border: "edge".into(), children: time, ..Default::default() }));
 
         if let Some(p) = &self.past {

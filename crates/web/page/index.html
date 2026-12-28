@@ -288,7 +288,9 @@ let alone = false; // Super counts only when nothing was pressed with it.
 addEventListener("keydown", (e) => {
   alone = e.key === "Meta";
   // What is typed in the warning isn't for the machine.
-  if (warning.open || e.isComposing || e.target.closest("button")) return;
+  if (warning.open || e.isComposing || e.target.closest("#off button")) return;
+  // A screen reader is on something to press, and the browser presses it.
+  if (e.target.closest("#words button") && (e.key === "Enter" || e.key === " ")) return;
   const does = edit(e);
   if (does) {
     if (does === "Copy" || does === "Cut") copy();
@@ -328,8 +330,11 @@ addEventListener("blur", () => alone = false);
 // The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
 const words = $("#words"), said = $("#said");
 const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p" };
-let heard = "";
+let heard = "", titled;
 function describe(all) {
+  const title = all.pop()[1], turned = titled !== undefined && titled !== title;
+  titled = title;
+  document.title = `${title} – frde_os`;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
   all.forEach(([role, text, [x, y, wide, high]], i) => {
     let one = words.children[i];
@@ -349,7 +354,8 @@ function describe(all) {
   while (words.children.length > all.length) words.lastChild.remove();
   // Say what the agent says, and what Tab gets to.
   const now = all.filter(([role, , , here]) => role === "said" || here).map(([, text]) => text).join(". ");
-  if (now !== heard) said.textContent = heard = now;
+  if (turned || now !== heard) said.textContent = [...(turned ? [title] : []), ...(now ? [now] : [])].join(". ");
+  heard = now;
 }
 words.addEventListener("click", (e) => {
   const n = [...words.children].indexOf(e.target.closest("#words > *"));
@@ -408,10 +414,18 @@ const NOWHERE = [-1, -1];
 for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
   const gone = end === "pointercancel";
   if (e.pointerType !== "touch") return e.button <= 0 && send({ up: gone ? NOWHERE : place(e) });
+  if (!e.isPrimary) return;
   send({ touch: NOWHERE });
-  if (touch?.moved && !gone) fling(touch);
+  if (gone || !touch) return touch = undefined;
+  if (touch.moved) return fling(touch);
+  // Not at the browser's click, because after a flick it keeps the next one to itself.
+  const at = place(e);
+  send({ click: at });
+  if (!MAC) typeAt(at);
 });
 screen.addEventListener("pointerdown", (e) => {
+  // The first finger is the one that counts.
+  if (e.pointerType === "touch" && !e.isPrimary) return;
   alone = false;
   cancelAnimationFrame(flung);
   touch = undefined;
@@ -431,7 +445,7 @@ screen.addEventListener("pointermove", (e) => {
     send({ hover: [x, y] });
     screen.style.cursor = isText(x, y) ? "text" : "";
   }
-  if (e.pointerType !== "touch" || !touch) return;
+  if (e.pointerType !== "touch" || !e.isPrimary || !touch) return;
   const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
   if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
   // A finger is never quite straight, so the way it starts is the way it scrolls.
@@ -441,11 +455,9 @@ screen.addEventListener("pointermove", (e) => {
   touch = { x: e.clientX, y: e.clientY, moved: true, across, at, trail };
   if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
-screen.addEventListener("click", (e) => {
-  // Not every browser says in a click that it was a touch.
-  if (!touch || !off.hidden || touch.moved) return;
-  const [x, y] = place(e);
-  send({ click: [x, y] });
+// An iPhone only shows its keyboard for a click.
+screen.addEventListener("click", (e) => MAC && touch && !touch.moved && off.hidden && typeAt(place(e)));
+function typeAt([x, y]) {
   // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
   // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
@@ -453,7 +465,7 @@ screen.addEventListener("click", (e) => {
     typed.focus({ preventScroll: true });
     expect(Number(localStorage.getItem(usual())) || undefined);
   }
-});
+}
 const less = matchMedia("(prefers-reduced-motion: reduce)");
 const calm = () => send({ calm: less.matches });
 less.addEventListener("change", calm);

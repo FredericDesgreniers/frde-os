@@ -1,7 +1,7 @@
 //! The agent's own layer, always on top: the pill you talk to, what it just
 //! said, and the conversation that the pill grows into. Only this is glass.
 use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State};
 use fos_ui::{breaks, span, stops, unfocus, wrap, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
@@ -9,7 +9,7 @@ use fos_ui::{breaks, span, stops, unfocus, wrap, Canvas, Fonts, Rect, Selection,
 const PILL: i32 = 54;
 const PILL_W: i32 = 440;
 const OPEN_W: i32 = 640;
-const BOTTOM: i32 = 20;
+pub const BOTTOM: i32 = 20;
 const RADIUS: i32 = 27;
 const CHIP: i32 = 32;
 /// Space for the line between the conversation and the prompt.
@@ -38,6 +38,9 @@ pub struct Agent {
     w: Ease,
     h: Ease,
     pub scroll: Ease,
+    /// How far it's pulled past an end, and how far it can scroll.
+    pub pull: Ease,
+    pub most: i32,
     /// What it just said, for how many more milliseconds, and how visible that is.
     said: Option<ChatItem>,
     said_ms: u64,
@@ -286,6 +289,8 @@ impl Agent {
             w: Ease::rest(PILL_W),
             h: Ease::rest(PILL),
             scroll: Ease::default(),
+            pull: Ease::default(),
+            most: 0,
             said: None,
             said_ms: 0,
             bubble: Ease::default(),
@@ -383,7 +388,7 @@ impl Agent {
     /// layer looks different now.
     pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
-        let mut moved = go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
+        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
         for scroll in [&mut self.scroll, &mut self.strip] {
             moved |= if calm { scroll.arrive() } else { scroll.step(ms, crate::GLIDE_MS) };
         }
@@ -431,6 +436,11 @@ impl Agent {
         let buttons = self.buttons();
         let at = |large: bool| buttons.iter().find(|(r, _)| !r.is_empty() && if large { crate::large(*r) } else { *r }.contains(x, y));
         at(false).or_else(|| at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y))).cloned()
+    }
+
+    /// The bubble, and what a press on it does, if this is in it.
+    pub fn bubble(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
+        self.bubble_has(x, y).then(|| (self.bubble_at, self.click(x, y)))
     }
 
     fn bubble_has(&self, x: i32, y: i32) -> bool {
@@ -560,9 +570,9 @@ impl Agent {
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 24);
         // Bring what gets the focus into sight, and let nothing go past its end.
         let row = chips.last().map_or(0, |(r, _, _)| r.x + r.w);
-        let hidden = (row - (open_w - 32)).max(0);
+        let hidden = (row - (open_w - 40)).max(0);
         if let Some((r, _, _)) = talk.pick.filter(|_| talk.pick != self.picked).and_then(|i| chips.get(i)) {
-            let (low, high) = (r.x + r.w + 24 - (open_w - 32), r.x - 24);
+            let (low, high) = (r.x + r.w + 24 - (open_w - 40), r.x - 24);
             self.strip.aim(self.strip.target().max(low).min(high));
         }
         self.strip.clamp(0, hidden);
@@ -583,8 +593,9 @@ impl Agent {
                 let (low, high) = (-(r.y + r.h) - 8, -r.y + 24 - chat_h);
                 self.scroll.aim(self.scroll.target().min(low).max(high).max(0));
             }
-            self.scroll.clamp(0, total - chat_h);
-            more = self.scroll.get() < total - chat_h;
+            self.most = total - chat_h;
+            self.scroll.clamp(0, self.most);
+            more = self.scroll.get() < self.most;
         }
         self.w.aim(if small { PILL } else { w });
         self.h.aim(if self.open { head + chat_h + RULE + foot } else { foot });
@@ -607,20 +618,22 @@ impl Agent {
         self.lines = lines.into_iter().enumerate().map(line).collect();
 
         // What it said, just above the pill.
-        let most = 480.min(full.w - 72);
+        // It's never wider than that.
+        let pill_w = PILL_W.min(full.w - 32);
+        let most = pill_w - 36;
         if state.turns.is_empty() {
             self.asked = None;
         }
         let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
         let (text, color) = match (talk.notice, said) {
-            (Some(n), _) => (Some(n), t.warn),
+            (Some(n), _) => (Some(n.into()), t.warn),
             (_, Some(item)) => {
                 let color = match item.from {
                     Chat::Error => t.bad,
                     Chat::User => t.muted,
                     _ => t.text,
                 };
-                (Some(item.text.as_str()), color)
+                (Some(sentence(item)), color)
             }
             _ => (None, t.text),
         };
@@ -634,7 +647,7 @@ impl Agent {
         // While it fades, it keeps what it had.
         if shown {
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most - side));
+            let mut lines = text.map_or(Vec::new(), |n| wrap(fonts, body, &n, most - side));
             if lines.len() > SAID {
                 if self.saying.is_some() {
                     // The newest words are the ones to read.
@@ -672,11 +685,17 @@ impl Agent {
         let (said_w, hint_w) = (widest(&words.said), widest(&words.hint));
         let side = words.undo.map_or(0, |_| undo_w + 6) + if words.problem { CLOSE + 4 } else { 0 };
         let mut bubble_w = (said_w + side).max(hint_w).max(wide) + 36;
+        // Almost as wide as the pill would look like a mistake.
+        if bubble_w > pill_w - 48 {
+            bubble_w = pill_w;
+        }
         if streams {
             // Words that wrap shouldn't make it twitch.
             bubble_w = bubble_w.max(self.bubble_w.target().min(most + 36));
         }
-        let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
+        // Words alone at its foot have air of their own.
+        let foot_air = |y: i32| if self.offers.iter().any(|(r, o)| r.y == y && o.stands_out()) { 4 } else { -4 };
+        let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + foot_air(r.y)) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
         // It's as large as its words will be, and what is drawn is on its way there.
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, bottom - BOTTOM - foot - rise - bubble_h, bubble_w, bubble_h);
@@ -700,9 +719,9 @@ impl Agent {
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head);
         for (r, _, _) in &mut chips {
-            (r.x, r.y) = (r.x + left + 16 - self.strip.get(), r.y + top + 16);
+            (r.x, r.y) = (r.x + left + 20 - self.strip.get(), r.y + top + 16);
         }
-        self.strip_at = Rect::new(left + 16, top + 16, open_w - 32, CHIP).intersect(&full);
+        self.strip_at = Rect::new(left + 20, top + 16, open_w - 40, CHIP).intersect(&full);
         self.picked = talk.pick;
         let chips_same = self.above.chips == chips;
         self.above.chips.clone_from(&chips);
@@ -711,9 +730,12 @@ impl Agent {
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
         self.over = if visible > 0 { (bottom - PILL_MIDDLE - at.y) * visible as i32 / 256 } else { 0 };
+        let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let lit = |in_bubble: bool| -> Vec<Glow> {
-            let ours = talk.lit.iter().filter(|l| l.on == On::Agent && l.much > 0);
-            ours.filter(|l| in_bubble == (!self.open && b.contains(l.rect.x, l.rect.y))).copied().collect()
+            let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);
+            let ours = ours.filter(|l| in_bubble == (!self.open && l.on == On::Agent && b.contains(l.rect.x, l.rect.y)));
+            // Its light goes along with the button.
+            ours.map(|l| if l.on == On::Round { Glow { rect: round, ..*l } } else { *l }).collect()
         };
         let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
             at, visible, words, offers: self.offers.clone(), undo, from: (b.x, b.y), shown: self.swap.get() as u32,
@@ -759,7 +781,7 @@ impl Agent {
         if !keep {
             c.clipped(dirty, |c| {
                 bubble.iter().for_each(|b| draw_bubble(b, c, fonts, t));
-                c.glass(panel, RADIUS, t);
+                c.glass(panel, RADIUS, 256, t);
             });
             let px = if same { c.read(covers) } else { Vec::new() };
             self.glass = Glass { covers, panel, opened, bubble, px };
@@ -771,7 +793,7 @@ impl Agent {
             _ if r.w == PILL => Pick::Round,
             _ => Pick::Chip(r),
         });
-        let above = Above { scroll: self.scroll.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, pick, lit: lit(false) };
+        let above = Above { scroll: self.scroll.get() - self.pull.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, pick, lit: lit(false) };
         let pill = Rect { y: panel.y + panel.h - foot, h: foot, ..panel };
         // While the panel still grows, its lowest part can be taller than all of it.
         let on = if keep && chips_same && above == self.above { pill } else { panel }.intersect(&panel).intersect(&full);
@@ -781,6 +803,11 @@ impl Agent {
             if keep {
                 c.put(on, covers, &self.glass.px);
             }
+            // The words are there only while the glass is wide enough for them, with their 20 at each side.
+            let room = (panel.w - (open_w - 40)) * 256 / 40;
+            let seen = ((opened - 96) * 256 / 160).min(room).clamp(0, 256) as u32;
+            let words = if seen < 256 && talking { Rect { h: (panel.h - foot).max(0), ..panel }.intersect(&on) } else { Rect::default() };
+            let empty = c.read(words);
             c.clipped(panel.inset(1), |c| {
                 // Names that go on past a side fade out there.
                 let strip = self.strip_at;
@@ -805,7 +832,7 @@ impl Agent {
                     let edge = Rect { h: 18.min(chat_h), ..seen }.intersect(&panel).intersect(&full);
                     let glass = if more { c.read(edge) } else { Vec::new() };
                     c.clipped(seen, |c| {
-                        self.chat(Some(c), (left + 20, top + head + chat_h + self.scroll.get()), fonts, t, &mut undo);
+                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut undo);
                         if let Some((r, _)) = undo.iter().find(|u| self.above.pick == Some(Pick::Undo(u.1))) {
                             draw_ring(*r, c, t);
                         }
@@ -819,11 +846,15 @@ impl Agent {
                     undo.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
                 }
             });
+            if !words.is_empty() {
+                let all = c.read(words);
+                c.fade(words, words, &empty, &all, seen);
+            }
             self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
             self.above.lit.iter().for_each(|l| draw_light(l, c, t));
             match self.above.pick {
                 Some(Pick::Chip(r)) => draw_ring(r, c, t),
-                Some(Pick::Round) => draw_ring(Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10), c, t),
+                Some(Pick::Round) => draw_ring(round, c, t),
                 _ => {}
             }
         });
@@ -862,7 +893,7 @@ impl Agent {
         }
         let body = Style::BODY;
         let tell = |(item, did): &(&ChatItem, Option<&Did>)| {
-            let lines = wrap(fonts, body, &item.text, if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
+            let lines = wrap(fonts, body, &sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
             let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
             Told { item: (*item).clone(), lines, w: widest, did }
@@ -886,7 +917,7 @@ impl Agent {
         for Told { item, lines, w, did } in self.told.iter().rev() {
             if let Some(did) = did {
                 let small = Style::CAPTION;
-                y -= (did.lines.len() as i32 * small.line_height()).max(UNDO_H);
+                y -= (did.lines.len() as i32 * small.line_height() + 10).max(UNDO_H);
                 if let Some(c) = &mut c {
                     c.rounded(Rect::new(x, y + 12, 7, 7), 4, t.muted);
                     for (i, l) in did.lines.iter().enumerate() {
@@ -1055,6 +1086,20 @@ fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
 }
 
+/// What was said. A problem often comes as the end of a sentence of ours, and here it's all of it.
+fn sentence(item: &ChatItem) -> Cow<'_, str> {
+    let first = item.text.split(' ').next().unwrap_or_default();
+    if item.from != Chat::Error || !first.chars().all(|c| c.is_ascii_lowercase() || c == '\'') {
+        return item.text.as_str().into();
+    }
+    let mut text = item.text.clone();
+    text[..1].make_ascii_uppercase();
+    if !text.ends_with(['.', '!', '?']) {
+        text.push('.');
+    }
+    text.into()
+}
+
 /// The first of what it did, and how much more there was. History has all of it.
 fn in_short(did: &Did) -> String {
     const NAMED: usize = 3;
@@ -1115,7 +1160,8 @@ fn reach(r: Rect) -> Rect {
 fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let area = reach(b.at).intersect(&c.size);
     let before = if b.visible < 256 { c.read(area) } else { Vec::new() };
-    c.glass(b.at, 20, t);
+    // The pill right below it has a shadow too.
+    c.glass(b.at, 20, if t.light { 136 } else { 256 }, t);
     let empty = if b.shown < 256 { c.read(b.at) } else { Vec::new() };
     c.clipped(b.at, |c| {
         draw_words(b, c, fonts, t);

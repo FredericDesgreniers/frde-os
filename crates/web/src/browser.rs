@@ -257,6 +257,7 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Input => "input",
                 Role::Picture => "picture",
                 Role::Said => "said",
+                Role::Page => "page",
             };
             serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here])
         };

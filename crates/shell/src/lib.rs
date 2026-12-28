@@ -452,6 +452,10 @@ impl Shell {
         if let Page::View(name) = page {
             return Some(Intent::User(Command::ViewOpen { name, screen: None }));
         }
+        if self.page == page {
+            // Whoever is there already wants to see where it begins.
+            self.scroll.aim(0);
+        }
         self.show(page);
         None
     }
@@ -558,6 +562,7 @@ impl Shell {
             Key::Right if self.walks_through_time() => self.history.see(Look::Later),
             Key::Left => self.edit(Edit::Move(To::Left)),
             Key::Right => self.edit(Edit::Move(To::Right)),
+            Key::Char(' ') if self.on_button() => return self.enter(state),
             Key::Char(c) => self.edit(Edit::Insert(c)),
             Key::Backspace => self.edit(Edit::Erase(To::Left)),
             Key::Edit(edit) => self.edit(edit),
@@ -604,7 +609,15 @@ impl Shell {
         self.page == Page::History && !self.agent.is_open() && !typing
     }
 
+    fn on_button(&self) -> bool {
+        self.pick.is_some() || self.focus.and_then(|i| self.scene.hits.get(i)).is_some_and(|h| !matches!(h.target, Target::Input { .. }))
+    }
+
     fn edit(&mut self, edit: Edit) {
+        // A button has no use for letters, so they are for the agent.
+        if matches!(edit, Edit::Insert(_)) && self.on_button() {
+            self.focus = None;
+        }
         self.pick = None;
         let Some(i) = self.focus else {
             return edit::apply(edit, &mut self.prompt, &mut self.marked, &mut self.clip);
@@ -880,6 +893,9 @@ impl Shell {
         self.sync(state);
         self.caret_ms = 0;
         let before = self.clicked.take();
+        if core::mem::take(&mut self.hand.caught) {
+            return None;
+        }
         (self.held, self.sliding, self.pick) = (None, None, None);
         match self.agent.click(x, y) {
             Touch::Elsewhere if self.agent.is_open() => {
@@ -895,9 +911,8 @@ impl Shell {
             }
             touch => {
                 // Seen to be pressed, wherever that leads.
-                if let Some((r, _)) = self.agent.button_at(x, y) {
-                    let rect = touch.shape(r);
-                    self.pressed = Lit { on: On::Agent, rect, radius: rect.h / 2, much: Ease::rest(256) };
+                if let Some((_, lit)) = self.aim(x, y) {
+                    self.pressed = Lit { much: Ease::rest(256), ..lit };
                     self.pressed.much.aim(0);
                 }
                 return self.touch(touch, state);
@@ -1110,7 +1125,7 @@ impl Shell {
         if covered || over {
             self.keep_in_reach();
         }
-        if scrolled {
+        if scrolled || agent {
             self.look_under();
         }
         self.still_ms = if scrolled { 0 } else { self.still_ms.saturating_add(ms) };
@@ -1435,15 +1450,17 @@ impl Shell {
                 self.scene.light_cards(c, by, &self.touched, touch as u32, t);
             });
         }
-        let end = c.size.h - covered - over - PILL_MIDDLE;
+        // Gone before the pill begins, or before the bubble above it.
+        let end = c.size.h - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE;
         c.melt(top, &above, (top.y + 16, top.y));
-        c.melt(foot, &below, (end - FOOT + PILL_MIDDLE, end));
+        c.melt(foot, &below, (end - 40, end));
         if bar > 0 {
             self.draw_bar(c, scroll, covered, bar, t);
         }
+        // The old page is gone halfway, or two could be read at once.
         if arrived < 256 && self.before.len() == self.wall.2.len() {
             let page = c.read(c.size);
-            c.clipped(Rect { y: TOP, h: c.size.h - TOP, ..c.size }, |c| c.fade(r, c.size, &self.before, &page, arrived as u32));
+            c.clipped(Rect { y: TOP, h: c.size.h - TOP, ..c.size }, |c| c.fade(r, c.size, &self.before, &page, (2 * arrived).min(256) as u32));
         }
         for l in self.lit.iter().filter(|l| l.on == On::Line && l.much > 0) {
             c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);

@@ -144,14 +144,18 @@ fn timers(live: &Live, columns: i32) -> Node {
 
 /// Rows go almost to the edge of their card, so that what lights up has air around its words.
 const ROW_EDGE: i32 = 8;
-const ROW_PAD: i32 = 12;
+
+/// So that words in them begin where those in other cards do.
+fn row_pad(roomy: bool) -> i32 {
+    if roomy { 12 } else { 8 }
+}
 
 /// Rows with a line between them, in one card.
-fn rows(all: Vec<Node>) -> Node {
+fn rows(all: Vec<Node>, roomy: bool) -> Node {
     let mut children = vec![];
     for row in all {
         if !children.is_empty() {
-            children.push(boxed(Frame { pad: Pad([0, ROW_PAD, 0, ROW_PAD]), children: vec![line()], ..Default::default() }));
+            children.push(boxed(Frame { pad: Pad([0, row_pad(roomy), 0, row_pad(roomy)]), children: vec![line()], ..Default::default() }));
         }
         children.push(row);
     }
@@ -169,7 +173,7 @@ const IDEAS: [(&str, &str, &str, &str, usize); 3] = [
     ("Your day", "A plan, and a timer to focus.", "Plan my day", "calendar", 0),
 ];
 
-fn files(s: &State) -> Vec<Node> {
+fn files(s: &State, roomy: bool) -> Vec<Node> {
     let mut all: Vec<_> = s.files.iter().collect();
     if all.len() > FILES_LISTED {
         all.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
@@ -184,7 +188,7 @@ fn files(s: &State) -> Vec<Node> {
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap(12, 12),
-            pad: Pad([11, ROW_PAD, 11, ROW_PAD]),
+            pad: Pad([11, row_pad(roomy), 11, row_pad(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"show": path}),
@@ -195,7 +199,7 @@ fn files(s: &State) -> Vec<Node> {
     if all.is_empty() {
         return vec![text("No files yet. What you or the agent write is listed here.", Tone::Muted)];
     }
-    vec![rows(all.into_iter().map(row).collect())]
+    vec![rows(all.into_iter().map(row).collect(), roomy)]
 }
 
 /// Two columns that read as one line: what to type or press, and what it does.
@@ -207,19 +211,19 @@ fn keys(all: &[(&str, &str)], roomy: bool) -> Node {
             flow: Flow::Grid,
             columns: Some(if roomy { Tracks::Each(vec![Size::Px(230), Size::Fill(1)]) } else { Tracks::Min(230) }),
             gap: Gap(6, 16),
-            pad: Pad([10, ROW_PAD, 10, ROW_PAD]),
+            pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]),
             align: Some(Align::Center),
             children: vec![key, text(*does, Tone::Normal)],
             ..Default::default()
         })
     };
-    rows(all.iter().map(row).collect())
+    rows(all.iter().map(row).collect(), roomy)
 }
 
 /// What someone who is stuck can ask for.
 const ASKS: [(&str, &str); 3] = [("Plan my day", "calendar"), ("Set a timer for 10 minutes", "timer"), ("Undo what you just did", "undo-2")];
 
-fn asks(light: bool) -> Node {
+fn asks(light: bool, roomy: bool) -> Node {
     let other = if light { ("Use the dark theme", "moon") } else { ("Use the light theme", "sun") };
     let row = |(ask, sign): (&str, &str)| {
         let mut words = Text { text: ask.into(), ..Default::default() };
@@ -227,7 +231,7 @@ fn asks(light: bool) -> Node {
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap(12, 12),
-            pad: Pad([11, ROW_PAD, 11, ROW_PAD]),
+            pad: Pad([11, row_pad(roomy), 11, row_pad(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"suggest": ask}),
@@ -235,21 +239,21 @@ fn asks(light: bool) -> Node {
             ..Default::default()
         })
     };
-    rows(ASKS.into_iter().chain([other]).map(row).collect())
+    rows(ASKS.into_iter().chain([other]).map(row).collect(), roomy)
 }
 
 fn help(light: bool, roomy: bool) -> Vec<Node> {
     vec![
         heading("Help"),
         text("Ask for anything in your own words, such as one of these.", Tone::Muted),
-        asks(light),
+        asks(light, roomy),
         heading("Getting around"),
         rows([
             ("Home", "All your screens. Go back there with the arrow at the top left."),
             ("The conversation", "Press the button at the right of the field at the bottom."),
             ("Undo", "Press it next to what the agent said, or in the conversation."),
             ("History", "See how everything was at any moment, and bring it back."),
-        ].map(|(title, about)| boxed(Frame { pad: Pad([10, ROW_PAD, 10, ROW_PAD]), children: vec![named(title, about)], ..Default::default() })).into()),
+        ].map(|(title, about)| boxed(Frame { pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
         heading("Keyboard"),
         keys(&[
             ("Super", "Talk to the agent. Again shows the conversation"),
@@ -296,7 +300,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                 let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
                 children.push(text(note, Tone::Muted));
             }
-            children.extend(files(s));
+            children.extend(files(s, width >= 560));
         }
         Page::Help => children.extend(help(s.theme == "light", width >= 560)),
         Page::Show(path) => {

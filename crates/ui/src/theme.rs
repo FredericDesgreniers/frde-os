@@ -97,7 +97,7 @@ impl Theme {
         fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
         card: see_through(0xffffff, 12),
         edge: see_through(0x0c2a34, 88),
-        control: see_through(0x0c2a34, 92),
+        control: see_through(0x0c2a34, 90),
         well: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
         rim: see_through(0xffffff, 15),
@@ -311,7 +311,7 @@ mod tests {
         for t in [Theme::DARK, Theme::LIGHT] {
             for under in [0xffffff, 0x000000, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff, 0x808080] {
                 let mut px = std::vec![under; 200 * 100];
-                crate::Canvas::new(&mut px, 200, 100, 200).glass(crate::Rect::new(20, 20, 160, 60), 27, &t);
+                crate::Canvas::new(&mut px, 200, 100, 200).glass(crate::Rect::new(20, 20, 160, 60), 27, 256, &t);
                 for x in 50..150 {
                     let bg = px[50 * 200 + x];
                     for bg in [bg, on(bg, t.control)] {

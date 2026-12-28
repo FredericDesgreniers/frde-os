@@ -190,12 +190,13 @@ fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
 impl Canvas<'_> {
     /// Glass over whatever has been drawn so far. However bright or dark that
     /// is, text on the glass stays readable: see `Theme::limit`.
-    pub fn glass(&mut self, r: Rect, radius: i32, t: &Theme) {
+    /// `shadow` is how much of its shadow there is, of 256.
+    pub fn glass(&mut self, r: Rect, radius: i32, shadow: u32, t: &Theme) {
         let n = self.scale();
         let clear = 256 - (t.glass >> 24);
         let back = Blur::of(self.pixels, self.stride, r.inset(-REACH).intersect(&self.size).times(n), n);
         let back = back.map(|p| limited(mix(vivid(p), t.glass, clear), t));
-        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 30 } else { 120 });
+        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 30 } else { 120 } * shadow / 256);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
