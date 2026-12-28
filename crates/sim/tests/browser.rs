@@ -378,7 +378,7 @@ fn a_hostile_page_changes_nothing() {
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
-        p.show(fos_sim::model::scrolling());
+        p.show(fos_sim::model::scrolling(false));
         p.event(Event::Size(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;

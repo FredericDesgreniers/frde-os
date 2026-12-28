@@ -317,16 +317,27 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
 }
 
 /// A page with a box that scrolls both ways, full of things to press and type in,
-/// and with more below it.
-pub fn scrolling() -> Value {
+/// and with more below it. With a foot, it's also read from its end.
+pub fn scrolling(foot: bool) -> Value {
     let row = |r: usize| json!({"type": "row", "children": (0..12).map(|c| match (r + c) % 3 {
         0 => json!({"type": "input", "name": format!("i{r}-{c}"), "width": 150}),
         _ => json!({"type": "box", "width": 150, "height": 60, "fill": "card", "label": "Go", "action": {"do": "timer.set", "secs": 5, "label": "x"}}),
     }).collect::<Vec<_>>()});
-    json!({"type": "box", "children": [
+    let mut page = json!({"type": "box", "children": [
         {"type": "box", "scroll": 2000, "height": 500, "children": (0..12).map(row).collect::<Vec<_>>()},
         {"type": "box", "height": 2000, "fill": "card"},
-    ]})
+    ]});
+    if foot {
+        page["follow"] = json!("talk");
+        page["children"].as_array_mut().unwrap().extend([
+            json!({"type": "markdown", "text": "Some `code`:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```"}),
+            json!({"type": "box", "foot": true, "gap": 8, "pad": 8, "fill": "surface", "children": [
+                {"type": "input", "name": "text", "lines": 6, "send": true},
+                {"type": "button", "label": "Send", "primary": true, "action": {"do": "timer.set", "secs": 5, "label": "{{text}}"}}
+            ]}),
+        ]);
+    }
+    page
 }
 
 /// Random component trees, some of them invalid or absurd.

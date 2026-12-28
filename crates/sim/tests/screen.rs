@@ -162,7 +162,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
         }
         if scrolls {
-            let tree = serde_json::from_value(model::scrolling()).unwrap();
+            let tree = serde_json::from_value(model::scrolling(seed % 2 == 1)).unwrap();
             for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
