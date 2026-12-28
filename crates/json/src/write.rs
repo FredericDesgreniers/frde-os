@@ -392,6 +392,16 @@ impl ToJson for String {
         to.text(self)
     }
 }
+impl ToJson for char {
+    fn write<S: Sink>(&self, to: S) -> S::Done {
+        to.text(self.encode_utf8(&mut [0; 4]))
+    }
+}
+impl ToJson for () {
+    fn write<S: Sink>(&self, to: S) -> S::Done {
+        to.null()
+    }
+}
 impl ToJson for bool {
     fn write<S: Sink>(&self, to: S) -> S::Done {
         to.bool(*self)
@@ -484,9 +494,14 @@ macro_rules! tuple {
         }
     };
 }
+tuple!(1 A 0);
 tuple!(2 A 0 B 1);
 tuple!(3 A 0 B 1 C 2);
 tuple!(4 A 0 B 1 C 2 D 3);
+tuple!(5 A 0 B 1 C 2 D 3 E 4);
+tuple!(6 A 0 B 1 C 2 D 3 E 4 F 5);
+tuple!(7 A 0 B 1 C 2 D 3 E 4 F 5 G 6);
+tuple!(8 A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 
 /// Something that can be the key of an object, which is always text.
 pub trait Key {

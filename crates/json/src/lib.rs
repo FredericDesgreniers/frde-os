@@ -27,7 +27,7 @@ pub use fos_json_derive::{FromJson, ToJson};
 pub use map::Map;
 pub use number::Number;
 pub use read::{
-    once, read_fields, read_str, set, unknown_field, unknown_variant, FromFields, FromJson, Inside, List, Object, Opened, Source, Text,
+    beside, once, read_fields, read_str, set, unknown_field, unknown_variant, FromFields, FromJson, Inside, List, Object, Opened, Source, Text,
 };
 pub use value::Value;
 pub use write::{ListOut, ObjectOut, Sink, ToFields, ToJson};

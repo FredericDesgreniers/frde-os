@@ -202,14 +202,15 @@ reads and writes it, and `json-derive` writes that code for a type:
 enum Event { AppSet { name: String, #[json(default)] values: Map } }
 ```
 
-- `#[json(...)]` can be `rename`, `rename_all` (`lowercase` or `snake_case`), `alias`, `default`, `skip`,
-  `skip_serializing`, `skip_serializing_if`, `deserialize_with`, `flatten`, `tag` and `deny_unknown_fields`, which
-  mean what they do in serde, and `first`, a function that gets the value before it's read. It's for structs
-  with named fields and for enums, without generics. Anything else is an error when it's compiled.
+- It works for structs, with names or without, and enums, also generic ones. `#[json(...)]` can be `rename`,
+  `rename_all`, `alias`, `default`, `skip`, `skip_serializing`, `skip_serializing_if`, `deserialize_with`, `flatten`,
+  `tag`, `content`, `untagged`, `other` and `deny_unknown_fields`, which mean what they do in serde. In `serialize_with`,
+  the function gives what is written instead. `first` is a function that gets the value before it's read. A word that
+  means nothing where it is, is an error when it's compiled.
 - What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
   of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.rs` holds that.
 - It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
-- Other than with serde, a struct is always an object, and never a list of its fields.
+- Other than with serde, a struct whose fields have names is always an object, and never a list.
 - A key that is there twice is an error in a type. In a `Value` the last one counts.
 - A `Value` can take many times the memory of its text. `read_str` gives a text in pieces, to count them
   before the rest is read. `JSON.parse` in an app uses that.
