@@ -513,7 +513,7 @@ test = "crates/sim/tests/tools.rs asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.rs"
-code = "(l.old, l.actions) = (true, vec![]);"
+code = "self.learned.retain(|_, l| !l.old && !l.has_read(path));"
 without = ""
 test = "crates/sim/tests/tools.rs erased_words_leave_what_apps_can_do"
 
@@ -555,15 +555,15 @@ test = "crates/sim/tests/tools.rs changing_files_hold_nobody_up"
 [[rule]]
 rule = "A request waits for apps twice at most, whatever happens to them"
 file = "crates/harness/src/runtime.rs"
-code = "self.actions(waited == 2)"
-without = "self.actions(false)"
+code = "self.look(asking.values().flatten(), waited == 2)"
+without = "self.look(asking.values().flatten(), false)"
 test = "crates/sim/tests/tools.rs apps_that_come_back_hold_nobody_up"
 
 [[rule]]
 rule = "What an app read from a file at its start is read again when that changed"
 file = "crates/harness/src/runtime.rs"
-code = "self.programs.remove(app);"
-without = ""
+code = "!l.old && l.born == v.born && l.code == v.code"
+without = "l.born == v.born && l.code == v.code"
 test = "crates/sim/tests/tools.rs constants_follow_a_file"
 
 [[rule]]

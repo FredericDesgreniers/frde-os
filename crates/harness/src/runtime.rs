@@ -64,12 +64,8 @@ pub struct Runtime<D> {
     now: u64,
     /// Most bytes of user files and apps to keep.
     budget: usize,
-    /// Compiled apps, by name, with the code and start they are for.
-    programs: BTreeMap<String, Known>,
     uses: u64,
-    /// Milliseconds between the ticks of each app, as far as we know them.
-    rhythm: BTreeMap<String, u64>,
-    /// What each app is for. Unlike its code, this always stays.
+    /// All that is known of each app from its code, by name.
     learned: BTreeMap<String, Learned>,
     /// Which kind of work of apps goes first: hearing, slow ticks, or fast ones.
     first: usize,
@@ -116,34 +112,33 @@ pub struct Runtime<D> {
     library: &'static [Extension],
 }
 
-/// An app's code that was read already.
-struct Known {
-    code: String,
-    born: u64,
-    program: Rc<Program>,
-    /// When it was last of use, counted in `uses`.
-    used: u64,
-}
-
 /// How long the past stays in memory after someone looked at it.
 const LOOKED_MS: u64 = 60_000;
 /// How long ticks may wait to be written together. A power cut loses at most
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
-/// What is known of an app without its code.
-#[derive(Default)]
+/// What is known of an app from its code. It's one entry, so that nothing of it outlives
+/// what it's from.
 struct Learned {
+    /// The code and the start that it's for.
+    code: String,
+    born: u64,
+    /// It compiled, or `None` to save memory or if that failed.
+    program: Option<Rc<Program>>,
+    /// Milliseconds between its ticks, if we know them.
+    every: Option<u64>,
     /// Whether it has an `event`.
     hears: bool,
     /// Its actions, and what each does.
     actions: Vec<(String, String)>,
     /// The files that its code read, or asked for, as it started. `None` if any may matter.
     read: Option<BTreeSet<String>>,
-    /// One of them changed since. It still counts for whoever can't wait.
+    /// One of them changed since. What it says of itself still counts for whoever can't wait.
     old: bool,
-    /// When this was found out, counted in `uses`.
+    /// When this was found out, and last of use, counted in `uses`.
     at: u64,
+    used: u64,
 }
 impl Learned {
     fn has_read(&self, path: &str) -> bool {
@@ -155,6 +150,8 @@ impl Learned {
 const MAX_PLACE: usize = 1000;
 /// Bytes that the log keeps about why something failed. It may quote what an app made.
 const MAX_REASON: usize = 4000;
+/// What the model is told of an app that there was no time to look at.
+const UNKNOWN: &str = "not known yet, because apps are doing so much";
 /// Memory for apps that were read already.
 const MAX_PROGRAMS: usize = 48 << 20;
 /// What a command costs by itself, and what looking at the past does.
@@ -190,7 +187,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -263,26 +260,16 @@ impl<D: BlockDevice> Runtime<D> {
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.screen, body };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
-            self.rhythm.remove(name);
             self.learned.remove(name);
         }
-        // An app may read a file before anything else, so what it can do may change with it.
-        // One command can change thousands of files, so this only looks up a path.
+        // An app may read a file before anything else, so all that is known of it may be from
+        // there. One command can change thousands of files, so this only looks up a path.
         if let Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } = &ev.body {
-            for (app, l) in self.learned.iter_mut().filter(|(_, l)| !l.old) {
-                l.old = l.has_read(path);
-                // Its constants may be from the file too.
-                if l.old {
-                    self.programs.remove(app);
-                }
-            }
+            self.learned.values_mut().filter(|l| !l.old).for_each(|l| l.old = l.has_read(path));
         }
-        // What it says of itself may be words of a file. These don't stay for anybody.
+        // It may be words of a file. These don't stay for anybody.
         if let Body::EraseStarted { path } = &ev.body {
-            for l in self.learned.values_mut().filter(|l| l.old || l.has_read(path)) {
-                (l.old, l.actions) = (true, vec![]);
-            }
-            self.programs.clear();
+            self.learned.retain(|_, l| !l.old && !l.has_read(path));
         }
         if self.batch.is_empty() {
             self.since = self.now;
@@ -732,27 +719,27 @@ impl<D: BlockDevice> Runtime<D> {
     fn program(&mut self, name: &str) -> Result<Rc<Program>, String> {
         let v = self.state.views.get(name).ok_or("that app is gone")?;
         self.uses += 1;
-        if let Some(known) = self.programs.get_mut(name).filter(|k| k.born == v.born && k.code == v.code) {
+        if let Some(known) = self.learned.get_mut(name).filter(|l| !l.old && l.born == v.born && l.code == v.code) {
             known.used = self.uses;
-            return Ok(known.program.clone());
+            if let Some(p) = &known.program {
+                return Ok(p.clone());
+            }
         }
         let host = tools::Reading { host: self.host(), read: RefCell::new(Some(BTreeSet::new())) };
-        let made = Program::new(&v.code, v.born, &host);
+        let made = Program::new(&v.code, v.born, &host).map(Rc::new);
         let read = host.read.into_inner();
         let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
-        let learned = Learned { hears, actions, read, old: false, at: self.uses };
-        let code = v.code.clone();
-        let born = v.born;
+        let program = made.as_ref().ok().cloned();
+        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, old: false, at: self.uses, used: self.uses };
         self.learned.insert(name.into(), learned);
-        let p = Rc::new(made?);
-        self.programs.insert(name.into(), Known { code, born, program: p.clone(), used: self.uses });
+        let p = made?;
         // Better to read some again than to have no memory left. It's rare: this is
         // enough for dozens of everyday apps. The one in use stays, whatever it takes.
-        while self.programs.len() > 1 {
-            let room: usize = self.programs.values().map(|k| k.program.room()).sum();
-            let oldest = self.programs.iter().min_by_key(|(_, k)| k.used).map(|(name, _)| name.clone());
-            let Some(oldest) = oldest.filter(|_| room > MAX_PROGRAMS) else { break };
-            self.programs.remove(&oldest);
+        loop {
+            let room: usize = self.learned.values().filter_map(|l| l.program.as_ref()).map(|p| p.room()).sum();
+            let others = self.learned.iter_mut().filter(|(n, l)| l.program.is_some() && *n != name);
+            let Some((_, oldest)) = others.min_by_key(|(_, l)| l.used).filter(|_| room > MAX_PROGRAMS) else { break };
+            oldest.program = None;
         }
         Ok(p)
     }
@@ -772,11 +759,28 @@ impl<D: BlockDevice> Runtime<D> {
             if self.busy() {
                 return None;
             }
-            self.programs.remove(name);
             // This notes it, also when it fails.
             let _ = self.program(name);
         }
         self.learned.get(name)
+    }
+
+    /// These apps as the model sees them, and what each app can be asked to do. `None` if that
+    /// is too much for now. If it can't wait any longer, it's as much as there is time for.
+    fn look<'a>(&mut self, open: impl Iterator<Item = &'a String>, now: bool) -> Option<(BTreeMap<String, Value>, Value)> {
+        let mut apps = BTreeMap::new();
+        for name in open {
+            if !apps.contains_key(name) {
+                let app = match self.busy() {
+                    false => crate::apps::describe(&self.state, name, &self.host(), MAX_TREE),
+                    true if now => UNKNOWN.into(),
+                    true => return None,
+                };
+                apps.insert(name.clone(), app);
+            }
+        }
+        let actions = self.actions(now)?;
+        Some((apps, actions))
     }
 
     /// What each app can be asked to do, or `None` if finding out is too much for now.
@@ -793,7 +797,7 @@ impl<D: BlockDevice> Runtime<D> {
             let known = self.learned.get(&name).map(|l| &l.actions);
             let Some(known) = known else {
                 if now {
-                    out.insert(name, "not known yet, because apps are doing so much".into());
+                    out.insert(name, UNKNOWN.into());
                     continue;
                 }
                 return None;
@@ -808,12 +812,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
     fn every(&mut self, name: &str) -> u64 {
-        if let Some(every) = self.rhythm.get(name) {
-            return *every;
+        if let Some(every) = self.learned.get(name).filter(|l| !l.old).and_then(|l| l.every) {
+            return every;
         }
         let program = self.program(name).ok();
         let every = program.and_then(|p| p.every(&self.state.views[name].vars, &self.host())).unwrap_or(u64::MAX);
-        self.rhythm.insert(name.into(), every);
+        if let Some(l) = self.learned.get_mut(name) {
+            l.every = Some(every);
+        }
         every
     }
 
@@ -891,7 +897,9 @@ impl<D: BlockDevice> Runtime<D> {
         });
         match ran {
             Ok(did) => {
-                self.rhythm.insert(name.into(), did.every.unwrap_or(u64::MAX));
+                if let Some(l) = self.learned.get_mut(name) {
+                    l.every = Some(did.every.unwrap_or(u64::MAX));
+                }
                 let changes = did.vars.as_ref().map(|new| fos_app::diff(&v.vars, new)).unwrap_or_default();
                 if input == Input::Tick && !background && changes.is_empty() && did.commands.is_empty() {
                     // Nothing happened, but a clock may show another time.
@@ -1620,20 +1628,22 @@ impl<D: BlockDevice> Runtime<D> {
                 ready.push(*id);
             }
         }
-        // What the model has to see of apps takes running them, so it may have to wait.
-        let mut apps = BTreeMap::new();
+        // What the model has to see of apps takes running them, so it may have to wait. All
+        // requests wait together, or each would wait for those before it.
+        let mut asking = BTreeMap::new();
         for id in &ready {
-            let Some(EffectKind::Model { turn }) = self.state.effects.get(id).map(|e| e.kind.clone()) else { continue };
-            let Some(actions) = (if self.busy() { None } else { self.actions(waited == 2) }) else {
-                self.waited = (waited + 1) % 3;
-                break;
-            };
-            let here = self.state.place(self.state.turns.get(&turn).map_or(0, |t| t.screen));
-            let open = self.state.open_on(here).filter(|v| self.state.views.get(*v).is_some_and(|v| v.is_app()));
-            let app = open.map(|name| crate::apps::describe(&self.state, name, &self.host(), MAX_TREE));
-            apps.insert(*id, (app, actions));
+            if let Some(EffectKind::Model { turn }) = self.state.effects.get(id).map(|e| &e.kind) {
+                let here = self.state.place(self.state.turns.get(turn).map_or(0, |t| t.screen));
+                let open = self.state.open_on(here).filter(|v| self.state.views.get(*v).is_some_and(|v| v.is_app()));
+                asking.insert(*id, open.map(String::from));
+            }
         }
-        ready.retain(|id| apps.contains_key(id) || !self.state.effects.get(id).is_some_and(|e| matches!(e.kind, EffectKind::Model { .. })));
+        let seen = if asking.is_empty() { None } else { self.look(asking.values().flatten(), waited == 2) };
+        if seen.is_none() && !asking.is_empty() {
+            self.waited = (waited + 1) % 3;
+            ready.retain(|id| !asking.contains_key(id));
+        }
+        let (apps, actions) = seen.unwrap_or_default();
         for id in &ready {
             self.emit(&Actor::System, Body::EffectStarted { id: *id });
         }
@@ -1653,8 +1663,8 @@ impl<D: BlockDevice> Runtime<D> {
                 let kind = self.state.effects.get(&id)?.kind.clone();
                 let request = match kind {
                     EffectKind::Model { turn } => {
-                        let (app, actions) = apps.remove(&id)?;
-                        model_request(&self.state, self.library, turn, app, actions)
+                        let app = asking.get(&id)?.as_ref().and_then(|name| apps.get(name));
+                        model_request(&self.state, self.library, turn, app.cloned(), actions.clone())
                     }
                     _ => Value::Null,
                 };

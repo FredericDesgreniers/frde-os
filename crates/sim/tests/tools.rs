@@ -563,6 +563,10 @@ fn busy_apps_hold_nobody_up() {
     let vars = |d: &Desk, k: &str| d.rt.state().views.values().map(|v| v.vars["state"][k].as_u64().unwrap()).collect::<Vec<_>>();
     let before = (vars(&d, "n"), vars(&d, "t"));
     let (mut waits, mut busy, mut asked) = (vec![], 0, None);
+    // Nobody answers this one, so it has to be given up, and tried again.
+    let web = json!({"do": "web.request", "url": "https://x.test/"});
+    d.rt.submit(now, Actor::User, serde_json::from_value(web).unwrap()).unwrap();
+    let (mut started, mut ended_after) = (None, None);
     for n in 0..30 {
         now += 12_000;
         // Always something new to hear.
@@ -573,14 +577,23 @@ fn busy_apps_hold_nobody_up() {
         }
         let starts = d.timed(|rt| rt.pump(now).unwrap());
         busy += (d.rt.worked() > MAX_WORK) as u32;
+        if let Some(since) = started.filter(|_| ended_after.is_none()) {
+            let over = !d.rt.state().effects.values().any(|e| matches!((&e.kind, &e.state), (EffectKind::Web(_), EffectState::Running { .. })));
+            ended_after = over.then_some(now - since);
+        }
         for s in starts {
+            if matches!(s.kind, EffectKind::Web(_)) {
+                started = started.or(Some(now));
+                continue;
+            }
             if let Some(n0) = asked.take() {
                 waits.push(n - n0);
             }
             d.rt.effect_done(now, s.id, ended()).unwrap();
         }
     }
-    println!("{waits:?}, {busy} busy");
+    println!("{waits:?}, {busy} busy, the web gave up after {ended_after:?} ms");
+    assert!(ended_after.is_some_and(|ms| ms <= 120_000 + 3 * 12_000), "{ended_after:?}");
     assert!(busy > 20, "only {busy} were busy");
     assert!(waits.len() == 3 && waits.iter().all(|w| *w < 5), "{waits:?}");
     for (what, before) in [("n", before.0), ("t", before.1)] {
@@ -631,6 +644,31 @@ fn constants_follow_a_file() {
         let got = look(&mut d, w);
         assert!(got.contains(&format!("{w} {w}")), "{got}");
     }
+    // Also if something else happened to it just before.
+    d.step(json!([
+        {"do": "app.set", "name": "R", "values": {"state.n": 7}},
+        {"do": "file.write", "path": "w", "content": "four"},
+        {"do": "app.run", "name": "R", "action": "look"},
+    ]));
+    let got = look(&mut d, "five");
+    assert!(got.contains("five five"), "{got}");
+    d.step(json!([{"do": "file.erase", "path": "w"}]));
+    assert!(!d.rt.state().views["R"].vars.to_string().contains("four"), "{}", d.rt.state().views["R"].vars);
+}
+
+/// How often an app ticks may be in a file.
+#[test]
+fn ticks_follow_a_file() {
+    let code = "const every = Number(read('every')); let state = {n: 0}; function tick() { state.n++ } function view() { return ['x'] }";
+    let mut d = Desk::new(&[("every", "86400000")]);
+    d.step(json!([{"do": "view.save", "name": "R", "code": code}, {"do": "view.open", "name": "R"}]));
+    d.rt.pump(2000).unwrap();
+    d.rt.submit(2000, Actor::User, Command::FileWrite { path: "every".into(), content: "1000".into() }).unwrap();
+    for n in 0..10 {
+        d.rt.pump(4000 + n * 1000).unwrap();
+    }
+    let ticks = d.rt.state().views["R"].vars["state"]["n"].as_u64().unwrap();
+    assert!(ticks >= 8, "{ticks}");
 }
 
 /// What an app says of itself is asked for again after words were erased, also when
@@ -642,12 +680,11 @@ fn erased_words_leave_what_apps_can_do() {
     d.save_many("R", 32);
     assert_eq!(d.call.request["actions"]["R31"]["look"], "has secret wordsnull");
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string())).unwrap();
-    // The request already waits for the apps when the words are erased, so it doesn't wait again.
+    // All of them have to be asked again, and nobody did when the words are erased.
     d.rt.submit(2000, Actor::User, Command::FileWrite { path: "w".into(), content: "x".into() }).unwrap();
-    d.rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
-    assert!(d.timed(|rt| rt.pump(2000).unwrap()).is_empty());
     d.rt.submit(2000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
-    let asked = d.timed(|rt| rt.pump(2000).unwrap()).remove(0);
+    d.rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let asked = (0..2).find_map(|_| d.timed(|rt| rt.pump(2000).unwrap()).pop()).unwrap();
     let actions = asked.request["actions"].to_string();
     assert!(actions.contains("has null") && !actions.contains("secret words"), "{actions}");
 }
@@ -719,8 +756,11 @@ fn apps_that_come_back_hold_nobody_up() {
     d.rt.effect_done(1000, d.call.id, ended()).unwrap();
     let ticks = |d: &Desk| d.rt.state().views["z"].vars["state"]["n"].as_u64().unwrap();
     let (mut now, mut waits, mut unknown, mut ticked) = (10_000, vec![], 0, 0);
-    for _ in 0..2 {
-        d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    // One request, and as many as there can be.
+    for many in [1, 8] {
+        for _ in 0..many {
+            d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        }
         for n in 0..9 {
             now += 2000;
             for event in [without, with] {
@@ -742,7 +782,7 @@ fn apps_that_come_back_hold_nobody_up() {
         }
     }
     println!("waits {waits:?}, {unknown} not known, ticked {ticked} times");
-    assert!(waits.len() == 2 && waits.iter().all(|w| *w <= 2), "{waits:?}");
+    assert!(waits.len() == 9 && waits.iter().all(|w| *w <= 2), "{waits:?}");
     assert!(unknown > 0 && ticked > 2, "{unknown} not known, ticked {ticked} times");
 }
 
