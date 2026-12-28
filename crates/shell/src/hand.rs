@@ -1,6 +1,6 @@
 //! What a pointer or a finger does: what lies under it, how that lights up, and a
 //! press that only counts if it ends where it began.
-use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Own, Page, Shell, HELD, PAD, RING, TOP};
+use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Keys, Own, Page, Shell, HELD, PAD, RING, TOP};
 use fos_harness::State;
 use fos_ui::{Rect, Target};
 
@@ -302,7 +302,7 @@ impl Shell {
     /// Whether a hand is on what the agent says, or the keyboard is on a button there.
     pub(crate) fn on_bubble(&self) -> bool {
         let at = self.pointer.into_iter().chain(self.hand.finger.map(|f| f.0)).any(|(x, y)| self.agent.bubble(x, y).is_some());
-        at || !self.agent.is_open() && matches!(&self.pick, Some(Own::Agent(touch)) if self.agent.in_bubble(touch))
+        at || !self.agent.is_open() && matches!(&self.keys, Keys::Own(Own::Agent(touch)) if self.agent.in_bubble(touch))
     }
 
     /// Where a light has to be drawn again when it changes.

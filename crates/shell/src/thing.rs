@@ -8,8 +8,9 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Thing {
     does: Does,
-    /// The words on it, on its line and on its card, and its icon.
-    says: String,
+    /// The words on it, or else its icon.
+    name: String,
+    sign: &'static str,
     /// All that its page says, line by line.
     page: Rc<str>,
     at: (i32, i32),
@@ -39,6 +40,9 @@ fn known(page: &str) -> u64 {
     page.lines().flat_map(|l| by(l).into_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
+/// On which side of a button its words are. No text has this in it.
+const GAP: &str = "\n";
+
 /// What a scene says, to know its things by.
 pub(crate) struct Things<'a> {
     scene: &'a Scene,
@@ -66,21 +70,13 @@ impl<'a> Things<'a> {
             Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL => Does::Call(action.clone()),
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
-        let mut says = String::new();
-        let line = Rect { x: 0, w: i32::MAX, ..hit.rect };
-        let around = |c: &Rect| c.intersect(&hit.rect) == hit.rect;
-        let card = self.scene.cards().filter(around).min_by_key(|c| i64::from(c.w) * i64::from(c.h)).unwrap_or_default();
-        for part in [hit.rect, line, card] {
-            for (_, text) in self.words.iter().filter(|(r, _)| part.contains(r.x + r.w / 2, r.y + r.h / 2)) {
-                says += text;
-                says.push(' ');
-            }
-            says.push('\n');
-        }
-        says += self.scene.sign(hit.rect).unwrap_or("");
+        let on = |(r, _): &&(Rect, String)| hit.rect.contains(r.x + r.w / 2, r.y + r.h / 2);
+        let words: Vec<&str> = self.words.iter().filter(on).map(|(_, text)| text.trim()).collect();
+        let sign = self.scene.sign(hit.rect).unwrap_or("");
+        let name = if words.is_empty() { sign.into() } else { words.join(" ") };
         // In a box, however far that is scrolled.
         let at = hit.inside.map_or((hit.rect.x, hit.rect.y), |(_, r)| (r.x, r.y));
-        Some(Thing { does, says, page: self.page.clone(), at, of: self.scene.hits.len() })
+        Some(Thing { does, name, sign, page: self.page.clone(), at, of: self.scene.hits.len() })
     }
 
     /// All that tells it from others, as one text. For what an app calls, that is another one as
@@ -92,7 +88,7 @@ impl<'a> Things<'a> {
         let alone = || self.all().iter().filter(|t| t.named() == thing.named()).count() == 1;
         Some(match &thing.does {
             Does::Call(_) if alone() => format!("{:?}", thing.named()),
-            Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name()),
+            Does::Call(action) => format!("{action} {:?} {} {:x} {}", thing.at, thing.of, self.known.get_or_init(|| known(&self.page)), thing.name),
             Does::Act(action) => serde_json::to_string(action).unwrap_or_default(),
             Does::Type(name) => name.clone(),
         })
@@ -119,60 +115,83 @@ impl<'a> Things<'a> {
                 return now.get(then.iter().position(|j| *j == i)?).copied();
             }
         }
-        // The only one like this, before and after.
-        let only = |like: &dyn Fn(&Thing) -> bool| {
-            let one = |all: &[Thing]| <[usize; 1]>::try_from((0..all.len()).filter(|i| like(&all[*i])).collect::<Vec<_>>()).ok();
-            one(then).and_then(|_| one(now)).map(|[i]| i)
-        };
-        // By all that is on its line and its card. Or by its line alone, where many share a card or
-        // have none, but not if lines changed as well: "Paid" can be on another one's line by then.
-        let shares = was.card().is_empty() || then.iter().filter(|t| t.card() == was.card() && t.named() == was.named()).count() > 1;
-        let by_line = shares && (goes_into(&self.page, &new.page) || goes_into(&new.page, &self.page));
-        // Or by its name alone. Everything around it can change while it's still the one, such as
-        // "Next" under a question.
-        let found = only(&|t| t.named() == was.named() && t.says == was.says).filter(|_| by_line || !was.card().is_empty())
-            .or_else(|| only(&|t| t.named() == was.named() && t.line() == was.line()).filter(|_| by_line))
-            .or_else(|| only(&|t| t.named() == was.named()));
-        if found.is_some() {
-            return found;
+        // The only one of its name stays the same, whatever the page around it says, such as "Next"
+        // under a question. Of several, it's the one whose part of the page is the same.
+        let named = |all: &[Thing]| (0..all.len()).filter(|i| all[*i].named() == was.named()).collect::<Vec<_>>();
+        let (then_named, now_named) = (named(then), named(now));
+        if let ([_], [one]) = (&then_named[..], &now_named[..]) {
+            return Some(*one);
         }
-        // One that stayed where it is can say something else now, such as a switch. With a name
-        // that was here before, it's another one of those.
-        let there = there.filter(|t| then.iter().all(|o| o.named() != t.named()))?;
+        let (parts, new_parts) = (self.parts(&then_named), new.parts(&now_named));
+        let part = &parts[then_named.iter().position(|j| *j == i)?];
+        if parts.iter().filter(|p| *p == part).count() == 1 {
+            let mut like = (0..now_named.len()).filter(|n| new_parts[*n] == *part);
+            if let (Some(n), None) = (like.next(), like.next()) {
+                return Some(now_named[n]);
+            }
+        }
+        // One that stayed where it is can say something else now, such as a switch. But not if
+        // others do too, or if it was one of several and its page isn't the same without it.
+        there?;
+        if (0..then.len()).any(|j| j != i && then[j].named() != now[j].named()) {
+            return None;
+        }
+        let there = &now[i];
         let rest = was.page.lines().count() == there.page.lines().count()
-            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name() && b.trim() == there.name());
-        let one = |all: &[Thing], of: &Thing| all.iter().filter(|t| t.named() == of.named()).count() == 1;
-        (rest || one(then, &was) && one(now, &there)).then_some(i)
+            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name && b.trim() == there.name);
+        (there.named() != was.named() && (rest || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1)).then_some(i)
     }
-}
 
-/// Whether nothing on this page went or changed, but for numbers, and lines only came.
-fn goes_into(less: &str, more: &str) -> bool {
-    let mut more = more.lines().map(wordy);
-    less.lines().map(wordy).all(|l| more.any(|m| m == l))
+    /// Where to go on if what was at `i` is gone: after the nearest one before it that is still
+    /// there, which only has to look like it.
+    pub fn after(&self, i: usize, new: &Things) -> usize {
+        let before = |things: &Things, i: usize| {
+            let name = things.all()[i].named();
+            let these: Vec<usize> = (0..=i).filter(|j| things.all()[*j].named() == name).collect();
+            let part = things.parts(&these).pop().unwrap_or_default();
+            (name.0, String::from(name.1), part.into_iter().take_while(|l| *l != GAP).collect::<Vec<_>>().join("\n"))
+        };
+        let only = |things: &Things, name| things.all().iter().filter(|t| t.named() == name).count() == 1;
+        let there = |j: usize| {
+            let name = self.all()[j].named();
+            let alone = only(self, name) && only(new, name);
+            (0..new.all().len()).find(|n| new.all()[*n].named() == name && (alone || before(new, *n) == before(self, j)))
+        };
+        (0..i).rev().take(8).find_map(there).map_or(i.saturating_sub(8), |n| n + 1)
+    }
+
+    /// For each of these, which all have the same name: what the page says between the one before
+    /// it and the one after it. That is all that tells them apart.
+    fn parts(&self, these: &[usize]) -> Vec<Vec<&str>> {
+        let hits = &self.scene.hits;
+        let on = |i: usize, r: &Rect| hits[i].rect.contains(r.x + r.w / 2, r.y + r.h / 2);
+        let mut from = 0;
+        let places: Vec<(usize, usize)> = these.iter().map(|&i| {
+            let mine = || (from..self.words.len()).filter(|w| on(i, &self.words[*w].0));
+            // Without words of its own, it's before what is below it or to the right of it.
+            let rect = hits[i].rect;
+            let middle = rect.y + rect.h / 2;
+            let next = || (from..self.words.len()).find(|w| { let r = self.words[*w].0; r.y > middle || r.y + r.h > middle && r.x > rect.x });
+            let place = match (mine().next(), mine().next_back()) {
+                (Some(first), Some(last)) => (first, last + 1),
+                _ => { let at = next().unwrap_or(self.words.len()); (at, at) }
+            };
+            from = place.1;
+            place
+        }).collect();
+        (0..places.len()).map(|n| {
+            let before = n.checked_sub(1).map_or(0, |n| places[n].1);
+            let after = places.get(n + 1).map_or(self.words.len(), |p| p.0);
+            let (first, last) = places[n];
+            (before..first).map(|w| self.words[w].1.as_str()).chain([GAP]).chain((last..after).map(|w| self.words[w].1.as_str())).collect()
+        }).collect()
+    }
 }
 
 impl Thing {
-    /// The words on it, or else its icon.
-    fn name(&self) -> &str {
-        let own = self.says.lines().next().unwrap_or("");
-        if own.is_empty() { self.sign() } else { own.trim() }
-    }
-    fn sign(&self) -> &str {
-        self.says.lines().nth(3).unwrap_or("")
-    }
-
     /// Its name, and whether it's one to type in, which is never the same as one to press.
     fn named(&self) -> (bool, &str) {
-        (matches!(self.does, Does::Type(_)), self.name())
-    }
-    fn card(&self) -> &str {
-        self.says.lines().nth(2).unwrap_or("")
-    }
-
-    /// What is on the same line, with its own words.
-    fn line(&self) -> &str {
-        self.says.lines().nth(1).unwrap_or("")
+        (matches!(self.does, Does::Type(_)), &self.name)
     }
 
     /// Whether a press that began on this one may end on it as it is `now`. What an app calls the
@@ -183,7 +202,7 @@ impl Thing {
         // What was elsewhere on the page and isn't there now didn't go on. It moved.
         let moved = |b: &str| self.page.lines().zip(now.page.lines()).any(|(l, m)| l == b && m != b);
         let went_on = |a: &str, b: &str| a == b || wordy(a) == wordy(b) && !moved(b);
-        self.stayed(now) && self.does == now.does && wordy(&self.says) == wordy(&now.says)
+        self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign
             && self.page.lines().count() == now.page.lines().count()
             && self.page.lines().zip(now.page.lines()).all(|(a, b)| went_on(a, b))
     }

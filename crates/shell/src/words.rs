@@ -1,5 +1,5 @@
 //! The screen in words, for someone who can't see it, and a way to press what is on it.
-use crate::{thing::Things, Intent, Own, Shell};
+use crate::{thing::Things, Intent, Keys, Own, Shell};
 use alloc::{
     format,
     string::{String, ToString},
@@ -38,7 +38,8 @@ pub enum Role {
 pub struct Read {
     pub role: Role,
     pub text: String,
-    /// What is in it, if `text` ends with that after its name: what was typed, or a moment.
+    /// What is in it, if `text` ends with that after its name: what was typed, or a moment. For
+    /// the page, how often someone said where they are, so that they know if this is from before.
     pub value: String,
     /// What tells it from others that say the same. Who chooses it has to know this.
     pub key: String,
@@ -46,13 +47,6 @@ pub struct Read {
     pub rect: Rect,
     /// It has the focus.
     pub here: bool,
-}
-
-#[derive(Clone)]
-enum What {
-    Hit(usize),
-    Own(Own),
-    Prompt,
 }
 
 impl Shell {
@@ -63,52 +57,48 @@ impl Shell {
 
     /// Press the one with this number in what was read. If another has taken its place since, nothing happens.
     pub fn choose(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
-        self.sync(state);
-        match self.find(n, key)? {
-            // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
-            What::Hit(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.scene.hits[i].target) => {}
-            // Whoever hears the screen stays on what they pressed, also where the keys are for the app.
-            What::Hit(i) => {
-                (self.focus, self.pick, self.gone) = (Some(i), None, None);
-                let does = self.press(i, None, state);
-                if core::mem::take(&mut self.playing) {
-                    self.focus = Some(i);
-                }
-                return does;
-            }
-            What::Own(own) => {
-                (self.focus, self.pick, self.gone) = (None, Some(own.clone()), None);
-                return self.press_own(own, state);
-            }
-            What::Prompt => self.playing = false,
-        }
         self.stand(n, key, state);
-        None
+        match self.keys.clone() {
+            // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
+            Keys::Page(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.scene.hits[i].target) => None,
+            Keys::Page(i) => {
+                let does = self.press(i, None, state);
+                // Whoever hears the screen stays on what they pressed, also where the keys are for the app.
+                if self.keys == Keys::App {
+                    self.keys = Keys::Page(i);
+                }
+                does
+            }
+            Keys::Own(own) => self.press_own(own, state),
+            Keys::Prompt | Keys::App | Keys::Gone(_) => None,
+        }
     }
 
-    /// Give it the focus, but don't press it. The next Tab goes on from there.
+    /// Give it the focus, but don't press it. The next Tab goes on from there. If nobody can tell
+    /// any more which one was meant, nothing has it, and not what they came from either.
     pub fn stand(&mut self, n: usize, key: &str, state: &State) {
         self.sync(state);
-        let Some(what) = self.find(n, key) else { return };
-        self.gone = None;
-        (self.focus, self.pick, self.field_marked) = match what {
-            What::Hit(i) => (Some(i), None, Selection::ALL),
-            What::Own(own) => (None, Some(own), Selection::ALL),
-            What::Prompt => (None, None, Selection::ALL),
-        };
+        (self.led, self.stood) = (None, self.stood.wrapping_add(1));
+        match self.find(n, key) {
+            Some(keys) => (self.keys, self.field_marked) = (keys, Selection::ALL),
+            None => self.lose(),
+        }
         self.reveal_focus();
     }
 
-    fn find(&self, n: usize, key: &str) -> Option<What> {
-        self.all().into_iter().nth(n).filter(|(read, _)| read.key == key)?.1
+    /// The prompt is always the same one, wherever it is in what was read.
+    fn find(&self, n: usize, key: &str) -> Option<Keys> {
+        let all = self.all();
+        let prompt = || all.iter().find(|(read, _)| read.role == Role::Prompt);
+        all.get(n).into_iter().chain(prompt()).find(|(read, _)| read.key == key).and_then(|(_, keys)| keys.clone())
     }
 
-    fn all(&self) -> Vec<(Read, Option<What>)> {
-        let mut out: Vec<(Read, Option<What>)> = Vec::new();
+    fn all(&self) -> Vec<(Read, Option<Keys>)> {
+        let mut out: Vec<(Read, Option<Keys>)> = Vec::new();
         let own = |own: Own, text: String, rect: Rect| {
             // Two can have the same name, such as the ones that undo different requests.
-            let read = Read { role: Role::Button, key: format!("{text}\n{own:?}"), text, rect, here: self.pick.as_ref() == Some(&own), ..Default::default() };
-            (read, Some(What::Own(own)))
+            let read = Read { role: Role::Button, key: format!("{text}\n{own:?}"), text, rect, here: self.keys == Keys::Own(own.clone()), ..Default::default() };
+            (read, Some(Keys::Own(own)))
         };
         // The conversation covers the page.
         if !self.agent.is_open() {
@@ -134,7 +124,7 @@ impl Shell {
                             Target::Button { .. } => Role::Button,
                             Target::Canvas { .. } => Role::Picture,
                         };
-                        out.push((Read { role, rect: shift(hits[i].rect), here: self.focus == Some(i), ..Default::default() }, Some(What::Hit(i))));
+                        out.push((Read { role, rect: shift(hits[i].rect), here: self.keys == Keys::Page(i), ..Default::default() }, Some(Keys::Page(i))));
                     }
                     if !labels[i].is_empty() {
                         labels[i] += " ";
@@ -172,7 +162,7 @@ impl Shell {
                     _ => String::new(),
                 };
                 // Of more than anyone listens to, nobody can choose one.
-                let key = if i < MOST { things.key(i).unwrap_or_default() } else { String::new() };
+                let key = if i < MOST { things.key(i).map_or(String::new(), |key| format!("{:?}\n{key}", self.scene_page)) } else { String::new() };
                 match placed[i] {
                     // Those that were put in before it moved it on.
                     Some(n) => {
@@ -187,22 +177,22 @@ impl Shell {
                             Target::Canvas { .. } => Role::Picture,
                         };
                         // Between what comes before and after it, and there at its height.
-                        let of = |(_, what): &(Read, Option<What>)| if let Some(What::Hit(n)) = what { Some(*n) } else { None };
+                        let of = |(_, what): &(Read, Option<Keys>)| if let Some(Keys::Page(n)) = what { Some(*n) } else { None };
                         let rect = shift(hit.rect);
                         let low = out.iter().rposition(|o| of(o).is_some_and(|n| n < i)).map_or(top, |at| at + 1);
                         let high = out[low..].iter().position(|o| of(o).is_some_and(|n| n > i)).map_or(out.len(), |at| low + at);
                         let middle = rect.y + rect.h / 2;
-                        let after = |(o, _): &(Read, Option<What>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
+                        let after = |(o, _): &(Read, Option<Keys>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
                         let at = out[low..high].iter().position(after).map_or(high, |at| low + at);
                         inserted.push(at);
-                        out.insert(at, (Read { role, text: label, value, key, rect, here: self.focus == Some(i) }, Some(What::Hit(i))));
+                        out.insert(at, (Read { role, text: label, value, key, rect, here: self.keys == Keys::Page(i) }, Some(Keys::Page(i))));
                     }
                 }
             }
         }
         out.truncate(MOST);
         let prompt = if self.prompt.is_empty() { "Ask for anything".to_string() } else { format!("Ask for anything: {}", self.prompt) };
-        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(What::Prompt)));
+        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
         for (role, text, rect) in self.agent.words() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
@@ -215,7 +205,7 @@ impl Shell {
                 out.push((Read { role: Role::News, text, ..Default::default() }, None));
             }
         }
-        out.push((Read { role: Role::Page, text: self.page.name().into(), ..Default::default() }, None));
+        out.push((Read { role: Role::Page, text: self.page.name().into(), value: self.stood.to_string(), ..Default::default() }, None));
         out
     }
 }

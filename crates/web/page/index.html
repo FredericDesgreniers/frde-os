@@ -304,7 +304,7 @@ addEventListener("keydown", (e) => {
   if (on && !types && (e.key === "Enter" || e.key === " ")) return;
   if (on && e.key === "Tab") {
     // The machine goes on from there, and from now on the keys are for what it's on.
-    send({ stand: [[...words.children].indexOf(on), on.key] });
+    stands("stand", on);
     heard = on.textContent;
     typeAt();
   } else if (types && !e.ctrlKey && !e.metaKey && e.key !== "Escape") on.click();
@@ -360,8 +360,14 @@ const here = $("#here");
 let heard = "", told = "", titled, news = [];
 const name = (text, value) => value ? text.slice(0, -value.length - 2) : text;
 let prompt = ["", "", ""];
+// How often we said where someone is. The page's words say how much of that the machine had heard.
+let stood = 0;
+const stands = (how, one) => {
+  stood++;
+  send({ [how]: [[...words.children].indexOf(one), one.key] });
+};
 function describe(all) {
-  const title = all.pop()[1], turned = titled !== undefined && titled !== title;
+  const [, title, , , count] = all.pop(), knows = +count === stood, turned = titled !== undefined && titled !== title;
   titled = title;
   const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
   all = all.filter(([role]) => role !== "news");
@@ -371,7 +377,7 @@ function describe(all) {
   // Anything else is another one, or someone would press what they never heard.
   const was = [...words.children].find((one) => one === document.activeElement);
   const old = Map.groupBy([...words.children].filter((one) => one.key), (one) => one.key);
-  const goes = was?.key && !all.some(([, , , , , key]) => key === was.key);
+  const goes = knows && was?.here && !all.some(([, , , , , key]) => key === was.key);
   all.forEach(([role, text, [x, y, wide, high], on, value, key, part], i) => {
     const there = words.children[i];
     let one = key ? old.get(key)?.shift() ?? (on && goes ? was : undefined) : there?.key ? undefined : there;
@@ -382,7 +388,7 @@ function describe(all) {
     if (one !== there) words.insertBefore(one, there ?? null);
     // Only what changed, or a screen reader would begin again.
     if (one.textContent !== text) one.textContent = text;
-    one.key = key;
+    [one.key, one.here] = [key, on];
     if (role === "input" || role === "prompt") one.ariaRoleDescription = "text field";
     else one.removeAttribute("aria-roledescription");
     if (role === "timeline") [one.role, one.ariaLabel, one.ariaValueNow, one.ariaValueText] = ["slider", name(text, value), part, value];
@@ -400,7 +406,7 @@ function describe(all) {
     heard = "";
   } else if (was) {
     // Where the machine has the focus. Otherwise, begin at the top.
-    const on = words.children[all.findIndex(([, , , on]) => on)];
+    const on = knows ? words.children[all.findIndex(([, , , on]) => on)] : undefined;
     const next = on ?? (!turned && was.isConnected ? was : words.querySelector("h2") ?? words.firstChild);
     if (next !== document.activeElement) next?.focus({ preventScroll: true });
   }
@@ -420,13 +426,15 @@ function describe(all) {
 words.addEventListener("focusin", ({ target }) => {
   if (!target.key) return;
   heard = target.textContent;
-  send({ stand: [[...words.children].indexOf(target), target.key] });
+  // It has the focus from here on, whatever words are still on their way.
+  for (const one of words.children) one.here = one === target;
+  stands("stand", target);
 });
 words.addEventListener("click", (e) => {
   const n = [...words.children].indexOf(e.target.closest("#words > *"));
   if (n < 0) return;
   e.stopPropagation();
-  send({ choose: [n, words.children[n].key] });
+  stands("choose", words.children[n]);
   const { ariaRoleDescription, textContent } = words.children[n], again = prompt[1] === textContent;
   if (!ariaRoleDescription && !again) return;
   typed.ariaLabel = again ? prompt[2] : textContent;
