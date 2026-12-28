@@ -2,6 +2,39 @@
 use fos_app::{apply, diff, fits, try_out, App, Host, Input, Press};
 use fos_ui::Node;
 use serde_json::{json, Value};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+};
+
+/// Counts what each thread has now, and the most it had.
+struct Counted;
+thread_local!(static HELD: Cell<(isize, isize)> = const { Cell::new((0, 0)) });
+fn count(by: isize) {
+    // A thread that ends has no counter any more.
+    let _ = HELD.try_with(|h| h.set((h.get().0 + by, h.get().1.max(h.get().0 + by))));
+}
+// SAFETY: the system's allocator does it all.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        count(l.size() as isize);
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        count(-(l.size() as isize));
+        System.dealloc(p, l)
+    }
+}
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+/// The most megabytes that something holds at once.
+fn megabytes(what: impl FnOnce()) -> isize {
+    let before = HELD.get().0;
+    HELD.set((before, before));
+    what();
+    (HELD.get().1 - before) >> 20
+}
 
 struct Nothing;
 impl Host for Nothing {
@@ -189,6 +222,47 @@ fn nothing_runs_away() {
         fails(&"{".repeat(9000), "nested too deeply");
     };
     std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+/// What is small from outside can't take more memory than a machine with 512 MB can spare.
+#[test]
+fn nothing_fills_the_memory() {
+    struct Outside(String);
+    impl Host for Outside {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, _: &str) -> Option<String> { Some(self.0.clone()) }
+        fn files(&self) -> Vec<String> { vec![] }
+    }
+    let large = 7 << 20;
+    let of = |piece: &str| piece.repeat(large / piece.len());
+    for json in [format!("[{}0]", of("0,")), format!("[{}0]", of("[],")), format!("[{}0]", of("{\"a\":0},")), format!("[{}0]", of("[0,0,0],")), format!("{{{}\"b\":0}}", of("\"a\":0,"))] {
+        let host = Outside(json);
+        let code = "let a = JSON.parse(read('x')); function view() { return [] }";
+        let used = megabytes(|| assert!(App::start(code, &Value::Null, &host).is_err_and(|e| e.contains("too much memory") || e.contains("too long"))));
+        assert!(used < 160, "{used} MB for {}", &host.0[..20]);
+    }
+    let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));
+    for code in [of(";"), of("a,"), of("a=1;"), of("`${1}`;"), nested.replace('1', &format!("'{}'", of("x")))] {
+        let used = megabytes(|| assert!(App::start(&code, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much code"))));
+        assert!(used < 160, "{used} MB for {}", &code[..20]);
+    }
+    // A long article is no problem, nor is a long list, and it's what it was.
+    let rows: Vec<Value> = (0..5_000).map(|n| json!({"n": n, "name": format!("row \"{n}\""), "of": [n, -1.5, null, true]})).collect();
+    let all = json!({"text": "Canada, a country. ".repeat(100_000), "rows": rows});
+    let host = Outside(all.to_string());
+    let code = "function make() { const all = JSON.parse(read('x')); return {text: all.text.length, rows: all.rows} } let state = make(); function view() { return [] }";
+    let app = App::start(code, &Value::Null, &host).unwrap().0;
+    assert_eq!(app.vars["state"], json!({"text": all["text"].as_str().unwrap().len(), "rows": rows}));
+    is("JSON.parse('{\"b\": 1, \"a\": 2, \"b\": 3}')", json!({"b": 3, "a": 2}));
+    is("let why; try { JSON.parse('[1, 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
+    is("let why; try { JSON.parse('1 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
+
+    // What it takes to keep says so too.
+    let data = json!({"what": "Call the dentist about Tuesday", "done": false});
+    assert_eq!(fos_app::size(&data), data.to_string().len());
+    let tiny = json!(vec![0; 1 << 20]);
+    let used = megabytes(|| drop(tiny.clone())) as usize;
+    assert!(fos_app::size(&tiny) * 20 > used << 20, "{used}");
 }
 
 const COUNTER: &str = r#"

@@ -96,7 +96,7 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { serde_json::to_vec(&self.tree).map_or(0, |t| t.len()) };
-        self.size = shown + self.code.len() + self.vars.to_string().len();
+        self.size = shown + self.code.len() + fos_app::size(&self.vars);
     }
 }
 

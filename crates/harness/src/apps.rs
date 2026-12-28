@@ -52,7 +52,8 @@ fn words(tree: &Value, said: &mut Vec<String>) {
     match tree {
         Value::Array(all) => all.iter().for_each(|v| words(v, said)),
         Value::Object(all) if all.get("type").is_none_or(|t| t != "button") => {
-            for (key, v) in all {
+            // What a press does isn't on the page.
+            for (key, v) in all.iter().filter(|(k, _)| *k != "action") {
                 match v {
                     Value::String(s) if ["text", "title", "label", "value", "detail", "badge"].contains(&key.as_str()) && !s.is_empty() => said.push(s.clone()),
                     Value::Array(spans) if key == "spans" => said.extend(spans.iter().filter_map(|s| s.as_str().or(s["text"].as_str())).map(String::from)),

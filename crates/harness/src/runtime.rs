@@ -704,7 +704,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && !did.commands.is_empty() && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + n.to_string().len()).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| v.code.len() + fos_app::size(n)).saturating_sub(v.size);
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -769,7 +769,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false }]);
         }
-        self.room(old.to_string().len(), new.to_string().len())?;
+        self.room(fos_app::size(old), fos_app::size(&new))?;
         program.view(&new, &Live(&self.state, self.now)).map_err(|e| format!("the app doesn't work with that: {e}"))?;
         Ok(fos_app::diff(old, &new))
     }
@@ -1058,7 +1058,7 @@ impl<D: BlockDevice> Runtime<D> {
                 match begun {
                     Ok((vars, did)) => {
                         let was = self.state.views.get(&name).map_or(0, |v| v.size);
-                        if let Err(why) = self.room(was, code.len() + vars.to_string().len()) {
+                        if let Err(why) = self.room(was, code.len() + fos_app::size(&vars)) {
                             return self.reject(by, &done, why);
                         }
                         let tree = fos_ui::Node::Column { children: Vec::new() };
@@ -1096,7 +1096,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = Live(&self.state, self.now);
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(v.size, v.code.len() + vars.to_string().len()) {
+                        if let Err(why) = self.room(v.size, v.code.len() + fos_app::size(&vars)) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });

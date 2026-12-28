@@ -526,12 +526,13 @@ fn a_long_answer_is_kept_whole() {
     // A page shows what a page can hold, and says how much more there is.
     let mut shown = |many: usize| {
         user(&mut rt, NOW, json!({"do": "file.write", "path": "long", "content": "é".repeat(many)}));
-        fos_ui::Data::file(&Live(rt.state(), NOW), "long").unwrap()
+        let shown = fos_ui::Data::file(&Live(rt.state(), NOW), "long").unwrap();
+        user(&mut rt, NOW, json!({"do": "file.delete", "path": "long"}));
+        shown
     };
     assert!(shown(256 << 10) == "é".repeat(256 << 10));
     let shown = shown(300 << 10);
     assert!(shown.starts_with(&"é".repeat(256 << 10)) && shown.ends_with("…\n\nThis is only the start: 512 KB of 600 KB."));
-    user(&mut rt, NOW, json!({"do": "file.delete", "path": "long"}));
     assert!(path.starts_with("web/wiki.test ") && *rt.state().files[&path].content == *body);
     assert!(told.contains(&format!("in {path}, which starts with:\né0\n")) && told.contains("from 32768") && told.len() < 50_000, "{told}");
     assert!(!rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)), "reading isn't something to undo");
@@ -616,6 +617,12 @@ const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://
     let gone = 4001 + 1 - results.len();
     assert!(gone > 100 && results[0] == format!("({gone} earlier results made way for later ones.)"), "{}", results[0]);
     assert!(results.iter().map(|r| r.as_str().unwrap().len()).sum::<usize>() < 140_000);
+
+    // A reply that would take more memory than there is isn't read.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(format!("{{\"commands\": [{}0]}}", "0,".repeat(3 << 20)))).unwrap();
+    assert!(step(&mut rt, NOW, json!([]))["results"].to_string().contains("too much in it at once"));
 
     // Long code and long requests that were interrupted are shown in part too.
     let code = format!("// {}\nfunction view() {{ return [] }}", "c".repeat(100_000));

@@ -38,6 +38,7 @@ use alloc::{
 use core::cell::RefCell;
 use fos_ui::Node;
 pub use keep::{apply, diff, fits, Change};
+pub use lib_calls::size;
 pub use run::Host;
 use run::{Error, Machine, Res, Value};
 use serde::{Deserialize, Serialize};

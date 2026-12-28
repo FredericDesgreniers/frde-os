@@ -96,6 +96,22 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
 #[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
 #[test] fn fuzz_trees_c() { fuzz_trees(5000..7500) }
 
+/// A small page can't ask for the same large file so often that the memory is full.
+#[test]
+fn live_data_shares_the_room_of_a_page() {
+    let mut rt = runtime();
+    let left_out = |rt: &Runtime<SimDisk>, times: usize| {
+        let page = serde_json::json!({"type": "column", "children": vec![serde_json::json!({"type": "file", "path": "long"}); times]});
+        let node: Node = serde_json::from_value(page).unwrap();
+        node.validate(&mut |_| Ok(())).unwrap();
+        let scene = layout(&node, 900, &mut Fonts::new(), &Theme::DARK, &Live(rt.state(), 0), &BTreeMap::new(), None);
+        scene.says.iter().filter(|s| s.text.contains("There's too much")).count()
+    };
+    rt.submit(1000, Actor::User, Command::FileWrite { path: "long".into(), content: "word ".repeat(10_000) }).unwrap();
+    // Of 50 KB each, 11 are more than 512 KB.
+    assert_eq!((left_out(&rt, 5), left_out(&rt, 100)), (0, 89));
+}
+
 /// The start of a number still says something, unlike one that is gone or off the side.
 #[test]
 fn a_long_number_in_a_chart_is_cut() {

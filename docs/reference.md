@@ -350,7 +350,9 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
-  and the machine keeps running.
+  and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
+  a megabyte of it is too much for the memory, so data belongs in files.
+- Data of very many tiny values counts for more than its length as text, because it takes much more memory.
 - Only apps on a screen tick, unless their `every` is a minute or more: those
   always do. All of them hear `event(e)`, open or not.
 - By itself, an app may give 30 commands at once, and one more every 5 seconds.

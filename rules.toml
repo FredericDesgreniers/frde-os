@@ -605,7 +605,21 @@ rule = "A small page can't show so much that it doesn't fit in memory"
 file = "crates/ui/src/preset.rs"
 code = "self.live.get() == 0"
 without = "false"
-test = "crates/ui/src/arrange.rs live_data_shares_the_room_of_a_page"
+test = "crates/sim/tests/screen.rs live_data_shares_the_room_of_a_page"
+
+[[rule]]
+rule = "JSON from outside is counted while it's read, not after"
+file = "crates/app/src/lib_calls.rs"
+code = "self.to.charge(32)"
+without = "self.to.work(0)"
+test = "crates/app/tests/language.rs nothing_fills_the_memory"
+
+[[rule]]
+rule = "Code of an app can't take more memory than there is"
+file = "crates/app/src/parse.rs"
+code = "take(PER_TOKEN, line)"
+without = "take(0, line)"
+test = "crates/app/tests/language.rs nothing_fills_the_memory"
 
 # What an agent sees
 

@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PREVIEW: usize = 400;
+/// Memory that reading a reply may take. Far more than a model can write in one.
+const MAX_REPLY: usize = 64 << 20;
 /// Files to show the model. Of more, those that changed last.
 const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
@@ -103,6 +105,11 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         (Some(a), Some(b)) if a < b => &text[a..=b],
         _ => return Err("the reply wasn't a JSON object".into()),
     };
+    // A few bytes can take a hundred times as many once they're read.
+    let memory: usize = body.bytes().map(|b| match b { b'{' => 700, b',' | b'[' => 80, _ => 1 }).sum();
+    if memory > MAX_REPLY {
+        return Err("the reply had too much in it at once: give the rest in a next one".into());
+    }
     serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
 }
 

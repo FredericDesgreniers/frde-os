@@ -170,6 +170,10 @@ fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
         return Err(String::from_utf8_lossy(&r.body).trim().into());
     }
     let account = w.sign_in.as_deref().unwrap_or("");
+    // Proof is short. A lot of JSON could take more memory than there is.
+    if r.body.len() > 64 << 10 {
+        return Err(format!("signing in to {account} went wrong"));
+    }
     let pass: Value = serde_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
     // Anything but plain letters and signs could add to the request.
     let plain_text = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());

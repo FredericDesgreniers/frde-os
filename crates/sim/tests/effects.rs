@@ -80,8 +80,8 @@ fn signing_in() {
 /// Whatever happens while signing in, the request itself was never sent.
 #[test]
 fn cut_off_while_signing_in() {
-    // The last one is asked, and never answers.
-    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
+    // The last ones are asked. One never answers, and the other answers with far too much.
+    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang", "http://a.test/large"] {
         let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
         i.online();
         let mut c = Carrier::new(services);
