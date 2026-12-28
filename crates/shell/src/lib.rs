@@ -895,6 +895,11 @@ impl Shell {
         (self.scene.height + FOOT + covered - self.content.h).max(0)
     }
 
+    /// How high a screen has to be to show all of the page that was drawn last.
+    pub fn full_height(&self) -> i32 {
+        TOP + self.scene.height + FOOT
+    }
+
     /// While a keyboard goes away, the end of the page comes down with it.
     fn keep_in_reach(&mut self) {
         let (now, then) = (self.covered.get(), self.covered.target());

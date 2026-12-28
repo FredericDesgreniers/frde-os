@@ -1,8 +1,7 @@
 //! What a person would see on their screen, as a picture.
-use fos_harness::{Live, State};
+use fos_harness::State;
 use fos_shell::{Shell, Status};
-use fos_ui::{layout, Canvas, Fonts, Theme};
-use std::collections::BTreeMap;
+use fos_ui::{Canvas, Fonts};
 
 pub struct Photo {
     pub width: i32,
@@ -12,22 +11,18 @@ pub struct Photo {
 
 /// The view that is open, on a screen of this width that is high enough to show all of it.
 pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, String> {
-    let view = state.open_on(0).and_then(|v| state.views.get(v)).ok_or("no view is open")?;
-    let live = Live(state, state.now);
-    let tree = match view.is_app() {
-        true => fos_app::Program::new(&view.code, view.born, &live)?.view(&view.vars, &live)?,
-        false => view.tree.clone(),
-    };
-    let page = (width - 48).min(tree.page());
-    let long = layout(&tree, page, fonts, &Theme::named(&state.theme), &live, &BTreeMap::new(), None).height;
-    let height = (long + 48 + 110).clamp(if width < 600 { 800 } else { 720 }, 4000);
-    let mut pixels = vec![0; (width * height) as usize];
+    state.open_on(0).ok_or("no view is open")?;
     let mut shell = Shell::new(state);
-    // The first pass opens the page, and then it comes in.
+    let mut height = if width < 600 { 800 } else { 720 };
+    let mut pixels = vec![];
+    // The first pass opens the page and says how high it is, and then it comes in.
     for _ in 0..3 {
+        pixels = vec![0; (width * height) as usize];
         let mut c = Canvas::new(&mut pixels, width, height, width as usize);
+        shell.forget();
         shell.draw(state, state.now, Status { durable: true, saying: None }, &mut c, fonts);
         while shell.glide(100) {}
+        height = shell.full_height().clamp(height, 4000);
     }
     Ok(Photo { width, height, pixels })
 }

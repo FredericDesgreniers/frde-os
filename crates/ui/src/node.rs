@@ -1,4 +1,4 @@
-use crate::{icon_names, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
+use crate::{draw::CURVE, icon_names, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,6 +8,8 @@ pub const MAX_NODES: usize = 1200;
 pub const MAX_DEPTH: usize = 14;
 pub const MAX_TEXT: usize = 4000;
 pub const MAX_SHAPES: usize = 4000;
+/// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
+pub const MAX_POINTS: usize = 20_000;
 /// Largest canvas side and coordinate, in pixels.
 const MAX_SIDE: i32 = 4000;
 /// How wide a page gets on a large screen, and how wide one can ask to be.
@@ -76,6 +78,14 @@ pub struct Shape {
     pub size: i32,
     /// Whether text is centred on `at`, instead of starting there.
     pub center: bool,
+}
+
+impl Shape {
+    /// About how many points its outline has.
+    fn points(&self) -> usize {
+        let path = self.path.as_ref().map_or(0, Vec::len) * if self.smooth { CURVE as usize } else { 1 };
+        path + self.arc.map_or(0, |[.., from, to]| from.abs_diff(to).min(360) as usize / 2 + 1)
+    }
 }
 
 /// The whole component vocabulary. A box, text, an icon, an input and a canvas are
@@ -216,6 +226,13 @@ const LOOK: [&str; 7] = ["pad", "fill", "border", "radius", "action", "label", "
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeError(pub String);
 
+/// What a view has so far.
+#[derive(Default)]
+struct Count {
+    nodes: usize,
+    points: usize,
+}
+
 /// Called with an action, the form, and the place pressed.
 type Press<'a> = &'a mut dyn FnMut(&Value, Value, Option<(i32, i32)>);
 
@@ -261,7 +278,7 @@ impl Node {
 
     /// Check limits and visit every button action.
     pub fn validate(&self, action_ok: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), TreeError> {
-        let mut count = 0;
+        let mut count = Count::default();
         self.check(1, &mut count, action_ok)
     }
 
@@ -358,12 +375,12 @@ impl Node {
     fn check(
         &self,
         depth: usize,
-        count: &mut usize,
+        count: &mut Count,
         action_ok: &mut dyn FnMut(&Value) -> Result<(), String>,
     ) -> Result<(), TreeError> {
         let err = |s: String| Err(TreeError(s));
-        *count += 1;
-        if *count > MAX_NODES {
+        count.nodes += 1;
+        if count.nodes > MAX_NODES {
             return err(format!("more than {MAX_NODES} components"));
         }
         if depth > MAX_DEPTH {
@@ -407,7 +424,7 @@ impl Node {
                 unknown("text", &t.rest, Text::HAS).map_err(TreeError)?;
                 color("text", &t.color)?;
                 t.spans.iter().try_for_each(|s| color("text", &s.color))?;
-                *count += t.spans.len();
+                count.nodes += t.spans.len();
                 long(&t.text) || t.spans.iter().any(|s| long(&s.text))
             }
             Node::Icon(i) => {
@@ -428,7 +445,7 @@ impl Node {
                 long(label) || points.iter().any(|p| long(&p.label))
             }
             Node::List { items } => {
-                *count += items.len();
+                count.nodes += items.len();
                 items.iter().any(|i| long(&i.title) || long(&i.detail) || long(&i.badge))
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
@@ -455,12 +472,16 @@ impl Node {
                 if shapes.iter().filter_map(|s| s.path.as_ref()).map(Vec::len).sum::<usize>() > MAX_SHAPES {
                     return err(format!("the paths of a canvas can have at most {MAX_SHAPES} points"));
                 }
+                count.points += shapes.iter().map(Shape::points).sum::<usize>();
+                if count.points > MAX_POINTS {
+                    return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc has up to 181, and a smooth path 8 for each of its own"));
+                }
                 shapes.iter().any(|s| s.text.as_ref().is_some_and(long))
             }
             Node::File { path } => long(path),
             Node::Divider | Node::Files | Node::Timers => false,
         };
-        if too_long || *count > MAX_NODES {
+        if too_long || count.nodes > MAX_NODES {
             return err("text or list too long".into());
         }
         Ok(())

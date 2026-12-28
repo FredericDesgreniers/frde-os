@@ -228,6 +228,22 @@ fn an_app_works_and_keeps_its_data() {
     assert_eq!(app.vars["state"], json!({"n": 2, "names": "", "extra": 1}));
 }
 
+/// What JavaScript leaves behind in a component means what it would in a web page.
+#[test]
+fn a_box_takes_what_code_gives_it() {
+    let code = r#"
+let on = false, third = 100 / 3;
+function view() { return {type: "box", width: third, pad: [third, 8.6], radius: 7.5, fill: on && "red", border: on && "blue", label: on && "x", col: [1.2, 2],
+  children: [on && {type: "text", text: "gone"}, {type: "text", text: third > 0 && "a", bold: 1, strike: on, mono: null},
+    {type: "canvas", width: 10, height: 10, stretch: 1, shapes: [{path: [[0, third], [third, 0]], smooth: 1, center: 0 > 1}]}]} }
+"#;
+    let (app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let plain = json!({"type": "box", "width": 33, "pad": [33, 9], "radius": 8, "col": [1, 2], "children": [
+        {"type": "text", "text": "a", "bold": true, "strike": false, "mono": false},
+        {"type": "canvas", "width": 10, "height": 10, "stretch": true, "shapes": [{"path": [[0, 33], [33, 0]], "smooth": true, "center": false}]}]});
+    assert_eq!(app.view(&Nothing).unwrap(), serde_json::from_value::<Node>(plain).unwrap());
+}
+
 #[test]
 fn trying_out_finds_what_would_break_later() {
     let ok = |_: &Value| Ok(());

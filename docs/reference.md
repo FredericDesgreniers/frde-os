@@ -272,7 +272,8 @@ will be familiar.
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
 - A property, colour or icon that doesn't exist is an error that says which ones do, so that
   a model can correct itself.
-- A view has at most 1200 components, 14 deep.
+- A view has at most 1200 components, 14 deep. Its paths and arcs have at most 20,000 points
+  together, where a full arc counts for 181 and each point of a smooth path for 8.
 
 What is missing: photos, dragging one thing onto another, and anything that moves by itself,
 other than by drawing it again.

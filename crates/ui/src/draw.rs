@@ -53,9 +53,12 @@ pub(crate) fn arc(center: (i32, i32), radius: i32, from: i32, to: i32) -> Points
     (0..=steps).map(point).collect()
 }
 
+/// How many points a curve has for each one it goes through.
+pub(crate) const CURVE: i64 = 8;
+
 /// A curve through these points. One that ends where it starts has no corner there.
 pub(crate) fn curve(points: &[(i32, i32)]) -> Points {
-    const STEPS: i64 = 8;
+    const STEPS: i64 = CURVE;
     let n = points.len();
     if n < 3 {
         return points.to_vec();
