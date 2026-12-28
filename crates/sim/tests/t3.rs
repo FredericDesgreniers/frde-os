@@ -984,12 +984,12 @@ fn another_model() {
 fn search() {
     let mut d = Desk::new();
     d.press("Fix the login page", json!({}));
-    d.press("Send", json!({"text": "The Basket is empty"}));
+    d.press("Send", json!({"text": "The Basket is empty, and a basket shouldn't be"}));
     d.press("All threads", json!({}));
     d.press("Search", json!({"words": "Basket"}));
     d.pass(500);
     let shows = d.shows();
-    assert!(shows.contains("You: ") && shows.contains("\"shop\"") && shows.contains("{\"text\":\"Basket\",\"bold\":true"), "{shows}");
+    assert!(shows.contains("You: ") && shows.contains("\"shop\"") && shows.contains("{\"text\":\"Basket\",\"bold\":true") && shows.contains(" is empty, and a "), "{shows}");
     d.press("Fix the login page", json!({}));
     assert!(d.shows().contains("The Basket is empty"));
 }

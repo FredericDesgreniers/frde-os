@@ -123,6 +123,9 @@ fn lists() {
 
 #[test]
 fn texts_numbers_and_time() {
+    // Where to begin looking counts, as in any other JavaScript.
+    is("['cart, cart'.indexOf('cart', 1), 'éaéa'.indexOf('a', 2), 'aba'.indexOf('a', 9), 'aba'.indexOf('a', -5), 'abab'.lastIndexOf('ab', 1), 'abab'.lastIndexOf('ab', 2), 'éé'.lastIndexOf('é', 0), 'abab'.lastIndexOf('ab', undefined), 'abc'.startsWith('c', 2), 'abc'.includes('a', 1), 'abc'.indexOf('', 9), [1,2,1].indexOf(1, 1), [1,2,1].includes(2, -1), [1,2,1].lastIndexOf(1, 1), [1,2,1].lastIndexOf(1, -1)]",
+        json!([6, 3, -1, 0, 0, 2, 0, 2, true, false, 3, 2, false, 0, 2]));
     is("['Hello'.slice(1, -1), 'abc'.toUpperCase(), ' a '.trim(), 'a,b'.split(','), 'abc'.split(''), 'x'.repeat(3), '5'.padStart(3, '0'), 'a-b-c'.replaceAll('-', '+'), 'a-b-c'.replace('-', '')]",
         json!(["ell", "ABC", "a", ["a", "b"], ["a", "b", "c"], "xxx", "005", "a+b+c", "ab-c"]));
     is("['héllo'.length, 'héllo'[1], 'héllo'.indexOf('l'), 'héllo'.substring(1, 3), 'abc'.charCodeAt(0), 'abc'.includes('bc')]", json!([5, "é", 2, "él", 97, true]));

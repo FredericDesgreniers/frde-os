@@ -529,9 +529,15 @@ impl Machine<'_> {
                 }
                 return Ok(Some(of.clone()));
             }
-            "indexOf" => return Ok(Some(found(self.list(i).iter().position(|v| Self::same(v, &arg(0)))))),
-            "lastIndexOf" => return Ok(Some(found(self.list(i).iter().rposition(|v| Self::same(v, &arg(0)))))),
-            "includes" => return Ok(Some(Value::Bool(self.list(i).iter().any(|v| Self::same(v, &arg(0)))))),
+            "indexOf" | "includes" => {
+                let from = place(args.get(1), len, 0, self);
+                let at = self.list(i)[from..].iter().position(|v| Self::same(v, &arg(0))).map(|n| n + from);
+                return Ok(Some(if name == "includes" { Value::Bool(at.is_some()) } else { found(at) }));
+            }
+            "lastIndexOf" => {
+                let last = args.get(1).map_or(len, |v| (place(Some(v), len, len, self) + 1).min(len));
+                return Ok(Some(found(self.list(i)[..last].iter().rposition(|v| Self::same(v, &arg(0))))));
+            }
             _ => {}
         }
         self.charge(len * 32)?;
@@ -707,10 +713,18 @@ impl Machine<'_> {
                 let c = s.chars().nth(place(args.first(), len, 0, self));
                 return Ok(Some(Value::Num(c.map_or(f64::NAN, |c| c as u32 as f64))));
             }
-            "indexOf" => return Ok(Some(position(s.find(&*first)))),
-            "lastIndexOf" => return Ok(Some(position(s.rfind(&*first)))),
-            "includes" => return Ok(Some(Value::Bool(s.contains(&*first)))),
-            "startsWith" => return Ok(Some(Value::Bool(s.starts_with(&*first)))),
+            "indexOf" | "includes" | "startsWith" | "lastIndexOf" => {
+                // Where to begin looking, or for the last one, where it begins at the latest.
+                let from = args.get(1).filter(|v| !matches!(v, Value::Undefined)).map(|v| (self.num(v).max(0.0) as usize).min(len));
+                let from = from.map(|n| if n == len { s.len() } else { s.char_indices().nth(n).map_or(s.len(), |(b, _)| b) });
+                let rest = &s[from.unwrap_or(0)..];
+                return Ok(Some(match name {
+                    "indexOf" => position(rest.find(&*first).map(|b| b + from.unwrap_or(0))),
+                    "includes" => Value::Bool(rest.contains(&*first)),
+                    "startsWith" => Value::Bool(rest.starts_with(&*first)),
+                    _ => position(s[..s.floor_char_boundary(from.map_or(s.len(), |b| b + first.len()))].rfind(&*first)),
+                }));
+            }
             "endsWith" => return Ok(Some(Value::Bool(s.ends_with(&*first)))),
             "localeCompare" => return Ok(Some(Value::Num(s.to_lowercase().cmp(&first.to_lowercase()) as i32 as f64))),
             "toUpperCase" | "toLocaleUpperCase" => s.to_uppercase(),
