@@ -137,6 +137,10 @@ impl Shell {
                     }
                     continue;
                 }
+                // A button that there is no room for can't be pressed.
+                if said.what == What::Label {
+                    continue;
+                }
                 let role = if said.what == What::Title { Role::Heading } else { Role::Text };
                 // Lines of the same text belong together.
                 let goes_on = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;

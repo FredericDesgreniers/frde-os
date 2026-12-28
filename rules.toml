@@ -540,7 +540,7 @@ test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 [[rule]]
 rule = "What something to press is called counts, also if that isn't drawn on it"
 file = "crates/ui/src/layout.rs"
-code = "self.say(rect, label, What::Label)"
+code = "self.say(whole, label, What::Label)"
 without = "()"
 test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 
@@ -550,6 +550,20 @@ file = "crates/ui/src/arrange.rs"
 code = "more && end == text.len()"
 without = "more && end == text.len() && false"
 test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
+
+[[rule]]
+rule = "What there is no room for at all is still said"
+file = "crates/ui/src/arrange.rs"
+code = "self.unseen(&p.item.kind, r)"
+without = "()"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
+
+[[rule]]
+rule = "An input is known by all that is typed in it"
+file = "crates/ui/src/layout.rs"
+code = "self.say(rect, if typed.is_empty() { placeholder } else { &typed }, What::Text)"
+without = "()"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
 
 [[rule]]
 rule = "What moved up or down on the page counts as a change"

@@ -6,7 +6,7 @@
 //! box can stick out at the side, whatever a model writes.
 use crate::{
     canvas::CLEAR,
-    layout::{breaks_by, well_broken, Ctx, Scroll, Within, CONTROL},
+    layout::{breaks_by, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
     Font, Node, Op, Rect, Style, Target, Tone, What,
 };
@@ -847,7 +847,7 @@ impl<'a> Ctx<'a> {
         let rect = Rect::new(x + p.x, y + p.y, p.w, p.h);
         if rect.w <= 0 || rect.h <= 0 {
             // Still counted, because cards are known by their number.
-            self.skip(p);
+            self.skip(p, rect);
             return;
         }
         let cut = p.h < p.whole && p.inside.is_none();
@@ -912,14 +912,15 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn skip(&mut self, p: &Part<'a>) {
+    fn skip(&mut self, p: &Part<'a>, r: Rect) {
+        self.unseen(&p.item.kind, r);
         if p.item.card {
             self.scene.card(Rect::default());
         }
         if p.inside.is_some() {
             self.scene.scrolls.push(Scroll::default());
         }
-        p.kids.iter().for_each(|k| self.skip(k));
+        p.kids.iter().for_each(|k| self.skip(k, Rect::new(r.x + k.x, r.y + k.y, k.w, k.h)));
     }
 
     fn color(&self, name: &str, bg: u32, fg: Option<u32>) -> u32 {
@@ -977,7 +978,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     fg
                 };
-                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") }, &f.label);
+                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") }, if f.label.is_empty() { Called::Itself } else { Called::Name(&f.label) });
                 let first = self.scene.ops.len();
                 if let Some(size) = p.inside {
                     self.emit_scrolled(p, size, r, bg, fg);
@@ -1279,18 +1280,20 @@ mod tests {
             go(json!([text("a"), go(json!([{"type": "icon", "name": "x"}, text("b")])), text("c")])),
             {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
             {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
+            {"type": "box", "scroll": true, "height": 30, "children": [{"type": "box", "action": {"do": "turn.stop"}, "label": "h", "height": 50, "children": []}]},
+            {"type": "box", "action": {"do": "turn.stop"}, "flow": "grid", "rows": [24], "height": 24, "children": [text("i"), text("j")]},
             text("after"),
             {"type": "box", "action": {"do": "turn.stop"}, "label": "g", "height": 20, "fill": "accent", "children": []},
             {"type": "text", "text": "One that is much too long for its line, and then says more", "lines": 1},
         ]}));
         let s = layout(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None);
         let on = |s: &Scene| s.hits.iter().map(|h| s.says[h.says.clone()].iter().map(|w| w.text.as_str()).collect()).collect::<Vec<String>>();
-        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f", "g"]);
+        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f", "h", "ij", "g"]);
         assert!(s.hits[4].rect.is_empty());
-        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefaftergOne that is much too long for its line, and then says more");
+        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefhijaftergOne that is much too long for its line, and then says more");
         assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
         // Scrolled, it's drawn elsewhere, and still in the same place.
-        let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100))]));
+        let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
         assert_eq!(on(&far), on(&s));
         let place = |s: &Scene| s.says.iter().map(|s| s.at).collect::<Vec<_>>();
         assert_eq!(place(&far), place(&s));

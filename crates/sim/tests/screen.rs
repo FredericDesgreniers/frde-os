@@ -32,6 +32,22 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
         let scene = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        // Whatever is on the page is said, also if there is no room for it.
+        let plain = |s: &str| s.split_whitespace().collect::<String>();
+        let says = plain(&scene.says.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
+        node.walk(&mut |n| {
+            let all: Vec<&str> = match n {
+                Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
+                Node::Heading { text } | Node::Badge { text, .. } => vec![text],
+                Node::Button { label, .. } => vec![label],
+                Node::Input { label, value, .. } => vec![label, value],
+                Node::Icon(i) => vec![&i.name],
+                Node::Frame(f) if !f.action.is_null() => vec![&f.label],
+                Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
+                _ => vec![],
+            };
+            all.into_iter().for_each(|text| assert!(says.contains(&plain(text)), "seed {seed}, {} wide: {text:?} isn't in {says}", area.w));
+        });
         let mut points = 0;
         for op in &scene.ops {
             if let Op::Group { ops, .. } = op {
@@ -3558,7 +3574,13 @@ fn the_focus_follows_what_it_is_on() {
     let icons_called = called("{type: 'box', pad: 12, label: t, action: () => { state.gone.push(t) }, children: [{type: 'icon', name: 'x'}]}");
     let cut = called("{type: 'row', children: [{type: 'box', height: 20, children: [{type: 'text', lines: 1, width: 90, text: 'An appointment to ' + t}]}, {type: 'button', label: 'Go', action: () => { state.gone.push(t) }}]}");
     let (other, same) = (vec!["Pick red", "Pick green", "Pick gold"], vec!["Pick red", "Pick blue", "Pick green"]);
+    let inputs = called("{type: 'row', children: [{type: 'input', name: 'f' + state.all.indexOf(t), placeholder: 'How much of ' + t, value: '1'}, {type: 'button', label: 'Save', action: () => { state.gone.push(t) }}]}");
+    let hidden = called("{type: 'box', flow: 'grid', rows: [24], height: 40, action: () => { state.gone.push(t) }, children: [{type: 'text', text: 'Meeting'}, {type: 'text', text: t}]}");
     for (code, tabs, then, pressed) in [
+        (inputs.as_str(), 4, other.clone(), None),
+        (&inputs, 4, same.clone(), Some("Pick blue")),
+        (&hidden, 2, other.clone(), None),
+        (&hidden, 2, same.clone(), Some("Pick blue")),
         (colours.as_str(), 2, other.clone(), None),
         (&colours, 2, same.clone(), Some("Pick blue")),
         (&icons_called, 2, other.clone(), None),
