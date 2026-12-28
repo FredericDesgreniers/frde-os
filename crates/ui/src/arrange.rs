@@ -1086,7 +1086,7 @@ fn icon_size(i: &Icon) -> i32 {
 mod tests {
     use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow, What};
     use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
-    use serde_json::{json, Value};
+    use fos_json::{json, Value};
 
     struct Nothing;
     impl Data for Nothing {
@@ -1095,7 +1095,7 @@ mod tests {
         fn file(&self, _: &str) -> Option<String> { None }
     }
     fn node(v: Value) -> Node {
-        let n: Node = serde_json::from_value(v).unwrap();
+        let n: Node = fos_json::from_value(v).unwrap();
         n.validate(&mut |_| Ok(())).unwrap();
         n
     }
@@ -1103,7 +1103,7 @@ mod tests {
         layout(&node(v), width, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None)
     }
     fn wrong(v: Value) -> String {
-        match serde_json::from_value::<Node>(v) {
+        match fos_json::from_value::<Node>(v) {
             Ok(n) => n.validate(&mut |_| Ok(())).unwrap_err().0,
             Err(e) => e.to_string(),
         }
@@ -1300,7 +1300,7 @@ mod tests {
     /// Each knows its own words, also with another one in it or out of sight, and next to a drawing.
     #[test]
     fn words_belong_to_what_they_are_on() {
-        let go = |of: serde_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
+        let go = |of: fos_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
         let text = |t: &str| json!({"type": "text", "text": t});
         let page = node(json!({"type": "box", "children": [
             text("before"),
@@ -1367,7 +1367,7 @@ mod tests {
         let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
             {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
         let n = node(all);
-        assert_eq!(node(serde_json::to_value(&n).unwrap()), n);
+        assert_eq!(node(fos_json::to_value(&n)), n);
     }
 
     #[test]

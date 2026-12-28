@@ -9,7 +9,7 @@ use alloc::{
 use fos_app::Program;
 use fos_harness::{date, Hit, Live, Moment, Past, State, Told, Who};
 use fos_ui::{Flow, Frame, Gap, Node, Pad, Shape, Size, Tone, Tracks};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 pub const SEARCH: &str = "history search";
 /// Buttons for files that were different then.

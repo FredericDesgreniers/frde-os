@@ -1,13 +1,11 @@
 //! The language's built-in functions and methods.
 use crate::run::{number, Cell, Error, Machine, Res, Value, MAX_LIST, MAX_STR};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
-use core::fmt;
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::Value as Json;
+use fos_json::{List as _, Object as _, Opened, Text, Value as Json};
 
 /// What an object takes as [`Json`], and what each thing in it adds.
 const OBJECT: usize = 128;
-const ENTRY: usize = 40;
+const ENTRY: usize = 72;
 
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
@@ -289,10 +287,9 @@ impl Machine<'_> {
                 let s = self.text(&arg(0))?;
                 // Much quicker for each letter than a step of an app.
                 self.work(s.len() / 32)?;
-                let mut over = None;
-                let mut json = serde_json::Deserializer::from_str(&s);
-                let read = Read { to: self, over: &mut over }.deserialize(&mut json).and_then(|v| json.end().map(|_| v));
-                match (over, read) {
+                let mut read = Read { to: self, over: None };
+                let made = fos_json::read_str(&s, |text| read.value(text));
+                match (read.over, made) {
                     (Some(over), _) => return Err(over),
                     (_, Ok(v)) => v,
                     (_, Err(e)) => return self.throw(&format!("that isn't JSON: {e}")),
@@ -933,18 +930,18 @@ impl Machine<'_> {
             Value::Object(i) => {
                 let props = self.props(*i).clone();
                 self.charge(OBJECT + props.len() * (size_of::<Json>() + ENTRY))?;
-                let mut out = serde_json::Map::with_capacity(props.len());
+                let mut out = Vec::with_capacity(props.len());
                 for (k, v) in &props {
                     if !matches!(v, Value::Undefined) {
-                        out.insert(k.to_string(), self.json_of(v, depth + 1, actions.as_deref_mut())?);
+                        out.push((k.to_string(), self.json_of(v, depth + 1, actions.as_deref_mut())?));
                     }
                 }
-                Json::Object(out)
+                Json::Object(out.into_iter().collect())
             }
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    serde_json::json!({"do": crate::CALL, "n": list.len() - 1})
+                    fos_json::json!({"do": crate::CALL, "n": list.len() - 1})
                 }
                 None => return self.throw("only plain data can be used here, not a function"),
             },
@@ -1052,85 +1049,57 @@ fn date_method(t: f64, name: &str) -> Option<Result<f64, String>> {
 struct Read<'m, 'h> {
     to: &'m mut Machine<'h>,
     /// The limit that was met.
-    over: &'m mut Option<Error>,
+    over: Option<Error>,
 }
 
-impl<'h> Read<'_, 'h> {
-    fn within<T, E: serde::de::Error>(&mut self, r: Res<T>) -> Result<T, E> {
+impl Read<'_, '_> {
+    fn within<T>(&mut self, r: Res<T>) -> fos_json::Result<T> {
         r.map_err(|e| {
-            *self.over = Some(e);
-            E::custom("too much")
+            self.over = Some(e);
+            fos_json::Error::new("too much")
         })
     }
-    fn next(&mut self) -> Read<'_, 'h> {
-        Read { to: self.to, over: self.over }
-    }
-}
 
-impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
-    type Value = Value;
-    fn deserialize<D: Deserializer<'de>>(mut self, from: D) -> Result<Value, D::Error> {
-        // A step for each, so there are never more than a run may take.
-        let counted = self.to.work(1);
-        self.within(counted)?;
-        from.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Read<'_, '_> {
-    type Value = Value;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("JSON")
-    }
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-    fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
-        Ok(Value::Bool(b))
-    }
-    fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
-        Ok(Value::Num(n as f64))
-    }
-    fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
-        Ok(Value::Num(n as f64))
-    }
-    fn visit_f64<E>(self, n: f64) -> Result<Value, E> {
-        Ok(Value::Num(n))
-    }
-    fn visit_str<E: serde::de::Error>(mut self, s: &str) -> Result<Value, E> {
-        let s = self.to.string(s);
-        self.within(s)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut from: A) -> Result<Value, A::Error> {
-        let mut out = Vec::new();
-        while let Some(v) = from.next_element_seed(self.next())? {
-            out.push(v);
-        }
-        let list = self.to.array(out);
-        self.within(list)
-    }
-    fn visit_map<A: MapAccess<'de>>(mut self, mut from: A) -> Result<Value, A::Error> {
-        let mut props: Vec<(Rc<str>, Value)> = Vec::new();
-        // Of a name that is there twice, the last one counts.
-        let mut places = BTreeMap::new();
-        while let Some(name) = from.next_key::<String>()? {
-            let counted = self.to.charge(100 + name.len());
+    fn value(&mut self, from: &mut Text) -> fos_json::Result<Value> {
+        let opened = from.open()?;
+        // A step for each, so there are never more than a run may take. `value_of` counts the others.
+        if !matches!(opened, Opened::Other(_)) {
+            let counted = self.to.work(1);
             self.within(counted)?;
-            let v = from.next_value_seed(self.next())?;
-            let name: Rc<str> = name.into();
-            match places.get(&name) {
-                Some(at) => {
-                    let at: usize = *at;
-                    props[at].1 = v;
-                }
-                None => {
-                    places.insert(name.clone(), props.len());
-                    props.push((name, v));
-                }
-            }
         }
-        let object = self.to.object(props);
-        self.within(object)
+        let made = match opened {
+            Opened::Other(v) => self.to.value_of(&v),
+            Opened::List(mut from) => {
+                let mut out = Vec::new();
+                while let Some(v) = from.next()? {
+                    out.push(self.value(v)?);
+                }
+                self.to.array(out)
+            }
+            Opened::Object(mut from) => {
+                let mut props: Vec<(Rc<str>, Value)> = Vec::new();
+                // Of a name that is there twice, the last one counts.
+                let mut places = BTreeMap::new();
+                while let Some(name) = from.key()? {
+                    let counted = self.to.charge(100 + name.len());
+                    self.within(counted)?;
+                    let v = self.value(from.value())?;
+                    let name: Rc<str> = name.as_ref().into();
+                    match places.get(&name) {
+                        Some(at) => {
+                            let at: usize = *at;
+                            props[at].1 = v;
+                        }
+                        None => {
+                            places.insert(name.clone(), props.len());
+                            props.push((name, v));
+                        }
+                    }
+                }
+                self.to.object(props)
+            }
+        };
+        self.within(made)
     }
 }
 

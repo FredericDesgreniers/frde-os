@@ -44,7 +44,7 @@ function view() { return {type: 'text', text: `${x}`} }";
 type Seen = BTreeMap<u64, String>;
 
 fn text(s: &State) -> String {
-    serde_json::to_string(s).unwrap()
+    fos_json::to_string(s)
 }
 
 fn open(disk: Mem, now: u64) -> Runtime<Mem> {
@@ -167,7 +167,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             }
             rt = open(disk, now);
             let is = rt.state().clone();
-            assert_eq!(is.files, serde_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
+            assert_eq!(is.files, fos_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
             let mut shown = false;
             for (n, right) in asked.iter().zip(right) {
                 // Where something is lost, the closest moment before it is shown.
@@ -229,7 +229,7 @@ fn undo_never_guesses_from_a_damaged_past() {
             rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             let turn = *rt.state().turns.keys().last().unwrap();
             let step = rt.pump(now).unwrap().into_iter().find(|s| s.kind == EffectKind::Model { turn }).unwrap();
-            let reply = serde_json::json!({"done": true, "commands": [
+            let reply = fos_json::json!({"done": true, "commands": [
                 {"do": "file.write", "path": path, "content": "the agent's"},
                 {"do": "app.set", "name": clock, "values": {"state.by": "the agent"}},
             ]});
@@ -412,8 +412,8 @@ fn old_event(n: u64) -> Event {
 fn old_disk() -> (State, SimDisk, Vec<u64>) {
     let mut state = State::default();
     (1..=300).for_each(|n| state.apply(&old_event(n)));
-    let snapshot = serde_json::to_vec(&state).unwrap();
-    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&old_event(n)).unwrap()).collect();
+    let snapshot = fos_json::to_vec(&state);
+    let raw: Vec<_> = (301..=900).map(|n| fos_json::to_vec(&old_event(n))).collect();
     (301..=900).for_each(|n| state.apply(&old_event(n)));
     let (mut old, mut used) = (SimDisk::new(4096, 1), vec![]);
     for (at, block) in old::write(4096, &snapshot, 301, &raw) {
@@ -487,7 +487,7 @@ fn erasing_takes_what_an_agent_read() {
         user(&mut rt, write("other", "keep me"));
         user(&mut rt, Command::Prompt { text: "look".into() });
         let s = rt.pump(3000).unwrap().remove(0);
-        let reply = serde_json::json!({"done": !still_working, "commands": [
+        let reply = fos_json::json!({"done": !still_working, "commands": [
             {"do": "file.read", "path": "diary"}, {"do": "history.read", "ago": 0, "file": "diary"},
             {"do": "file.find", "text": "it"}, {"do": "file.read", "path": "other"}]});
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();

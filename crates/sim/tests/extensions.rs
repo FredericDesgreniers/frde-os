@@ -2,7 +2,7 @@
 //! when an agent asks them to.
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google, Rng, EXTENSIONS};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// 27 December 2026, 14:00 UTC.
 const NOW: u64 = 1_798_380_000_000;
@@ -14,7 +14,7 @@ fn runtime() -> Runtime<SimDisk> {
     rt
 }
 fn command(v: Value) -> Command {
-    serde_json::from_value(v).unwrap()
+    fos_json::from_value(v).unwrap()
 }
 fn user(rt: &mut Runtime<SimDisk>, now: u64, c: Value) -> Outcome {
     rt.submit(now, Actor::User, command(c)).unwrap()
@@ -60,7 +60,7 @@ fn screen(rt: &Runtime<SimDisk>, name: &str, now: u64) -> String {
     assert_eq!(v.error, None);
     let live = Live(rt.state(), now);
     let tree = fos_app::Program::new(&v.code, v.born, &live).unwrap().view(&v.vars, &live).unwrap();
-    serde_json::to_string(&tree).unwrap()
+    fos_json::to_string(&tree)
 }
 fn order(text: &str, words: &[&str]) {
     let at: Vec<usize> = words.iter().map(|w| text.find(w).unwrap_or_else(|| panic!("no {w} in {text}"))).collect();
@@ -323,7 +323,7 @@ fn an_answer_opens_where_it_was_asked() {
 const actions = {ask: {about: 'ask', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}};";
     user(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
     assert!(rt.screen(now, 1, true).unwrap());
-    rt.submit_on(1, now, Actor::User, serde_json::from_value(json!({"do": "prompt", "text": "go"})).unwrap()).unwrap();
+    rt.submit_on(1, now, Actor::User, fos_json::from_value(json!({"do": "prompt", "text": "go"})).unwrap()).unwrap();
     // Meanwhile the person does something on the other one.
     user(&mut rt, now, json!({"do": "theme.set", "name": "light"}));
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "W", "action": "ask"})]], seen: vec![] };
@@ -707,7 +707,7 @@ const actions = {
   post: {about: 'p', run() { os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: many(300000)}) }},
 };";
     let run = |action: &str| json!({"do": "app.run", "name": "Greedy", "action": action});
-    let headers: serde_json::Map<String, Value> = (0..50).map(|n| (format!("x-{n}"), "\"".repeat(7000).into())).collect();
+    let headers: fos_json::Map = (0..50).map(|n| (format!("x-{n}"), "\"".repeat(7000).into())).collect();
     let mut rt = big();
     let area = fos_log::Log::open(big().into_device()).ok().unwrap().log.capacity_bytes() as usize;
     for (n, greedy) in [
@@ -723,9 +723,9 @@ const actions = {
         let times = if n == 8 { 20_000 } else { 100 };
         for i in 0..times {
             let one = greedy.to_string().replace('#', &format!("n{i}"));
-            user(&mut rt, NOW, serde_json::from_str(&one).unwrap());
+            user(&mut rt, NOW, fos_json::from_str(&one).unwrap());
         }
-        let size = serde_json::to_vec(rt.state()).unwrap().len();
+        let size = fos_json::to_vec(rt.state()).len();
         assert!(size < area * 3 / 4, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
         // On to the next with what it left, and with all of it again after a power cut.
         let mut disk = rt.into_device();
@@ -746,7 +746,7 @@ const actions = {
         user(&mut rt, NOW, json!({"do": "app.key", "name": name, "key": "a"}));
     }
     let stopped = rt.state().views.values().filter(|v| v.error.is_some()).count();
-    let size = serde_json::to_vec(rt.state()).unwrap().len();
+    let size = fos_json::to_vec(rt.state()).len();
     assert!((1000..2500).contains(&stopped) && size < area * 3 / 4, "{stopped} take {size}");
     // What a request hears is counted too, whatever is in it.
     for _ in 0..8 {
@@ -756,7 +756,7 @@ const actions = {
     for start in rt.pump(NOW).unwrap() {
         rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": bad}).to_string())).unwrap();
     }
-    let size = serde_json::to_vec(rt.state()).unwrap().len();
+    let size = fos_json::to_vec(rt.state()).len();
     assert!(rt.state().turns.len() == 8 && size < area * 3 / 4, "{size}");
     // Who has too much can always make it less.
     let mut rt = big();

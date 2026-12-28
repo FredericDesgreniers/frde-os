@@ -99,7 +99,7 @@ pub struct Machine<'h> {
     pub line: u32,
     pub random: u64,
     /// Commands the app gave during this call.
-    pub commands: Vec<serde_json::Value>,
+    pub commands: Vec<fos_json::Value>,
     pub host: &'h dyn Host,
     /// `view()` is running, which only looks.
     pub looking: bool,

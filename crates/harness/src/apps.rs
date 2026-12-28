@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{buttons, Program};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
 /// Variables beyond `most` bytes in total are left out by size, and code beyond twice that is cut.
@@ -36,7 +36,7 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
             out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
             // So that an agent sees when all that a page says is that something went wrong.
             let mut said = Vec::new();
-            words(&serde_json::to_value(&tree).unwrap_or_default(), &mut said);
+            words(&fos_json::to_value(&tree), &mut said);
             out["shows"] = cut(&said.join(" | "), 2000).into();
         }
         Err(e) => out["error"] = e.into(),
@@ -68,7 +68,7 @@ fn words(tree: &Value, said: &mut Vec<String>) {
 /// What each app can be asked to do.
 pub fn actions(state: &State) -> Value {
     let host = Live(state, state.now);
-    let mut out = serde_json::Map::new();
+    let mut out = fos_json::Map::new();
     for (name, v) in state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")) {
         let known = Program::new(&v.code, v.born, &host).map_or(Vec::new(), |p| p.actions);
         if !known.is_empty() {
@@ -112,7 +112,7 @@ fn compare(old: &Value, new: &Value, at: &str, said: &mut Vec<String>) {
                     None => said.push(format!("{} = removed (was {})", inside(k), short(v))),
                 }
             }
-            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
+            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(k)) {
                 said.push(format!("{} = {}", inside(k), short(v)));
             }
         }

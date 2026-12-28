@@ -6,7 +6,7 @@ use fos_log::{old, BlockDevice, Log};
 fn replay(snapshot: &[u8], events: &[Vec<u8>]) -> Option<State> {
     let mut s = read_state(snapshot)?;
     for raw in events {
-        s.apply(&serde_json::from_slice::<Event>(raw).ok()?);
+        s.apply(&fos_json::from_slice::<Event>(raw).ok()?);
     }
     Some(s)
 }

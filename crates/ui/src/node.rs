@@ -1,7 +1,6 @@
 use crate::{draw::CURVE, icon_names, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use fos_json::{FromJson, ToJson, Value};
 
 /// What a page shows at once, so that it's laid out in well under a tenth of a second.
 pub const MAX_NODES: usize = 10_000;
@@ -17,8 +16,8 @@ const MAX_SIDE: i32 = 4000;
 const PAGE: i32 = 1080;
 const WIDEST: i32 = 2000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Tone {
     #[default]
     Normal,
@@ -29,18 +28,18 @@ pub enum Tone {
     Bad,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Item {
     pub title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[json(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[json(default, skip_serializing_if = "String::is_empty")]
     pub badge: String,
-    #[serde(default)]
+    #[json(default)]
     pub tone: Tone,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Point {
     pub label: String,
     pub value: i64,
@@ -50,20 +49,20 @@ pub struct Point {
 /// (x, y, radius), `line` (from x, y to x, y), `path` (a list of x, y), `arc` (x,
 /// y, radius, and from and to in degrees, clockwise from the top) or `text`
 /// (with `at`) is set.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Shape {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub rect: Option<[i32; 4]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub circle: Option<[i32; 3]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub line: Option<[i32; 4]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<[i32; 2]>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub arc: Option<[i32; 5]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub at: [i32; 2],
     /// A tone, a common colour name, or `#rrggbb`.
@@ -73,7 +72,7 @@ pub struct Shape {
     /// Of a line, a path or an arc. Without one, a path or an arc is filled in.
     pub width: i32,
     /// Whether a path is a curve through its points.
-    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    #[json(skip_serializing_if = "core::ops::Not::not")]
     pub smooth: bool,
     /// Of text.
     pub size: i32,
@@ -93,16 +92,16 @@ impl Shape {
 /// what everything is made of. The others are shorter ways to write a common use
 /// of those, and `preset.rs` says which. `files`, `timers` and `file` show live
 /// system state, so a saved view stays current without asking a model again.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase", remote = "Self")]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(tag = "type", rename_all = "lowercase", first = "in_full")]
 pub enum Node {
-    #[serde(rename = "box")]
+    #[json(rename = "box")]
     Frame(Box<Frame>),
     Icon(Icon),
     Column { children: Vec<Node> },
     Row { children: Vec<Node> },
     Card {
-        #[serde(default)]
+        #[json(default)]
         title: String,
         children: Vec<Node>,
     },
@@ -111,14 +110,14 @@ pub enum Node {
     Stat {
         label: String,
         value: String,
-        #[serde(default)]
+        #[json(default)]
         detail: String,
-        #[serde(default)]
+        #[json(default)]
         tone: Tone,
     },
     Badge {
         text: String,
-        #[serde(default)]
+        #[json(default)]
         tone: Tone,
     },
     Progress { label: String, value: i64 },
@@ -127,23 +126,23 @@ pub enum Node {
     Divider,
     Input {
         name: String,
-        #[serde(default)]
+        #[json(default)]
         label: String,
-        #[serde(default)]
+        #[json(default)]
         placeholder: String,
-        #[serde(default)]
+        #[json(default)]
         value: String,
         /// How many lines of it show. With more than one, Enter starts a new line.
-        #[serde(default, skip_serializing_if = "none")]
+        #[json(default, skip_serializing_if = "none")]
         lines: i32,
-        #[serde(flatten)]
+        #[json(flatten)]
         place: Box<Place>,
-        #[serde(flatten, skip_serializing)]
+        #[json(flatten, skip_serializing)]
         rest: Rest,
     },
     Button {
         label: String,
-        #[serde(default)]
+        #[json(default)]
         primary: bool,
         /// A harness command. `{{field}}` inside its strings is replaced by the
         /// value of the input with that name.
@@ -153,18 +152,18 @@ pub enum Node {
     Canvas {
         width: i32,
         height: i32,
-        #[serde(default)]
+        #[json(default)]
         background: String,
-        #[serde(default)]
+        #[json(default)]
         shapes: Vec<Shape>,
         /// As wide as there is room for, instead of `width`, which then only says
         /// how many units that is.
-        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
         stretch: bool,
         /// The same, but it keeps its height. Things move apart, and keep their size.
-        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
         wide: bool,
-        #[serde(default, skip_serializing_if = "Value::is_null")]
+        #[json(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
     Files,
@@ -174,17 +173,6 @@ pub enum Node {
 
 fn none(lines: &i32) -> bool {
     *lines == 0
-}
-
-impl Serialize for Node {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        Node::serialize(self, s)
-    }
-}
-impl<'de> Deserialize<'de> for Node {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Node::deserialize(in_full(Value::deserialize(d)?)).map_err(serde::de::Error::custom)
-    }
 }
 
 /// Two shorter ways to write a box: by the name of its flow, and as the look of a
@@ -197,8 +185,8 @@ fn in_full(mut v: Value) -> Value {
     match kind.as_str() {
         "grid" | "wrap" | "layers" => {}
         "row" | "column" if !plain => {}
-        "text" | "icon" if LOOK.iter().any(|k| o.contains_key(*k)) => {
-            let mut around = serde_json::Map::new();
+        "text" | "icon" if LOOK.iter().any(|k| o.contains_key(k)) => {
+            let mut around = fos_json::Map::new();
             around.insert("type".into(), "box".into());
             around.insert("justify".into(), "center".into());
             if kind == "text" && o.contains_key("action") && !o.contains_key("align") {
@@ -208,7 +196,7 @@ fn in_full(mut v: Value) -> Value {
                 around.insert("align".into(), "center".into());
             }
             for k in LOOK.iter().chain(&["width", "height", "min", "max", "x", "y", "col", "row"]) {
-                if let Some(v) = o.shift_remove(*k) {
+                if let Some(v) = o.remove(k) {
                     around.insert((*k).into(), v);
                 }
             }
@@ -307,7 +295,7 @@ impl Node {
             "card" => &["title", "children"],
             _ => return v.clone(),
         };
-        let only = |o: &serde_json::Map<String, Value>, has: &[&str]| o.iter().filter(|(k, _)| *k == "type" || has.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>();
+        let only = |o: &fos_json::Map, has: &[&str]| o.iter().filter(|(k, _)| *k == "type" || has.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<fos_json::Map>();
         let mut out = only(o, has);
         if let Some(Value::Array(all)) = out.get_mut("children") {
             all.iter_mut().for_each(|c| *c = Node::as_before(c));
@@ -321,7 +309,7 @@ impl Node {
     /// Visit everything that can be pressed: its action, what its inputs would
     /// say, and for a canvas the place in its middle.
     pub fn actions(&self, visit: Press) {
-        let mut form = serde_json::Map::new();
+        let mut form = fos_json::Map::new();
         self.walk(&mut |n| {
             if let Node::Input { name, value, .. } = n {
                 form.insert(name.clone(), Value::String(if value.is_empty() { "5".into() } else { value.clone() }));

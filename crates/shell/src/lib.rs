@@ -42,7 +42,7 @@ use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
 pub use words::{Read, Role};
-use serde_json::Value;
+use fos_json::Value;
 
 /// Height of the status line.
 const TOP: i32 = 48;
@@ -987,7 +987,7 @@ impl Shell {
                 self.fields.clear();
                 match &self.scene_page {
                     Page::View(name) => Some(Intent::View { name: name.clone(), action }),
-                    _ => serde_json::from_value(action).ok().map(Intent::User),
+                    _ => fos_json::from_value(action).ok().map(Intent::User),
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! Stand-ins for a language model. No network, no key, same answer every time.
 use crate::Rng;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// A scripted assistant that reacts to keywords, for demos and end-to-end tests.
 pub fn scripted(req: &Value) -> String {

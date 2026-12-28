@@ -6,7 +6,7 @@ use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_web::{Event, Machine, Note, Tab, SERVICES};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -55,7 +55,7 @@ impl Page {
         for (id, r) in std::mem::take(&mut self.waiting) {
             let headers = vec![];
             if r.url == format!("{SERVICES}/model") {
-                let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
+                let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
                 self.event(Event::Answer { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
             } else {
                 self.event(Event::Answer { id, status: 404, headers, truncated: false }, b"")?;
@@ -72,7 +72,7 @@ impl Page {
     /// Start again with this open.
     fn show(&mut self, tree: Value) {
         let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-        for c in [Command::ViewSave { name: "Box".into(), tree: Some(serde_json::from_value(tree).unwrap()), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+        for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
@@ -212,7 +212,7 @@ fn google_is_offered_only_where_the_page_can() {
         asked
     };
     assert_eq!(press(&mut p), []);
-    p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
+    p.event(fos_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
     p.run(2);
     assert_eq!(press(&mut p), [Outside::Connect]);
     // Without proof, the page's word that it worked shows the same as that it didn't.
@@ -220,7 +220,7 @@ fn google_is_offered_only_where_the_page_can() {
         if proof {
             p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
         }
-        p.event(serde_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
+        p.event(fos_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
         for _ in 0..60 {
             p.step().unwrap();
         }
@@ -314,7 +314,7 @@ fn an_address_never_passes_for_one_of_ours() {
     for _ in 0..20 {
         p.step().unwrap();
         // It may be asked again, about what came of these.
-        p.waiting.retain(|(_, r)| !serde_json::from_slice::<serde_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello"));
+        p.waiting.retain(|(_, r)| !fos_json::from_slice::<fos_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello"));
     }
     assert!(p.waiting.is_empty(), "{:?}", p.waiting);
     let refused = p.m().state().chat.iter().filter(|c| c.text.contains("this demo")).count();
@@ -545,20 +545,20 @@ impl Pair {
         let (now, up) = (NOW + self.up, self.up);
         self.b.step(now, up).unwrap();
         for n in self.b.notes() {
-            self.host.event(now, Event::Note, &serde_json::to_vec(&n).unwrap()).unwrap();
+            self.host.event(now, Event::Note, &fos_json::to_vec(&n)).unwrap();
         }
         for (id, r) in self.host.step(now, up).unwrap().requests {
-            let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
         for n in self.host.notes() {
-            let note = serde_json::to_value(&n).unwrap();
+            let note = fos_json::to_value(&n);
             self.hears(&note.to_string());
             self.said.push(note);
         }
     }
     fn agree(&self) -> bool {
-        let [a, b] = [&self.host, &self.b].map(|t| serde_json::to_value(t.state()).unwrap());
+        let [a, b] = [&self.host, &self.b].map(|t| fos_json::to_value(t.state()));
         a == b
     }
 }
@@ -592,7 +592,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
     }
     // Nobody asked for this one, so it isn't taken.
     let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None, durable: true };
-    p.hears(&serde_json::to_string(&welcome).unwrap());
+    p.hears(&fos_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 
     let (mut drawn, mut believed) = (0, 0);
@@ -684,7 +684,7 @@ fn a_visitor_connects_their_calendar() {
         assert_eq!(r.headers, [("Authorization".to_string(), format!("Bearer {TOKEN}"))]);
     }
     assert!(p.m().state().files["calendar.txt"].content.contains("Dentist"));
-    assert!(!serde_json::to_string(p.m().state()).unwrap().contains(TOKEN));
+    assert!(!fos_json::to_string(p.m().state()).contains(TOKEN));
 
     // An hour later, it asks to sign in again.
     p.up += 3_600_000;
@@ -850,7 +850,7 @@ fn words_show_while_the_answer_is_coming() {
             p.step().unwrap();
         }
         let (id, r) = p.waiting.remove(0);
-        let reply = scripted(&serde_json::from_slice(&r.body).unwrap());
+        let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
         assert!(reply.contains("\"say\""), "{reply}");
         // Half of a character, and then the rest.
         let whole = "{\"say\":\"Voilà\",\"commands\":[".as_bytes();

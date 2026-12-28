@@ -1,6 +1,6 @@
 //! Real models, through OpenRouter. The key stays on this computer: the machine
 //! only ever sees the answers.
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 /// The cheapest one that passed everything in `./os eval`, five times over, in December 2026.
@@ -61,7 +61,7 @@ impl Model {
         let mut r = sent.map_err(|e| format!("OpenRouter can't be reached: {e}"))?;
         let status = r.status().as_u16();
         let text = r.body_mut().read_to_string().map_err(|e| format!("OpenRouter's answer was cut off: {e}"))?;
-        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        let v: Value = fos_json::from_str(&text).unwrap_or_default();
         let choice = &v["choices"][0];
         // A failure can also arrive inside a successful answer.
         if let Some(why) = [&v["error"], &choice["error"]].iter().find_map(|e| e["message"].as_str()) {

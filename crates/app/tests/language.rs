@@ -1,7 +1,7 @@
 //! The app language, checked through what apps show and keep.
 use fos_app::{apply, diff, fits, try_out, App, Host, Input, Press};
 use fos_ui::Node;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -261,9 +261,11 @@ fn nothing_fills_the_memory() {
     // What it takes to keep says so too.
     let data = json!({"what": "Call the dentist about Tuesday", "done": false});
     assert_eq!(fos_app::size(&data), data.to_string().len());
-    let tiny = json!(vec![0; 1 << 20]);
-    let used = megabytes(|| drop(tiny.clone())) as usize;
-    assert!(fos_app::size(&tiny) * 20 > used << 20, "{used}");
+    let keys = |n: u32| Value::Object((0..n).map(|k| (format!("{k:x}"), json!(0))).collect());
+    for tiny in [json!(vec![0; 1 << 20]), keys(1 << 18), json!(vec![keys(1); 1 << 17])] {
+        let used = megabytes(|| drop(tiny.clone())) as usize;
+        assert!(fos_app::size(&tiny) * 20 > used << 20, "{used}");
+    }
 }
 
 const COUNTER: &str = r#"
@@ -316,7 +318,7 @@ function view() { return {type: "box", width: third, pad: [third, 8.6], radius: 
     let plain = json!({"type": "box", "width": 33, "pad": [33, 9], "radius": 8, "col": [1, 2], "children": [
         {"type": "text", "text": "a", "bold": true, "strike": false, "mono": false},
         {"type": "canvas", "width": 10, "height": 10, "stretch": true, "shapes": [{"path": [[0, 33], [33, 0]], "smooth": true, "center": false}]}]});
-    assert_eq!(app.view(&Nothing).unwrap(), serde_json::from_value::<Node>(plain).unwrap());
+    assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(plain).unwrap());
 }
 
 /// An app from before there were primitives may hold what did nothing then, and would be a mistake now.
@@ -332,7 +334,7 @@ function view() { return [
 "##;
     let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
     let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
-    assert_eq!(children[0], serde_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
+    assert_eq!(children[0], fos_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
     press(&mut app, "Add", json!({}));
     assert_eq!(app.vars["state"]["n"], 1);
     // Who writes one now hears about it.
@@ -384,7 +386,7 @@ const actions = {
     // Asking for nonsense says so, and the app goes on.
     let wrong = app.program.run(&app.vars, &Input::Run { action: "add".into(), with: Value::Null }, &Nothing);
     assert!(matches!(wrong, Err(fos_app::Fault::Refused(why)) if why.contains("in an action: line 3")));
-    assert!(serde_json::to_string(&app.view(&Nothing).unwrap()).unwrap().contains("add n to the sum"));
+    assert!(fos_json::to_string(&app.view(&Nothing).unwrap()).contains("add n to the sum"));
     try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap();
 
     let e = App::start("const actions = {add: {run() {}}}", &Value::Null, &Nothing).err().unwrap();
@@ -404,7 +406,7 @@ fn steps(code: &str, inputs: usize) -> Value {
         let mut again = before.clone();
         apply(&mut again, &diff(&before, &app.vars));
         assert_eq!(again.to_string(), app.vars.to_string());
-        app.vars = serde_json::from_str(&app.vars.to_string()).unwrap();
+        app.vars = fos_json::from_str(&app.vars.to_string()).unwrap();
     }
     app.vars
 }
@@ -465,7 +467,7 @@ fn what_would_be_forgotten_is_refused() {
 
 #[test]
 fn differences_say_what_changed() {
-    let differ = |a: Value, b: Value| serde_json::to_value(diff(&a, &b)).unwrap();
+    let differ = |a: Value, b: Value| fos_json::to_value(diff(&a, &b));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"x": 1, "y": [1, 2, 3]})), json!([{"at": ["y", 2], "to": 3}]));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"y": [1]})), json!([{"at": ["x"], "gone": true}, {"at": ["y", 1], "gone": true}]));
     assert_eq!(differ(json!({"x": 1}), json!({"x": 1})), json!([]));
