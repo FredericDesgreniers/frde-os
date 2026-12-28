@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_harness::State;
-use fos_ui::{Rect, Selection, Target};
+use fos_ui::{Rect, Selection, Target, What};
 
 /// More than anyone listens to.
 const MOST: usize = 400;
@@ -114,7 +114,7 @@ impl Shell {
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
             let mut last = Rect::default();
             let (top, mut inserted) = (out.len(), Vec::new());
-            for (n, said) in self.scene.says.iter().enumerate().filter(|(_, said)| !said.icon) {
+            for (n, said) in self.scene.says.iter().enumerate().filter(|(_, said)| said.what != What::Icon) {
                 let (r, text) = (said.rect, &said.text);
                 // What is on a button is its name.
                 if let Some(i) = hits.iter().rposition(|h| h.says.contains(&n)) {
@@ -127,13 +127,17 @@ impl Shell {
                         };
                         out.push((Read { role, rect: shift(hits[i].rect), here: self.keys == Keys::Page(i), ..Default::default() }, Some(Keys::Page(i))));
                     }
-                    if !labels[i].is_empty() {
-                        labels[i] += " ";
+                    // One that is called what is written on it says that once.
+                    let called = n > 0 && self.scene.says[n - 1].what == What::Label;
+                    if !called || labels[i] != *text {
+                        if !labels[i].is_empty() {
+                            labels[i] += " ";
+                        }
+                        labels[i] += text;
                     }
-                    labels[i] += text;
                     continue;
                 }
-                let role = if said.title { Role::Heading } else { Role::Text };
+                let role = if said.what == What::Title { Role::Heading } else { Role::Text };
                 // Lines of the same text belong together.
                 let goes_on = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
                 last = r;
@@ -154,7 +158,7 @@ impl Shell {
                     line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
-                    Target::Button { .. } if label.is_empty() => self.scene.says[hit.says.clone()].iter().find(|s| s.icon).map_or("Button".into(), |s| signed(&s.text)),
+                    Target::Button { .. } if label.is_empty() => self.scene.says[hit.says.clone()].iter().find(|s| s.what == What::Icon).map_or("Button".into(), |s| signed(&s.text)),
                     _ => label,
                 };
                 let value = match &hit.target {

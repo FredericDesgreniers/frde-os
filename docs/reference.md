@@ -211,13 +211,15 @@ The page fills the screen, and the agent is a layer on top of it.
   above. What the agent just made or changed glows. If you asked your system for less motion,
   everything in a browser only fades. Your browser's Back does the same as the way back.
 - In a browser, a screen reader hears what the picture shows, and can press all of it. What the
-  agent says is read out (`shell/src/words.rs`).
+  agent says is read out (`shell/src/words.rs`). A `label` that isn't drawn is heard too, and so is
+  the rest of a text that is cut.
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
 - What you press lights up at once, and it counts when you let go on the same thing. Let go
   elsewhere to change your mind. In an app it also doesn't count if a word or an icon on the
   page changed or moved in the meantime, since the button may be for something else by then. A number may be
-  a clock, and drawings and colours move all the time in some apps, so those don't count. A finger on a page that still moves only stops it.
+  a clock, and drawings and colours move all the time in some apps, so those don't count.
+  A `label`, and what is cut from a text, count like what is drawn. A finger on a page that still moves only stops it.
 - Space and Enter press what has the focus. The only button of its name, such as "Next", keeps it
   whatever the page around it says, also if only that one says something else then. One of several with the same name keeps it only while all else that
   is written on the page stays the same and exactly where it was, as for a press. Otherwise nothing has it, and Tab goes on from

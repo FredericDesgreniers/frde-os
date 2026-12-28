@@ -1,14 +1,14 @@
 //! Whether something to press is still the one it was, after the page was drawn anew.
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{cell::OnceCell, ops::Range};
-use fos_ui::{Said, Scene, Target};
+use fos_ui::{Said, Scene, Target, What};
 use serde_json::Value;
 
 /// Something to press, as someone saw, heard or held it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Thing {
     does: Does,
-    /// The words on it, or else its icon.
+    /// Its label and the words on it, or else its icon.
     name: String,
     sign: String,
     /// All that its page says and where, and which of that is on it.
@@ -39,7 +39,7 @@ fn known(page: &[Said]) -> u64 {
     page.iter().for_each(|s| *seen.entry(wordy(&s.text)).or_default() += 1);
     let by = |s: &Said| {
         let text = Some(wordy(&s.text)).filter(|w| seen[w] == 1).unwrap_or_else(|| s.text.clone());
-        format!("{text} {:?} {}\n", s.at, s.icon)
+        format!("{text} {:?} {:?}\n", s.at, s.what)
     };
     page.iter().flat_map(|s| by(s).into_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
@@ -65,8 +65,8 @@ impl<'a> Things<'a> {
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
         let on = || self.scene.says[hit.says.clone()].iter();
-        let words: Vec<&str> = on().filter(|s| !s.icon).map(|s| s.text.trim()).collect();
-        let sign = on().find(|s| s.icon).map_or(String::new(), |s| s.text.clone());
+        let words: Vec<&str> = on().filter(|s| s.what != What::Icon).map(|s| s.text.trim()).collect();
+        let sign = on().find(|s| s.what == What::Icon).map_or(String::new(), |s| s.text.clone());
         let name = if words.is_empty() { sign.clone() } else { words.join(" ") };
         // In a box, however far that is scrolled.
         let at = hit.inside.map_or((hit.rect.x, hit.rect.y), |(_, r)| (r.x, r.y));
@@ -154,7 +154,7 @@ fn same(old: &[Said], new: &[Said]) -> bool {
     // One that got wider can begin further to the left, by no more than that.
     let went_on = |a: &Said, b: &Said| a.text != b.text && wordy(&a.text) == wordy(&b.text) && !moved(b)
         && (a.at.0 - b.at.0).abs() <= (a.rect.w - b.rect.w).abs();
-    old.len() == new.len() && pairs().all(|(a, b)| a.icon == b.icon && a.at.1 == b.at.1 && (stayed(a, b) || went_on(a, b)))
+    old.len() == new.len() && pairs().all(|(a, b)| a.what == b.what && a.at.1 == b.at.1 && (stayed(a, b) || went_on(a, b)))
 }
 
 impl Thing {

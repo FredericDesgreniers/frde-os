@@ -3551,7 +3551,20 @@ fn the_focus_follows_what_it_is_on() {
     let down = "let state = {all: ['Tea', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
         function view() { return {type: 'row', align: 'start', children: [{type: 'column', children: state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20})},
             ...[0, 1].map(i => ({type: 'button', label: 'Go', action: () => { state.gone.push(state.all[i]) }}))]} }".to_string();
+    // What it's called isn't drawn: a colour, an icon that all have, and a name that is cut.
+    let called = |row: &str| "let state = {all: ['Pick red', 'Pick blue', 'Pick green'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return state.all.map(t => (ROW)) }".replace("ROW", row);
+    let colours = called("{type: 'box', height: 40, fill: t.split(' ')[1], label: t, action: () => { state.gone.push(t) }, children: []}").replace("t.split(' ')[1]", "{red: '#ff0000', blue: '#0000ff', green: '#00ff00', gold: '#ffcc00'}[t.split(' ')[1]]");
+    let icons_called = called("{type: 'box', pad: 12, label: t, action: () => { state.gone.push(t) }, children: [{type: 'icon', name: 'x'}]}");
+    let cut = called("{type: 'row', children: [{type: 'box', height: 20, children: [{type: 'text', lines: 1, width: 90, text: 'An appointment to ' + t}]}, {type: 'button', label: 'Go', action: () => { state.gone.push(t) }}]}");
+    let (other, same) = (vec!["Pick red", "Pick green", "Pick gold"], vec!["Pick red", "Pick blue", "Pick green"]);
     for (code, tabs, then, pressed) in [
+        (colours.as_str(), 2, other.clone(), None),
+        (&colours, 2, same.clone(), Some("Pick blue")),
+        (&icons_called, 2, other.clone(), None),
+        (&icons_called, 2, same.clone(), Some("Pick blue")),
+        (&cut, 2, other, None),
+        (&cut, 2, same, Some("Pick blue")),
         (names, 1, vec!["", "Tea", "Milk"], None),
         (&narrow, 2, vec!["", "A", "B"], None),
         (&narrow, 2, vec!["A", "B", ""], Some("B")),
@@ -3582,6 +3595,9 @@ fn the_focus_follows_what_it_is_on() {
             d.draw();
             while d.shell.glide(100) {}
             let (n, heard) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.here).unwrap();
+            if code.contains("label: t,") {
+                assert_eq!(heard.text, "Pick blue");
+            }
             let (x, y) = (heard.rect.x + 9, heard.rect.y + 9);
             match how {
                 "press" => assert_eq!(d.shell.down(x, y, d.rt.state()), None),

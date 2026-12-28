@@ -8,7 +8,7 @@ use crate::{
     canvas::CLEAR,
     layout::{breaks_by, well_broken, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
-    Font, Node, Op, Rect, Style, Target, Tone,
+    Font, Node, Op, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
@@ -977,7 +977,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     fg
                 };
-                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") });
+                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") }, &f.label);
                 let first = self.scene.ops.len();
                 if let Some(size) = p.inside {
                     self.emit_scrolled(p, size, r, bg, fg);
@@ -1021,7 +1021,7 @@ impl<'a> Ctx<'a> {
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
                     let rect = Rect::new(r.x, r.y, size, size);
                     self.scene.ops.push(Op::Icon { rect, name, color });
-                    self.say(rect, name, None);
+                    self.say(rect, name, What::Icon);
                 }
             }
             Kind::Input(n) => self.input(n, r.x, r.y, r.w),
@@ -1045,8 +1045,10 @@ impl<'a> Ctx<'a> {
             text = format!("{}…", text.trim_end());
             width = wide(&text);
         }
+        let rest = plain[line.start..].trim_end();
         // There isn't even room for one letter.
         if width > r.w << 6 {
+            self.say(r, if more { rest } else { &text }, What::Text);
             return;
         }
         let width = (width + 63) >> 6;
@@ -1061,7 +1063,9 @@ impl<'a> Ctx<'a> {
             let end = (end..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
             let (_, style, own) = &runs[run];
             let color = if own.is_empty() { color } else { self.color(own, bg, None) };
-            self.line(from + (pen >> 6), r.y, *style, color, &text[at..end]);
+            // What there is no room for is still said.
+            let all = if more && end == text.len() { rest.get(at..).unwrap_or("…") } else { &text[at..end] };
+            self.cut_line(from + (pen >> 6), r.y, *style, color, &text[at..end], all);
             pen += self.fonts.long(*style, &text[at..end]);
             at = end;
         }
@@ -1079,7 +1083,7 @@ fn icon_size(i: &Icon) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow};
+    use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow, What};
     use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
     use serde_json::{json, Value};
 
@@ -1276,13 +1280,15 @@ mod tests {
             {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
             {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
             text("after"),
+            {"type": "box", "action": {"do": "turn.stop"}, "label": "g", "height": 20, "fill": "accent", "children": []},
+            {"type": "text", "text": "One that is much too long for its line, and then says more", "lines": 1},
         ]}));
         let s = layout(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None);
         let on = |s: &Scene| s.hits.iter().map(|h| s.says[h.says.clone()].iter().map(|w| w.text.as_str()).collect()).collect::<Vec<String>>();
-        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f"]);
+        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f", "g"]);
         assert!(s.hits[4].rect.is_empty());
-        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefafter");
-        assert_eq!(s.says.iter().filter(|s| s.icon).count(), 1);
+        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefaftergOne that is much too long for its line, and then says more");
+        assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
         // Scrolled, it's drawn elsewhere, and still in the same place.
         let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100))]));
         assert_eq!(on(&far), on(&s));

@@ -160,12 +160,22 @@ pub struct Hit {
     pub target: Target,
 }
 
-/// A text, or an icon by its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Text,
+    Title,
+    /// By its name.
+    Icon,
+    /// What something to press is called, which isn't drawn.
+    Label,
+}
+
+/// Something that a page says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
+    pub what: What,
+    /// All of it, also if there is only room for a part.
     pub text: String,
-    pub icon: bool,
-    pub title: bool,
     /// Where it's drawn.
     pub rect: Rect,
     /// Where it is, however far the box is scrolled that it's in.
@@ -598,12 +608,21 @@ pub fn layout_scrolled(
     cx.scene
 }
 
+fn said(style: Style) -> What {
+    if style.size >= 18 && style.font == Font::Semibold { What::Title } else { What::Text }
+}
+
 impl Ctx<'_> {
     pub(crate) fn line(&mut self, x: i32, y: i32, style: Style, color: u32, text: &str) -> i32 {
+        self.cut_line(x, y, style, color, text, text)
+    }
+
+    /// Draw a `text` that is only a part of what it says.
+    pub(crate) fn cut_line(&mut self, x: i32, y: i32, style: Style, color: u32, text: &str, all: &str) -> i32 {
         let w = self.fonts.width(style, text);
         let rect = Rect::new(x, y, w, style.line_height());
         self.scene.ops.push(Op::Text { rect, style, color, text: text.to_string() });
-        self.say(rect, text, Some(style));
+        self.say(rect, all, said(style));
         w
     }
 
@@ -631,14 +650,13 @@ impl Ctx<'_> {
         first.to_string()
     }
 
-    /// An icon has no style.
-    pub(crate) fn say(&mut self, rect: Rect, text: &str, style: Option<Style>) {
+    pub(crate) fn say(&mut self, rect: Rect, text: &str, what: What) {
         let by = self.within.map_or((0, 0), |w| self.scene.scrolls[w.n].at);
-        let title = style.is_some_and(|s| s.size >= 18 && s.font == Font::Semibold);
-        self.scene.says.push(Said { text: text.into(), icon: style.is_none(), title, rect, at: (rect.x + by.0, rect.y + by.1) });
+        self.scene.says.push(Said { what, text: text.into(), rect, at: (rect.x + by.0, rect.y + by.1) });
     }
 
-    pub(crate) fn hit(&mut self, rect: Rect, radius: i32, target: Target) -> bool {
+    /// `label` is what it's called, if that isn't drawn on it.
+    pub(crate) fn hit(&mut self, rect: Rect, radius: i32, target: Target, label: &str) -> bool {
         let inside = self.within.filter(|w| !w.reach.intersect(&rect).is_empty());
         let inside = inside.map(|w| (w.n, Rect { x: rect.x - w.from.0, y: rect.y - w.from.1, ..rect }));
         let rect = self.clip.map_or(rect, |c| c.intersect(&rect));
@@ -648,6 +666,9 @@ impl Ctx<'_> {
         let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
         self.on = Some(self.scene.hits.len());
         self.scene.hits.push(Hit { rect, inside, says: self.scene.says.len()..self.scene.says.len(), radius, target });
+        if !label.is_empty() {
+            self.say(rect, label, What::Label);
+        }
         focused
     }
 
@@ -682,7 +703,7 @@ impl Ctx<'_> {
             InputLine { y: FIELD_TOP + i * Style::BODY.line_height(), stops }
         }).collect();
         let called = [label, placeholder, name].into_iter().find(|s| !s.is_empty()).unwrap_or(name).clone();
-        let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), called, value: typed.clone(), lines: shown.clone() });
+        let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), called, value: typed.clone(), lines: shown.clone() }, "");
         // White in a white card is only seen by its edge.
         let border = if focused { t.accent } else if t.light { see_through(0x0c2a34, 74) } else { t.edge };
         if focused {
@@ -692,7 +713,7 @@ impl Ctx<'_> {
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
         if typed.is_empty() && !focused {
             let hint = self.fitted(placeholder, Style::BODY, room);
-            self.line(x + 12, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint);
+            self.cut_line(x + 12, rect.y + FIELD_TOP, Style::BODY, t.muted, &hint, placeholder);
             return;
         }
         let mut caret = None;
@@ -755,7 +776,7 @@ impl Ctx<'_> {
         let sy = |v: i32| (v.clamp(-10_000, 10_000) as i64 * down.0 as i64 / down.1 as i64) as i32;
         let rect = Rect::new(x, y, s(*width).max(1), sy(*height).max(1));
         let focused = !action.is_null() && {
-            self.hit(rect, 8, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] })
+            self.hit(rect, 8, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] }, "")
         };
         let fill = t.fill(background).unwrap_or(t.bg);
         let mut ops = Vec::with_capacity(shapes.len() + 1);
@@ -824,11 +845,11 @@ impl Ctx<'_> {
                 }
                 // What had room on a wider picture would now be written over each other.
                 let at = Rect::new(x, y, w, h);
+                self.say(Rect { x: at.x + rect.x, y: at.y + rect.y, ..at }, text, said(style));
                 if (shrunk || *wide) && ops.iter().any(|o| matches!(o, Op::Text { rect, .. } if !rect.intersect(&at).is_empty())) {
                     continue;
                 }
                 ops.push(Op::Text { rect: at, style, color, text: text.clone() });
-                self.say(Rect { x: at.x + rect.x, y: at.y + rect.y, ..at }, text, Some(style));
             }
         }
         self.scene.ops.push(Op::Group { rect, radius: 8, ops });
