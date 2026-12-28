@@ -780,6 +780,44 @@ fn answered_beside(other: bool) -> (Desk, String) {
     (d, path)
 }
 
+/// A request that read the file may know only the name of what was made from it, and
+/// say words of the file with that name when both are gone.
+#[test]
+fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
+    for late in [false, true] {
+        let (mut d, path) = answered();
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"done": true}).to_string())).unwrap();
+        // So many files that the next request isn't shown how the answer begins.
+        for n in 0..20 {
+            d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("0{n:02}"), content: "new".into() }).unwrap();
+        }
+        d.rt.submit(1000, Actor::User, Command::Prompt { text: "again".into() }).unwrap();
+        d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+        d.give(json!({"do": "file.read", "path": "diary"}));
+        assert!(d.call.request["files"].to_string().contains(&path), "it doesn't know the name");
+        let seen = d.rt.state().turns.values().next().unwrap().seen.clone();
+        assert!(seen.contains(&"diary".into()) && !seen.contains(&path), "{seen:?}");
+        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+        if late {
+            erase(&mut d);
+        }
+        d.step(json!([{"do": "file.edit", "path": path, "old": "dear xyzzy", "new": "b"}]));
+        if !late {
+            erase(&mut d);
+            d.step(json!([{"do": "plan", "text": "x"}]));
+        }
+        assert!(!d.call.request["results"].to_string().contains("xyzzy"), "late: {late}");
+        let mut now = 1000;
+        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            now += 10;
+            assert!(now < 2_000_000, "erasing never ends");
+            drop(d.rt.pump(now).unwrap());
+        }
+        assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "late: {late}");
+        assert!(!d.rt.into_device().holds("xyzzy"), "late: {late}: it's still on the disk");
+    }
+}
+
 /// Whatever is done with such an answer, before or after the erase, brings nothing back.
 #[test]
 fn what_is_said_of_a_long_answer_leaves_with_the_file() {

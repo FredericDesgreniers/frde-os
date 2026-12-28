@@ -422,6 +422,13 @@ without = ""
 test = "crates/sim/tests/tools.rs what_is_said_of_a_long_answer_leaves_with_the_file"
 
 [[rule]]
+rule = "What comes late doesn't quote what went with an erased file"
+file = "crates/harness/src/state.rs"
+code = "self.asked().for_each(|t| t.forget(&made));"
+without = ""
+test = "crates/sim/tests/tools.rs what_is_said_with_the_name_of_an_answer_leaves_with_the_file"
+
+[[rule]]
 rule = "What an app says of itself may quote what the files it read were made from"
 file = "crates/harness/src/runtime.rs"
 code = "read.iter().for_each(|p| of.file(&self.state, p))"

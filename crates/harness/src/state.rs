@@ -1233,10 +1233,10 @@ impl State {
                 let over = self.finished.iter_mut().map(|f| &mut f.did);
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
                 self.asked().for_each(|t| t.forget(path));
-                // Nor does anyone need an answer that may repeat it. Whoever quotes one of those
-                // has noted this file too.
+                // Nor does anyone need an answer that may repeat it.
                 for made in self.made_from(path) {
                     self.set_file(&made, None);
+                    self.asked().for_each(|t| t.forget(&made));
                 }
                 self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
             }
