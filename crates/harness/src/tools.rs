@@ -7,7 +7,7 @@
 use crate::{
     apps::{describe, explain},
     model::parse_command,
-    state::{clip, cut, Live, State, ANY},
+    state::{clip, cut, mark, Live, State, ANY},
     types::*,
 };
 use alloc::{
@@ -205,28 +205,36 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
     }
 }
 
-/// The files that a command names, wherever it does so. Erasing one quotes nothing of it,
-/// and neither does saving an answer from the web there.
-/// A name that isn't a file's may be words from one, so it has to be one, or have been in
-/// some request.
-fn files_in<'a>(command: &'a Value, s: &'a State) -> impl Iterator<Item = &'a str> {
-    let does = |what: &str| command["do"] == what;
-    let keys: &[&str] = match () {
-        _ if does("file.erase") || does("web.request") => &[],
-        // Others have people there.
-        _ if does("file.move") => &["path", "to"],
-        _ => &["path", "file", "save", "in"],
-    };
-    let changed = |n: &str| s.turns.values().any(|t| t.did.changed.iter().any(|c| !c.view && c.name == n));
-    let names = keys.iter().filter_map(|k| command[*k].as_str()).map(|n| n.trim_matches('/'));
-    names.filter(move |n| s.files.contains_key(*n) || changed(n))
+/// Note the files that a command names, wherever in it that is: a button can have another
+/// command. A name that isn't a file's now may have been, or be words from another. So only
+/// a mark of it stays, which says nothing.
+fn note(v: &Value, key: &str, host: &Noting) {
+    let files = &host.live.0.files;
+    match v {
+        Value::String(name) => {
+            // Folders may be given with a slash.
+            for n in [name, name.trim_matches('/')] {
+                if files.contains_key(n) {
+                    host.named.borrow_mut().insert(n.into());
+                } else if ["path", "to", "file", "save", "in"].contains(&key) {
+                    host.named.borrow_mut().insert(mark(n));
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| note(v, key, host)),
+        Value::Object(o) => o.iter().for_each(|(k, v)| note(v, k, host)),
+        _ => {}
+    }
 }
 
 /// A command as it was given, without its long parts: those are in files. What it says
 /// may be from the files that it names, so this notes them. That's before it's done,
 /// because then one can be gone.
 pub fn brief(command: &Value, host: &Noting) -> String {
-    host.quoted.borrow_mut().extend(files_in(command, host.live.0).map(String::from));
+    // Erasing a file quotes nothing of it.
+    if command["do"] != "file.erase" {
+        note(command, "", host);
+    }
     // Written as it goes, so that how large the rest is doesn't matter.
     fn short(v: &Value, out: &mut Start) -> core::fmt::Result {
         let text = |out: &mut Start, s: &str| match s.len() > 240 {
@@ -271,6 +279,8 @@ pub type Quoted = RefCell<BTreeSet<String>>;
 pub struct Noting<'a> {
     pub live: Live<'a>,
     pub quoted: &'a Quoted,
+    /// Those that commands name. What they say may be from there, but nobody read it now.
+    pub named: &'a Quoted,
     pub steps: &'a Cell<u64>,
 }
 impl Host for Noting<'_> {
@@ -381,7 +391,7 @@ fn tell(host: &Noting, commands: &[Value], printed: &str, out: &mut Start) -> co
     for c in commands {
         let wrong = parse_command(c).err().map_or(String::new(), |e| {
             // It may name a file where no name should be.
-            host.quoted.borrow_mut().insert(ANY.into());
+            host.named.borrow_mut().insert(ANY.into());
             format!(", which isn't right: {e}")
         });
         write!(out, " It gives {}{wrong}.", brief(c, host))?;

@@ -251,21 +251,21 @@ test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
 [[rule]]
 rule = "Whatever writes a command down notes the files that it names"
 file = "crates/harness/src/tools.rs"
-code = "host.quoted.borrow_mut().extend(files_in(command, host.live.0).map(String::from));"
+code = "note(command, \"\", host);"
 without = ""
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 
 [[rule]]
-rule = "What comes back from the web says nothing of a file that was erased"
+rule = "What comes of a request or a message says nothing of a file that was erased"
 file = "crates/harness/src/state.rs"
-code = "self.effects.values_mut().filter(|e| e.of(path)).for_each(|e| e.hidden = true);"
+code = "self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);"
 without = ""
 test = "crates/sim/tests/tools.rs the_web_keeps_no_words_of_a_file"
 
 [[rule]]
 rule = "A refused command of a script may quote any file"
 file = "crates/harness/src/runtime.rs"
-code = "self.quoted.borrow_mut().insert(ANY.into());"
+code = "self.named.borrow_mut().insert(ANY.into());"
 without = ""
 test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
 

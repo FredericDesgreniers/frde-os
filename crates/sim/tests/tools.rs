@@ -292,6 +292,28 @@ fn all_of_this_can_be_undone() {
     assert!(*s.files["long"].content == *long && &*s.files["b"].content == "mine" && s.views.is_empty());
 }
 
+/// Names can have slashes around them, and be gone by the time that a command has them.
+#[test]
+fn erasing_knows_every_name() {
+    let long = " ".repeat(300);
+    let gives = |command: &str| format!("const t = 'xyzzy m';{long} os({command}); function view() {{ return ['x'] }}");
+    for path in ["diary", "/diary", "diary/", "my/diary"] {
+        for (command, gone) in [("file.edit', new: '', old: t, path", false), ("file.find', text: t, in", false), ("file.edit', new: '', old: t, path", true), ("file.write', content: t, path", true)] {
+            for way in ["app.try", "run"] {
+                let mut d = Desk::new(&[(path, "dear xyzzy\nmore")]);
+                if gone {
+                    // Not by the agent, so its request knows nothing of that.
+                    d.rt.submit(1000, Actor::User, Command::FileDelete { path: path.into() }).unwrap();
+                }
+                d.step(json!([{"do": way, "code": gives(&format!("{{do: '{command}: '{path}'}}"))}]));
+                assert!(d.call.request["results"].to_string().contains("xyzzy") || way == "run", "{command} {path}: {}", d.call.request["results"]);
+                d.step(json!([{"do": "file.erase", "path": path}]));
+                assert!(!d.call.request.to_string().contains("xyzzy"), "{way} {command} {path}: {}", d.call.request["results"]);
+            }
+        }
+    }
+}
+
 /// Erasing a file takes nothing else along: the agent still has to know what it did.
 #[test]
 fn erasing_a_file_leaves_other_results() {
@@ -302,36 +324,44 @@ fn erasing_a_file_leaves_other_results() {
         {"do": "run", "code": "os({do: 'file.write', path: 'more', content: '1'}); os({do: 'file.delete', path: 'more'})"},
         {"do": "app.try", "code": "os({do: 'file.write', path: 'most', content: '1'}); function view() { return ['x'] }"},
         {"do": "file.erase", "path": "d"}, {"do": "web.request", "url": "https://a.b/?q=1"},
+        // What was refused or written before it has nothing to do with the web.
+        {"do": "run", "code": "os({do: 'theme.set', name: 'nope'})\nos({do: 'file.write', path: 'f', content: '1'})\nos({do: 'web.request', url: 'https://a.b/?q=2'})"},
     ]);
     d.step(ways.clone());
     let before = d.call.request["results"].as_array().unwrap().clone();
     assert!(before.len() >= ways.as_array().unwrap().len());
     d.step(json!([{"do": "file.erase", "path": "diary"}]));
     let after = &d.call.request["results"].as_array().unwrap()[..before.len()];
+    assert!(after.iter().any(|r| r.to_string().contains("https://a.b/?q=2 didn't go")), "{after:?}");
     // Only what was found in `d` went, with `d`.
     let gone = |l: &[Value]| l.iter().filter(|r| r.to_string().contains("(erased)") || r.to_string().contains("(this quoted")).count();
-    assert_eq!((gone(&before), gone(after)), (1, 1), "{after:?}");
-    assert_eq!(before, after);
+    assert_eq!(gone(&before), 1, "{before:?}");
+    // The refused command could have quoted any file.
+    assert_eq!(gone(after), 2, "{after:?}");
 }
 
 /// A script can make an address from a file. What comes back says which it was, until
 /// the file is erased, whether that is before or after.
 #[test]
 fn the_web_keeps_no_words_of_a_file() {
-    let ask = "os({do: 'web.request', url: 'https://a.b/?q=' + word})";
+    let web = "os({do: 'web.request', url: 'https://a.b/?q=' + word})";
+    let send = "os({do: 'message.send', to: word, body: word})";
     let read = "const word = read('diary').slice(5, 10);";
     let erase = "os({do: 'file.erase', path: 'diary'})";
-    for (code, known) in [(format!("{read} {ask}"), true), (format!("{read} {ask}; {erase}"), false), (format!("{read} {erase}; {ask}"), false)] {
+    let ways = |ask: &str| [(format!("{read} {ask}"), true), (format!("{read} {ask}; {erase}"), false), (format!("{read} {erase}; {ask}"), false)];
+    for (code, known) in ways(web).into_iter().chain(ways(send)) {
         let mut d = Desk::new(&[("diary", "dear xyzzy")]);
         d.step(json!([{"do": "run", "code": code}]));
         let told = d.call.request["results"].to_string();
-        assert!(told.contains("didn't go through") && told.contains("?q=xyzzy") == known, "{told}");
+        assert!(told.contains("didn't go through") && told.contains("xyzzy") == known, "{told}");
         if known {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
         }
-        assert!(!d.call.request.to_string().contains("xyzzy"), "{code}: {}", d.call.request);
-        let left = serde_json::to_string(d.rt.state()).unwrap();
-        assert!(!left.contains("xyzzy"), "{code}: {left}");
+        for mut left in [d.call.request.clone(), serde_json::to_value(d.rt.state()).unwrap()] {
+            // The chat keeps whom a message was for.
+            left["chat"] = json!(null);
+            assert!(!left.to_string().contains("xyzzy"), "{code}: {left}");
+        }
     }
 }
 
@@ -404,6 +434,10 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "app.try", "code": format!("const t = 'xyzzy m';{long} os({{do: 'file.find', in: 'diary', text: t}}); function view() {{ return ['x'] }}")}],
         // It was gone before it was erased.
         [{"do": "file.delete", "path": "diary"}, {"do": "app.try", "code": format!("const t = 'xyzzye';{long} os({{do: 'file.edit', path: 'diary', old: t, new: ''}}); function view() {{ return ['x'] }}")}],
+        // It's gone, and named where no name should be.
+        [{"do": "file.delete", "path": "diary"}, {"do": "run", "code": format!("const t = 'xyzzyg';{long} os({{do: 'file.edit', name: 'diary', old: t}})")}],
+        // A button has a command of its own.
+        [{"do": "app.try", "code": format!("const t = 'xyzzyf';{long} os({{do: 'view.save', name: 'B', tree: {{type: 'button', label: 'b', action: {{do: 'file.edit', path: 'diary', old: t, new: ''}}}}}}); function view() {{ return ['x'] }}")}],
         // Code that failed was kept in a file, and that's the one to erase.
         [{"do": "view.save", "name": "Hi", "code": "throw 'xyzzy'"}],
     ]);

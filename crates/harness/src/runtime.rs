@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, cut, date, forget_result, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
+    state::{about, clip, cut, date, forget_result, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     tools,
     types::*,
 };
@@ -90,7 +90,7 @@ pub struct Runtime<D> {
     /// Files whose content the current command has seen, so any words of it may be from there.
     quoted: tools::Quoted,
     /// Files that it names.
-    named: BTreeSet<String>,
+    named: tools::Quoted,
     /// Work done during this step, counted as steps of code.
     steps: Cell<u64>,
     /// The batch holds something that may not wait.
@@ -187,7 +187,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: BTreeSet::new(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
         };
         rt.tick(now);
@@ -249,7 +249,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.runs = 0;
         self.steps.set(0);
         self.quoted.take();
-        self.named.clear();
+        self.named.take();
         self.screen = 0;
     }
 
@@ -599,7 +599,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run(&mut self, actor: &Actor, command: Command) -> Outcome {
         // A name that isn't a file's may be words from one, so it counts only once it's checked.
-        self.named.extend(command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).cloned());
+        self.named.borrow_mut().extend(command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).cloned());
         if self.full() {
             return self.reject(actor, &command.describe(), TOO_MUCH.into());
         }
@@ -622,14 +622,14 @@ impl<D: BlockDevice> Runtime<D> {
                 let free = names.find(|(n, p)| !self.state.files.contains_key(p) || *n > 0 && its(p));
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
                 if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
-                    self.named.insert(path.clone());
+                    self.named.borrow_mut().insert(path.clone());
                     self.perform(actor, draft);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
             }
             return if coded { self.failed(actor, &what, reason) } else { self.reject(actor, &what, reason) };
         }
-        self.named.extend(command.files().into_iter().cloned());
+        self.named.borrow_mut().extend(command.files().into_iter().cloned());
         // Whatever this makes apps ask for is for the same turn.
         let before = self.asker;
         if let Actor::Agent { turn } = actor {
@@ -646,7 +646,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn host_at<'a>(&'a self, state: &'a State, now: u64) -> tools::Noting<'a> {
-        tools::Noting { live: Live(state, now), quoted: &self.quoted, steps: &self.steps }
+        tools::Noting { live: Live(state, now), quoted: &self.quoted, named: &self.named, steps: &self.steps }
     }
 
     /// An app's or a script's code, from the command itself or from a file, with what it imports.
@@ -693,7 +693,7 @@ impl<D: BlockDevice> Runtime<D> {
                     rejected += 1;
                     // It may name a file where no name should be, or say why with words from one.
                     // Only the code of the script shows which, and that isn't kept.
-                    self.quoted.borrow_mut().insert(ANY.into());
+                    self.named.borrow_mut().insert(ANY.into());
                     format!("\n- {}: rejected, {}", clip(&brief), cut(&why, 300))
                 }
             };
@@ -856,7 +856,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.screen = asked_on.unwrap_or_else(|| self.home_of(name));
         let app = Actor::View { name: name.into() };
         self.quoted.take();
-        self.named.clear();
+        self.named.take();
         let before = self.state.events;
         let (out, answer) = self.give(&app, name, Input::Event(event), None);
         let text = match (out, answer) {
@@ -1393,9 +1393,11 @@ impl<D: BlockDevice> Runtime<D> {
         let id = self.state.next_id();
         // What an app asks for when the turn is over is its own.
         let turn = self.asker.filter(|t| matches!(by, Actor::View { .. }) && self.state.turns.contains_key(t));
-        // Its address may be made from a file that was read, and what comes back is told with
-        // that. The file where the answer goes isn't one of those.
-        let of = if matches!(effect, EffectKind::Web(_)) { self.quotes(&BTreeSet::new()) } else { vec![] };
+        // Where it goes may be from a file that was read, and what comes back says that too.
+        let of = match effect {
+            EffectKind::Web(_) | EffectKind::Send { .. } => self.quotes(false),
+            EffectKind::Model { .. } | EffectKind::Power { .. } => vec![],
+        };
         self.emit(by, Body::EffectRequested { id, effect, turn, of });
     }
 
@@ -1493,30 +1495,32 @@ impl<D: BlockDevice> Runtime<D> {
     /// Tell a turn something that isn't about one of its commands.
     fn remark(&mut self, by: &Actor, turn: u64, text: String) {
         self.quoted.take();
-        self.named.clear();
+        self.named.take();
         self.result(by, turn, String::new(), text, self.state.events);
     }
 
     /// The files that what is being done may quote.
-    fn quotes(&self, named: &BTreeSet<String>) -> Vec<String> {
-        let quoted = self.quoted.borrow();
-        let of: BTreeSet<&String> = quoted.iter().chain(named).collect();
-        if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().cloned().collect() }
+    fn quotes(&self, named: bool) -> Vec<String> {
+        let mut of = self.quoted.borrow().clone();
+        if named {
+            of.append(&mut self.named.borrow().clone());
+        }
+        if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().collect() }
     }
 
     /// Tell a turn what came of something that began after event `before`, and
     /// which files that may quote. This is the only way to do so, or it would have no
     /// limit, or stay when such a file is erased.
     fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, before: u64) {
-        let of = self.quotes(&self.named);
+        let of = self.quotes(true);
         self.quoted.take();
-        self.named.clear();
+        self.named.take();
         // One result must not push out all the others.
         let mut text = cut(&text, MAX_FEEDBACK / 2);
         // A script can read a file and then erase it. Erasing only takes
         // out what came before, so what comes after can't have it.
         let erased = self.state.erasing.iter().filter(|(_, n)| **n > before);
-        for path in erased.map(|(p, _)| p).filter(|p| of.contains(p) || of.iter().any(|o| o == ANY)) {
+        for path in erased.map(|(p, _)| p).filter(|p| about(&of, p)) {
             forget_result(&mut did, &mut text, &of, path);
         }
         self.emit(by, Body::TurnFeedback { turn, text, did, of });
@@ -1539,7 +1543,7 @@ impl<D: BlockDevice> Runtime<D> {
                 for c in reply.commands.iter().take(MAX_COMMANDS) {
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
                     self.quoted.take();
-                    self.named.clear();
+                    self.named.take();
                     let before = self.state.events;
                     let did = tools::brief(c, &self.host());
                     let done_or_why = self.run_raw(&by, c);

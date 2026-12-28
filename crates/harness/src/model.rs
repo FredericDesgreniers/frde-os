@@ -117,7 +117,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         "online": state.network.is_some(),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
-            .map(|(id, e)| json!({"id": id, "effect": e.kind})).collect::<Vec<_>>(),
+            .map(|(id, e)| json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(e.kind) }})).collect::<Vec<_>>(),
         "now": state.now,
     });
     if state.screens.len() > 1 {

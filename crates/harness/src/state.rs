@@ -158,6 +158,18 @@ pub struct Feedback {
 }
 pub const ANY: &str = "*";
 
+/// Stands for a name that isn't a file's. It says next to nothing of it, but is the same
+/// again when a file with that name is erased.
+pub(crate) fn mark(name: &str) -> String {
+    let n = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |n, b| (n ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("#{:04x}", (n >> 32) as u16)
+}
+
+/// Whether one of these is this file.
+pub(crate) fn about(of: &[String], path: &str) -> bool {
+    of.iter().any(|p| p == path || p == ANY) || of.contains(&mark(path))
+}
+
 /// Old snapshots have only the text.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -253,8 +265,16 @@ pub struct Effect {
     pub hidden: bool,
 }
 impl Effect {
-    fn of(&self, path: &str) -> bool {
-        self.of.iter().any(|p| p == path || p == ANY)
+    /// What it's for, in words, as far as that is still known.
+    pub fn what(&self) -> String {
+        match &self.kind {
+            EffectKind::Web(_) if self.hidden => "A request to the web".into(),
+            EffectKind::Web(w) => w.describe(),
+            EffectKind::Send { .. } if self.hidden => "A message".into(),
+            EffectKind::Send { to, .. } => format!("The message to {to}"),
+            EffectKind::Model { .. } => "A question to the model".into(),
+            EffectKind::Power { .. } => "Turning off".into(),
+        }
     }
 }
 
@@ -622,6 +642,10 @@ impl State {
         if from == Chat::Error {
             self.signal(json!({"type": "failed", "text": text}));
         }
+        self.put_in_chat(turn, from, text);
+    }
+
+    fn put_in_chat(&mut self, turn: Option<u64>, from: Chat, text: String) {
         self.chat.push_back(ChatItem { at: self.now, from, text, turn });
         while self.chat.len() > CHAT_KEPT {
             self.chat.pop_front();
@@ -842,7 +866,7 @@ impl State {
                 let state = EffectState::Waiting { not_before: ev.at };
                 let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, of: of.clone(), hidden: false };
                 // A script can read a file, erase it, and then use what it read.
-                e.hidden = self.erasing.keys().any(|p| e.of(p));
+                e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
             }
             Body::EffectStarted { id } => {
@@ -884,7 +908,7 @@ impl State {
                 for f in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
                     f.forget(path);
                 }
-                self.effects.values_mut().filter(|e| e.of(path)).for_each(|e| e.hidden = true);
+                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
             }
             Body::Erased { path } => {
                 self.erasing.remove(path);
@@ -959,6 +983,7 @@ impl State {
                 None => return,
             },
             Body::ThemeChanged { name } => format!("switched to the {name} theme"),
+            Body::EffectRequested { effect: EffectKind::Send { .. }, of, .. } if !of.is_empty() => "sent a message".into(),
             Body::EffectRequested { effect: EffectKind::Send { to, .. }, .. } => format!("sent a message to {to}"),
             Body::EraseStarted { path } => format!("erased {path}"),
             _ => return,
@@ -1111,9 +1136,7 @@ impl State {
     fn finish(&mut self, id: u64, result: &EffectResult) {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
-            EffectKind::Send { to, .. } => format!("The message to {to}"),
-            EffectKind::Web(_) if e.hidden => "A request to the web".into(),
-            EffectKind::Web(w) => w.describe(),
+            EffectKind::Send { .. } | EffectKind::Web(_) => e.what(),
             _ => {
                 self.effects.remove(&id);
                 return;
@@ -1152,8 +1175,16 @@ impl State {
         match by {
             // The agent hears about its own requests and can speak for itself.
             Actor::Agent { turn } if self.turns.contains_key(&turn) => {
+                let made = !of.is_empty();
                 self.feed(turn, Feedback { text: full, of, ..Default::default() });
-                if sending || *result == EffectResult::Unknown {
+                if !sending && *result != EffectResult::Unknown {
+                    return;
+                }
+                if made && from == Chat::Error {
+                    // People see where it went. Apps don't, because it was made from a file.
+                    self.signal(json!({"type": "failed", "text": if sending { "A message didn't go through." } else { "A request to the web didn't go through." }}));
+                    self.put_in_chat(None, from, short);
+                } else {
                     self.say(from, short);
                 }
             }
@@ -1199,6 +1230,7 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
 fn wanted(effect: &EffectKind, of: &[String]) -> String {
     match effect {
         EffectKind::Web(w) if !of.is_empty() => format!("{} something on the web", w.method),
+        EffectKind::Send { .. } if !of.is_empty() => "send a message".into(),
         EffectKind::Model { .. } => "call the model".to_string(),
         EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
         EffectKind::Web(w) => clip(&w.describe()),
@@ -1213,7 +1245,7 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         Body::AgentSaid { .. } => "agent said something".to_string(),
         // This list stays when a file is erased, so it can't have what a result quotes.
         Body::TurnFeedback { of, .. } if !of.is_empty() => {
-            let names = of.iter().take(3).map(|p| if p == ANY { "many files" } else { p }).collect::<Vec<_>>().join(", ");
+            let names = of.iter().take(3).map(|p| if p == ANY { "many files" } else if p.starts_with('#') { "something" } else { p }).collect::<Vec<_>>().join(", ");
             format!("result: about {names}{}", if of.len() > 3 { " and more" } else { "" })
         }
         // An agent gives commands in its own words, and it has seen files.
@@ -1327,7 +1359,7 @@ fn gone(text: &mut String) -> bool {
 
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
     // Old results don't say what they quote, and code may name a file that it never got to.
-    if of.iter().any(|p| p == path || p == ANY) || names(did, path) {
+    if about(of, path) || names(did, path) {
         // That there was a command stays known, because the list of what happened says so.
         return gone(text) | gone(did);
     }
