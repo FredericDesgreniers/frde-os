@@ -169,10 +169,10 @@ that list changed, under the same exceptions. `./os e2e` skips a case that passe
 delete `target/passed` and `target/rules/passed`.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
-wait, and say so. A landing goes first: whoever runs tests or e2e without landing
-finishes what has started, lets it go before, and then goes on with the rest. What
-`check` builds and runs goes behind everything else on the computer, except for the tests
-of the rules, which have a time limit.
+wait, and say so. A landing goes first: whoever runs test programs or
+e2e without landing finishes what has started, lets it go before, and then goes on with
+the rest. What `check` builds and runs goes behind everything else on the computer, except
+for the tests of the rules, which have a time limit.
 
 ## Layers
 
@@ -182,8 +182,7 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
-soon as `main` has moved. If that one moves it again before the website has this version, it
-also puts this one online.
+soon as `main` has moved.
 
 Any edit needs a new review, and so does a change on `main` to the same files. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in

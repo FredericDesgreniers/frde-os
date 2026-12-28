@@ -240,13 +240,14 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
     if !rules.iter().any(|(_, r)| left(r)) {
         return Ok(vec![]);
     }
-    let turn = turn();
+    let _turn = turn();
     // Only now, because something can fail for someone else while we wait.
     rules.retain(|(_, r)| left(r));
     rules.iter().for_each(|(_, r)| passed.remove(&entry(&program(r))));
     // Each test also runs with all rules in place: if it fails then, it says nothing.
     let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|(_, r)| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
     runs.extend(rules.iter().map(|(n, r)| (r.test.as_str(), Some(*n))));
+    // Without giving way, or what someone else finds meanwhile is lost when we say that all is fine.
     let work = |(which, off): &(&str, Option<usize>)| {
         let (file, name) = which.split_once(' ').unwrap_or((which, ""));
         let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
@@ -254,7 +255,7 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
     };
     // Some tests use several threads themselves.
     let many = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
-    let ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, many, turn.as_ref(), work)).collect();
+    let ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, many, None, work)).collect();
     let mut wrong = vec![];
     let mut fine: BTreeSet<String> = rules.iter().map(|(_, r)| program(r)).collect();
     for (n, r) in &rules {

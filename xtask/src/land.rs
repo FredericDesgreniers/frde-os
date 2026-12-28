@@ -146,6 +146,15 @@ pub fn review() {
     }
 }
 
+/// What a landing tells the one that it starts again, after merging main.
+const AND_PUBLISHES: &str = "and publishes";
+
+/// Whether this one puts it on the website, and not the one that started it. A program from
+/// before that was so says "1", and leaves it to us.
+fn publishes(started_by: Option<&std::ffi::OsStr>) -> bool {
+    started_by.is_none_or(|s| s != AND_PUBLISHES)
+}
+
 pub fn land(owner_said_yes: bool) {
     let dir = root();
     let before = or_stop(head(&dir));
@@ -156,7 +165,7 @@ pub fn land(owner_said_yes: bool) {
     let again = std::env::var_os(HAS_TURN);
     let turn = again.is_none().then(|| turn("landing", true));
     let commit = or_stop(prepare(&dir, owner_said_yes));
-    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, "and publishes").status().expect("run ./os");
+    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, AND_PUBLISHES).status().expect("run ./os");
     if commit != before {
         // Main may have brought new checks, and this program still has the old ones.
         println!("merged main, starting again with its checks");
@@ -171,20 +180,23 @@ pub fn land(owner_said_yes: bool) {
         or_stop(advance(&dir, &commit));
         println!("main is now at {commit}");
     }
-    // Whoever started us has the turn, and publishes it. A program from before this rule
-    // says "1", and leaves it to us.
-    if again.is_some_and(|a| a != "1") {
+    if !publishes(again.as_deref()) {
         return;
     }
     // Main is where it should be, so the next one can start.
     drop(turn);
     if !os(&["publish".into()]).success() {
-        if or_stop(git(&dir, &["rev-parse", "main"])) != commit {
-            return println!("main has moved on, and whoever moved it puts this online too");
-        }
-        eprintln!("main has moved, but the website still has the version before it.\nSolve that, and then run `./os publish`.");
+        // Also when main has moved on since: that may not have been a landing, and then nobody publishes it.
+        eprintln!("main has moved, but the website still has the version before it.\nSolve that, and then run `./os publish`. If another landing has moved main since, it puts this online too.");
         exit(1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn someone_always_publishes() {
+    assert!(publishes(None) && publishes(Some("1".as_ref())));
+    assert!(!publishes(Some(AND_PUBLISHES.as_ref())));
 }
 
 #[cfg(test)]
