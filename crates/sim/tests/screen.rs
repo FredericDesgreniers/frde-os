@@ -28,7 +28,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         if node.validate(&mut |_| Ok(())).is_err() {
             continue;
         }
-        let area = Rect { w: *rng.pick(&[1, 60, 333, 900]), ..area };
+        let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
         for h in &scene.hits {
@@ -1994,6 +1994,26 @@ fn it_shows_what_happens_after_asking() {
     while shell.glide(16) {
         assert_eq!(top(&look(&rt, &mut shell, None)), None);
     }
+}
+
+/// On the narrowest phone, what goes wrong stays in the status line, and the time makes room for it.
+#[test]
+fn the_status_line_keeps_what_matters() {
+    const PHONE: i32 = 320;
+    let mut rt = runtime();
+    rt.network(1000, None).unwrap();
+    for n in 0..3 {
+        rt.submit(1000, Actor::User, Command::MessageSend { to: "Sam".into(), body: format!("{n}") }).unwrap();
+    }
+    let line = |durable: bool, now: u64| {
+        let mut px = vec![0u32; (PHONE * H) as usize];
+        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        px.truncate((PHONE * 40) as usize);
+        px
+    };
+    let bad = |px: &[u32]| px.contains(&Theme::DARK.bad);
+    assert!(bad(&line(false, 1000)) && !bad(&line(true, 1000)));
+    assert!(line(false, 1000) == line(false, 9_000_000), "the time is still there");
 }
 
 /// On a phone, a long answer leaves room for Undo beside it.

@@ -305,8 +305,8 @@ pub fn layout(
     let h = cx.node(node, 0, 0, width.max(1));
     cx.scene.height = h;
     // Clipping hides what sticks out, so every test that shows a page looks for it here.
-    // Narrower than any phone, not everything can fit.
-    debug_assert!(width < 280 || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
+    // Narrower than on a screen of 320 pixels, not everything can fit.
+    debug_assert!(width < 272 || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
     cx.scene
 }
 
