@@ -603,7 +603,7 @@ test = "crates/sim/tests/screen.rs random_input_b"
 # Maps
 
 [[rule]]
-rule = "The server that says where the map is only gets to choose its edition"
+rule = "The name of the map's newest edition can't lead anywhere else"
 file = "crates/effects/src/lib.rs"
 code = "plain.then(|| start.into())"
 without = "(plain || true).then(|| start.into())"
@@ -638,6 +638,20 @@ without = "let fits = true;"
 test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
 
 [[rule]]
+rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
+file = "crates/ui/src/geo.rs"
+code = "if takes > *work {"
+without = "if takes > *work && false {"
+test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
+
+[[rule]]
+rule = "Of thousands of names on a map, only the first are ever kept"
+file = "crates/ui/src/maps.rs"
+code = "self.names.len() >= 2 * TRIED"
+without = "self.names.len() >= 2 * TRIED && false"
+test = "crates/ui/src/lib.rs maps::tests::only_the_first_names_are_kept"
+
+[[rule]]
 rule = "The pictures of names on maps only take so much memory together"
 file = "crates/ui/src/maps.rs"
 code = "|| self.sprite_room > SPRITE_ROOM"
@@ -645,7 +659,7 @@ without = ""
 test = "crates/ui/src/lib.rs maps::tests::pictures_of_names_only_take_so_much"
 
 [[rule]]
-rule = "A tile of a map takes no more memory than it says"
+rule = "What is left out of a tile of a map doesn't keep its memory"
 file = "crates/map/src/tile.rs"
 code = "tile.labels.shrink_to_fit();"
 without = ""

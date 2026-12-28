@@ -147,7 +147,7 @@ impl Maps {
         sources.dedup();
         let world = view.world();
         let all = Rect::new(0, 0, view.w, view.h);
-        let mut wanted: Vec<((u8, u8), Name)> = vec![];
+        let mut wanted = Wanted::default();
         for (id, round) in sources {
             let Some((_, tile)) = self.atlas.best(id) else { continue };
             let n = (1u32 << id.z) as f64;
@@ -160,11 +160,11 @@ impl Maps {
             for l in &tile.labels {
                 let Some((first, style, color)) = shown(l.mark, l.rank, zoom) else { continue };
                 let at = place(l.at.map(|v| v as f64));
-                if on(at) {
+                if on(at) && wanted.takes((first, l.rank)) {
                     let at = (at.0 as i32, at.1 as i32);
                     let dot = matches!(l.mark, Mark::City | Mark::Town) && zoom < 9.0 || matches!(l.mark, Mark::Place | Mark::Peak);
                     let below = if dot { style.line_height() / 2 + 3 } else { 0 };
-                    wanted.push(((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() }));
+                    wanted.add((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() });
                 }
             }
             for s in tile.streets.iter().filter(|s| zoom >= named_from(s.kind)) {
@@ -183,16 +183,16 @@ impl Maps {
                 for i in -times.min(60)..=times.min(60) {
                     let part = 0.5 + i as f64 * 420.0 / long;
                     let at = (from.0 + dx * part, from.1 + dy * part);
-                    if on(at) {
+                    let first = (40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8);
+                    if on(at) && wanted.takes(first) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.push(((40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8), Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() }));
+                        wanted.add(first, Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() });
                     }
                 }
             }
         }
-        wanted.sort_by_key(|w| w.0);
         let mut out: Vec<(Rect, Name)> = vec![];
-        for (_, mut n) in wanted.into_iter().take(TRIED) {
+        for (_, mut n) in wanted.best() {
             // A tile can have thousands of names, so only those that come this far are measured.
             let (w, h) = (fonts.width(n.style, &n.text), n.style.line_height() - 3);
             if w > n.room || !fonts.can_write(n.style.font, &n.text) {
@@ -220,6 +220,39 @@ impl Maps {
             }
         }
         out.into_iter().map(|o| o.1).collect()
+    }
+}
+
+/// The names that come first, of as many as there are. A tile can have thousands, and each street says
+/// its name many times.
+#[derive(Default)]
+struct Wanted {
+    names: Vec<((u8, u8), Name)>,
+    /// From here on, there are enough that come before.
+    enough: Option<(u8, u8)>,
+}
+
+impl Wanted {
+    fn takes(&self, first: (u8, u8)) -> bool {
+        self.enough.is_none_or(|e| first < e)
+    }
+
+    fn add(&mut self, first: (u8, u8), name: Name) {
+        self.names.push((first, name));
+        if self.names.len() >= 2 * TRIED {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        self.names.sort_by_key(|n| n.0);
+        self.names.truncate(TRIED);
+        self.enough = self.names.get(TRIED - 1).map(|n| n.0);
+    }
+
+    fn best(mut self) -> Vec<((u8, u8), Name)> {
+        self.cut();
+        self.names
     }
 }
 
@@ -676,6 +709,22 @@ mod tests {
         let small = drawn(&mut fonts, SCREEN, &View::new(spot, 300, 200));
         let large = drawn(&mut fonts, Rect::new(-1850, -1900, 4000, 4000), &View::new(spot, 4000, 4000));
         assert!(small == large && small.iter().any(|p| *p != small[0]));
+    }
+
+    #[test]
+    fn only_the_first_names_are_kept() {
+        let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: 0, on: (0, 0), at: (0, 0), slant: 0, dot: false, room: 0, around: SCREEN };
+        let first = |i: usize| ((i * 7919 % 251) as u8, (i * 31 % 17) as u8);
+        let mut wanted = Wanted::default();
+        for i in 0..50_000 {
+            if wanted.takes(first(i)) {
+                wanted.add(first(i), name(i));
+            }
+            assert!(wanted.names.len() < 2 * TRIED);
+        }
+        let mut all: Vec<_> = (0..50_000).map(|i| (first(i), alloc::format!("{i}"))).collect();
+        all.sort_by_key(|a| a.0);
+        assert!(wanted.best().into_iter().map(|(f, n)| (f, String::from(n.text))).eq(all.into_iter().take(TRIED)), "the same as if all were kept");
     }
 
     /// A street with a long name at a slant takes a large picture, and a tile can have thousands.

@@ -327,7 +327,8 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
   after a restart, until the view itself says something else about where the map is. `open_view_maps`, or `maps` in
   `open_app`, tells the agent where the maps on the screen are, the history shows a map where it was, and an app hears the event `{type: "map"}`.
 - **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
-  which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
+  which needs no key, and are only kept in memory, at most 48 MB, for which the kernel's
+  heap can take up to twice that. Without them a map only shows less: a small map of
   the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
   can't get any. OpenFreeMap sees which parts of the world someone looks at, from the address of the machine.
 - `map` (`crates/map`) reads tiles and knows where things are, `ui` draws them, and `effects` gets them, at
@@ -338,7 +339,7 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
 - A map has at most 300 markers, and a view 4 maps. It's at most 4000 units wide and high, and of its picture only as
   much is kept as fits on the screen, for all maps together at most twice that. If the shapes on a map are too much
-  work to draw, they lose their fine corners.
+  work to draw, they lose their fine corners, and then some are left out.
 - `assets/map/world.pbf` is the map that is built in. It's made from
   [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
   the sea, the borders, and the names of countries and large cities.

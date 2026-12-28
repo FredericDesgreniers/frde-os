@@ -32,7 +32,7 @@ attacks = [
 [fos-map]
 pure = true
 uses = ["libm"]
-attacks = ["crates/sim/tests/screen.rs hostile_tiles_a"]
+attacks = ["crates/sim/tests/screen.rs hostile_tiles_a", "crates/sim/tests/worst.rs maps_only_take_so_much_memory"]
 
 [fos-ui]
 pure = true

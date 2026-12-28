@@ -24,6 +24,10 @@ const RADIUS: i32 = 12;
 /// How many rows all edges on a map can cross together. A path can go up and down thousands of times,
 /// and drawing takes as long as that is. A detailed route across a large map takes about 50 000.
 const MOST_WORK: f64 = 500_000.0;
+/// Each shape is also drawn over all that is between its ends, and so many pixels of that take as long
+/// as a row. Of the largest maps, no screen shows more than some of it at once.
+const PIXELS: f64 = 400.0;
+const IN_SIGHT: f64 = 4e6;
 /// The buttons to zoom.
 const BUTTON: i32 = 36;
 /// Whose map it is has to be on it.
@@ -352,12 +356,17 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
     let color = t.fill(&s.color).unwrap_or(t.fills[0]);
     let size = (view.w as f64, view.h as f64);
     let fine = |p: &(f64, f64)| ((p.0 * UNIT as f64) as i32, (p.1 * UNIT as f64) as i32);
-    let mut push = |outlines: Vec<Vec<(i32, i32)>>, color: u32| {
+    let mut push = |outlines: Vec<Vec<(i32, i32)>>, color: u32, work: &mut f64| {
         let of = |f: fn(&(i32, i32)) -> i32| {
             let all = || outlines.iter().flatten().map(f);
             all().min().zip(all().max()).map(|(a, b)| (a.div_euclid(UNIT), b.div_euclid(UNIT) + 1))
         };
         if let (Some((x1, x2)), Some((y1, y2))) = (of(|p| p.0), of(|p| p.1)) {
+            let takes = ((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS;
+            if takes > *work {
+                return;
+            }
+            *work -= takes;
             ops.push(Op::Shape { rect: Rect::new(x1, y1, x2 - x1, y2 - y1), outlines, color });
         }
     };
@@ -380,22 +389,28 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
         // Any size, from one that is always large enough to have fine steps.
         const ONE: i32 = 1 << 20;
         let round: Vec<(f64, f64)> = arc((0, 0), ONE, 0, 360).iter().map(|p| (x + p.0 as f64 / ONE as f64 * r, y + p.1 as f64 / ONE as f64 * r)).collect();
-        push(areas(&round, 0.0, work), area(color));
-        push(lines(&round, s.width.unwrap_or(2.0), work), color & 0xffffff);
+        let all = areas(&round, 0.0, work);
+        push(all, area(color), work);
+        let all = lines(&round, s.width.unwrap_or(2.0), work);
+        push(all, color & 0xffffff, work);
         return;
     }
     let points = view.follow(s.path.iter().map(|p| (p[0], p[1])));
     match s.width.filter(|w| *w > 0.0) {
         Some(width) => {
             // An edge in between, so that it's clear of the streets that it follows.
-            push(lines(&points, width + 3.0, work), see_through(if t.light { 0xffffff } else { 0x10181d }, 30));
-            push(lines(&points, width, work), color);
+            let all = lines(&points, width + 3.0, work);
+            push(all, see_through(if t.light { 0xffffff } else { 0x10181d }, 30), work);
+            let all = lines(&points, width, work);
+            push(all, color, work);
         }
         None => {
-            push(areas(&points, 0.5, work), area(color));
+            let all = areas(&points, 0.5, work);
+            push(all, area(color), work);
             let mut edge = points.clone();
             edge.extend(points.first());
-            push(lines(&edge, 2.0, work), color & 0xffffff);
+            let all = lines(&edge, 2.0, work);
+            push(all, color & 0xffffff, work);
         }
     }
 }
@@ -412,6 +427,8 @@ mod tests {
         let (mut ops, mut work) = (vec![], MOST_WORK);
         shapes.iter().for_each(|s| draw_shape(s, &view, &Theme::DARK, &mut work, &mut ops));
         let lines: Vec<_> = ops.iter().filter_map(|o| if let Op::Shape { outlines, .. } = o { Some(outlines) } else { None }).flatten().collect();
+        let pixels: f64 = ops.iter().filter_map(|o| if let Op::Shape { rect, .. } = o { Some(rect.w as f64 * rect.h as f64) } else { None }).sum();
+        assert!(pixels <= MOST_WORK * PIXELS * (w as f64 * h as f64 / IN_SIGHT).max(1.0), "{pixels} pixels");
         let high = |l: &Vec<(i32, i32)>| (0..l.len()).map(|i| (l[i].1 - l[(i + 1) % l.len()].1).abs() as f64).sum::<f64>();
         (lines.iter().map(|l| high(l)).sum::<f64>() / UNIT as f64, lines.len())
     }
@@ -421,8 +438,10 @@ mod tests {
     fn shapes_only_take_so_much_work() {
         let zigzag: Vec<_> = (0..20_000).map(|i| [if i % 2 == 0 { 8.0 } else { -8.0 }, i as f64 * 0.0005 - 5.0]).collect();
         let apart: Vec<_> = (0..9000).map(|i| json!({"path": [[-8, i as f64 * 0.001 - 5.0], [8, i as f64 * 0.001 - 5.0]], "width": 3})).collect();
+        // Each leaves a point in two corners, and nothing between them.
+        let corners: Vec<_> = (0..6000).map(|_| json!({"path": [[2.74, -2.8], [2.8, 2.74], [-2.74, 2.8]], "width": 1})).collect();
         let circles: Vec<_> = (1..110).map(|i| json!({"circle": [0, 0, 500_000 + 1000 * i]})).collect();
-        for shapes in [json!([{"path": zigzag, "width": 6}]), json!([{"path": zigzag}]), json!(apart), json!(circles)] {
+        for shapes in [json!([{"path": zigzag, "width": 6}]), json!([{"path": zigzag}]), json!(apart), json!(corners), json!(circles)] {
             // An edge on each side of a line, and a little for its ends.
             let (rows, _) = rows(shapes, 4000, 4000);
             assert!(rows < 2.5 * MOST_WORK, "{rows}");
