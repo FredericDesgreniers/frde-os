@@ -6,7 +6,7 @@
 //! become one event with the same effect, first those within a second, later
 //! whole runs. Replaying thinned history gives exactly the same states.
 use crate::{
-    state::{forget_result, summary, File, State, View},
+    state::{about, forget_answer, forget_result, summary, File, State, View},
     types::*,
 };
 use alloc::{
@@ -454,6 +454,7 @@ impl Erasing {
                 let old = self.0.iter().filter(|(_, last)| n <= *last);
                 return old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found);
             }
+            Body::EffectFinished { result, of, .. } if self.0.iter().any(|(p, last)| n <= *last && about(of, p)) => return forget_answer(result),
             _ => return false,
         }
         true

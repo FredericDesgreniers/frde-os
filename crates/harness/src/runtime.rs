@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{about, clip, cut, date, forget_result, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
+    state::{clip, cut, date, forget_answer, gone, Changed, Effect, EffectState, Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS},
     tools,
     types::*,
 };
@@ -857,7 +857,6 @@ impl<D: BlockDevice> Runtime<D> {
         let app = Actor::View { name: name.into() };
         self.quoted.take();
         self.named.take();
-        let before = self.state.events;
         let (out, answer) = self.give(&app, name, Input::Event(event), None);
         let text = match (out, answer) {
             (Outcome::Rejected(why), _) => Some(why),
@@ -866,7 +865,7 @@ impl<D: BlockDevice> Runtime<D> {
         };
         // Something the app did may have ended the turn.
         if let (Some(turn), Some(text)) = (turn.filter(|t| self.state.turns.contains_key(t)), text) {
-            self.result(&app, turn, String::new(), text, before);
+            self.result(&app, turn, String::new(), text);
         }
     }
 
@@ -1440,7 +1439,7 @@ impl<D: BlockDevice> Runtime<D> {
                 return;
             }
             if let EffectKind::Model { turn } = effect.kind {
-                self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Failed(reason.clone()) });
+                self.finished(id, EffectResult::Failed(reason.clone()));
                 let error = Some(format!("The model couldn't be reached: {reason}"));
                 self.emit(&Actor::System, Body::TurnEnded { turn, error });
                 return;
@@ -1453,7 +1452,7 @@ impl<D: BlockDevice> Runtime<D> {
         match (effect.kind.clone(), result) {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
-                self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(String::new()) });
+                self.finished(id, EffectResult::Ok(String::new()));
                 self.take_step(turn, parse_reply(&text));
             }
             (EffectKind::Web(w), EffectResult::Answer { status, body, truncated }) => {
@@ -1463,7 +1462,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let truncated = truncated || body.len() < whole;
                 if let (Some(app), Some(tag)) = (&listener, &w.tag) {
                     // The answer lives on in what the app is given, so don't store it twice.
-                    self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
+                    self.finished(id, EffectResult::Ok(format!("answered {status}")));
                     let result = EffectResult::Answer { status, body, truncated };
                     self.answer(&effect, |rt| rt.tell(app, tag, result, effect.turn));
                 } else if let (Some(path), 200..=299) = (w.save, status) {
@@ -1477,14 +1476,14 @@ impl<D: BlockDevice> Runtime<D> {
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
                     };
-                    self.emit(&Actor::System, Body::EffectFinished { id, result });
+                    self.finished(id, result);
                 } else {
                     let result = EffectResult::Answer { status, body, truncated };
-                    self.emit(&Actor::System, Body::EffectFinished { id, result });
+                    self.finished(id, result);
                 }
             }
             (kind, result) => {
-                self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
+                self.finished(id, result.clone());
                 if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
                     self.answer(&effect, |rt| rt.tell(&app, &tag, result, effect.turn));
                 }
@@ -1492,11 +1491,22 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
+    /// Record how something ended. If a file that it was made from was erased while it was
+    /// on its way, the answer may bring back what the file held.
+    fn finished(&mut self, id: u64, mut result: EffectResult) {
+        let Some(e) = self.state.effects.get(&id) else { return };
+        if e.hidden {
+            forget_answer(&mut result);
+        }
+        let of = e.of.clone();
+        self.emit(&Actor::System, Body::EffectFinished { id, result, of });
+    }
+
     /// Tell a turn something that isn't about one of its commands.
     fn remark(&mut self, by: &Actor, turn: u64, text: String) {
         self.quoted.take();
         self.named.take();
-        self.result(by, turn, String::new(), text, self.state.events);
+        self.result(by, turn, String::new(), text);
     }
 
     /// The files that what is being done may quote.
@@ -1508,20 +1518,21 @@ impl<D: BlockDevice> Runtime<D> {
         if of.len() > 100 { vec![ANY.into()] } else { of.into_iter().collect() }
     }
 
-    /// Tell a turn what came of something that began after event `before`, and
+    /// Tell a turn what came of something, and
     /// which files that may quote. This is the only way to do so, or it would have no
     /// limit, or stay when such a file is erased.
-    fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String, before: u64) {
+    fn result(&mut self, by: &Actor, turn: u64, mut did: String, text: String) {
         let of = self.quotes(true);
         self.quoted.take();
         self.named.take();
         // One result must not push out all the others.
         let mut text = cut(&text, MAX_FEEDBACK / 2);
-        // A script can read a file and then erase it. Erasing only takes
-        // out what came before, so what comes after can't have it.
-        let erased = self.state.erasing.iter().filter(|(_, n)| **n > before);
-        for path in erased.map(|(p, _)| p).filter(|p| about(&of, p)) {
-            forget_result(&mut did, &mut text, &of, path);
+        // A file can be erased while the model still thinks about it, or by the script
+        // that read it. Erasing only takes out what came before, so this can't have it.
+        // Of a turn that was stopped, nobody knows any more what that was.
+        if self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.stale(&of)) {
+            gone(&mut did);
+            gone(&mut text);
         }
         self.emit(by, Body::TurnFeedback { turn, text, did, of });
     }
@@ -1544,8 +1555,9 @@ impl<D: BlockDevice> Runtime<D> {
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
                     self.quoted.take();
                     self.named.take();
-                    let before = self.state.events;
                     let did = tools::brief(c, &self.host());
+                    let forgotten = self.state.turns.get(&turn).map(|t| t.forgotten_in(&did));
+                    self.named.borrow_mut().extend(forgotten.unwrap_or_default());
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -1556,7 +1568,7 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    self.result(&by, turn, did, text, before);
+                    self.result(&by, turn, did, text);
                 }
                 if reply.commands.len() > MAX_COMMANDS {
                     done = false;

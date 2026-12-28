@@ -143,6 +143,31 @@ pub struct Turn {
     /// Requests that apps made for it.
     #[serde(default)]
     pub asked: u32,
+    /// Files that were erased since the model was last asked. It may still have read
+    /// them, so what it answers can quote them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forgot: Vec<String>,
+}
+
+impl Turn {
+    fn forget(&mut self, path: &str) {
+        self.feedback.iter_mut().for_each(|f| _ = f.forget(path));
+        if self.forgot.len() >= MAX_FORGOT {
+            self.forgot = Vec::from([ANY.into()]);
+        } else if !about(&self.forgot, path) {
+            self.forgot.push(path.into());
+        }
+    }
+
+    /// Whether a new result about these files may quote one of those.
+    pub(crate) fn stale(&self, of: &[String]) -> bool {
+        self.forgot.iter().any(|p| if p == ANY { !of.is_empty() } else { about(of, p) })
+    }
+
+    /// Which of those a command names. Code may name a file that it never gets to.
+    pub(crate) fn forgotten_in(&self, did: &str) -> Vec<String> {
+        self.forgot.iter().filter(|p| *p == ANY || names(did, p)).cloned().collect()
+    }
 }
 
 /// What came of one command, or of something it started.
@@ -157,6 +182,9 @@ pub struct Feedback {
     pub of: Vec<String>,
 }
 pub const ANY: &str = "*";
+
+/// Names of erased files that a turn remembers. After more, it's as if all were erased.
+const MAX_FORGOT: usize = 100;
 
 /// Stands for a name that isn't a file's. It says next to nothing of it, but is the same
 /// again when a file with that name is erased.
@@ -676,7 +704,7 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0 };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new() };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -861,6 +889,7 @@ impl State {
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps = t.steps.saturating_add(1);
+                        t.forgot.clear();
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
@@ -880,7 +909,7 @@ impl State {
                     e.state = EffectState::Waiting { not_before: *not_before };
                 }
             }
-            Body::EffectFinished { id, result } => self.finish(*id, result),
+            Body::EffectFinished { id, result, .. } => self.finish(*id, result),
             Body::Rewound { time, what, back, turn, .. } => {
                 for Back { name, view, event } in back {
                     self.bring_back(ev.for_turn(), *view, name, *event);
@@ -905,9 +934,7 @@ impl State {
                 // There will be nothing to bring back.
                 let over = self.finished.iter_mut().map(|f| &mut f.did);
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
-                for f in self.turns.values_mut().flat_map(|t| &mut t.feedback) {
-                    f.forget(path);
-                }
+                self.turns.values_mut().for_each(|t| t.forget(path));
                 self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
             }
             Body::Erased { path } => {
@@ -1172,23 +1199,22 @@ impl State {
         if *result != EffectResult::Unknown {
             self.effects.remove(&id);
         }
-        match by {
+        let made = !of.is_empty();
+        if let Actor::Agent { turn } = by {
             // The agent hears about its own requests and can speak for itself.
-            Actor::Agent { turn } if self.turns.contains_key(&turn) => {
-                let made = !of.is_empty();
+            if self.turns.contains_key(&turn) {
                 self.feed(turn, Feedback { text: full, of, ..Default::default() });
                 if !sending && *result != EffectResult::Unknown {
                     return;
                 }
-                if made && from == Chat::Error {
-                    // People see where it went. Apps don't, because it was made from a file.
-                    self.signal(json!({"type": "failed", "text": if sending { "A message didn't go through." } else { "A request to the web didn't go through." }}));
-                    self.put_in_chat(None, from, short);
-                } else {
-                    self.say(from, short);
-                }
             }
-            _ => self.say(from, short),
+        }
+        if made && from == Chat::Error {
+            // People see where it went. Apps don't, because it was made from a file.
+            self.signal(json!({"type": "failed", "text": if sending { "A message didn't go through." } else { "A request to the web didn't go through." }}));
+            self.put_in_chat(None, from, short);
+        } else {
+            self.say(from, short);
         }
     }
 
@@ -1294,10 +1320,11 @@ fn describe(body: &Body, before: Option<&State>) -> String {
         }
         Body::EffectStarted { id } => format!("effect {id} started"),
         Body::EffectRetry { id, reason, .. } => format!("effect {id} will retry: {}", clip(reason)),
-        Body::EffectFinished { id, result } => {
+        Body::EffectFinished { id, result, of } => {
             let r = match result {
                 EffectResult::Ok(_) => "ok".to_string(),
                 EffectResult::Answer { status, .. } => format!("answered {status}"),
+                EffectResult::Failed(_) if !of.is_empty() => "failed".to_string(),
                 EffectResult::Failed(why) => format!("failed, {}", clip(why)),
                 EffectResult::Unknown => "outcome unknown".to_string(),
             };
@@ -1348,13 +1375,21 @@ const GONE: &str = "(this quoted a file that was erased)";
 
 /// Say that a text is gone, if it isn't known yet. It never gets longer: history is
 /// rewritten in place, and what doesn't fit there any more is lost with all around it.
-fn gone(text: &mut String) -> bool {
+pub(crate) fn gone(text: &mut String) -> bool {
     let all = [GONE, "(erased)", "-", ""];
     let found = !all.contains(&&**text);
     if found {
         *text = all.into_iter().find(|g| g.len() <= text.len()).unwrap_or("").into();
     }
     found
+}
+
+/// Take out what an answer said, since that may repeat what was asked.
+pub(crate) fn forget_answer(result: &mut EffectResult) -> bool {
+    match result {
+        EffectResult::Ok(text) | EffectResult::Failed(text) | EffectResult::Answer { body: text, .. } => gone(text),
+        EffectResult::Unknown => false,
+    }
 }
 
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {

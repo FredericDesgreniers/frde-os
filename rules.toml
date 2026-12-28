@@ -263,6 +263,48 @@ without = ""
 test = "crates/sim/tests/tools.rs the_web_keeps_no_words_of_a_file"
 
 [[rule]]
+rule = "A turn remembers what was erased while the model was asked"
+file = "crates/harness/src/state.rs"
+code = 'self.forgot.push(path.into());'
+without = ''
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "What comes after an erase doesn't quote the file, also for a turn that was stopped"
+file = "crates/harness/src/runtime.rs"
+code = 'self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.stale(&of))'
+without = 'false'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "Code that names an erased file may quote it, also if it never gets to it"
+file = "crates/harness/src/runtime.rs"
+code = 'self.named.borrow_mut().extend(forgotten.unwrap_or_default());'
+without = '_ = forgotten;'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "Code that looks for a file that is gone may quote it"
+file = "crates/harness/src/tools.rs"
+code = 'self.named.borrow_mut().insert(mark(path));'
+without = ''
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An answer that comes after an erase isn't told"
+file = "crates/harness/src/runtime.rs"
+code = 'forget_answer(&mut result);'
+without = '_ = &mut result;'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
+rule = "An erased file leaves the answers in the log that may repeat it"
+file = "crates/harness/src/archive.rs"
+code = 'forget_answer(result)'
+without = '{ let _ = result; false }'
+test = "crates/sim/tests/tools.rs what_arrives_after_an_erase_brings_nothing_back"
+
+[[rule]]
 rule = "A refused command of a script may quote any file"
 file = "crates/harness/src/runtime.rs"
 code = "self.named.borrow_mut().insert(ANY.into());"

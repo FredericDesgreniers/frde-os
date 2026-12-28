@@ -288,7 +288,13 @@ impl Host for Noting<'_> {
         self.live.now()
     }
     fn read(&self, path: &str) -> Option<String> {
-        let text = Host::read(&self.live, path)?;
+        let Some(text) = Host::read(&self.live, path) else {
+            // Whoever wrote this can have seen it, before it was erased.
+            if path.len() <= MAX_PATH {
+                self.named.borrow_mut().insert(mark(path));
+            }
+            return None;
+        };
         if !self.quoted.borrow().contains(path) {
             self.quoted.borrow_mut().insert(path.into());
         }

@@ -582,7 +582,13 @@ pub enum Body {
     /// Logged before the machine is told to act.
     EffectStarted { id: u64 },
     EffectRetry { id: u64, not_before: u64, reason: String },
-    EffectFinished { id: u64, result: EffectResult },
+    EffectFinished {
+        id: u64,
+        result: EffectResult,
+        /// Files that what was sent was made from, so that the answer may quote them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
+    },
     EffectResolved { id: u64, again: bool },
     /// Everything, or what is named, went back to how it was after event `to`, at
     /// that time. The events before this one, in the same batch, did it.
