@@ -30,5 +30,13 @@
   {
     "name": "GitHub", "link": "https://github.com", "gap": 1000, "atOnce": 1,
     "starts": ["https://api.github.com/repos/", "https://api.github.com/search/repositories", "https://api.github.com/users/"]
+  },
+  {
+    "name": "Photon", "link": "https://photon.komoot.io", "credit": "Places by Photon, data from OpenStreetMap", "gap": 1000, "atOnce": 1,
+    "starts": ["https://photon.komoot.io/api/"]
+  },
+  {
+    "name": "OSRM", "link": "https://www.openstreetmap.org/fixthemap", "credit": "Routes by OSRM at FOSSGIS. Fix the map", "gap": 1000, "atOnce": 1,
+    "starts": ["https://routing.openstreetmap.de/routed-foot/route/v1/", "https://routing.openstreetmap.de/routed-bike/route/v1/", "https://routing.openstreetmap.de/routed-car/route/v1/"]
   }
 ]

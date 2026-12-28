@@ -8,7 +8,7 @@ use crate::{
     canvas::CLEAR,
     layout::{breaks_by, joins, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
-    Font, Fonts, Node, Op, Rect, Style, Target, Tone, What,
+    Font, Fonts, Map, Node, Op, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
@@ -23,6 +23,7 @@ pub(crate) enum Kind<'a> {
     Icon(Cow<'a, Icon>),
     Input(&'a Node),
     Canvas(&'a Node),
+    Map(&'a Map),
 }
 
 /// A primitive that is to be placed.
@@ -206,7 +207,7 @@ impl<'a> Item<'a> {
     /// Whether it takes the width there is when nothing says how wide it is.
     fn spreads(&self) -> bool {
         match &self.kind {
-            Kind::Input(_) => true,
+            Kind::Input(_) | Kind::Map(_) => true,
             Kind::Canvas(n) => matches!(n, Node::Canvas { stretch: true, .. } | Node::Canvas { wide: true, .. }),
             _ => false,
         }
@@ -392,6 +393,7 @@ impl<'a> Ctx<'a> {
             }
             Kind::Icon(i) => (icon_size(i), icon_size(i)),
             Kind::Input(_) => (120, 240),
+            Kind::Map(_) => (160, 640),
             Kind::Canvas(Node::Canvas { width, stretch, wide, .. }) => (if *stretch || *wide { 120 } else { *width }.min(*width).min(160), *width),
             Kind::Canvas(_) => (0, 0),
             Kind::Frame(f, kids) => {
@@ -573,6 +575,11 @@ impl<'a> Ctx<'a> {
                 .max(1);
                 base = h;
                 Kind::Canvas(n)
+            }
+            Kind::Map(m) => {
+                h = px(place.height).unwrap_or(crate::geo::HEIGHT);
+                base = h;
+                Kind::Map(m)
             }
             Kind::Frame(mut f, mut items) => {
                 let lone = matches!(&items[..], [Item { kind: Kind::Text(_) | Kind::Icon(_), .. }]);
@@ -1072,6 +1079,7 @@ impl<'a> Ctx<'a> {
             }
             Kind::Input(n) => self.input(n, r.x, r.y, r.w),
             Kind::Canvas(n) => self.picture(n, r.x, r.y, r.w),
+            Kind::Map(m) => self.map(m, r),
         }
     }
 

@@ -180,6 +180,8 @@ impl Follower {
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);
+            step.maps = self.surface.take_maps();
+            step.requests = self.surface.requests(up);
         }
         step
     }
@@ -293,6 +295,7 @@ impl<D: BlockDevice> Tab<D> {
             Role::Machine(m) => return m.event(now, event, body),
             Role::Follower(f) => f,
         };
+        let Some(event) = f.surface.streets(event, body) else { return Ok(()) };
         match event {
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::Note => {

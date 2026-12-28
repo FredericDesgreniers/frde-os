@@ -57,7 +57,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 34;
+pub const COMMANDS: usize = 35;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -94,8 +94,9 @@ fn number(c: &Command) -> usize {
         Command::AppInstall { .. } => 29,
         Command::Tour { .. } => 30,
         Command::FileEdit { .. } => 31,
-        Command::AccountSkip { .. } => 32,
-        Command::Notice { .. } => 33,
+        Command::MapMove { .. } => 32,
+        Command::AccountSkip { .. } => 33,
+        Command::Notice { .. } => 34,
     }
 }
 
@@ -411,7 +412,8 @@ impl World {
             11..=14 => {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
-                let command = match self.rng.below(7) {
+                let command = match self.rng.below(8) {
+                    6 => Command::MapMove { name, map: "map".into(), center: (self.rng.below(90) as f64, 2.35), zoom: Some(self.rng.below(20) as f64) },
                     0 => Command::ViewOpen { name, screen: None },
                     5 => Command::ViewClose { screen: None },
                     1 => Command::AppKey { name, key: "a".into() },

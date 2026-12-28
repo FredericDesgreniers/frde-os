@@ -385,6 +385,18 @@ impl Machine {
         path
     }
 
+    /// The pixels in the middle of the screen, where nothing moves by itself.
+    pub fn middle(&mut self) -> Vec<u8> {
+        let path = root().join("run/shots").join(format!("middle-{}.ppm", std::process::id()));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.qmp("screendump", json!({"filename": path.to_str()}));
+        let mut all = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        // From a quarter of its height to a half. A header of a few bytes makes no difference.
+        all.truncate(all.len() / 2);
+        all.split_off(all.len() / 2)
+    }
+
     /// Pull the plug.
     pub fn kill(&mut self) {
         let mut c = self.child.take().expect("machine is on");

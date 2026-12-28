@@ -109,6 +109,7 @@ const page = {
     shown = true;
   },
   texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
+  maps: (at, n) => postMessage({ maps: JSON.parse(text(at, n)) }),
   words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
   depth: (depth) => postMessage({ depth }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
@@ -149,12 +150,12 @@ function send(event, body = new Uint8Array()) {
 }
 
 /** Which requests may go out, and when, was decided before they come here. */
-async function carry({ id, method, url, headers, body }) {
+async function carry({ id, method, url, headers, body, onlyHere }) {
   // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
   const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
   try {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
-    const redirect = headers.some(([name]) => name === "Authorization") ? "error" : "follow";
+    const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
     const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
     const type = r.headers.get("content-type") ?? "";

@@ -3,7 +3,7 @@ use crate::{
     library::Extension,
     model::{model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
-    state::{clip, date, file_size, filed, kept, part, printable, request_size, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT},
+    state::{clip, date, file_size, filed, kept, map_size, part, printable, request_size, view_size, Changed, Effect, EffectState, Live, State, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT},
     types::*,
 };
 use alloc::{
@@ -15,7 +15,7 @@ use alloc::{
 };
 use fos_app::{Did, Fault, Input, Program};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
-use fos_ui::Theme;
+use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
 
 /// The disk stopped cooperating. The only safe move is to reopen from what is
@@ -328,10 +328,7 @@ impl<D: BlockDevice> Runtime<D> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
-        let size = |s: &State| {
-            let of_files: usize = files.iter().map(|p| s.kept_file(p)).sum();
-            of_files + views.iter().filter_map(|n| Some(s.views.get(n)?.size)).sum::<usize>()
-        };
+        let size = |s: &State| files.iter().map(|p| s.kept_file(p)).sum::<usize>() + views.iter().map(|n| s.kept_view(n)).sum::<usize>();
         self.room(size(&self.state), size(then)).map_err(|_| "storage is too full for that")?;
         let known = |view: bool| move |name: &String| Some(Back { name: name.clone(), view, event: then.changed_in(view, name)? });
         let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
@@ -605,6 +602,25 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(p)
     }
 
+    /// The maps that a view shows now.
+    fn maps_on(&mut self, name: &str) -> Result<Vec<Map>, String> {
+        let shown;
+        let tree = if self.state.views[name].is_app() {
+            let program = self.program(name)?;
+            shown = program.view(&self.state.views[name].vars, &Live(&self.state, self.now))?;
+            &shown
+        } else {
+            &self.state.views[name].tree
+        };
+        let mut out = Vec::new();
+        tree.walk(&mut |n| {
+            if let Node::Map(m) = n {
+                out.push((**m).clone());
+            }
+        });
+        Ok(out)
+    }
+
     /// Commands that an app gave, in the same batch as the input that made it give them.
     fn obey(&mut self, name: &str, commands: Vec<Value>) {
         let actor = Actor::View { name: name.into() };
@@ -715,7 +731,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(v.size);
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(self.state.kept_view(name));
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -893,7 +909,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code } => {
                 check_name(name)?;
-                let old = s.views.get(name).map_or(0, |v| v.size);
+                let old = s.kept_view(name);
                 let tree = match (tree, code) {
                     (Some(tree), None) => tree,
                     (None, Some(code)) => {
@@ -927,6 +943,11 @@ impl<D: BlockDevice> Runtime<D> {
                     format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
                 })?;
                 self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()) })
+            }
+            Command::MapMove { name, center: (lat, lon), zoom, .. } => {
+                need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
+                need((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon), "the center of a map is its latitude, from -90 to 90, and its longitude, from -180 to 180")?;
+                need(zoom.is_none_or(|z| (0.0..=20.0).contains(&z)), "the zoom of a map goes from 0 to 20")
             }
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
@@ -1074,7 +1095,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&old, &host));
                 match begun {
                     Ok((vars, did)) => {
-                        let was = self.state.views.get(&name).map_or(0, |v| v.size);
+                        let was = self.state.kept_view(&name);
                         if let Err(why) = self.room(was, view_size(&code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
@@ -1113,7 +1134,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = Live(&self.state, self.now);
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(v.size, view_size(&v.code, fos_app::size(&vars))) {
+                        if let Err(why) = self.room(self.state.kept_view(&name), view_size(&v.code, fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });
@@ -1124,6 +1145,27 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
+            Command::MapMove { name, map, center: (lat, lon), zoom } => {
+                let maps = match self.maps_on(&name) {
+                    Ok(maps) => maps,
+                    Err(why) => return self.reject(by, &done, why),
+                };
+                let Some(m) = maps.iter().find(|m| m.id() == map) else {
+                    let known: Vec<&str> = maps.iter().map(|m| m.id()).collect();
+                    let why = if known.is_empty() { format!("there's no map on {name}") } else { format!("{name} has no map called {}, only: {}", clip(&map), known.join(", ")) };
+                    return self.reject(by, &done, why);
+                };
+                let home = m.says();
+                let now = self.state.views[&name].moved(m).unwrap_or(home);
+                let to = Spot { lat, lon, zoom: zoom.unwrap_or(now.zoom) }.tidy();
+                if to != now {
+                    let more = if self.state.views[&name].maps.contains_key(&map) { 0 } else { map_size(&map) };
+                    if let Err(why) = self.room(0, more) {
+                        return self.reject(by, &done, why);
+                    }
+                    self.emit(by, Body::MapMoved { name, map, to: to.into(), home: home.into() });
+                }
+            }
             Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),

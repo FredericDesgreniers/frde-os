@@ -36,7 +36,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::RefCell;
-use fos_ui::Node;
+use fos_ui::{At, Node};
 pub use keep::{apply, diff, fits, Change};
 pub use lib_calls::size;
 pub use run::Host;
@@ -62,7 +62,7 @@ pub enum Input {
     Run { action: String, with: Json },
 }
 
-/// A button by its label, its number, or both. A canvas by the place on it.
+/// A button by its label, its number, or both. A canvas by the place on it, and a map by the latitude and longitude.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 pub struct Press {
     #[json(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +71,8 @@ pub struct Press {
     pub n: Option<usize>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<(f64, f64)>,
     /// What was typed into the inputs.
     #[json(default, skip_serializing_if = "Map::is_empty")]
     pub form: Map,
@@ -85,6 +87,7 @@ impl Input {
             Input::Press(p) => match (&p.button, p.at) {
                 (Some(b), _) if !b.is_empty() => format!("pressed {b}"),
                 (_, Some((x, y))) => format!("pressed at {x}, {y}"),
+                _ if p.place.is_some() => p.place.map_or(String::new(), |(lat, lon)| format!("pressed the map at {lat}, {lon}")),
                 _ => "pressed a button".into(),
             },
             Input::Run { action, .. } => format!("asked to {action}"),
@@ -360,6 +363,9 @@ pub fn buttons(tree: &Node) -> Vec<(String, Json)> {
         if let Some((label, action)) = n.press() {
             out.push((label, action.clone()));
         }
+        if let Node::Map(m) = n {
+            out.extend(m.presses().map(|(label, action)| (label.clone(), action.clone())));
+        }
     });
     out
 }
@@ -377,6 +383,14 @@ fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
             }
         });
         return Ok((found.ok_or("there's no canvas to press there")?, vec![json!(x), json!(y)]));
+    }
+    if let Some((lat, lon)) = press.place {
+        let mut found = None;
+        tree.walk(&mut |n| match n {
+            Node::Map(m) if found.is_none() && !m.action.is_null() && press.n.is_none_or(|n| m.action["n"] == n) => found = Some(m.action.clone()),
+            _ => {}
+        });
+        return Ok((found.ok_or("there's no map to press there")?, vec![json!(lat), json!(lon)]));
     }
     let all = buttons(tree);
     let numbered = |(label, action): &&(String, Json)| {
@@ -490,6 +504,7 @@ fn tidy(v: Json, pixels: bool) -> Option<Json> {
                 let old = core::mem::take(v);
                 *v = match (k.as_str(), old) {
                     ("action", v) => v,
+                    ("center" | "zoom" | "markers" | "shapes", v) if kind == "map" => exactly(v).unwrap_or(Json::Null),
                     ("text" | "label" | "title" | "detail" | "badge" | "placeholder" | "name", Json::Number(n)) => Json::String(n.to_string()),
                     ("text" | "label" | "title" | "detail" | "badge" | "placeholder", Json::Null) => Json::String(String::new()),
                     ("value", Json::Number(n)) if kind == "stat" || kind == "input" => Json::String(n.to_string()),
@@ -525,6 +540,37 @@ fn shapes(v: Json, out: &mut Vec<Json>) {
         // What is left of `count && shape`.
         Json::Number(_) | Json::Bool(_) => {}
         v => out.extend(tidy(v, true)),
+    }
+}
+
+/// What is on a map, where half a degree is far. Only what is left of a condition goes.
+fn exactly(v: Json) -> Option<Json> {
+    match v {
+        Json::Null | Json::Bool(false) => None,
+        Json::Array(a) => {
+            let mut out = vec![];
+            for v in a {
+                match v {
+                    // Lists of what is on it may be nested, as from `map`. A place is a list too.
+                    Json::Array(inner) if inner.iter().any(Json::is_object) => {
+                        if let Some(Json::Array(inner)) = exactly(Json::Array(inner)) {
+                            out.extend(inner);
+                        }
+                    }
+                    v => out.extend(exactly(v)),
+                }
+            }
+            Some(Json::Array(out))
+        }
+        Json::Object(o) => {
+            let part = |(k, v): (String, Json)| match (k.as_str(), v) {
+                ("action", v) => (!v.is_null()).then_some((k, v)),
+                ("label", Json::Number(n)) => Some((k, Json::String(n.to_string()))),
+                (_, v) => exactly(v).map(|v| (k, v)),
+            };
+            Some(Json::Object(o.into_iter().filter_map(part).collect()))
+        }
+        v => Some(v),
     }
 }
 
@@ -579,7 +625,13 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
             first.actions(&mut |a, form, at| {
                 if a["do"] == CALL {
                     let form = form.as_object().cloned().unwrap_or_default();
-                    presses.push(Press { button: None, n: Some(a["n"].as_u64().unwrap_or(0) as usize), at, form });
+                    let mut press = Press { n: Some(a["n"].as_u64().unwrap_or(0) as usize), form, ..Default::default() };
+                    match at {
+                        Some(At::Canvas(x, y)) => press.at = Some((x, y)),
+                        Some(At::Map(lat, lon)) => press.place = Some((lat, lon)),
+                        None => {}
+                    }
+                    presses.push(press);
                 }
             });
             let later = core::mem::replace(&mut app.vars, begun.clone());

@@ -92,7 +92,8 @@ kernel      hardware and the main loop, or `web` in a browser
 shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         the language of apps
-ui          components              log        the disk        net    the network
+ui          components
+map         where things are        log        the disk        net    the network
 json        reading and writing JSON, with a derive in `json-derive`
 ```
 

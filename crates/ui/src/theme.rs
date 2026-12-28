@@ -205,6 +205,52 @@ impl Theme {
     }
 }
 
+/// What a map is made of. Quiet, so that what someone puts on it stands out.
+pub(crate) struct MapLook {
+    /// By `fos_map::Area`, in its order.
+    pub areas: [u32; 14],
+    pub land: u32,
+    /// Around a building.
+    pub wall: u32,
+    /// Streets, those between places, and motorways, and then the edges of each.
+    pub roads: [u32; 3],
+    pub edges: [u32; 3],
+    pub rail: u32,
+    pub path: u32,
+    pub border: u32,
+    /// The names of places, streets, water, and everything else.
+    pub names: [u32; 4],
+    /// Around each name.
+    pub halo: u32,
+}
+
+impl MapLook {
+    pub const DARK: MapLook = MapLook {
+        areas: [0x1a2831, 0x1d2a34, 0x202b33, 0x1a2a26, 0x1b3029, 0x18332a, 0x2c2d27, 0x252e33, 0x2c3e49, 0x1e3a30, 0x0c2e43, 0x22303a, 0x1f2c35, 0x263640],
+        land: 0x16232b,
+        wall: 0x324550,
+        roads: [0x334651, 0x4a5b62, 0x71673f],
+        edges: [0x121c23, 0x121c23, 0x151b1c],
+        rail: 0x43535d,
+        path: 0x384a53,
+        border: 0x7d8f9d,
+        names: [0xe3eaec, 0xb9c6cb, 0x86bcd6, 0xaebbc0],
+        halo: 0x111b21,
+    };
+    pub const LIGHT: MapLook = MapLook {
+        areas: [0xecebe6, 0xe9e7ea, 0xf0e9e2, 0xeef0df, 0xd6e9ca, 0xc6e1b8, 0xf3e9ca, 0xe5e2dd, 0xf8fcfe, 0xbfe2ba, 0xabd4ea, 0xeae7e2, 0xe6e6ed, 0xdfdbd3],
+        land: 0xf4f2ed,
+        wall: 0xcdc7bc,
+        roads: [0xffffff, 0xfdeebb, 0xf8cd7e],
+        edges: [0xd8d3c9, 0xdcc88c, 0xd9a552],
+        rail: 0xbab5b0,
+        path: 0xc6baa8,
+        border: 0x8f859f,
+        names: [0x2c3236, 0x565249, 0x2f6d92, 0x665d52],
+        halo: 0xfaf9f6,
+    };
+}
+
 /// How much light each value of a channel gives. A table, because there is no
 /// `powf` without an operating system.
 const LIGHT: [f32; 256] = {

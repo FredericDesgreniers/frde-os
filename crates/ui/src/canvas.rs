@@ -1,4 +1,5 @@
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use crate::maps::Maps;
+use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -122,6 +123,8 @@ pub struct Fonts {
     icons: BTreeMap<(&'static str, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
+    /// What maps are drawn from. Only gone while that happens.
+    pub(crate) maps: Option<Box<Maps>>,
 }
 
 /// From a space to `~`, and none at all.
@@ -162,7 +165,13 @@ impl Fonts {
             advances: BTreeMap::new(), pairs: Vec::new(),
             icons: BTreeMap::new(),
             warmed: 0,
+            maps: None,
         }
+    }
+
+    /// What maps are drawn from, which is there from the first one on.
+    pub fn maps(&mut self) -> &mut Maps {
+        self.maps.get_or_insert_default()
     }
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.
@@ -174,6 +183,11 @@ impl Fonts {
             _ if self.faces[font as usize].lookup_glyph_index(c) != 0 => c,
             _ => LACKING,
         }
+    }
+
+    /// Whether there is a letter for all of this.
+    pub(crate) fn can_write(&self, font: Font, text: &str) -> bool {
+        text.chars().all(|c| self.known(font, c) != LACKING)
     }
 
     /// A letter `size` pixels large, moved right by so many thirds of a pixel.

@@ -41,9 +41,14 @@ attacks = [
     "crates/sim/tests/net.rs https_resists_quantum_computers",
 ]
 
+[fos-map]
+pure = true
+uses = ["libm"]
+attacks = ["crates/sim/tests/screen.rs hostile_tiles_a", "crates/sim/tests/worst.rs maps_only_take_so_much_memory"]
+
 [fos-ui]
 pure = true
-uses = ["fontdue", "fos-json"]
+uses = ["fontdue", "fos-json", "fos-map"]
 attacks = ["crates/sim/tests/screen.rs fuzz_trees_a"]
 
 [fos-app]
@@ -65,7 +70,7 @@ attacks = [
 [fos-effects]
 pure = true
 uses = ["fos-harness", "fos-json", "fos-net"]
-attacks = ["crates/sim/tests/effects.rs hostile_a"]
+attacks = ["crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.rs hostile_a"]
 
 # Runs next to the machine, in `xtask`, and in the simulator.
 [fos-t3]

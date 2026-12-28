@@ -85,6 +85,8 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Only this address will do. If the server points to another, that is the answer.
+    pub only_here: bool,
 }
 
 impl Request {

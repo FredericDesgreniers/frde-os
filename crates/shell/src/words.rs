@@ -126,8 +126,8 @@ impl Shell {
                         placed[i] = Some(out.len());
                         let role = match hits[i].target {
                             Target::Input { .. } => Role::Input,
-                            Target::Button { .. } => Role::Button,
-                            Target::Canvas { .. } => Role::Picture,
+                            Target::Button { .. } | Target::Zoom { .. } => Role::Button,
+                            Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
                         };
                         out.push((Read { role, rect: shift(hits[i].rect), here: self.keys == Keys::Page(i), ..Default::default() }, Some(Keys::Page(i))));
                     }
@@ -186,8 +186,8 @@ impl Shell {
                         let role = match hit.target {
                             _ if self.is_timeline(&hit.target) => Role::Timeline(self.history.part()),
                             Target::Input { .. } => Role::Input,
-                            Target::Button { .. } => Role::Button,
-                            Target::Canvas { .. } => Role::Picture,
+                            Target::Button { .. } | Target::Zoom { .. } => Role::Button,
+                            Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
                         };
                         // Between what comes before and after it, and there at its height.
                         let of = |(_, what): &(Read, Option<Keys>)| if let Some(Keys::Page(n)) = what { Some(*n) } else { None };

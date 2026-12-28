@@ -1,5 +1,6 @@
 //! The screen: hostile component trees, random input, and the agent on top.
 use fos_harness::*;
+use fos_json::json;
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, model, Rng};
 use fos_ui::*;
@@ -45,6 +46,8 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
                 Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],
                 Node::Icon(i) => vec![&i.name],
                 Node::Frame(f) if !f.action.is_null() => vec![&f.label],
+                // What is far off its edge isn't on it.
+                Node::Map(_) => vec![],
                 Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
                 Node::Card { title, .. } => vec![title],
                 Node::Stat { label, value, detail, .. } => vec![label, value, detail],
@@ -2063,6 +2066,30 @@ fn going_back_stops_when_storage_is_full() {
         assert!(if n == 0 { done(back) } else { matches!(&back, Outcome::Rejected(why) if why.contains("full")) }, "file {n}");
         assert!(rt.state().stored_bytes() <= most);
     }
+
+    // Where someone moved the maps of a view stays when it goes back, so that makes no room.
+    let mut rt = runtime();
+    let budget = fos_log::Log::open(runtime().into_device()).ok().unwrap().log.capacity_bytes() as usize / 4;
+    let run = |rt: &mut Runtime<SimDisk>, what: fos_json::Value| rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+    let long = json!({"type": "text", "text": "x".repeat(2000)});
+    let fits = (0..1000).take_while(|n| done(run(&mut rt, json!({"do": "view.save", "name": format!("v{n:03}"), "tree": long})))).count();
+    let then = rt.state().events;
+    let maps: Vec<_> = (0..4).map(|m| json!({"type": "map", "name": format!("m{m}"), "center": [48, 2]})).collect();
+    for n in 0..fits {
+        let name = format!("v{n:03}");
+        assert!(done(run(&mut rt, json!({"do": "view.save", "name": name, "tree": {"type": "column", "children": maps}}))));
+        for m in 0..4 {
+            assert!(done(run(&mut rt, json!({"do": "map.move", "name": name, "map": format!("m{m}"), "center": [50, 2]}))));
+        }
+    }
+    let all = run(&mut rt, json!({"do": "rewind", "event": then}));
+    assert!(matches!(&all, Outcome::Rejected(why) if why.contains("full")), "{} of {budget}", rt.state().stored_bytes());
+    let mut back = 0;
+    while done(run(&mut rt, json!({"do": "rewind", "event": then, "view": format!("v{back:03}")}))) {
+        assert!(rt.state().stored_bytes() <= budget);
+        back += 1;
+    }
+    assert!(back > 0 && back < fits, "{back} of {fits}");
 }
 
 /// The pill opens into the conversation, which leads to every page.
@@ -2689,7 +2716,7 @@ fn a_click_on_what_the_tour_suggests() {
     rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
     let id = rt.pump(1000).unwrap()[0].id;
     rt.effect_done(1000, id, EffectResult::Ok(saved.into())).unwrap();
-    let press = Press { button: Some("Milk".into()), n: Some(0), at: None, form: Default::default() };
+    let press = Press { button: Some("Milk".into()), n: Some(0), at: None, place: None, form: Default::default() };
     rt.submit(1000, Actor::User, Command::AppPress { name: "Groceries".into(), press }).unwrap();
     assert_eq!(rt.state().tour, Some(Tour::Share));
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
@@ -4148,6 +4175,327 @@ fn a_press_is_for_the_button_that_was_there() {
         d.carry_out(up);
         assert_eq!(d.data("Ask")["said"].as_array().unwrap().len(), said);
     }
+}
+
+/// Tiles from a server that is broken or hostile. Reading and drawing them never
+/// crashes, takes long or leaves the map.
+fn hostile_tiles(seeds: std::ops::Range<u64>) {
+    let good = include_bytes!("../../../assets/map/world.pbf");
+    let state = State::default();
+    let area = Rect::new(20, 30, 260, 200);
+    let mut fonts = Fonts::new();
+    let mut taken = 0;
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let center = [rng.below(180) as f64 - 90.0, rng.below(360) as f64 - 180.0];
+        let map = fos_json::json!({"type": "map", "height": 200, "center": center, "zoom": rng.below(2000) as f64 / 100.0});
+        let node: Node = fos_json::from_value(map).unwrap();
+        for _ in 0..3 {
+            let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+            let mut px = vec![0xdead_beefu32; 300 * 260];
+            scene.draw(&mut Canvas::new(&mut px, 300, 260, 300), &mut fonts, area, 0);
+            for (i, p) in px.iter().enumerate() {
+                assert!(area.contains(i as i32 % 300, i as i32 / 300) || *p == 0xdead_beef, "seed {seed}: drew outside of the map");
+            }
+            while let Some(id) = fonts.maps().wanted() {
+                let from = rng.below(good.len() as u64 - 900) as usize;
+                let mut tile = match rng.below(4) {
+                    // A lot of what a tile is made of, and little of it in order.
+                    0 => (0..rng.below(3000)).map(|_| *rng.pick(&[0x1a, 0x0a, 0x12, 0x22, 0x08, 0x78, 0x18, 0x01, 0x09, 0x0f, 0xff, 0x7f, 0x80, 0x00])).collect(),
+                    1 => good[from..from + 900].to_vec(),
+                    _ => good.to_vec(),
+                };
+                for _ in 0..rng.below(40) {
+                    if !tile.is_empty() {
+                        let i = rng.below(tile.len() as u64) as usize;
+                        tile[i] = rng.next() as u8;
+                    }
+                }
+                let cut = rng.below(tile.len() as u64 * 4 + 1) as usize;
+                tile.truncate(cut);
+                fonts.maps().put(id, (rng.below(9) > 0).then_some(&tile));
+                taken += fonts.maps().is_news() as u32;
+            }
+            fonts.maps().pass(rng.below(3000));
+        }
+    }
+    assert!(taken > 100, "only {taken} made a difference");
+}
+#[test] fn hostile_tiles_a() { hostile_tiles(0..250) }
+#[test] fn hostile_tiles_b() { hostile_tiles(250..500) }
+
+/// A map can fill the height of something very high. Drawing it still ends, wherever one scrolls to.
+#[test]
+fn a_map_as_high_as_a_tower() {
+    let tower = vec![fos_json::json!({"type": "box", "height": 4000}); 40];
+    let node: Node = fos_json::from_value(fos_json::json!({"type": "box", "flow": "row", "children": [
+        {"type": "map", "height": "fill", "center": [48, 8], "zoom": 6}, {"type": "box", "width": 40, "children": tower}]})).unwrap();
+    node.validate(&mut |_| Ok(())).unwrap();
+    let (mut fonts, state) = (Fonts::new(), State::default());
+    let scene = layout(&node, 600, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+    let map = scene.hits.iter().find(|h| matches!(h.target, Target::Map { .. })).unwrap().rect;
+    assert!((1000..=4000).contains(&map.h), "{map:?}");
+    for scale in [1, 2] {
+        let mut px = vec![0u32; 600 * 400 * scale * scale];
+        for scroll in [0, 200, 1900, 3700, 150_000] {
+            let mut c = Canvas::sharp(&mut px, 600, 400, 600 * scale, scale as i32);
+            scene.draw(&mut c, &mut fonts, Rect::new(0, 0, 600, 400), scroll);
+        }
+    }
+}
+
+const ATLAS: &str = "
+let state = {}; let center = [48.86, 2.35], zoom = 5;
+function event(e) { if (e.type === 'map') state.heard = e }
+function view() { return [{type: 'map', center, zoom, action: (lat, lon) => { state.at = [lat, lon] },
+    markers: [{at: [48.86, 2.35], label: 'Paris', action: () => { state.on = 'Paris' }}, {at: [45.76, 4.84], label: 'Lyon'}]},
+    {type: 'button', label: 'Go', action: () => { center = [35.7, 139.7]; zoom = 11 }}] }";
+
+impl Desk {
+    /// Like `pass`, and what is on the screen moves too.
+    fn live(&mut self, ms: u64) {
+        for _ in 0..ms / 20 {
+            self.shell.glide(20);
+            self.draw();
+            self.pass(10);
+        }
+    }
+    fn moved(&self, name: &str) -> Option<((f64, f64), f64)> {
+        self.rt.state().views[name].maps.get("map").map(|(to, _)| (to.center, to.zoom))
+    }
+    fn map(&mut self) -> Rect {
+        self.live(400);
+        self.shell.maps()[0]
+    }
+}
+
+/// Where a hand leaves a map is where it is from then on: for the agent, for the app, on
+/// other screens and after a power cut.
+#[test]
+fn a_map_stays_where_a_hand_left_it() {
+    let mut d = Desk::new("Trip", ATLAS);
+    let r = d.map();
+    assert_eq!(d.moved("Trip"), None);
+    let (x, y) = (r.x + r.w / 4, r.y + r.h / 4);
+    let before = d.draw();
+    let events = d.rt.state().events;
+    d.shell.down(x, y, d.rt.state());
+    for i in 0..=20 {
+        d.shell.drag(x + 10 * i, y);
+        d.live(20);
+    }
+    assert!(d.draw() != before, "it moves with the hand");
+    // As long as someone holds it, nothing is written down.
+    d.live(1000);
+    assert_eq!(d.rt.state().events, events);
+    let up = d.shell.up(x + 200, y, d.rt.state());
+    assert_eq!(up, None, "pulling isn't pressing");
+    d.live(1000);
+    let ((lat, lon), zoom) = d.moved("Trip").expect("the system knows");
+    // 200 pixels to the west, where all around the world is 256 times 2 to the 5th.
+    assert!((lat - 48.86).abs() < 0.01 && (lon - (2.35 - 200.0 * 360.0 / 8192.0)).abs() < 0.05 && zoom == 5.0, "{lat} {lon} {zoom}");
+    assert_eq!(d.rt.state().events, events + 2, "once, and the app hears it");
+    assert_eq!(d.data("Trip")["heard"]["center"], fos_json::json!([lat, lon]));
+    let there = d.draw();
+    d.live(1000);
+    assert!(d.draw() == there, "it stays");
+    let mut d = d.restart();
+    d.live(100);
+    let now = d.draw();
+    // What is around the map says how the machine is, and that may differ.
+    assert!((0..W * H).filter(|i| r.contains(i % W, i / W)).all(|i| now[i as usize] == there[i as usize]), "also after a power cut");
+    // What the app says about it goes first, once that changes.
+    let go = Command::AppPress { name: "Trip".into(), press: Press { button: Some("Go".into()), ..Default::default() } };
+    assert!(matches!(d.rt.submit(d.now, Actor::User, go).unwrap(), Outcome::Done(_)));
+    d.live(100);
+    assert!(d.draw() != there);
+    let to = Command::MapMove { name: "Trip".into(), map: "map".into(), center: (35.7, 139.7), zoom: Some(11.0) };
+    let events = d.rt.state().events;
+    d.rt.submit(d.now, Actor::User, to).unwrap();
+    assert_eq!(d.rt.state().events, events, "it's there already");
+}
+
+/// Fingers, a wheel, keys, buttons and two clicks.
+#[test]
+fn a_map_is_moved_by_everything() {
+    let near = |d: &mut Desk, zoom: f64| {
+        d.live(1500);
+        let z = d.moved("Trip").expect("it moved").1;
+        assert!((z - zoom).abs() < 0.03, "{z} instead of {zoom}");
+    };
+    let mut d = Desk::new("Trip", ATLAS);
+    let r = d.map();
+    let (x, y) = (r.x + r.w / 4, r.y + r.h / 4);
+    d.shell.zoom(x, y, 100);
+    near(&mut d, 6.0);
+    // The page has nothing to scroll, so a wheel zooms.
+    d.shell.pan(x, y, 0, -240);
+    near(&mut d, 7.0);
+    // A finger goes both ways at once.
+    let was = d.moved("Trip").unwrap().0;
+    d.shell.finger(Some((x, y)));
+    d.shell.pan(x, y, 40, 40);
+    d.shell.pan(x, y, 40, 40);
+    d.shell.finger(None);
+    d.live(1500);
+    let now = d.moved("Trip").unwrap().0;
+    assert!(now.0 < was.0 - 0.3 && now.1 > was.1 + 0.3, "{was:?} {now:?}");
+    let press = |d: &mut Desk, name: &str| {
+        d.live(20);
+        let on = d.shell.read().into_iter().find(|w| w.text == name).unwrap_or_else(|| panic!("no {name}")).rect;
+        let intent = d.shell.click(on.x + on.w / 2, on.y + on.h / 2, d.rt.state());
+        d.carry_out(intent);
+    };
+    press(&mut d, "Closer");
+    near(&mut d, 8.0);
+    press(&mut d, "Farther away");
+    press(&mut d, "Farther away");
+    near(&mut d, 6.0);
+    // The map has the focus after a key goes to it.
+    let was = d.moved("Trip").unwrap().0;
+    while !d.shell.read().iter().any(|w| w.here && w.text.starts_with("Map")) {
+        d.key(Key::Tab);
+        d.draw();
+    }
+    d.key(Key::Right);
+    d.key(Key::Char('+'));
+    near(&mut d, 7.0);
+    assert!(d.moved("Trip").unwrap().0.1 > was.1 + 0.5);
+    // With nothing to press on it, two clicks come closer.
+    let tree = fos_json::from_value(fos_json::json!({"type": "map", "center": [10, 10], "zoom": 4})).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Trip".into(), tree: Some(tree), code: None }).unwrap();
+    d.map();
+    for _ in 0..2 {
+        d.shell.down(x, y, d.rt.state());
+        d.shell.up(x, y, d.rt.state());
+    }
+    near(&mut d, 5.0);
+}
+
+/// An app hears which place was pressed, whether by a hand or by the agent.
+#[test]
+fn pressing_a_map_gives_the_place() {
+    let mut d = Desk::new("Trip", ATLAS);
+    let r = d.map();
+    let intent = d.shell.click(r.x + r.w / 4, r.y + r.h / 2, d.rt.state());
+    d.carry_out(intent);
+    let at = d.data("Trip")["at"].clone();
+    let west = r.w as f64 / 4.0 * 360.0 / 8192.0;
+    assert!((at[0].as_f64().unwrap() - 48.86).abs() < 0.05 && (at[1].as_f64().unwrap() - (2.35 - west)).abs() < 0.1, "{at}");
+    let intent = d.shell.click(r.x + r.w / 2, r.y + r.h / 2, d.rt.state());
+    d.carry_out(intent);
+    assert_eq!(d.data("Trip")["on"], "Paris");
+    let by = |d: &mut Desk, press: fos_json::Value| {
+        let mut c = fos_json::json!({"do": "app.press", "name": "Trip"});
+        c.as_object_mut().unwrap().extend(press.as_object().unwrap().clone());
+        d.rt.submit(d.now, Actor::User, fos_json::from_value(c).unwrap()).unwrap()
+    };
+    assert!(matches!(by(&mut d, fos_json::json!({"place": [1.25, -7.5]})), Outcome::Done(_)));
+    assert_eq!(d.data("Trip")["at"], fos_json::json!([1.25, -7.5]));
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Trip".into(), values: fos_json::json!({"state.on": null}).as_object().unwrap().clone() }).unwrap();
+    assert!(matches!(by(&mut d, fos_json::json!({"button": "Paris"})), Outcome::Done(_)));
+    assert_eq!(d.data("Trip")["on"], "Paris");
+}
+
+#[test]
+fn a_map_can_be_moved_by_command() {
+    let mut d = Desk::new("Trip", ATLAS);
+    let mut go = |c: fos_json::Value| match fos_json::from_value::<Command>(c) {
+        Ok(c) => match d.rt.submit(1000, Actor::User, c).unwrap() {
+            Outcome::Done(_) => String::new(),
+            Outcome::Rejected(why) => why,
+        },
+        Err(e) => e.to_string(),
+    };
+    assert_eq!(go(fos_json::json!({"do": "map.move", "name": "Trip", "center": [40.7, -74]})), "");
+    for (c, why) in [
+        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [100, 0]}), "from -90 to 90"),
+        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "zoom": 21}), "from 0 to 20"),
+        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "map": "other"}), "no map called other, only: map"),
+        (fos_json::json!({"do": "map.move", "name": "Nothing", "center": [1, 0]}), "no view called Nothing"),
+    ] {
+        let said = go(c);
+        assert!(said.contains(why), "{said}");
+    }
+    // It keeps how close it was.
+    assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
+    // Moving it is nothing that someone did to the app, so undo and code don't mind it.
+    let same = Command::ViewSave { name: "Trip".into(), tree: None, code: Some(format!("{ATLAS} // again")) };
+    d.rt.submit(1000, Actor::User, same).unwrap();
+    assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
+}
+
+/// The foot of a page is drawn after the rest of it, and maps show in both.
+#[test]
+fn maps_show_in_all_parts_of_a_page() {
+    let mut d = Desk::new("Trip", "function view() { return {type: 'box', children: [{type: 'map', name: 'a', center: [30, -40], zoom: 3, height: 200},
+        {type: 'box', foot: true, children: [{type: 'map', name: 'b', center: [30, -40], zoom: 3, height: 150}]}]} }");
+    d.map();
+    let (maps, px) = (d.shell.maps(), d.draw());
+    let sea = |r: &Rect| px[((r.y + r.h / 2) * W + r.x + r.w / 2) as usize];
+    let [a, b] = &maps[..] else { panic!("{maps:?}") };
+    assert_eq!([sea(a), sea(b)], [0x0c2e43; 2], "the colour of water, and not of land");
+}
+
+/// Leaving right after moving one doesn't lose that, and the past shows it where it was then.
+#[test]
+fn a_map_is_where_it_was() {
+    let mut d = Desk::new("Trip", ATLAS);
+    let r = d.map();
+    let at = |d: &mut Desk, lon: f64| {
+        let to = Command::MapMove { name: "Trip".into(), map: "map".into(), center: (10.0, lon), zoom: Some(5.0) };
+        d.rt.submit(d.now, Actor::User, to).unwrap();
+        d.live(100);
+    };
+    at(&mut d, 20.0);
+    let (x, y) = (r.x + r.w / 4, r.y + r.h / 4);
+    d.shell.down(x, y, d.rt.state());
+    (0..=20).for_each(|i| d.shell.drag(x + 10 * i, y));
+    d.shell.up(x + 200, y, d.rt.state());
+    d.draw();
+    d.key(Key::F(3));
+    d.live(100);
+    let ((_, lon), _) = d.moved("Trip").unwrap();
+    assert!((lon - (20.0 - 200.0 * 360.0 / 8192.0)).abs() < 0.05, "{lon}");
+
+    // The view was saved with its map in one place, and hands had it in two others.
+    while d.shell.glide(100) {}
+    let mut seen = vec![];
+    for _ in 0..40 {
+        d.key(Key::Left);
+        d.draw();
+        seen.extend(d.fonts.maps().shown().first().map(|v| v.spot().lon as i32));
+    }
+    seen.dedup();
+    assert_eq!(seen, [11, 20, 2], "from its newest place back to its first");
+}
+
+/// What a model may get wrong about a map is refused with words that help.
+#[test]
+fn slips_in_a_map_are_explained() {
+    let check = |v: fos_json::Value| match fos_json::from_value::<Node>(v) {
+        Ok(n) => n.validate(&mut |_| Ok(())).err().map_or(String::new(), |e| e.0),
+        Err(e) => e.to_string(),
+    };
+    for (extra, why) in [
+        (fos_json::json!({"center": [139.7, 35.7]}), "The latitude comes first"),
+        (fos_json::json!({"zoom": 25}), "goes from 0"),
+        (fos_json::json!({"markers": [{"at": [1, 2], "action": {"do": "undo"}}]}), "needs a `label`"),
+        (fos_json::json!({"markers": [{"at": [1, 2], "icon": "nothing"}]}), "there is no icon"),
+        (fos_json::json!({"markers": vec![fos_json::json!({"at": [1, 2]}); 301]}), "at most 300 markers"),
+        (fos_json::json!({"shapes": [{"path": [[1, 2]]}]}), "at least two places"),
+        (fos_json::json!({"tiles": "x"}), "tiles"),
+    ] {
+        let mut m = fos_json::json!({"type": "map"});
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let said = check(m);
+        assert!(said.contains(why), "{said} instead of {why}");
+    }
+    assert_eq!(check(fos_json::json!({"type": "map"})), "");
+    // Two that nobody can tell apart.
+    let two = |names: [&str; 2]| check(fos_json::json!({"type": "column", "children": names.map(|n| fos_json::json!({"type": "map", "name": n}))}));
+    assert_ne!(two(["", ""]), "");
+    assert_eq!(two(["a", "b"]), "");
 }
 
 /// A conversation is read from its end, and stays there while more comes. Whoever reads further

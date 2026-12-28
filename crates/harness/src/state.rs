@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Input;
-use fos_ui::{Data, FileRow, Node, TimerRow};
+use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use fos_json::{json, FromJson, ToJson, Value};
 
 const CHAT_KEPT: usize = 100;
@@ -21,6 +21,8 @@ const ACT_SIZE: usize = 600;
 /// Keys this soon after each other are one act.
 const TYPING_MS: u64 = 60_000;
 const DID_KEPT: usize = 20;
+/// Maps of one view.
+const MAPS_KEPT: usize = 16;
 /// Files and views that can be brought back, of one request and of all that are over.
 const UNDO_KEPT: usize = 500;
 const UNDO_KEPT_OVER: usize = 1000;
@@ -74,9 +76,12 @@ pub struct View {
     /// When it last ticked.
     #[json(default)]
     pub ticked: u64,
-    /// Bytes it takes to keep.
+    /// Bytes it takes to keep. Only `kept_view` says how many of them make way for something else.
     #[json(default)]
-    pub size: usize,
+    size: usize,
+    /// Where its maps were moved to, and where each looked by itself.
+    #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub maps: BTreeMap<String, (Look, Look)>,
     /// Only in old snapshots: what became `vars`.
     #[json(default, skip_serializing_if = "Value::is_null")]
     pub data: Value,
@@ -93,9 +98,18 @@ impl View {
     pub fn is_app(&self) -> bool {
         !self.code.is_empty()
     }
+
+    /// Where someone moved this map of it to. That holds until the view itself looks elsewhere.
+    pub fn moved(&self, map: &Map) -> Option<Spot> {
+        let (to, home) = self.maps.get(map.id())?;
+        (*home == Look::from(map.says())).then(|| Spot::from(*to))
+    }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
-        self.size = view_size(&self.code, shown + fos_app::size(&self.vars));
+        self.size = view_size(&self.code, shown + fos_app::size(&self.vars)) + self.maps_size();
+    }
+    fn maps_size(&self) -> usize {
+        self.maps.keys().map(|name| map_size(name)).sum()
     }
 }
 
@@ -106,6 +120,8 @@ impl View {
 /// Without it, very many tiny ones would seem to take almost nothing.
 const AROUND_FILE: usize = 128;
 const AROUND_VIEW: usize = 640 + 2 * STOPPED_KEPT;
+/// The same for each map on a view that was moved: two places.
+const AROUND_MAP: usize = 200;
 /// The same for a file that is being erased, with its name.
 const ERASING: usize = 160;
 /// This much of each request and this many files to erase are always possible, also when storage is full.
@@ -123,6 +139,10 @@ pub(crate) fn file_size(name: usize, content: usize) -> usize {
 /// The same for a view, with so much code and so much of anything else.
 pub(crate) fn view_size(code: &str, data: usize) -> usize {
     AROUND_VIEW + written(code) + data
+}
+/// The same for where a map on a view was moved to.
+pub(crate) fn map_size(name: &str) -> usize {
+    AROUND_MAP + written(name)
 }
 /// The same for something that is on its way, as far as it's more than a small request.
 pub(crate) fn request_size(kind: &EffectKind) -> usize {
@@ -466,6 +486,11 @@ impl State {
         self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len()))
     }
 
+    /// Bytes of a view that make way for a new version of it. Where its maps are stays.
+    pub(crate) fn kept_view(&self, name: &str) -> usize {
+        self.views.get(name).map_or(0, |v| v.size - v.maps_size())
+    }
+
     /// Long answers from the web that nobody asked to keep.
     pub(crate) fn fetched(&self) -> impl Iterator<Item = (&String, &File)> {
         self.files.iter().filter(|(_, f)| matches!(f, File { fetched: true, .. }))
@@ -665,6 +690,15 @@ impl State {
             Actor::Press { view } => format!("{view}: pressed a button: {what}"),
             _ => what,
         };
+        // Pulling a map along takes many steps, and only where it ends matters.
+        if let (Body::MapMoved { name, map, .. }, Some(last)) = (&ev.body, self.acts.back_mut()) {
+            let same = |what: &str| what.split_once(" moved to ").map(|w| w.0) == Some(&*format!("{name}: {}", if map == "map" { "the map" } else { map }));
+            if same(&last.what) && last.changed.is_empty() {
+                (last.at, last.what) = (ev.at, what);
+                last.events = [self.events].into();
+                return;
+            }
+        }
         let mut act = Act { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
         act.add(changed);
         self.acts.push_back(act);
@@ -813,6 +847,7 @@ impl State {
                     event: self.events,
                     ticked: ev.at,
                     size: 0,
+                    maps: self.views.get(name).map(|v| v.maps.clone()).unwrap_or_default(),
                     data: Value::Null,
                 };
                 view.measure();
@@ -895,6 +930,17 @@ impl State {
                 for s in self.screens.values_mut().filter(|s| s.open.as_ref() == Some(name)) {
                     s.open = None;
                 }
+            }
+            Body::MapMoved { name, map, to, home } => {
+                self.change_view(name, |v| {
+                    // The names of maps that are gone don't pile up.
+                    if v.maps.len() >= MAPS_KEPT && !v.maps.contains_key(map) {
+                        v.maps.clear();
+                    }
+                    v.maps.insert(map.clone(), (*to, *home));
+                    v.measure();
+                });
+                self.signal(json!({"type": "map", "name": name, "map": map, "center": to.center, "zoom": to.zoom}));
             }
             Body::ThemeChanged { name } => {
                 self.theme = name.clone();
@@ -1410,6 +1456,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),

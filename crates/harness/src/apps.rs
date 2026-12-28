@@ -1,5 +1,5 @@
 //! Apps as an agent sees them.
-use crate::state::{cut, Live, State};
+use crate::{state::{cut, Live, State, View}, types::Look};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{buttons, Program};
+use fos_ui::Node;
 use fos_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
@@ -14,7 +15,9 @@ use fos_json::{json, Value};
 pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
     if !v.is_app() {
-        return json!({"tree": v.tree});
+        let mut out = json!({"tree": v.tree});
+        maps(v, &v.tree, &mut out);
+        return out;
     }
     let mut vars = v.vars.clone();
     if v.vars.to_string().len() > most {
@@ -34,6 +37,7 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     match Program::new(&v.code, v.born, &host).and_then(|p| p.view(&v.vars, &host)) {
         Ok(tree) => {
             out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
+            maps(v, &tree, &mut out);
             // So that an agent sees when all that a page says is that something went wrong.
             let mut said = Vec::new();
             words(&fos_json::to_value(&tree), &mut said);
@@ -45,6 +49,16 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
         out["error"] = e.as_str().into();
     }
     out
+}
+
+/// Where its maps look now, whoever moved them.
+pub(crate) fn maps(v: &View, tree: &Node, out: &mut Value) {
+    tree.walk(&mut |n| {
+        if let Node::Map(m) = n {
+            let look = Look::from(v.moved(m).unwrap_or_else(|| m.says()));
+            out["maps"][m.id()] = json!(look);
+        }
+    });
 }
 
 /// What a tree says, from top to bottom.

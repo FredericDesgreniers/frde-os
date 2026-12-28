@@ -1,4 +1,4 @@
-use crate::{draw::CURVE, icon_names, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
+use crate::{draw::CURVE, icon_names, Map, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
@@ -10,6 +10,8 @@ pub const MAX_TEXT: usize = 512 << 10;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
+/// Each is a large picture of its own.
+const MAX_MAPS: usize = 4;
 /// Largest canvas side and coordinate, in pixels.
 const MAX_SIDE: i32 = 4000;
 /// How wide a page gets on a large screen, and how wide one can ask to be.
@@ -179,6 +181,8 @@ pub enum Node {
         #[json(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
+    /// Streets and places, with what someone puts on them.
+    Map(Box<Map>),
     Files,
     Timers,
     File { path: String },
@@ -234,10 +238,18 @@ struct Count {
     text: usize,
     nodes: usize,
     points: usize,
+    maps: Vec<String>,
 }
 
 /// Called with an action, the form, and the place pressed.
-type Press<'a> = &'a mut dyn FnMut(&Value, Value, Option<(i32, i32)>);
+type Press<'a> = &'a mut dyn FnMut(&Value, Value, Option<At>);
+
+/// Where something was pressed: how far across and down a canvas, or at which latitude and longitude of a map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    Canvas(i32, i32),
+    Map(f64, f64),
+}
 
 impl Node {
     pub fn text(text: impl Into<String>, tone: Tone) -> Node {
@@ -330,7 +342,14 @@ impl Node {
         });
         self.walk(&mut |n| match n {
             Node::Canvas { action, width, height, .. } if !action.is_null() => {
-                visit(action, Value::Null, Some((width / 2, height / 2)))
+                visit(action, Value::Null, Some(At::Canvas(width / 2, height / 2)))
+            }
+            Node::Map(m) => {
+                let spot = m.says();
+                if !m.action.is_null() {
+                    visit(&m.action, Value::Null, Some(At::Map(spot.lat, spot.lon)));
+                }
+                m.presses().for_each(|(_, action)| visit(action, Value::Object(form.clone()), None));
             }
             n => {
                 if let Some((_, action)) = n.press() {
@@ -374,6 +393,7 @@ impl Node {
             Node::Card { children, .. } => children.iter().map(Node::wants).max().unwrap_or(0) + 32,
             Node::Row { children } => children.iter().map(|c| c.wants() + 12).sum(),
             Node::Canvas { width, .. } => *width,
+            Node::Map(_) => PAGE,
             // About as wide as its text, which is close enough here.
             Node::Button { label, .. } | Node::Badge { text: label, .. } => (label.chars().count() as i32 * 9 + 28).min(400),
             _ => 130,
@@ -408,6 +428,10 @@ impl Node {
                 *self = Node::text(format!("{label} {value}"), Tone::Muted)
             }
             Node::Canvas { action, .. } => *action = Value::Null,
+            Node::Map(m) => {
+                (m.fixed, m.action) = (true, Value::Null);
+                m.markers.iter_mut().for_each(|m| m.action = Value::Null);
+            }
             // By name, so that a new component has to be thought about here.
             Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
@@ -523,10 +547,20 @@ impl Node {
                     return err(format!("the paths of a canvas can have at most {MAX_SHAPES} points"));
                 }
                 count.points += shapes.iter().map(Shape::points).sum::<usize>();
-                if count.points > MAX_POINTS {
-                    return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc has up to 181, and a smooth path 8 for each of its own"));
-                }
                 shapes.iter().filter_map(|s| s.text.as_ref()).for_each(add);
+            }
+            Node::Map(m) => {
+                m.check(&|what, c| color(what, c).map_err(|e| e.0), action_ok).map_err(TreeError)?;
+                count.nodes += m.markers.len();
+                count.points += m.count();
+                if count.maps.iter().any(|n| n == m.id()) {
+                    return err(format!("two maps are called \"{}\": give each a `name` of its own", m.id()));
+                }
+                count.maps.push(m.id().into());
+                if count.maps.len() > MAX_MAPS {
+                    return err(format!("a view can have at most {MAX_MAPS} maps"));
+                }
+                m.markers.iter().for_each(|m| add(&m.label));
             }
             Node::File { path } => add(path),
             Node::Divider | Node::Files | Node::Timers => {}
@@ -534,6 +568,9 @@ impl Node {
         count.text += text.get();
         if count.text > MAX_TEXT {
             return err(format!("a page can show at most {} KB of text at once: show a part, with buttons for the rest", MAX_TEXT >> 10));
+        }
+        if count.points > MAX_POINTS {
+            return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc or a circle on a map has up to 181, and a smooth path 8 for each of its own"));
         }
         if count.nodes > MAX_NODES {
             return err(format!("a page can show at most {MAX_NODES} things at once: show a part, with buttons for the rest"));

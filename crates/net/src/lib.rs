@@ -256,7 +256,7 @@ impl Job {
     }
 
     fn redirect(&mut self, r: Response) -> Result<Option<Response>, String> {
-        let to = r.header("location").filter(|_| self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
+        let to = r.header("location").filter(|_| !self.request.only_here && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
         let Some(to) = to else { return Ok(Some(r)) };
         self.redirects += 1;
         if self.redirects > MAX_REDIRECTS {
