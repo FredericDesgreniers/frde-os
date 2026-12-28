@@ -558,7 +558,10 @@ impl<D: BlockDevice> Log<D> {
                 place = Some((self.place(tier, pos), to_end.min(self.history_free(tier) - skip)));
             }
         }
-        let Some((block, left)) = place else { return Ok(true) };
+        let Some((block, left)) = place else {
+            (0..TIERS).try_for_each(|tier| self.clear_gap(tier))?;
+            return Ok(true);
+        };
         let n = left.min(PIECE);
         let mut b = vec![0u8; n as usize * BLOCK];
         for m in 0..2 {
@@ -572,6 +575,24 @@ impl<D: BlockDevice> Log<D> {
         }
         wipe.from = from + n;
         Ok(false)
+    }
+
+    /// Where a record didn't fit before the end of a ring, only the first block of the gap
+    /// says so. It counts as used, but the rest of it is still what was there before.
+    fn clear_gap(&mut self, tier: usize) -> Result<(), AppendError> {
+        let (r, len) = (self.history.now.rings[tier], self.layout.tiers[tier]);
+        let end = r.head - r.head % len.max(1);
+        let Some(gap) = (r.tail..end).rev().find_map(|pos| self.entry(tier, pos)).filter(|e| e.kind == Kind::Pad && e.blocks > 1) else { return Ok(()) };
+        let mut b = vec![0u8; gap.bytes() - BLOCK];
+        for m in 0..2 {
+            let place = self.place(tier, gap.pos) + 1 + m * self.layout.mirror;
+            if self.dev.read(place, &mut b).is_err() || b.iter().any(|x| *x != 0) {
+                b.fill(0);
+                self.failed |= self.dev.write(place, &b).is_err();
+                self.flush()?;
+            }
+        }
+        Ok(())
     }
 
     /// The last readable record before a position, when the pointers there are damaged.

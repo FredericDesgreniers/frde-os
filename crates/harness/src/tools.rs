@@ -7,7 +7,7 @@
 use crate::{
     apps::{describe, explain},
     model::parse_command,
-    state::{clip, cut, Live, State},
+    state::{clip, cut, Live, State, ANY},
     types::*,
 };
 use alloc::{
@@ -205,8 +205,14 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
     }
 }
 
-/// A command as the model gave it, without its long parts: those are in files.
-pub fn brief(command: &Value) -> String {
+/// A command as it was given, without its long parts: those are in files. What it says
+/// may be from the files that it names, so this notes them. One that isn't there may have
+/// been until now, and its name may be words from another, so then it may be any.
+pub fn brief(command: &Value, host: &Noting) -> String {
+    for name in ["path", "to", "file", "save"].iter().filter_map(|k| command.get(k)).filter(|n| !n.is_null()) {
+        let known = name.as_str().filter(|n| host.live.0.files.contains_key(*n));
+        host.quoted.borrow_mut().insert(known.unwrap_or(ANY).into());
+    }
     // Written as it goes, so that how large the rest is doesn't matter.
     fn short(v: &Value, out: &mut Start) -> core::fmt::Result {
         let text = |out: &mut Start, s: &str| match s.len() > 240 {
@@ -329,7 +335,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
     let more = |_| "there is too much to tell about this: give fewer inputs".to_string();
     let (mut app, did) = App::start(code, saved, host)?;
     write!(out, "- it starts.").map_err(more)?;
-    tell(&did.commands, &did.printed, out).map_err(more)?;
+    tell(host, &did.commands, &did.printed, out).map_err(more)?;
     let start = host.steps.get();
     for trial in inputs {
         let (input, times) = trial.input()?;
@@ -350,17 +356,21 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         if let Some(answer) = answer {
             write!(out, " It answers {}.", fos_app::start(&answer, 4000)).map_err(more)?;
         }
-        tell(&commands, &printed, out).map_err(more)?;
+        tell(host, &commands, &printed, out).map_err(more)?;
     }
     let shown = app.view(host)?;
     write!(out, "\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000)).map_err(more)?;
     Ok(())
 }
 
-fn tell(commands: &[Value], printed: &str, out: &mut Start) -> core::fmt::Result {
+fn tell(host: &Noting, commands: &[Value], printed: &str, out: &mut Start) -> core::fmt::Result {
     for c in commands {
-        let wrong = parse_command(c).err().map_or(String::new(), |e| format!(", which isn't right: {e}"));
-        write!(out, " It gives {}{wrong}.", brief(c))?;
+        let wrong = parse_command(c).err().map_or(String::new(), |e| {
+            // It may name a file where no name should be.
+            host.quoted.borrow_mut().insert(ANY.into());
+            format!(", which isn't right: {e}")
+        });
+        write!(out, " It gives {}{wrong}.", brief(c, host))?;
     }
     if !printed.is_empty() {
         write!(out, " It prints: {}", printed.trim_end())?;

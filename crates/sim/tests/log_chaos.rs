@@ -622,6 +622,38 @@ fn dropped_history_is_cleared_too() {
     }
 }
 
+/// A record that doesn't fit before the end of a ring leaves a gap there, which counts
+/// as used. What was in it before has to go too.
+#[test]
+fn gaps_in_history_are_cleared_too() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut rng = Rng::new(1);
+    // Nothing that gets smaller, so that it takes this many blocks.
+    let mut large = |blocks: usize| (0..blocks * BLOCK - 1000).map(|_| rng.below(256) as u8).collect::<Vec<_>>();
+    let mut secret = large(3);
+    let at = secret.len() - 20;
+    secret[at..at + 6].copy_from_slice(b"secret");
+    let len = log.history_size(0);
+    // Goes on until three blocks before the end, and gives up what is there.
+    let near_end = |log: &mut Log<SimDisk>| {
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+    };
+    near_end(&mut log);
+    assert_eq!(log.put_history(0, note, &Packed::of(&secret)).unwrap(), Some(len - 3));
+    log.drop_history(0, u64::MAX);
+    log.commit_history().unwrap();
+    near_end(&mut log);
+    assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(2 * len));
+    let mut wipe = Wipe::default();
+    assert!(log.device().holds("secret"));
+    while !log.wipe_unused(&mut wipe).unwrap() {}
+    assert!(!log.device().holds("secret"));
+    assert!(log.history_from(0, 0).is_some_and(|e| e.pos == 2 * len && log.content(&e).is_some()));
+}
+
 /// Until it works, as a page does.
 fn reopen(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
     loop {

@@ -242,6 +242,27 @@ without = "serde_json::from_str(body).map_err(|e| { let _ = wrong; alloc::format
 test = "crates/sim/tests/tools.rs a_wrong_reply_is_not_quoted"
 
 [[rule]]
+rule = "What is left in a gap of history is cleared too"
+file = "crates/log/src/history.rs"
+code = "(0..TIERS).try_for_each(|tier| self.clear_gap(tier))?;"
+without = ""
+test = "crates/sim/tests/log_chaos.rs gaps_in_history_are_cleared_too"
+
+[[rule]]
+rule = "Whatever writes a command down notes the files that it names"
+file = "crates/harness/src/tools.rs"
+code = "host.quoted.borrow_mut().insert(known.unwrap_or(ANY).into());"
+without = "let _ = known;"
+test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
+
+[[rule]]
+rule = "A command of a script that can't be read may quote any file"
+file = "crates/harness/src/runtime.rs"
+code = "self.quoted.borrow_mut().insert(ANY.into());"
+without = ""
+test = "crates/sim/tests/tools.rs erasing_a_file_takes_every_quote_along"
+
+[[rule]]
 rule = "An erased file leaves every result in the log that quotes it"
 file = "crates/harness/src/archive.rs"
 code = "old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found)"

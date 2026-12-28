@@ -590,6 +590,11 @@ impl<D: BlockDevice> Runtime<D> {
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
             Err(reason) => {
+                // It may name a file where no name should be. Only the code of the script shows
+                // which, and that isn't kept.
+                if self.scripting {
+                    self.quoted.borrow_mut().insert(ANY.into());
+                }
                 let reason = format!("invalid command: {reason}");
                 // Keep the evidence, but don't let junk fill the log.
                 self.reject(actor, &fos_app::start(command, 400), reason)
@@ -690,7 +695,7 @@ impl<D: BlockDevice> Runtime<D> {
                 Outcome::Done(what) => format!("\n- {}", clip(&what)),
                 Outcome::Rejected(why) => {
                     rejected += 1;
-                    format!("\n- {}: rejected, {}", clip(&tools::brief(c)), cut(&why, 300))
+                    format!("\n- {}: rejected, {}", clip(&tools::brief(c, &self.host())), cut(&why, 300))
                 }
             };
         }
@@ -1540,7 +1545,8 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    self.result(&by, turn, tools::brief(c), text, before);
+                    let did = tools::brief(c, &self.host());
+                    self.result(&by, turn, did, text, before);
                 }
                 if reply.commands.len() > MAX_COMMANDS {
                     done = false;

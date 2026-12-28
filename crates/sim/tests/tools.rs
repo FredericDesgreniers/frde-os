@@ -310,6 +310,7 @@ fn a_wrong_reply_is_not_quoted() {
 /// Whatever quoted a file goes when the file is erased.
 #[test]
 fn erasing_a_file_takes_every_quote_along() {
+    // No name here may be in every command, such as `code`, or that would hide a miss too.
     // Every way to quote one, by itself, so that no other hides a miss.
     let long = " ".repeat(300);
     let ways = json!([
@@ -322,8 +323,8 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "run", "code": "throw read('diary')"}],
         // The file is itself the code, or a part of it.
         [{"do": "run", "file": "diary"}],
-        [{"do": "run", "code": "import {a} from './code'; print(a)"}],
-        [{"do": "app.try", "code": "import {a} from './code'; function view() { return a }"}],
+        [{"do": "run", "code": "import {a} from './part'; print(a)"}],
+        [{"do": "app.try", "code": "import {a} from './part'; function view() { return a }"}],
         // Commands of a script, which a script may also refuse.
         [{"do": "run", "code": "os({do: 'app.try', code: \"print(read('diary')); function view() { return 'x' }\"}); os({do: 'file.edit', path: 'diary', old: 'zz', new: 'xyzzy4'})"}],
         [{"do": "run", "code": format!("const t = 'xyzzy5';{long} os({{do: 'file.write', path: 'diary', content: t}})")}],
@@ -346,18 +347,26 @@ fn erasing_a_file_takes_every_quote_along() {
         [{"do": "view.save", "name": "R", "code": "const actions = {look: {about: 'look', run() { return read('diary') }}}"}, {"do": "app.run", "name": "R", "action": "look"}],
         // The agent says it in its own words, in something that isn't right.
         [{"do": "file.read", "path": "diary"}, {"do": "file.edit", "path": "diary", "old": "dear xyzzy"}, {"do": "file.edit", "path": "diary", "old": 1, "xyzzy": 2}],
+        // Commands that are wrong or too much, from code that is too long to keep.
+        [{"do": "run", "code": format!("const t = 'xyzzy7';{long} os({{do: 'file.edit', path: 'diary', old: t}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzy8';{long} os({{do: 'file.write', path: 'diary', content: [t]}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzy9';{long} os({{do: 'file.edit', name: 'diary', old: t}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzya';{long} for (let i = 0; i < 6; i++) os({{do: 'history.find', text: 'q'}}); os({{do: 'file.edit', path: 'diary', old: t, new: ''}})")}],
+        [{"do": "run", "code": format!("const t = 'xyzzyb';{long} os({{do: 'file.delete', path: 'diary'}}); os({{do: 'file.edit', path: 'diary', old: t, new: ''}})")}],
+        [{"do": "app.try", "code": format!("const t = 'xyzzyc';{long} os({{do: 'file.edit', path: 'diary', old: t}}); function view() {{ return ['x'] }}")}],
+        [{"do": "app.try", "code": format!("const t = 'xyzzyd';{long} os({{do: 'file.edit', path: 'diary', old: t, new: ''}}); function view() {{ return ['x'] }}")}],
         // Code that failed was kept in a file, and that's the one to erase.
         [{"do": "view.save", "name": "Hi", "code": "throw 'xyzzy'"}],
     ]);
     // A file may also look as if it was erased already.
     let diaries = ["dear xyzzy\nmore", "(this quoted a file that was erased)\ndear xyzzy"];
     for (way, diary) in ways.as_array().unwrap().iter().flat_map(|w| diaries.map(|d| (w, d))) {
-        let mut d = Desk::new(&[("diary", diary), ("code", "export const a = 'xyzzy'")]);
+        let mut d = Desk::new(&[("diary", diary), ("part", "export const a = 'xyzzy'")]);
         d.step(way.clone());
         if !way.to_string().contains("file.erase") {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
         }
-        d.step(json!([{"do": "file.erase", "path": "code"}, {"do": "file.erase", "path": "apps/Hi.js"}]));
+        d.step(json!([{"do": "file.erase", "path": "part"}, {"do": "file.erase", "path": "apps/Hi.js"}]));
         assert!(!d.call.request.to_string().contains("xyzzy"), "{way}");
         let left = serde_json::to_string(d.rt.state()).unwrap();
         assert!(!left.contains("xyzzy"), "{way}: {left}");
