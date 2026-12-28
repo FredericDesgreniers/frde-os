@@ -308,6 +308,13 @@ without = "its(e)"
 test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
 
 [[rule]]
+rule = "What the agent asked for last is still wanted when it's done"
+file = "crates/harness/src/state.rs"
+code = "t.wanted && error.is_none()"
+without = "false"
+test = "crates/sim/tests/browser.rs what_a_finished_turn_wanted_still_waits"
+
+[[rule]]
 rule = "An app that is gone asks for no account"
 file = "crates/harness/src/state.rs"
 code = "!self.views.contains_key(name)"

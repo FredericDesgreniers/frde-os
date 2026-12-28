@@ -207,7 +207,7 @@ pub struct Effect {
     /// The turn that it's part of, also when that is over.
     #[serde(default)]
     pub asker: Option<u64>,
-    /// The person did something in an app that led to it. An app that works by itself never bothers anyone.
+    /// The person did something in an app that led to it, or a turn of theirs did that is over. An app that works by itself never bothers anyone.
     #[serde(default)]
     pub wanted: bool,
 }
@@ -646,6 +646,10 @@ impl State {
             Body::TurnFeedback { turn, text } => self.feed(*turn, text.clone()),
             Body::TurnEnded { turn, error } => {
                 if let Some(t) = self.turns.remove(turn) {
+                    if t.wanted && error.is_none() {
+                        // It's done, and the person still wants what it asked for last.
+                        self.effects.values_mut().filter(|e| e.waiter() == Some(*turn)).for_each(|e| e.wanted = true);
+                    }
                     self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did });
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();

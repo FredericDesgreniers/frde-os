@@ -941,6 +941,48 @@ fn not_now_is_the_end_of_it() {
     }
 }
 
+/// The agent often says that it's done with the same commands that need the account. The question
+/// still comes, and either answer still counts.
+#[test]
+fn what_a_finished_turn_wanted_still_waits() {
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    for (installs, yes) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut p = Page::new(4);
+        if !installs {
+            // It's there from before there was a way to connect.
+            p.ask("/install Calendar");
+            p.run(30);
+        }
+        p.event(Event::CanConnect, b"").unwrap();
+        p.ask("get my calendar");
+        while p.waiting.is_empty() {
+            p.step().unwrap();
+        }
+        let (id, _) = p.waiting.remove(0);
+        let command = if installs { json!({"do": "app.install", "name": "Calendar"}) } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
+        let reply = json!({"say": "", "done": true, "commands": [command]}).to_string();
+        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        (0..60).for_each(|_| p.step().unwrap());
+        assert!(p.m().state().turns.is_empty() && p.waiting.is_empty() && p.shows("Connect Google"), "{installs} {yes}");
+        if yes {
+            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+        } else {
+            p.press("Not now");
+        }
+        for _ in 0..60 {
+            p.step().unwrap();
+            for (id, r) in std::mem::take(&mut p.waiting) {
+                let body = google.answer(&r.url).1;
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+            }
+        }
+        assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty());
+        assert_eq!(p.m().state().files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), yes);
+        assert_eq!(calendar_error(&mut p).contains("not now"), !yes);
+    }
+}
+
 /// When an app shares the agent's request by looking again by itself, stopping the agent still ends the question.
 #[test]
 fn what_only_the_agent_wanted_ends_with_it() {
