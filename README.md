@@ -2,118 +2,68 @@
 
 # frde_os
 
-An operating system built around a harness: a single path for every change to your
-files, timers, screens and apps. Whoever gives a command, it's checked, saved to
-one durable log, and carried out the same way.
+**One computer, for you and your agent.**
 
-The harness can also be used by an LLM. You then ask for something, and it answers
-with a screen or a small app that runs on your machine. It sees and changes the
-same things as you, in the same way.
+frde_os is an operating system written from scratch in Rust, including the kernel. You
+and an LLM agent use it at the same time, with the same files, the same apps and the same
+undo history. It comes with very few apps, because the agent writes them when you ask.
 
-## How it works
+[Try it in your browser](https://frde.me/os).
 
-```text
-you, apps, the agent → command → events → flushed to disk ─┬→ state → screen
-                                   ▲                       └→ effects
-                                   └────────── results ───────┘
-```
+![Connect Four, just won by the agent with yellow. Above the prompt it says "Playing yellow in column 4 to complete the diagonal from the bottom-left corner", with a button to undo that](docs/pictures/hero.webp)
 
-- **The log is the system.** Whatever changes the system is an event in a durable
-  log. All state is a reduction of it: files, chats, timers, and the variables
-  inside apps. A restart loads the last snapshot, replays the events after it, and
-  continues where it was.
-- **The past is kept.** Older events move to a compressed history on the same
-  disk. You and the agent can look at any past moment, search it, and bring a file,
-  an app or everything back as it was. When the disk is full, the oldest goes first.
-- **Durable first.** An event is flushed to disk before anything goes out into the
-  world. The log is checksummed and kept in two mirrors, and a damaged one is
-  repaired from the other.
-- **One path for everyone.** You, an app and the agent all give the same commands,
-  and the agent can read and change everything you can. Every event records who
-  caused it and what led to it, also when an answer from the web comes much later.
-- **Effects are explicit.** A model call, message or web request is logged before
-  it starts and again when it ends. If a message or a POST is interrupted, the
-  system says so, and you or the agent decide whether to send it again.
-- **The agent answers with software.** A reply can be a screen, or a small app
-  written on the spot. The app runs by itself, reacts to keys, clicks and events,
-  and keeps its variables in the log like everything else.
-- **It extends itself.** An app can also work in the background, talk to outside
-  services such as your calendar, and offer actions that the agent uses from then
-  on. The agent writes and changes these too. It never sees your keys.
+The agent wrote this game, then played it and won. It drops its pieces on the same board
+you do, and Undo takes a move back.
 
-## Agents scale with verification
+## More examples
 
-A model is probabilistic. A better one is wrong less often, but still sometimes,
-and at moments you can't predict. So the quality of what agents build depends on
-how much of everything around them can be checked by a machine.
-
-This repo takes that as far as it can, in two places: around the agents that
-write the OS, and around the agent that runs inside it.
-
-### The agents that write it
-
-The kernel hands disk, network, clock and model to the other layers. A test hands
-them a simulated world, and runs the same code that boots on the machine.
-
-| Technique | Here |
+| Earthquakes of the past day | The space station, right now |
 |---|---|
-| **Deterministic simulation** | Whole-system runs simulate disk, network, clock, user and model from one seed. `SEED=n` replays a failure exactly. |
-| **Chaos engineering** | Random runs with power cuts, disk errors, lost and damaged packets, pulled cables, and a clock that jumps back. |
-| **Crash consistency testing** | A disk workload is repeated with the power cut at every single write and flush, and sometimes again during recovery. |
-| **Fuzzing** | Corrupted disks, altered packets with valid checksums, broken model replies, random UI trees, keys and clicks. |
-| **Property-based testing** | Tests state rules that hold for every seed: a saved event is never lost, a message is never sent twice, a view never draws outside its area. |
-| **Interoperability testing** | Our TCP talks to smoltcp, and our TLS setup to ones built on ring and AWS-LC. |
-| **Fault injection on real boots** | QEMU boots the actual image, then gets killed mid-write, given a damaged disk, or made to panic. |
-| **Rules taken out** | The most important rules are taken out of the code one at a time, and a test has to notice each time. |
-| **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
-| **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
-| **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
-| **Evals** | Real models get 55 everyday requests, scored by what the system did and what the agent said. |
+| ![A world map with the earthquakes of the past day, while the agent is working on "Tell me when there is one of 6 or stronger"](docs/pictures/quakes.webp) | ![A map with the space station east of Japan, the path it flew, its speed and its height](docs/pictures/iss.webp) |
+| Live from the USGS. Here the agent is adding an alert for magnitude 6 and up. | Its position is updated every 5 seconds, and the line is the path it flew. |
 
-### The agent inside it
+| A bike ride through Amsterdam | Home |
+|---|---|
+| ![A map of Amsterdam with a cycling route from Centraal to the Rijksmuseum](docs/pictures/maps.webp) | ![Home, with Connect Four, Earthquakes, Maps and Space Station, and the system's own pages](docs/pictures/home.webp) |
+| Maps is one of the few apps that we wrote. The agent looked up this route in it. | Everything the agent makes stays here. Apps keep their data, and can keep working when they're closed. |
 
-The system checks every action of the model before carrying it out:
+## How it's designed
 
-- **Validation.** Every command and screen is checked before it does anything. What
-  is rejected goes back to the model with the reason, so that it can correct itself.
-- **Seeing the result.** A request isn't over until the agent has seen what its app made of
-  the answers it waited for. What is too long to show at once is kept whole, and it can read on.
-- **Atomic steps.** Each step of the agent is saved whole or not at all.
-- **Sandboxed, metered code.** Apps run in our own interpreter, with limits on
-  steps and memory. New code is tried on a copy first, and if it fails, the old
-  version stays.
+**You and the agent have the same controls.** Whatever you can press, type or open, the
+agent can too, and there are no permission prompts. The prompt is on every screen, and
+turns amber while the agent works.
 
-## The layers
+**Every change is an event in one log.** Your files, the timers and the variables inside
+each app are all computed from that log, and each event says whether you, the agent or an
+app caused it. After a power cut, the system reads the log and carries on.
 
-A layer uses only what is below it.
+**You can go back.** Drag the line in History to see an app as it was,
+then restore that app or the whole system.
 
-```text
-kernel      hardware and the main loop, or `web` in a browser
-link        screens elsewhere that show the same machine
-shell       the screen              effects    requests to the outside world
-harness     commands, events, state
-app         the language of apps
-ui          components
-map         where things are        log        the disk        net    the network
-json        reading and writing JSON, with a derive in `json-derive`
-```
+<p align="center"><img src="docs/pictures/history.webp" width="720" alt="History, with a line to drag and the game of Connect Four as it was a few moves earlier"></p>
 
-One more, `t3`, runs next to the machine and not in it: it speaks with
-[T3 Code](docs/reference.md#your-threads-in-t3-code), whose sign-in has to stay outside.
+**The agent's code is tested before it's used.** A new version of an app first runs on a
+copy. If it fails, the agent gets the error and you keep the version you had.
 
-Each one starts with a contract, where an agent will read it before editing. This
-is the one of `net`:
+**All screens are made from the same parts.** An app the agent wrote a minute ago looks
+like the rest of the system, and fits on a phone.
 
-```rust
-//! Owns: protocols, from frames to HTTPS, whether a failed request may have arrived, and turning an answer into text.
-//! Never: knows about effects, agents or devices, or repeats a request that may change something.
-//! Instead: effects go in `effects`, retries in `harness`, the card in `kernel`.
-//! Distrusts: everything that arrives: packets, names, certificates and answers.
-```
+<p align="center"><img src="docs/pictures/phone.webp" width="720" alt="Home, Connect Four and the space station on a phone"></p>
 
-The compiler and `./os check` enforce the part that can be written as a rule. For
-the rest, a fresh agent reviews the diff and has to quote the line that was
-broken. A problem that shows up in two reviews becomes a check, a test or a type.
+## What's in it
+
+- Files, timers, web requests, and apps that run in the background.
+- Maps, with search and routes.
+- Your Google Calendar and Gmail, read-only.
+- Threads, to follow and steer your coding agents in [T3 Code](https://t3.codes).
+- Extensions, which give the agent new abilities. It can write those itself.
+- The same machine on your other devices, through a browser.
+- Light and dark themes, full keyboard control, and screen reader support in the browser.
+
+## Under the hood
+
+[How it's built](docs/architecture.md) explains the layers, the log, and how the tests
+simulate a whole machine, power cuts included.
 
 ## Try it
 
@@ -121,7 +71,7 @@ The quickest way is [frde.me/os](https://frde.me/os), which runs it in your brow
 A web page takes the place of the kernel there, and the rest is the same code.
 
 To boot the real thing, you need Linux, `qemu-system-x86`, `ovmf`, a C compiler
-for the tests, Rust through `rustup`, and `cargo install --locked cargo-deny`.
+for the tests, Rust through `rustup`, `bun`, and `cargo install --locked cargo-deny`.
 
 ```sh
 ./os run      # boot in a QEMU window, or in your browser if there is no display
@@ -138,8 +88,10 @@ reads, and the open app.
 ## Status
 
 An early experiment that runs in QEMU. The agent has full access to everything in
-it, so keep important data elsewhere. The [reference](docs/reference.md) has more
-on running it, apps, the guarantees that the tests enforce, and the main limits.
+it, so keep important data elsewhere.
+
+The [reference](docs/reference.md) has more on running it, writing apps, and what
+the tests guarantee.
 
 ## License
 
