@@ -1224,7 +1224,7 @@ mod tests {
     /// What passes the checks can still add up to more than a number holds.
     #[test]
     fn the_largest_numbers_fit() {
-        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); 1100], "size": 64});
+        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); crate::MAX_TEXT / 4000], "size": 64});
         let line = json!({"type": "canvas", "width": 1, "height": 9, "stretch": true, "shapes": [{"line": [-10000, -10000, 10000, 10000], "color": "red"}]});
         let shares = json!(["1fr", {"count": 399, "size": "100fr"}]);
         for v in [
