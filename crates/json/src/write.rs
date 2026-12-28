@@ -7,6 +7,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+use core::fmt;
 
 /// Something that can be written as JSON, which never fails.
 pub trait ToJson {
@@ -231,6 +232,62 @@ fn quote(s: &str, out: &mut String) {
     }
     out.push_str(left);
     out.push('"');
+}
+
+/// The same text as `to_string`, but never much of it at once, so that whoever only counts
+/// it or wants its start needs no room for the rest. The last piece is left in `out`.
+pub(crate) fn in_pieces(v: &Value, out: &mut String, to: &mut impl fmt::Write) -> fmt::Result {
+    const PIECE: usize = 4096;
+    let key = |k: &str, out: &mut String, to: &mut dyn fmt::Write| {
+        out.push('"');
+        let mut left = k;
+        while !left.is_empty() {
+            let (piece, rest) = left.split_at(left.floor_char_boundary(PIECE));
+            let start = out.len();
+            quote(piece, out);
+            // Without the quotes around this piece.
+            out.pop();
+            out.remove(start);
+            left = rest;
+            if out.len() >= PIECE {
+                to.write_str(out)?;
+                out.clear();
+            }
+        }
+        out.push('"');
+        Ok(())
+    };
+    match v {
+        Value::String(s) => return key(s, out, to),
+        Value::Array(all) => {
+            out.push('[');
+            for (n, v) in all.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                in_pieces(v, out, to)?;
+            }
+            out.push(']');
+        }
+        Value::Object(all) => {
+            out.push('{');
+            for (n, (k, v)) in all.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                key(k, out, to)?;
+                out.push(':');
+                in_pieces(v, out, to)?;
+            }
+            out.push('}');
+        }
+        small => small.write(&mut *out),
+    }
+    if out.len() >= PIECE {
+        to.write_str(out)?;
+        out.clear();
+    }
+    Ok(())
 }
 
 /// JSON without spaces, with line breaks and two spaces for each level.

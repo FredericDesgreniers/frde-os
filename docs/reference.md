@@ -46,8 +46,8 @@ and a real model drives it. Ask for anything: `make a morning dashboard`, `what'
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
-yourself (what you pressed and typed in apps, and what it changed), the start of each file, whole
-files and pages that it reads, the open app or view with its variables, timers,
+yourself (what you pressed and typed in apps, and what it changed), the start of the 20 files that changed last, the names of others, what it reads
+of files and pages, the open app or view with its variables, timers,
 and messages and web requests that aren't settled. We only use services there with
 zero data retention. Some of those still keep what looks like abuse. With your Google account
 connected, that includes the events and mails that it looks up, or that are on screen.
@@ -150,7 +150,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 55 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 60 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -433,7 +433,8 @@ function view() {
 
 An app is a reduction of the log and holds nothing itself. For each key, press,
 tick or system event, the harness loads the app's variables, runs the code once,
-and writes one event with the input and what it changed. Commands the app gives
+and writes one event with the input and what it changed. Of a request that was made
+from a file, the answer is left out, because it may repeat the file. Commands the app gives
 are in the same batch, so a power cut leaves all of it or nothing. The screen
 runs `view()`, which can't change anything.
 
@@ -456,6 +457,13 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Ticks are written together every quarter of a second, so a power cut can take
   back that much of an app's own motion. What you or an agent do is written at once.
 - What's typed into a field becomes an event when a button is pressed, not letter by letter.
+- Larger apps are made of files, such as `apps/snake/main.js`, which import from each
+  other. `view.save` with a `file` puts them together into one piece of code, so
+  the files are a draft: the app stays as it was until it's saved again, and needs
+  none of them to run. An error names the file and its own line. There can be any number of
+  them, but they can't import each other over 64 deep.
+- All that an app gives for one input, or answers, can take 16 MB of memory together.
+  Names and descriptions of its actions can have 64 KiB, because an agent sees them in every step.
 - An app's variables and files can take all the storage there is. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
@@ -562,9 +570,11 @@ any moment in it can be looked at and brought back:
   `history.read` and `history.find`.
 - Going back is a new event, so History can take that back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
-  where an agent read it. Copies elsewhere stay, such as in the chat, in other
-  files, under a name it had before, in what an app kept of it or answered with, and in
-  what was sent to a model.
+  where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
+  files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model, a site or a person.
+  What was still on its way when you erased it, such as the model's next step or the answer of a site, is cleaned as it arrives,
+  and isn't saved to a file. What code of the agent printed or answered goes too, if the
+  request had seen the file, because nobody can tell where it had its words from.
 
 How it works: history is three rings on each copy of the disk. Records are
 compressed, and a whole state is kept now and then, so any moment is a few dozen
@@ -660,17 +670,37 @@ For other apps, the addresses are:
 Nothing an agent may do has a limit on size, apart from the storage. Only what the model is
 shown at once is limited, and then it's told how much there is and how to see the rest.
 
-- `file.read` shows 32 thousand characters, or up to 64 with `length`, starting at `from`. `file.find` with a
-  `path` gives each place in that file, and `file.edit` changes one piece of it.
-- An answer from the web that is longer than that is kept whole in a file under `web/`, and the agent sees its start.
-  When something else needs the room, the oldest of these go first. One that is renamed or changed stays.
+Files and results:
+
+- `file.read` shows 32 thousand characters, or up to 64 with `length`, starting at `from` or at a `line`.
+  `file.find` searches files and apps by line, 100 at a time, and with the `path` of a file it gives each
+  place in it. `file.list` lists a folder, and `file.edit` changes one piece of a file.
+- `view.read` and `history.read` read on in the same way, and `view.read` can `save` all of it in a file.
+- An answer from the web or of an app that is longer than 32 thousand characters is kept whole in a file
+  under `web/`, and the agent sees its start. When something else needs the room, the oldest of these go
+  first. One that is renamed or changed stays. If what it answers was made from a file, and that is
+  erased, it goes too.
+- The agent sees what it did in this request: each command in short, and its result. The newest results are
+  whole, up to 64 KB together. Older ones are shortened, and `result.read` has them. When they are more
+  than 128 KB together, the oldest are shortened for good, and then left out. Both are said.
+- `plan` keeps a text of its own in sight.
+- Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
+- A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
+  timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.
+
+Work:
+
+- All commands in a reply run, however many there are.
+- `run` runs a script once, in the language of the apps. The commands that it gives run after it ends, and
+  none do if it fails. `app.try` uses an app without anything happening, and tells what each input does.
+- Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
+- One step does only so much work, about 3 seconds of it, and writes 32 MB, or one thing that is larger. So nothing
+  else waits long. The rest is refused, and goes in the next step.
+- However much apps do, a request to the model waits for them at most twice. What an app can
+  do is then left out if it isn't known yet, and the model is told so.
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
   Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
   million values from it in one run takes too long.
-- `view.read` and `history.read` read on with `from` in the same way. A long answer of an app to `app.run` goes to a file too.
-- Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
-- When the results of a request are more than 128 KiB together, the oldest are shortened, and then left out. Both are said.
-- All commands in a reply run, however many there are.
 - A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
   agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
   request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last
@@ -680,12 +710,13 @@ shown at once is limited, and then it's told how much there is and how to see th
   and a person is told so. Apps can watch for news of any number of things. Of more than 32, they take turns of 10 seconds, so some news comes later.
 - There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
 - What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
-  asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room. Of a timer's label, apps hear the first 2000 bytes.
+  asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room
+  or a file that it may repeat is erased. Of a timer's label, apps hear the first 2000 bytes.
 - When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
-- A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
-  timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.
 - Events that are too large for the log at once are saved in a snapshot. If they don't
   fit there either, their result is saved, and history has a gap.
+
+`tools.rs` in `crates/harness` has most of this.
 
 ## Rules the tests enforce
 
@@ -703,6 +734,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Damage to both copies of an old record loses that part of history. The closest
   moment before it is shown instead, never something that wasn't so.
 - The content of an erased file is gone from the disk once the system says so.
+  It says so only when every block was checked or written again, in both copies. If a part
+  of the disk is broken, it goes on without saying so, and tries again every ten minutes and at every start.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides. The exception is what goes to T3 Code,
   which does each thing once, however often it's told.

@@ -1,4 +1,4 @@
-use crate::{to_string, write::spread, Map, Number};
+use crate::{to_string, write::{in_pieces, spread}, Map, Number};
 use alloc::{string::String, vec::Vec};
 use core::{fmt, ops};
 
@@ -135,8 +135,12 @@ impl<A: At> ops::IndexMut<A> for Value {
 /// As JSON, and with `{:#}` as JSON with line breaks.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let text = to_string(self);
-        f.write_str(&if f.alternate() { spread(&text) } else { text })
+        if f.alternate() {
+            return f.write_str(&spread(&to_string(self)));
+        }
+        let mut piece = String::new();
+        in_pieces(self, &mut piece, f)?;
+        f.write_str(&piece)
     }
 }
 impl fmt::Debug for Value {

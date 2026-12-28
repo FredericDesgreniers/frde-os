@@ -586,7 +586,7 @@ impl Shell {
             self.app = Some(app);
         }
         if let Some(app) = &mut self.app {
-            app.sync(view);
+            app.sync(view, state);
             if !app.wants_keys() {
                 self.stop_playing();
             }
@@ -1124,7 +1124,7 @@ impl Shell {
                     self.fields.insert("lat".into(), lat.to_string());
                     self.fields.insert("lon".into(), lon.to_string());
                 }
-                let action = fill_action(action, &self.fields);
+                let action = fill_action(action, &self.fields)?;
                 self.fields.clear();
                 match &self.scene_page {
                     Page::View(name) => Some(Intent::View { name: name.clone(), action }),

@@ -33,7 +33,7 @@ fn live(rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64, agent: &mut Agent, we
             let r = match &s.kind {
                 EffectKind::Web(w) => web(w),
                 EffectKind::Model { .. } => {
-                    agent.seen.push(s.request["results"].clone());
+                    agent.seen.push(s.request.clone());
                     let commands = if agent.steps.is_empty() { vec![] } else { agent.steps.remove(0) };
                     EffectResult::Ok(json!({"say": "ok", "commands": commands}).to_string())
                 }
@@ -77,10 +77,10 @@ fn the_calendar() {
         seen: vec![],
     };
     live(&mut rt, &mut now, 2000, &mut agent, &mut google(&mut asked));
-    let first = agent.seen[1].to_string();
+    let first = agent.seen[1]["results"].to_string();
     order(&first, &["Install Calendar", "Calendar answered", "Standup", "Holiday", "Dentist"]);
     assert!(!first.contains("Breakfast"), "it's over: {first}");
-    let second = agent.seen[2].as_array().unwrap().last().unwrap().to_string();
+    let second = agent.seen[2]["results"].as_array().unwrap().last().unwrap().to_string();
     assert!(second.contains("Dentist") && !second.contains("Holiday"), "{second}");
     assert!(rt.state().turns.is_empty() && rt.state().effects.is_empty());
     let file = |rt: &Runtime<SimDisk>| rt.state().files["calendar.txt"].content.to_string();
@@ -114,7 +114,7 @@ fn the_calendar() {
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "Calendar", "action": "refresh"})]], seen: vec![] };
     user(&mut rt, now, json!({"do": "prompt", "text": "refresh it"}));
     live(&mut rt, &mut now, 1000, &mut agent, &mut |_| EffectResult::Failed("the sign-in to Google has expired".into()));
-    assert!(agent.seen[1].to_string().contains("has expired"), "{:?}", agent.seen);
+    assert!(agent.seen[1]["results"].to_string().contains("has expired"), "{:?}", agent.seen);
     order(&screen(&rt, "Calendar", now), &["may be out of date", "has expired", "Standup"]);
     assert!(file(&rt).contains("Standup"));
 }
@@ -138,9 +138,9 @@ fn the_mail() {
     };
     user(&mut rt, now, json!({"do": "prompt", "text": "what's the boiler code?"}));
     live(&mut rt, &mut now, 1000, &mut agent, &mut google(&mut asked));
-    let seen = agent.seen[1].to_string();
+    let seen = agent.seen[1]["results"].to_string();
     assert!(seen.contains("Dinner on Friday?") && !seen.contains("invoice") && seen.contains("Boiler manual"), "{seen}");
-    let seen = agent.seen[2].to_string();
+    let seen = agent.seen[2]["results"].to_string();
     assert!(seen.contains("The code for the boiler is 7305.") && seen.contains(r#"\"found\":[]"#), "{seen}");
 
     // The person still sees the inbox, until they search for something.
@@ -302,7 +302,7 @@ fn an_agent_makes_its_own_tools() {
     ask(&mut rt);
     let mut agent = Agent { steps: vec![vec![json!({"do": "view.save", "name": "Sums", "code": COUNTER})]], seen: vec![] };
     live(&mut rt, &mut now, 200, &mut agent, &mut |_| panic!());
-    let request = model_request(rt.state(), EXTENSIONS, 0);
+    let request = agent.seen.last().unwrap();
     assert_eq!(request["actions"]["Sums"]["double"], "double n. with: {n}");
     assert!(request["can_install"].to_string().contains("Google Calendar"));
 
@@ -310,7 +310,7 @@ fn an_agent_makes_its_own_tools() {
     let run = |action: &str, with: Value| json!({"do": "app.run", "name": "Sums", "action": action, "with": with});
     let mut agent = Agent { steps: vec![vec![run("double", json!({"n": 21})), run("double", json!(null)), run("fly", json!({})), run("double", json!({"n": 4}))]], seen: vec![] };
     live(&mut rt, &mut now, 200, &mut agent, &mut |_| panic!());
-    let seen: Vec<&str> = agent.seen[1].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    let seen: Vec<&str> = agent.seen[1]["results"].as_array().unwrap().iter().map(|r| r["result"].as_str().unwrap()).collect();
     assert_eq!((seen[0], seen[3]), ("Sums answered to double: 42", "Sums answered to double: 8"));
     assert!(seen[1].contains("rejected") && seen[2].contains("only: ask, double"), "{seen:?}");
 }
@@ -343,7 +343,7 @@ const actions = {go: {about: 'go', run() { ask() }}};";
     let mut agent = Agent { steps: vec![vec![json!({"do": "app.run", "name": "E", "action": "go"})]], seen: vec![] };
     live(&mut rt, &mut now, 5000, &mut agent, &mut |_| EffectResult::Failed("no".into()));
     assert!(rt.state().views["E"].error.as_ref().unwrap().contains("too many commands"));
-    assert!(rt.state().turns.is_empty() && agent.seen[1].to_string().contains("E stopped"), "{:?}", agent.seen);
+    assert!(rt.state().turns.is_empty() && agent.seen[1]["results"].to_string().contains("E stopped"), "{:?}", agent.seen);
 
     // While it's waiting for an app, a turn can be stopped.
     user(&mut rt, now, json!({"do": "app.restart", "name": "E"}));
@@ -429,7 +429,7 @@ fn only_what_a_build_offers_can_be_installed() {
     const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
     let now = NOW;
     let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[LAMP]).ok().unwrap().0;
-    let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0)["can_install"].clone();
+    let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0, None, Value::Null)["can_install"].clone();
     assert_eq!(offered(&rt, &[LAMP]), json!([{"name": "Lamp", "about": "the light on the desk"}]));
     let mail = json!({"do": "app.install", "name": "Mail"});
     assert!(matches!(user(&mut rt, now, mail.clone()), Outcome::Rejected(w) if w.contains("Lamp") && !w.contains("Calendar")));
@@ -619,7 +619,7 @@ fn a_long_answer_is_kept_whole() {
     let mut rt = big();
     let body: String = (0..40_000).map(|n| format!("é{n}\n")).collect();
     let ask = json!([{"do": "web.request", "url": "https://wiki.test/all"}]);
-    let last = |v: &Value| v["results"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+    let last = |v: &Value| v["results"].as_array().unwrap().last().unwrap()["result"].as_str().unwrap().to_string();
     let next = |rt: &mut Runtime<SimDisk>, commands: Value| {
         user(rt, NOW, json!({"do": "prompt", "text": "go"}));
         let start = rt.pump(NOW).unwrap().remove(0);
@@ -646,7 +646,7 @@ fn a_long_answer_is_kept_whole() {
     assert!(!rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)), "reading isn't something to undo");
 
     let found = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "É39999"}]));
-    let at: usize = found.lines().nth(1).unwrap().split(':').next().unwrap().parse().unwrap();
+    let at: usize = found.lines().nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
     assert_eq!(body.chars().skip(at).take(6).collect::<String>(), "é39999");
     let many = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "é399"}]));
     assert!(many.contains("in 111 places") && many.lines().count() == 21, "{many}");
@@ -657,7 +657,7 @@ fn a_long_answer_is_kept_whole() {
     assert_eq!(read, format!("{path} contains characters {at} to {} of {all}:\né39999", at + 6));
     let edit = |old: &str| json!([{"do": "file.edit", "path": path, "old": old, "new": "the end"}]);
     assert!(next(&mut rt, edit("é3999")).contains("11 times"));
-    assert!(next(&mut rt, edit("nowhere")).contains("doesn't have that text"));
+    assert!(next(&mut rt, edit("nowhere")).contains("isn't in it"));
     next(&mut rt, edit("é39999\n"));
     assert!(rt.state().files[&path].content.ends_with("é39998\nthe end"));
 
@@ -704,12 +704,12 @@ const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://
     let start = rt.pump(NOW).unwrap().remove(0);
     let seen = start.request;
     rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": read}).to_string())).unwrap();
-    let seen: Vec<&str> = seen["results"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    let seen: Vec<&str> = seen["results"].as_array().unwrap().iter().map(|r| r["result"].as_str().unwrap()).collect();
     assert_eq!(seen.len(), 5);
     assert!(seen[0].len() < 500 && seen[0].contains("made way"), "{}", seen[0]);
     assert!(seen[4].starts_with(&format!("A answered to all with 200000 characters. They are in {path}, which starts with:\nzzz")), "{}", &seen[4][..200]);
     let seen = step(&mut rt, NOW, json!([]))["results"].clone();
-    let last = |n: usize| seen.as_array().unwrap().iter().rev().nth(n).unwrap().as_str().unwrap().to_string();
+    let last = |n: usize| seen.as_array().unwrap().iter().rev().nth(n).unwrap()["result"].as_str().unwrap().to_string();
     assert!(last(2).ends_with("199990 to 200000 of 200000:\nzzzzzzzzzz"), "{}", last(2));
     assert!(last(1).starts_with("A is characters 3 to 7 of ") && last(1).ends_with(":\node\""), "{}", last(1));
     assert!(last(0).contains(" was characters 3 to 7 of ") && last(0).ends_with(":\node\""), "{}", last(0));
@@ -723,8 +723,8 @@ const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://
     let results = step(&mut rt, NOW, json!([]))["results"].clone();
     let results = results.as_array().unwrap();
     let gone = 4001 + 1 - results.len();
-    assert!(gone > 100 && results[0] == format!("({gone} earlier results made way for later ones.)"), "{}", results[0]);
-    assert!(results.iter().map(|r| r.as_str().unwrap().len()).sum::<usize>() < 140_000);
+    assert!(gone > 100 && results[0]["result"] == format!("{gone} earlier results made way for later ones"), "{}", results[0]);
+    assert!(results.iter().map(|r| r["result"].as_str().unwrap().len()).sum::<usize>() < 140_000);
 
     // A reply that would take more memory than there is isn't read.
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
@@ -739,7 +739,8 @@ const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://
     user(&mut rt, NOW, json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": "b".repeat(100_000)}));
     let post = rt.pump(NOW).unwrap().remove(0);
     rt.effect_done(NOW, post.id, EffectResult::Unknown).unwrap();
-    let seen = model_request(rt.state(), EXTENSIONS, 0);
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let seen = step(&mut rt, NOW, json!([]));
     assert!(seen["open_app"]["code_cut"].as_str().unwrap().contains(&format!("{} bytes", code.len())) && seen["unsettled"][0]["id"] == post.id);
     assert!(seen["open_app"].to_string().len() + seen["unsettled"].to_string().len() < 40_000);
 }
@@ -952,7 +953,7 @@ fn a_request_stops_at_its_budget() {
 #[test]
 fn an_agent_that_asks_itself_stops_too() {
     let mut rt = runtime();
-    for stops_itself in [false, true] {
+    for stops in ["never", "last", "first"] {
         user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
         let mut n = 0;
         while !rt.state().turns.is_empty() {
@@ -960,12 +961,17 @@ fn an_agent_that_asks_itself_stops_too() {
                 n += 1;
                 assert!(n < 100, "it goes on forever");
                 let again = json!({"do": "prompt", "text": "go on"});
-                let turn = if stops_itself { s.request["turn"].clone() } else { json!(0) };
-                let commands = json!([{"do": "turn.cancel", "turn": turn}, again, again]);
+                let stop = json!({"do": "turn.cancel", "turn": s.request["turn"]});
+                let commands = match stops {
+                    "never" => json!([again, again]),
+                    "last" => json!([again, again, stop]),
+                    _ => json!([stop, again, again]),
+                };
                 rt.effect_done(NOW, s.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string() + "\ncost 0.1")).unwrap();
             }
         }
-        assert!(n >= 10, "{n}");
+        // After it stopped itself, nothing else that it said is done.
+        assert!(if stops == "first" { n == 1 } else { n >= 10 }, "{stops}: {n}");
     }
     // What the person asks next does.
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));

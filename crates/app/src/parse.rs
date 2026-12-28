@@ -1,4 +1,5 @@
 //! Reads the app language, a subset of JavaScript, into a tree.
+use crate::run::{Machine, Res};
 use alloc::{
     boxed::Box,
     collections::BTreeMap,
@@ -9,6 +10,24 @@ use alloc::{
     vec::Vec,
 };
 
+/// Several parts of the code. It may be very many, and this runs again and again,
+/// so whoever goes over them has to pay for how many there are: there is no other
+/// way to get at them. Every list in the tree below is one of these.
+#[derive(Debug)]
+pub struct Many<T>(Box<[T]>);
+impl<T> Many<T> {
+    pub fn paid(&self, m: &mut Machine) -> Res<&[T]> {
+        // A few cost next to nothing, so that everyday code stays as cheap as it was.
+        m.work(if self.0.len() > 8 { self.0.len() / 2 } else { 0 })?;
+        Ok(&self.0)
+    }
+}
+
+/// Without the room that a list keeps to grow, which can be most of it.
+fn many<T>(all: Vec<T>) -> Many<T> {
+    Many(all.into())
+}
+
 /// Interned variable name.
 pub type Sym = u32;
 /// How deeply code may nest, which bounds the stack that parsing, running and
@@ -18,8 +37,8 @@ const MAX_DEPTH: u32 = 300;
 
 /// Memory that reading an app's code may take, and roughly what each word or sign takes for as
 /// long as the app is there. This is far more code than anyone writes, but the memory has to hold it.
-const MAX_MEMORY: usize = 64 << 20;
-const PER_TOKEN: usize = 250;
+pub const MAX_MEMORY: usize = 64 << 20;
+pub const PER_TOKEN: usize = 250;
 
 pub type Result<T> = core::result::Result<T, (u32, String)>;
 
@@ -38,10 +57,10 @@ pub enum Kind {
     Num(f64),
     Str(Rc<str>),
     /// Text and the values between it, alternating, starting with text.
-    Template(Vec<Rc<str>>, Vec<Expr>),
+    Template(Many<Rc<str>>, Many<Expr>),
     Var(Sym),
-    Array(Vec<Arg>),
-    Object(Vec<Prop>),
+    Array(Many<Arg>),
+    Object(Many<Prop>),
     Function(Rc<Function>),
     Unary(&'static str, Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
@@ -53,11 +72,11 @@ pub enum Kind {
     Update { target: Box<Pattern>, add: f64, prefix: bool },
     Member(Box<Expr>, Rc<str>, bool),
     Index(Box<Expr>, Box<Expr>, bool),
-    Call(Box<Expr>, Vec<Arg>, bool),
-    New(Rc<str>, Vec<Arg>),
+    Call(Box<Expr>, Many<Arg>, bool),
+    New(Rc<str>, Many<Arg>),
     /// Where a chain with `?.` ends when it's cut short.
     Chain(Box<Expr>),
-    Sequence(Vec<Expr>),
+    Sequence(Many<Expr>),
 }
 
 #[derive(Debug)]
@@ -83,8 +102,8 @@ pub enum Pattern {
     Name(Sym),
     /// A property or element to assign to.
     Place(Expr),
-    Array(Vec<Option<Slot>>, Option<Box<Pattern>>),
-    Object(Vec<(Key, Slot)>, Option<Sym>),
+    Array(Many<Option<Slot>>, Option<Box<Pattern>>),
+    Object(Many<(Key, Slot)>, Option<Sym>),
 }
 
 impl Key {
@@ -94,15 +113,29 @@ impl Key {
 }
 
 impl Pattern {
+    fn names(&self, out: &mut Vec<Sym>) {
+        match self {
+            Pattern::Name(n) => out.push(*n),
+            Pattern::Place(_) => {}
+            Pattern::Array(slots, rest) => {
+                slots.0.iter().flatten().for_each(|s| s.to.names(out));
+                rest.iter().for_each(|r| r.names(out));
+            }
+            Pattern::Object(slots, rest) => {
+                slots.0.iter().for_each(|(_, s)| s.to.names(out));
+                out.extend(rest);
+            }
+        }
+    }
     fn depth(&self) -> u32 {
         let slot = |s: &Slot| s.to.depth().max(s.default.as_ref().map_or(0, |e| e.depth));
         1 + match self {
             Pattern::Name(_) => 0,
             Pattern::Place(e) => e.depth,
             Pattern::Array(slots, rest) => {
-                slots.iter().flatten().map(slot).max().unwrap_or(0).max(rest.as_ref().map_or(0, |r| r.depth()))
+                slots.0.iter().flatten().map(slot).max().unwrap_or(0).max(rest.as_ref().map_or(0, |r| r.depth()))
             }
-            Pattern::Object(slots, _) => slots.iter().map(|(k, s)| k.depth().max(slot(s))).max().unwrap_or(0),
+            Pattern::Object(slots, _) => slots.0.iter().map(|(k, s)| k.depth().max(slot(s))).max().unwrap_or(0),
         }
     }
 }
@@ -116,9 +149,9 @@ pub struct Slot {
 #[derive(Debug)]
 pub struct Function {
     pub name: Option<Sym>,
-    pub params: Vec<Slot>,
+    pub params: Many<Slot>,
     pub rest: Option<Pattern>,
-    pub body: Vec<Stmt>,
+    pub body: Many<Stmt>,
     pub arrow: bool,
     depth: u32,
 }
@@ -131,7 +164,7 @@ pub struct Stmt {
 
 #[derive(Debug)]
 pub struct Block {
-    pub body: Vec<Stmt>,
+    pub body: Many<Stmt>,
     /// It declares names, so it needs a scope.
     pub scoped: bool,
 }
@@ -139,7 +172,7 @@ pub struct Block {
 #[derive(Debug)]
 pub enum StmtKind {
     Expr(Expr),
-    Declare { constant: bool, items: Vec<(Pattern, Option<Expr>)> },
+    Declare { constant: bool, items: Many<(Pattern, Option<Expr>)> },
     Function(Sym, Rc<Function>),
     Return(Option<Expr>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
@@ -158,19 +191,39 @@ pub enum StmtKind {
     While { test: Expr, body: Box<Stmt>, first: bool, label: Option<Sym> },
     Break(Option<Sym>),
     Continue(Option<Sym>),
-    Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
+    Switch(Expr, Many<(Option<Expr>, Many<Stmt>)>),
     Try { body: Block, catch: Option<(Option<Pattern>, Block)>, finally: Option<Block> },
     Throw(Expr),
     Empty,
 }
 
-#[derive(Clone, Default, Debug)]
+/// All names in some code. There may be very many and the code runs very often,
+/// so runs share them: this can't be cloned.
+#[derive(Default, Debug)]
 pub struct Names {
+    /// How many words and signs the code has.
+    pub size: usize,
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
+    /// What the code takes from other files, in the order it says so.
+    pub imports: Vec<Import>,
+    /// What it declares at the top, and whether it exports it.
+    pub declares: Vec<(Rc<str>, bool)>,
+    /// Where each file starts, if the code is made of several.
+    pub files: Vec<(u32, Rc<str>)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub line: u32,
+    pub from: Rc<str>,
+    pub names: Vec<Rc<str>>,
 }
 
 impl Names {
+    pub fn find(&self, name: &str) -> Option<Sym> {
+        self.index.get(name).copied()
+    }
     pub fn get(&mut self, name: &str) -> Sym {
         if let Some(s) = self.index.get(name) {
             return *s;
@@ -186,8 +239,11 @@ impl Names {
 enum Tok {
     Num(f64),
     Str(Rc<str>),
-    /// Text pieces, and the source and line of what's between them.
-    Template(Vec<Rc<str>>, Vec<(String, u32)>),
+    /// A text with `, or its start if there is a `${` after it. What is in that comes
+    /// next, like any other code, so that nothing is read twice.
+    Template(Rc<str>, bool),
+    /// The text after a `}`, and whether there is another `${` after it.
+    After(Rc<str>, bool),
     Word(Rc<str>),
     Punct(&'static str),
     End,
@@ -199,6 +255,37 @@ struct Token {
     /// First on its line, which can end the statement before it.
     fresh: bool,
 }
+
+mod ahead {
+    use super::{Tok, Token};
+    use alloc::vec::Vec;
+
+    /// The code that hasn't been read yet. It can only go forward: reading a part
+    /// again, with parts in it that are read again, takes twice as long for each
+    /// level, so a few hundred bytes could take forever.
+    pub struct Ahead {
+        toks: Vec<Token>,
+        at: usize,
+    }
+    impl Ahead {
+        pub fn new(toks: Vec<Token>) -> Self {
+            Ahead { toks, at: 0 }
+        }
+        pub fn next(&mut self) -> Tok {
+            let t = self.look(0).tok.clone();
+            self.at = (self.at + 1).min(self.toks.len() - 1);
+            t
+        }
+        /// What comes after this many others, or the end.
+        pub fn look(&self, n: usize) -> &Token {
+            &self.toks[(self.at + n).min(self.toks.len() - 1)]
+        }
+        pub fn rest(&self) -> &[Token] {
+            &self.toks[self.at..]
+        }
+    }
+}
+use ahead::Ahead;
 
 const PUNCT: [&str; 57] = [
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&",
@@ -262,6 +349,8 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     take(src.len() * 5, line)?;
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
+    // For each `${` that we're in: how many braces are open in it, and its line.
+    let mut inside: Vec<(u32, u32)> = vec![];
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {
@@ -344,100 +433,98 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 1;
             Tok::Str(s.into())
         } else if c == '`' {
-            let (mut texts, mut parts, mut s) = (vec![], vec![], String::new());
             i += 1;
-            loop {
-                match chars.get(i) {
-                    None => return Err((at, "a text is missing its closing `".into())),
-                    Some('`') => break,
-                    Some('\\') => {
-                        i += 1;
-                        escape(&chars, &mut i, line, &mut s)?;
-                    }
-                    Some('$') if chars.get(i + 1) == Some(&'{') => {
-                        i += 2;
-                        let (start, first) = (i, line);
-                        let end = closing(&chars, &mut i, &mut line).ok_or((at, "a ${ is missing its }".to_string()))?;
-                        parts.push((chars[start..end].iter().collect(), first));
-                        texts.push(core::mem::take(&mut s).into());
-                    }
-                    Some(o) => {
-                        line += (*o == '\n') as u32;
-                        s.push(*o);
-                        i += 1;
-                    }
-                }
+            let (text, more) = piece(&chars, &mut i, &mut line)?;
+            if more {
+                inside.push((0, at));
             }
+            Tok::Template(text, more)
+        } else if let ('}', Some((0, _))) = (c, inside.last()) {
             i += 1;
-            texts.push(s.into());
-            Tok::Template(texts, parts)
+            let (text, more) = piece(&chars, &mut i, &mut line)?;
+            if !more {
+                inside.pop();
+            }
+            Tok::After(text, more)
         } else {
             let rest: String = chars[i..].iter().take(4).collect();
             let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or((line, format!("unexpected {c}")))?;
             // `a?.5:b` is a condition, not a chain.
             let p = if *p == "?." && chars.get(i + 2).is_some_and(char::is_ascii_digit) { "?" } else { p };
             if p == "/" {
-                let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(..) | Tok::Punct(")" | "]" | "}")));
+                let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Punct(")" | "]" | "}")));
                 let word = matches!(out.last().map(|t| &t.tok), Some(Tok::Word(w)) if !RESERVED.contains(&&**w));
                 if !value && !word {
                     return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
                 }
             }
             i += p.len();
+            if let Some((open, _)) = inside.last_mut() {
+                *open = *open + (p == "{") as u32 - (p == "}") as u32;
+            }
             Tok::Punct(p)
         };
         out.push(Token { tok, line: at, fresh });
         fresh = false;
     }
+    if let Some((_, line)) = inside.last() {
+        return Err((*line, "a ${ is missing its }".into()));
+    }
     out.push(Token { tok: Tok::End, line, fresh: true });
     Ok(out)
 }
 
-/// Find the `}` that ends a `${`, skipping nested braces and texts.
-fn closing(chars: &[char], i: &mut usize, line: &mut u32) -> Option<usize> {
-    // Each entry is what we're inside of: a brace, or a quote.
-    let mut inside = vec!['{'];
-    while let Some(c) = chars.get(*i) {
-        *line += (*c == '\n') as u32;
-        *i += 1;
-        match (*inside.last()?, *c) {
-            ('{', '}') => {
-                inside.pop();
-                if inside.is_empty() {
-                    return Some(*i - 1);
-                }
-            }
-            ('{', '{' | '"' | '\'' | '`') => inside.push(*c),
-            ('{', _) => {}
-            (_, '\\') => *i += 1,
-            ('`', '$') if chars.get(*i) == Some(&'{') => {
+/// The text up to the next `${` or the closing `, and whether it's a `${`.
+fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool)> {
+    let (at, mut s) = (*line, String::new());
+    loop {
+        match chars.get(*i) {
+            None => return Err((at, "a text is missing its closing `".into())),
+            Some('`') => {
                 *i += 1;
-                inside.push('{');
+                return Ok((s.into(), false));
             }
-            (q, c) if q == c => {
-                inside.pop();
+            Some('\\') => {
+                *i += 1;
+                *line += (chars.get(*i) == Some(&'\n')) as u32;
+                escape(chars, i, *line, &mut s)?;
             }
-            _ => {}
+            Some('$') if chars.get(*i + 1) == Some(&'{') => {
+                *i += 2;
+                return Ok((s.into(), true));
+            }
+            Some(o) => {
+                *line += (*o == '\n') as u32;
+                s.push(*o);
+                *i += 1;
+            }
         }
     }
-    None
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let mut room = MAX_MEMORY;
-    let mut p = Parser { toks: tokens(src, 1, &mut room)?, room, at: 0, names, nesting: 0, deepest: 0, functions: 0 };
+    let toks = tokens(src, 1, &mut MAX_MEMORY.clone())?;
+    names.size = toks.len();
+    let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
     while !p.is_end() {
-        out.push(p.statement()?);
+        if p.is("import") {
+            p.import()?;
+            continue;
+        }
+        let exported = p.eat("export");
+        if exported && !["function", "let", "const", "var"].iter().any(|w| p.is(w)) {
+            return p.fail("only `export function`, `export let` and `export const` work");
+        }
+        let s = p.statement()?;
+        p.declared(&s, exported);
+        out.push(s);
     }
     Ok(out)
 }
 
 struct Parser<'a> {
-    toks: Vec<Token>,
-    at: usize,
-    /// Of [`MAX_MEMORY`], what is left.
-    room: usize,
+    ahead: Ahead,
     names: &'a mut Names,
     nesting: u32,
     deepest: u32,
@@ -466,28 +553,25 @@ fn strength(op: &str) -> Option<u8> {
 
 impl Parser<'_> {
     fn tok(&self) -> &Tok {
-        &self.toks[self.at].tok
+        &self.ahead.look(0).tok
     }
     fn line(&self) -> u32 {
-        self.toks[self.at].line
+        self.ahead.look(0).line
     }
     fn is_end(&self) -> bool {
         *self.tok() == Tok::End
     }
     fn next(&mut self) -> Tok {
-        let t = self.toks[self.at].tok.clone();
-        if self.at + 1 < self.toks.len() {
-            self.at += 1;
-        }
-        t
+        self.ahead.next()
     }
     fn is(&self, p: &str) -> bool {
-        self.is_at(self.at, p)
+        self.is_after(0, p)
     }
-    fn is_at(&self, i: usize, p: &str) -> bool {
-        match self.toks.get(i).map(|t| &t.tok) {
-            Some(Tok::Punct(q)) => *q == p,
-            Some(Tok::Word(w)) => **w == *p,
+    /// Whether this comes after so many others.
+    fn is_after(&self, n: usize, p: &str) -> bool {
+        match &self.ahead.look(n).tok {
+            Tok::Punct(q) => *q == p,
+            Tok::Word(w) => **w == *p,
             _ => false,
         }
     }
@@ -506,6 +590,7 @@ impl Parser<'_> {
             Tok::Num(n) => format!("{n}"),
             Tok::Str(s) => format!("\"{}\"", s.chars().take(20).collect::<String>()),
             Tok::Template(..) => "a `text`".into(),
+            Tok::After(..) => "}".into(),
             Tok::Word(w) => w.to_string(),
             Tok::Punct(p) => p.to_string(),
             Tok::End => "the end of the code".into(),
@@ -526,16 +611,16 @@ impl Parser<'_> {
     }
 
     fn make(&mut self, line: u32, kind: Kind) -> Result<Expr> {
-        let of = |a: &[Arg]| a.iter().map(|a| a.value.depth).max().unwrap_or(0);
+        let of = |a: &Many<Arg>| a.0.iter().map(|a| a.value.depth).max().unwrap_or(0);
         let depth = 1 + match &kind {
-            Kind::Template(_, e) | Kind::Sequence(e) => e.iter().map(|e| e.depth).max().unwrap_or(0),
+            Kind::Template(_, e) | Kind::Sequence(e) => e.0.iter().map(|e| e.depth).max().unwrap_or(0),
             Kind::Array(a) | Kind::New(_, a) => of(a),
             Kind::Object(p) => {
                 let deep = |p: &Prop| match p {
                     Prop::Value(k, e) => k.depth().max(e.depth),
                     Prop::Spread(e) => e.depth,
                 };
-                p.iter().map(deep).max().unwrap_or(0)
+                p.0.iter().map(deep).max().unwrap_or(0)
             }
             Kind::Function(f) => f.depth,
             Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::Chain(a) => a.depth,
@@ -568,8 +653,40 @@ impl Parser<'_> {
         Ok(self.names.get(&n))
     }
 
+    /// `import {a, b} from "./x.js"`, or without names. The file itself is put
+    /// in front of this one, so all that's left to do is to remember it.
+    fn import(&mut self) -> Result<()> {
+        const HOW: &str = "write imports as `import {a, b} from \"./file.js\"`";
+        let line = self.line();
+        self.next();
+        let mut names = vec![];
+        if self.eat("{") {
+            while !self.eat("}") {
+                names.push(self.name()?);
+                if !self.eat(",") && !self.is("}") {
+                    return self.fail(HOW);
+                }
+            }
+            self.expect("from")?;
+        }
+        let Tok::Str(from) = self.tok().clone() else { return self.fail(HOW) };
+        self.next();
+        self.names.imports.push(Import { line, from, names });
+        self.end_statement()
+    }
+
+    fn declared(&mut self, s: &Stmt, exported: bool) {
+        let mut new = vec![];
+        match &s.kind {
+            StmtKind::Function(name, _) => new.push(*name),
+            StmtKind::Declare { items, .. } => items.0.iter().for_each(|(to, _)| to.names(&mut new)),
+            _ => {}
+        }
+        self.names.declares.extend(new.into_iter().map(|n| (self.names.list[n as usize].clone(), exported)));
+    }
+
     fn end_statement(&mut self) -> Result<()> {
-        if self.eat(";") || self.is("}") || self.toks[self.at].fresh {
+        if self.eat(";") || self.is("}") || self.ahead.look(0).fresh {
             Ok(())
         } else {
             self.fail(&format!("unexpected {}", self.found()))
@@ -586,7 +703,7 @@ impl Parser<'_> {
             body.push(self.statement()?);
         }
         let scoped = body.iter().any(|s| matches!(s.kind, StmtKind::Declare { .. } | StmtKind::Function(..)));
-        Ok(Block { body, scoped })
+        Ok(Block { body: many(body), scoped })
     }
 
     fn statement(&mut self) -> Result<Stmt> {
@@ -617,7 +734,7 @@ impl Parser<'_> {
             }
             "return" => {
                 self.next();
-                let none = self.is(";") || self.is("}") || self.toks[self.at].fresh;
+                let none = self.is(";") || self.is("}") || self.ahead.look(0).fresh;
                 let value = if none { None } else { Some(self.expression()?) };
                 self.end_statement()?;
                 Ok(StmtKind::Return(value))
@@ -651,7 +768,7 @@ impl Parser<'_> {
             }
             "break" | "continue" => {
                 self.next();
-                let named = !self.toks[self.at].fresh && matches!(self.tok(), Tok::Word(_));
+                let named = !self.ahead.look(0).fresh && matches!(self.tok(), Tok::Word(_));
                 let label = if named { Some(self.symbol()?) } else { None };
                 self.end_statement()?;
                 Ok(if &*word == "break" { StmtKind::Break(label) } else { StmtKind::Continue(label) })
@@ -684,7 +801,7 @@ impl Parser<'_> {
             "class" => self.fail("classes aren't supported: use plain objects and functions"),
             "import" | "export" => self.fail("import and export aren't supported: everything is built in"),
             "async" | "await" => self.fail("async code isn't supported: react to event(e) instead"),
-            _ if self.is_at(self.at + 1, ":") && !RESERVED.contains(&&*word) => {
+            _ if self.is_after(1, ":") && !RESERVED.contains(&&*word) => {
                 let label = self.symbol()?;
                 self.next();
                 self.deeper(|p| p.statement_kind(Some(label)))
@@ -702,14 +819,20 @@ impl Parser<'_> {
     fn declaration(&mut self) -> Result<StmtKind> {
         let constant = self.is("const");
         self.next();
+        let first = self.pattern()?;
+        self.declare(constant, first)
+    }
+
+    /// The rest of a declaration, after its first name.
+    fn declare(&mut self, constant: bool, mut to: Pattern) -> Result<StmtKind> {
         let mut items = vec![];
         loop {
-            let to = self.pattern()?;
             let value = if self.eat("=") { Some(self.assignment()?) } else { None };
             items.push((to, value));
             if !self.eat(",") {
-                return Ok(StmtKind::Declare { constant, items });
+                return Ok(StmtKind::Declare { constant, items: many(items) });
             }
+            to = self.pattern()?;
         }
     }
 
@@ -717,9 +840,8 @@ impl Parser<'_> {
         self.next();
         self.expect("(")?;
         let line = self.line();
-        let declares = ["let", "const", "var"].iter().any(|w| self.is(w));
-        if declares {
-            let (back, constant) = (self.at, self.is("const"));
+        let init = if ["let", "const", "var"].iter().any(|w| self.is(w)) {
+            let constant = self.is("const");
             self.next();
             let to = self.pattern()?;
             if self.is("of") || self.is("in") {
@@ -729,14 +851,13 @@ impl Parser<'_> {
                 self.expect(")")?;
                 return Ok(StmtKind::ForEach { to, constant, keys, list, body: Box::new(self.statement()?), label });
             }
-            self.at = back;
-        }
-        let init = if self.is(";") {
+            Some(self.declare(constant, to)?)
+        } else if self.is(";") {
             None
         } else {
-            let kind = if declares { self.declaration()? } else { StmtKind::Expr(self.expression()?) };
-            Some(Box::new(Stmt { line, kind }))
+            Some(StmtKind::Expr(self.expression()?))
         };
+        let init = init.map(|kind| Box::new(Stmt { line, kind }));
         self.expect(";")?;
         let test = if self.is(";") { None } else { Some(self.expression()?) };
         self.expect(";")?;
@@ -770,7 +891,8 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok(StmtKind::Switch(value, cases))
+        let cases = cases.into_iter().map(|(test, body)| (test, many(body))).collect();
+        Ok(StmtKind::Switch(value, many(cases)))
     }
 
     /// Parameters and body, from the opening parenthesis.
@@ -792,24 +914,28 @@ impl Parser<'_> {
         Ok(Rc::new(f))
     }
 
-    fn params(&mut self) -> Result<(Vec<Slot>, Option<Pattern>)> {
+    fn params(&mut self) -> Result<(Many<Slot>, Option<Pattern>)> {
         let mut params = vec![];
         while !self.eat(")") {
             if self.eat("...") {
                 let rest = self.pattern()?;
                 self.expect(")")?;
-                return Ok((params, Some(rest)));
+                return Ok((many(params), Some(rest)));
             }
             params.push(self.slot()?);
             if !self.is(")") {
                 self.expect(",")?;
             }
         }
-        Ok((params, None))
+        Ok((many(params), None))
     }
 
     fn slot(&mut self) -> Result<Slot> {
         let to = self.pattern()?;
+        self.default(to)
+    }
+
+    fn default(&mut self, to: Pattern) -> Result<Slot> {
         let default = if self.eat("=") { Some(self.assignment()?) } else { None };
         Ok(Slot { to, default })
     }
@@ -822,14 +948,14 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.pattern()?;
                         p.expect("]")?;
-                        return Ok(Pattern::Array(slots, Some(Box::new(rest))));
+                        return Ok(Pattern::Array(many(slots), Some(Box::new(rest))));
                     }
                     slots.push(if p.is(",") { None } else { Some(p.slot()?) });
                     if !p.is("]") {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Array(slots, None));
+                return Ok(Pattern::Array(many(slots), None));
             }
             if p.eat("{") {
                 let mut slots = vec![];
@@ -837,40 +963,42 @@ impl Parser<'_> {
                     if p.eat("...") {
                         let rest = p.symbol()?;
                         p.expect("}")?;
-                        return Ok(Pattern::Object(slots, Some(rest)));
+                        return Ok(Pattern::Object(many(slots), Some(rest)));
                     }
-                    let start = p.at;
+                    // `{a}` is short for `{a: a}`.
+                    let short = matches!(p.tok(), Tok::Word(w) if !RESERVED.contains(&&**w));
                     let key = p.key()?;
-                    let slot = if p.eat(":") {
-                        p.slot()?
-                    } else {
-                        p.at = start;
-                        p.slot()?
+                    let slot = match &key {
+                        _ if p.eat(":") => p.slot()?,
+                        Key::Name(name) if short => {
+                            let to = Pattern::Name(p.names.get(name));
+                            p.default(to)?
+                        }
+                        _ => return p.fail(&format!("expected : but found {}", p.found())),
                     };
                     slots.push((key, slot));
                     if !p.is("}") {
                         p.expect(",")?;
                     }
                 }
-                return Ok(Pattern::Object(slots, None));
+                return Ok(Pattern::Object(many(slots), None));
             }
             Ok(Pattern::Name(p.symbol()?))
         })
     }
 
     fn key(&mut self) -> Result<Key> {
+        if !matches!(self.tok(), Tok::Word(_) | Tok::Str(_) | Tok::Num(_) | Tok::Punct("[")) {
+            return self.fail(&format!("expected a property name but found {}", self.found()));
+        }
         match self.next() {
             Tok::Word(w) => Ok(Key::Name(w)),
             Tok::Str(s) => Ok(Key::Name(s)),
             Tok::Num(n) => Ok(Key::Name(crate::run::number(n).into())),
-            Tok::Punct("[") => {
+            _ => {
                 let e = self.assignment()?;
                 self.expect("]")?;
                 Ok(Key::Computed(e))
-            }
-            _ => {
-                self.at -= 1;
-                self.fail(&format!("expected a property name but found {}", self.found()))
             }
         }
     }
@@ -885,7 +1013,7 @@ impl Parser<'_> {
         while self.eat(",") {
             all.push(self.assignment()?);
         }
-        self.make(line, Kind::Sequence(all))
+        self.make(line, Kind::Sequence(many(all)))
     }
 
     fn assignment(&mut self) -> Result<Expr> {
@@ -894,7 +1022,7 @@ impl Parser<'_> {
 
     fn assignment_inner(&mut self) -> Result<Expr> {
         let line = self.line();
-        if self.is("async") && !self.toks[self.at + 1].fresh && matches!(self.toks[self.at + 1].tok, Tok::Word(_) | Tok::Punct("(")) {
+        if self.is("async") && !self.ahead.look(1).fresh && matches!(self.ahead.look(1).tok, Tok::Word(_) | Tok::Punct("(")) {
             return self.fail("async code isn't supported: react to event(e) instead");
         }
         if self.arrow_ahead() {
@@ -902,14 +1030,14 @@ impl Parser<'_> {
             let (params, rest) = if self.eat("(") {
                 self.params()?
             } else {
-                (vec![Slot { to: Pattern::Name(self.symbol()?), default: None }], None)
+                (many(vec![Slot { to: Pattern::Name(self.symbol()?), default: None }]), None)
             };
             self.expect("=>")?;
             let body = if self.is("{") {
                 self.block()?.body
             } else {
                 let line = self.line();
-                vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }]
+                many(vec![Stmt { line, kind: StmtKind::Return(Some(self.assignment()?)) }])
             };
             let f = self.finish_function(outer, Function { name: None, params, rest, body, arrow: true, depth: 0 })?;
             return self.make(line, Kind::Function(f));
@@ -946,24 +1074,24 @@ impl Parser<'_> {
             Kind::Member(_, _, false) | Kind::Index(_, _, false) => Ok(Pattern::Place(e)),
             Kind::Array(items) if patterns => {
                 let (mut slots, mut rest) = (vec![], None);
-                for a in items {
+                for a in items.0 {
                     if a.spread {
                         rest = Some(Box::new(self.target(a.value, true)?));
                     } else {
                         slots.push(Some(slot(a.value)?));
                     }
                 }
-                Ok(Pattern::Array(slots, rest))
+                Ok(Pattern::Array(many(slots), rest))
             }
             Kind::Object(props) if patterns => {
                 let mut slots = vec![];
-                for p in props {
+                for p in props.0 {
                     match p {
                         Prop::Value(k, v) => slots.push((k, slot(v)?)),
                         Prop::Spread(_) => return Err((line, "... can't be used here".into())),
                     }
                 }
-                Ok(Pattern::Object(slots, None))
+                Ok(Pattern::Object(many(slots), None))
             }
             _ => Err((line, "this can't be assigned to".into())),
         }
@@ -971,19 +1099,19 @@ impl Parser<'_> {
 
     fn arrow_ahead(&self) -> bool {
         if matches!(self.tok(), Tok::Word(w) if !RESERVED.contains(&&**w)) {
-            return self.is_at(self.at + 1, "=>");
+            return self.is_after(1, "=>");
         }
         if !self.is("(") {
             return false;
         }
         let mut depth = 0;
-        for i in self.at..self.toks.len() {
-            match self.toks[i].tok {
+        for (i, t) in self.ahead.rest().iter().enumerate() {
+            match t.tok {
                 Tok::Punct("(" | "[" | "{") => depth += 1,
                 Tok::Punct(")" | "]" | "}") => {
                     depth -= 1;
                     if depth == 0 {
-                        return self.is_at(i + 1, "=>");
+                        return self.is_after(i + 1, "=>");
                     }
                 }
                 _ => {}
@@ -1037,8 +1165,8 @@ impl Parser<'_> {
     fn postfix(&mut self) -> Result<Expr> {
         let e = self.chain()?;
         let add = match self.tok() {
-            Tok::Punct("++") if !self.toks[self.at].fresh => 1.0,
-            Tok::Punct("--") if !self.toks[self.at].fresh => -1.0,
+            Tok::Punct("++") if !self.ahead.look(0).fresh => 1.0,
+            Tok::Punct("--") if !self.ahead.look(0).fresh => -1.0,
             _ => return Ok(e),
         };
         let line = self.line();
@@ -1062,12 +1190,12 @@ impl Parser<'_> {
                 self.expect("]")?;
                 e = self.make(line, Kind::Index(Box::new(e), Box::new(i), maybe))?;
             } else if maybe || self.eat(".") {
-                let Tok::Word(name) = self.next() else {
-                    self.at -= 1;
+                let Tok::Word(name) = self.tok().clone() else {
                     return self.fail(&format!("expected a property name but found {}", self.found()));
                 };
+                self.next();
                 e = self.make(line, Kind::Member(Box::new(e), name, maybe))?;
-            } else if matches!(self.tok(), Tok::Template(..)) && !self.toks[self.at].fresh {
+            } else if matches!(self.tok(), Tok::Template(..)) && !self.ahead.look(0).fresh {
                 return self.fail("tagged texts aren't supported");
             } else if optional {
                 return self.make(line, Kind::Chain(Box::new(e)));
@@ -1077,7 +1205,7 @@ impl Parser<'_> {
         }
     }
 
-    fn args(&mut self, end: &str) -> Result<Vec<Arg>> {
+    fn args(&mut self, end: &str) -> Result<Many<Arg>> {
         let mut out = vec![];
         while !self.eat(end) {
             let spread = self.eat("...");
@@ -1086,29 +1214,29 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(out)
+        Ok(many(out))
     }
 
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
+        if matches!(self.tok(), Tok::End | Tok::After(..)) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
+            return self.fail(&format!("unexpected {}", self.found()));
+        }
         let kind = match self.next() {
             Tok::Num(n) => Kind::Num(n),
             Tok::Str(s) => Kind::Str(s),
-            Tok::Template(texts, parts) => {
-                let mut values = vec![];
-                for (src, line) in parts {
-                    // Read the inner code with the same parser, so that limits still hold.
-                    let outer = (core::mem::replace(&mut self.toks, tokens(&src, line, &mut self.room)?), core::mem::take(&mut self.at));
-                    let e = self.expression();
-                    let whole = self.is_end();
-                    let found = self.found();
-                    (self.toks, self.at) = outer;
-                    values.push(e?);
-                    if !whole {
-                        return Err((line, format!("unexpected {found} inside ${{ }}")));
-                    }
+            Tok::Template(text, mut more) => {
+                let (mut texts, mut values) = (vec![text], vec![]);
+                while more {
+                    values.push(self.expression()?);
+                    let Tok::After(text, another) = self.tok().clone() else {
+                        return self.fail(&format!("unexpected {} inside ${{ }}", self.found()));
+                    };
+                    self.next();
+                    texts.push(text);
+                    more = another;
                 }
-                Kind::Template(texts, values)
+                Kind::Template(many(texts), many(values))
             }
             Tok::Punct("(") => {
                 let e = self.expression()?;
@@ -1116,7 +1244,7 @@ impl Parser<'_> {
                 return Ok(e);
             }
             Tok::Punct("[") => Kind::Array(self.args("]")?),
-            Tok::Punct("{") => self.object()?,
+            Tok::Punct(_) | Tok::End | Tok::After(..) => self.object()?,
             Tok::Word(w) => match &*w {
                 "true" => Kind::Bool(true),
                 "false" => Kind::Bool(false),
@@ -1128,17 +1256,13 @@ impl Parser<'_> {
                 }
                 "new" => {
                     let what = self.name()?;
-                    let args = if self.eat("(") { self.args(")")? } else { vec![] };
+                    let args = if self.eat("(") { self.args(")")? } else { many(vec![]) };
                     Kind::New(what, args)
                 }
                 "class" => return Err((line, "classes aren't supported: use plain objects and functions".into())),
                 w if RESERVED.contains(&w) => return Err((line, format!("unexpected {w}"))),
                 w => Kind::Var(self.names.get(w)),
             },
-            _ => {
-                self.at -= !self.is_end() as usize;
-                return self.fail(&format!("unexpected {}", self.found()));
-            }
         };
         self.make(line, kind)
     }
@@ -1150,7 +1274,7 @@ impl Parser<'_> {
                 props.push(Prop::Spread(self.assignment()?));
             } else {
                 let line = self.line();
-                if (self.is("get") || self.is("set") || self.is("async")) && matches!(self.toks[self.at + 1].tok, Tok::Word(_)) {
+                if (self.is("get") || self.is("set") || self.is("async")) && matches!(self.ahead.look(1).tok, Tok::Word(_)) {
                     return self.fail("get, set and async aren't supported in objects");
                 }
                 let shorthand = match self.tok() {
@@ -1182,6 +1306,6 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
         }
-        Ok(Kind::Object(props))
+        Ok(Kind::Object(many(props)))
     }
 }

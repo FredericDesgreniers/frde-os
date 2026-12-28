@@ -1,7 +1,7 @@
 //! A disk that behaves as badly as real ones are allowed to.
 use crate::Rng;
 use fos_log::{history::content_at, BlockDevice, IoError, BLOCK};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SECTOR: usize = 512;
 
@@ -12,6 +12,8 @@ pub struct SimDisk {
     media: BTreeMap<u64, [u8; SECTOR]>,
     /// Writes since the last flush, in order.
     cache: Vec<(u64, [u8; SECTOR])>,
+    /// Sectors in the last write.
+    latest: usize,
     /// Cut power when this many more write/flush operations have started.
     pub crash_in: Option<u64>,
     pub crashed: bool,
@@ -19,7 +21,15 @@ pub struct SimDisk {
     pub io_error_permille: u64,
     /// Chance, out of 1000, that a read fails, and works the next time.
     pub read_error_permille: u64,
+    /// Blocks that can be neither read nor written.
+    pub broken: Vec<u64>,
+    /// Blocks that can be read, but not written.
+    pub stuck: Vec<u64>,
+    /// Writes that failed because of that.
+    pub refused: u64,
     pub ops: u64,
+    /// Blocks that a power cut may have broken, until they're written again.
+    torn: BTreeSet<u64>,
     pub rng: Rng,
 }
 
@@ -29,13 +39,26 @@ impl SimDisk {
             blocks,
             media: BTreeMap::new(),
             cache: Vec::new(),
+            latest: 0,
             crash_in: None,
             crashed: false,
             io_error_permille: 0,
             read_error_permille: 0,
+            broken: Vec::new(),
+            stuck: Vec::new(),
+            refused: 0,
             ops: 0,
+            torn: BTreeSet::new(),
             rng: Rng::new(seed),
         }
+    }
+
+    /// Cut the power. All writes landed, or all except the last one.
+    pub fn cut_in_order(&mut self, lost: bool) {
+        let landed = self.cache.len() - if lost { self.latest.min(self.cache.len()) } else { 0 };
+        self.media.extend(self.cache.drain(..).take(landed));
+        self.crashed = false;
+        self.crash_in = None;
     }
 
     /// Cut the power. Each unflushed sector independently survives, is lost, or
@@ -45,7 +68,10 @@ impl SimDisk {
         for (s, data) in std::mem::take(&mut self.cache) {
             if self.rng.below(100) < keep {
                 self.media.insert(s, data);
-            } else if self.rng.below(50) == 0 {
+                continue;
+            }
+            self.torn.insert(s / (BLOCK / SECTOR) as u64);
+            if self.rng.below(50) == 0 {
                 let mut junk = [0u8; SECTOR];
                 junk.iter_mut().for_each(|b| *b = self.rng.next() as u8);
                 self.media.insert(s, junk);
@@ -53,6 +79,13 @@ impl SimDisk {
         }
         self.crashed = false;
         self.crash_in = None;
+    }
+
+    /// Whether a power cut may have broken something close to a block. A record is at
+    /// most this long.
+    pub fn torn_near(&self, block: u64) -> bool {
+        const RECORD: u64 = 80;
+        self.torn.range(block.saturating_sub(RECORD)..=block + RECORD).next().is_some()
     }
 
     /// Flip one bit in a stored block, as failing media would.
@@ -83,6 +116,10 @@ impl SimDisk {
         has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))
     }
 
+    fn has_any(blocks: &[u64], block: u64, buf: &[u8]) -> bool {
+        blocks.iter().any(|b| (block..block + (buf.len() / BLOCK) as u64).contains(b))
+    }
+
     fn op(&mut self) -> Result<(), IoError> {
         if self.crashed {
             return Err(IoError);
@@ -107,7 +144,7 @@ impl BlockDevice for SimDisk {
         self.blocks
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        if self.crashed || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
+        if self.crashed || Self::has_any(&self.broken, block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");
@@ -129,9 +166,14 @@ impl BlockDevice for SimDisk {
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "write out of range");
         let was_up = !self.crashed;
+        if Self::has_any(&self.broken, block, buf) || Self::has_any(&self.stuck, block, buf) {
+            self.refused += 1;
+            return Err(IoError);
+        }
         let result = self.op();
         // Power can fail partway through a write, so the sectors are in flight either way.
         if was_up {
+            self.latest = buf.len() / SECTOR;
             let first = block * (BLOCK / SECTOR) as u64;
             for (i, c) in buf.chunks(SECTOR).enumerate() {
                 self.cache.push((first + i as u64, c.try_into().unwrap()));
@@ -142,6 +184,8 @@ impl BlockDevice for SimDisk {
     fn flush(&mut self) -> Result<(), IoError> {
         self.op()?;
         for (s, d) in std::mem::take(&mut self.cache) {
+            // Whole blocks are written.
+            self.torn.remove(&(s / (BLOCK / SECTOR) as u64));
             self.media.insert(s, d);
         }
         Ok(())

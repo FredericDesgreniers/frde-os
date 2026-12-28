@@ -16,6 +16,9 @@ struct Work {
 
 #[derive(Default, Debug, Clone)]
 pub struct Stats {
+    /// Blocks that rotted, and those that couldn't because the other copy may be broken.
+    pub rotted: u64,
+    pub spared_rot: u64,
     pub crashes: u64,
     pub disk_failures: u64,
     pub delivered: u64,
@@ -50,6 +53,8 @@ pub struct Stats {
     pub confided: u64,
     /// How often an agent read something that was erased later.
     pub quoted: u64,
+    /// How often code that it ran did.
+    pub printed: u64,
     /// How often one tried to while it was being erased.
     pub peeked: u64,
     /// Which commands agents gave. They can do all that a user can, so they must try it.
@@ -57,7 +62,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 37;
+pub const COMMANDS: usize = 42;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -90,15 +95,20 @@ fn number(c: &Command) -> usize {
         Command::Web { .. } => 25,
         Command::Power { .. } => 26,
         Command::Resolve { .. } => 27,
-        Command::AppRun { .. } => 28,
-        Command::AppInstall { .. } => 29,
-        Command::Tour { .. } => 30,
-        Command::FileEdit { .. } => 31,
-        Command::MapMove { .. } => 32,
-        Command::AccountSkip { .. } => 33,
-        Command::Notice { .. } => 34,
-        Command::TimerFind { .. } => 35,
-        Command::BudgetSet { .. } => 36,
+        Command::FileEdit { .. } => 28,
+        Command::FileList { .. } => 29,
+        Command::ResultRead { .. } => 30,
+        Command::Plan { .. } => 31,
+        Command::Run { .. } => 32,
+        Command::AppTry { .. } => 33,
+        Command::AppRun { .. } => 34,
+        Command::AppInstall { .. } => 35,
+        Command::Tour { .. } => 36,
+        Command::AccountSkip { .. } => 37,
+        Command::MapMove { .. } => 38,
+        Command::Notice { .. } => 39,
+        Command::TimerFind { .. } => 40,
+        Command::BudgetSet { .. } => 41,
     }
 }
 
@@ -129,19 +139,31 @@ pub struct World {
 }
 
 fn print(s: &State) -> String {
-    // What erased files held is the one thing that may go from the past.
+    // What erased files held is the one thing that may go from the past, with the files made from them.
     let mut s = s.clone();
-    s.files.iter_mut().filter(|(p, _)| p.starts_with("secret")).for_each(|(_, f)| f.content = "".into());
+    let about = |of: &[String]| of.iter().any(|p| p.starts_with("secret") || p.starts_with('#') || p == ANY);
+    s.files.iter_mut().filter(|(p, f)| p.starts_with("secret") || about(&f.of)).for_each(|(_, f)| f.content = "".into());
     let sizeless = |l: &mut String| {
-        if l.contains("wrote secret") {
+        if l.contains("wrote secret") || l.contains("wrote web/") {
             l.truncate(l.find(" (").unwrap_or(l.len()));
         }
     };
     s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
+    // Nor may why a request that was made from them failed.
+    for c in s.chat.iter_mut() {
+        const WHY: &str = "didn't go through: ";
+        c.text.truncate(c.text.find(WHY).map_or(c.text.len(), |at| at + WHY.len()));
+    }
     // Neither may what an agent read in them.
-    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ")) && !l.contains("wrote secret") || l.contains(" files have ");
-    let lines = s.recent.iter_mut().chain(s.turns.values_mut().flat_map(|t| &mut t.feedback));
-    lines.filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
+    let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ") || l == "(erased)" || l == "-") && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"");
+    for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| about(&f.of)) {
+        (f.did, f.text) = (String::new(), String::new());
+    }
+    s.recent.iter_mut().filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
+    // A command that names one goes with all that came of it.
+    for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| quote(&f.did) || quote(&f.text)) {
+        (f.did, f.text) = (String::new(), "about a secret".into());
+    }
     fos_json::to_string(&s)
 }
 
@@ -501,6 +523,12 @@ impl World {
                     self.hidden.push((path.clone(), word.into()));
                     self.stats.confided += 1;
                 }
+                Command::FileEdit { path, new, .. } if path.starts_with("secret") && new.starts_with('s') => {
+                    self.hidden.push((path.clone(), new.split(' ').next().unwrap_or_default().into()));
+                }
+                Command::Run { code: Some(code), .. } | Command::AppTry { code: Some(code), .. } => {
+                    self.stats.printed += state.files.keys().any(|p| p.starts_with("secret") && code.contains(p)) as u64;
+                }
                 Command::HistoryRead { file: Some(path), .. } if state.erasing.contains_key(path) => self.stats.peeked += 1,
                 Command::FileErase { path } if !state.erasing.contains_key(path) && !erases.contains_key(path) => {
                     let words = self.hidden.iter().filter(|(p, _)| p == path).map(|(_, word)| word.clone()).collect();
@@ -567,7 +595,8 @@ impl World {
                     }
                     // Now and then too long to show at once.
                     let most = *self.rng.pick(&[9000, 9000, 90_000]);
-                    let body = "p".repeat(self.rng.below(most) as usize);
+                    // What was asked may be from a file that is erased later.
+                    let body = format!("s{} ", web.url.rsplit('/').next().unwrap_or_default()) + &"p".repeat(self.rng.below(most) as usize);
                     EffectResult::Answer { status: *self.rng.pick(&[200, 404]), body, truncated: false }
                 }
                 _ => {
@@ -626,9 +655,16 @@ impl World {
                 self.look_back(3);
             }
             if self.rng.below(60) == 0 {
-                // One mirror slowly rots.
-                let b = self.rng.below(blocks(self.seed) / 2);
-                self.rt().device().rot(b);
+                // One mirror slowly rots. No disk survives that where a power cut broke
+                // the other one, and this record hasn't been repaired or finished yet.
+                let half = blocks(self.seed) / 2;
+                let b = self.rng.below(half);
+                if self.rt().device().torn_near(b + half) {
+                    self.stats.spared_rot += 1;
+                } else {
+                    self.rt().device().rot(b);
+                    self.stats.rotted += 1;
+                }
             }
         }
         self.heal();

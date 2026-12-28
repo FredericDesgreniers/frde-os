@@ -344,6 +344,7 @@ impl Viewer {
 fn links_are_noticed() {
     struct Nothing;
     impl fos_app::Host for Nothing {
+        fn spent(&self, _: u64) {}
         fn now(&self) -> u64 { 0 }
         fn read(&self, _: &str) -> Option<String> { None }
         fn files(&self) -> Vec<String> { vec![] }

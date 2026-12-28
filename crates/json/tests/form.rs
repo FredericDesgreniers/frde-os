@@ -170,3 +170,25 @@ fn a_map_is_a_list_that_finds_things_faster() {
         }
     }
 }
+
+/// Showing a value gives the same text, a small piece at a time.
+#[test]
+fn a_value_is_shown_in_pieces() {
+    struct Pieces(String, usize);
+    impl std::fmt::Write for Pieces {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 += s;
+            self.1 = self.1.max(s.len());
+            Ok(())
+        }
+    }
+    let odd = "é\u{1}\"\\a\n😀".repeat(20_000);
+    let mut object = fos_json::Map::new();
+    object.insert(odd.clone(), json!([odd, null, 1.5, -3, true, {}, []]));
+    object.insert("".into(), json!({"many": vec![json!({"a": 1, "b": ["x", ""]}); 9000]}));
+    for v in [json!(object), json!(""), json!(null), json!([1])] {
+        let mut out = Pieces(String::new(), 0);
+        std::fmt::write(&mut out, format_args!("{v}")).unwrap();
+        assert!(out.0 == fos_json::to_string(&v) && out.1 < 40_000, "{}", out.1);
+    }
+}

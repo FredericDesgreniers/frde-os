@@ -1,7 +1,7 @@
 //! The past must be exactly what happened: through snapshots, archiving,
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
-use fos_log::{history::{self, Kind}, old, BlockDevice, IoError, Log, Packed, BLOCK};
+use fos_log::{history::{self, Kind, Rewrite}, old, BlockDevice, IoError, Log, Packed, BLOCK};
 use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
@@ -86,7 +86,7 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
 fn start(blocks: usize, now: u64) -> Runtime<Mem> {
     let disk = Runtime::format(Mem::new(blocks), 1).unwrap();
     let mut rt = open(disk, now);
-    let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()) };
+    let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()), file: None };
     assert!(matches!(rt.submit(now, Actor::User, save).unwrap(), Outcome::Done(_)));
     rt.submit(now, Actor::User, Command::ViewOpen { name: "game".into(), screen: None }).unwrap();
     rt
@@ -221,7 +221,7 @@ fn undo_never_guesses_from_a_damaged_past() {
             // An app that goes on by itself, so that any other moment looks different.
             let clock = format!("clock {n}");
             let code = "let state = {n: 0, by: 'nobody'}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: 'x'}] }";
-            rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(code.into()) }).unwrap();
+            rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(code.into()), file: None }).unwrap();
             rt.submit(now, Actor::User, Command::ViewOpen { name: clock.clone(), screen: None }).unwrap();
             for _ in 0..100 {
                 live(&mut rt, &mut rng, &mut now, 1, &mut Seen::new());
@@ -291,7 +291,7 @@ fn an_emptied_record_shifts_no_numbers() {
         }
     }
     let e = records[records.len() / 2];
-    assert!(log.rewrite_history(&e, &Packed::default()).unwrap());
+    assert!(log.rewrite_history(&[(e, Packed::default())]).unwrap() == Rewrite::Done);
     let mut rt = open(log.into_device(), 9000);
     let (mut right, mut earlier) = (0, 0);
     for n in was.keys().copied().filter(|n| *n >= e.first).step_by(50) {
@@ -400,11 +400,13 @@ fn search_goes_through_all_of_history() {
 }
 
 #[test] fn damaged_history_b() { damaged_history(102..104) }
+// Several of these lose the beginning of a chapter, which has to stay so for its rule.
+#[test] fn damaged_history_c() { damaged_history(104..107) }
 
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), fetched: false } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), fetched: false, of: vec![] } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds
@@ -473,6 +475,469 @@ impl BlockDevice for Loan<'_> {
     }
 }
 
+/// Text that hardly gets smaller.
+fn noise(rng: &mut Rng, n: usize) -> String {
+    (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/")
+}
+
+/// A machine with these files, and then this many changes to `other`: when, and what it had.
+fn with_past(blocks: u64, files: &[(&str, String)], many: u64, rng: &mut Rng) -> (Runtime<SimDisk>, Vec<(u64, std::rc::Rc<str>)>) {
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(blocks, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
+        assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
+    };
+    for (name, content) in files {
+        write(&mut rt, name, content.clone());
+    }
+    let mut seen = vec![];
+    for n in 0..many {
+        write(&mut rt, "other", format!("{n} {}", noise(rng, 3000)));
+        seen.push((rt.state().events, rt.state().files["other"].content.clone()));
+        rt.pump(1000 + n).unwrap();
+    }
+    seen = seen.into_iter().step_by(25).collect();
+    let before = known(&mut rt, &seen);
+    assert!(before * 25 > many as usize / 2 && rt.log().history().used()[0] > 0, "{before}, {:?}", rt.log().history().used());
+    (rt, seen)
+}
+
+/// How many of these moments can still be seen.
+fn known(rt: &mut Runtime<SimDisk>, seen: &[(u64, std::rc::Rc<str>)]) -> usize {
+    seen.iter().filter(|(n, was)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was)).count()
+}
+
+/// Until nothing is left to erase. False if the power fails, or if it has to wait for a disk
+/// that is broken.
+fn erase(rt: &mut Runtime<SimDisk>) -> bool {
+    let mut idle = 0;
+    for n in 0..20_000 {
+        if rt.pump(5000 + n).is_err() {
+            return false;
+        }
+        if n % 7 == 3 {
+            // Somebody looks at the past meanwhile.
+            rt.past(Moment::Event(100 + n * 5));
+        }
+        if rt.state().erasing.is_empty() && rt.tidy() {
+            return true;
+        }
+        idle = if rt.tidy() { idle + 1 } else { 0 };
+        if idle > 10 {
+            return false;
+        }
+    }
+    panic!("erasing never ends")
+}
+
+/// Erasing a large file leaves the past of all others, however well it was packed.
+#[test]
+fn erasing_leaves_the_past_of_others() {
+    let mut rng = Rng::new(1);
+    let table = (0..12_000).map(|n| format!("2026-{:02}-{:02}, {}\n", n % 12, n % 28, n * 7)).collect::<String>();
+    let others: Vec<_> = (0..8).map(|n| (["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"][n], noise(&mut rng, 50_000))).collect();
+    // Three times nearly the same, so that each is packed by what it shares with the one before.
+    // With more in between, the last one is too far from the first for the packer to see.
+    let mut alike = |n: usize, between: usize| {
+        let text = noise(&mut rng, n);
+        let mut others = others.clone();
+        others.extend([("a-before", format!("1{text}")), ("b", noise(&mut rng, between)), ("a-diary", format!("2{text}"))]);
+        others.extend([("c", noise(&mut rng, between)), ("a-later", format!("3{text}"))]);
+        others.rotate_left(8);
+        others
+    };
+    let (near, far) = (alike(20_000, 1), alike(16_000, 14_000));
+    let alone = |diary: String| [vec![("a-diary", diary)], others.clone()].concat();
+    for files in [alone("a".repeat(200_000)), alone(table), near, far] {
+        let (mut rt, seen) = with_past(8192, &files, 1500, &mut Rng::new(2));
+        let before = known(&mut rt, &seen);
+        println!("{before} moments, {:?}", rt.log().history().used());
+        assert!(matches!(rt.submit(2000, Actor::User, Command::FileErase { path: "a-diary".into() }).unwrap(), Outcome::Done(_)));
+        assert!(erase(&mut rt));
+        assert_eq!(known(&mut rt, &seen), before);
+        let diary = &files.iter().find(|f| f.0 == "a-diary").unwrap().1;
+        assert!(!rt.device().holds(&diary[..60]));
+    }
+}
+
+/// The power fails at every point while a file is erased that is in two parts of a state.
+/// It's erased all the same, and the past of others stays.
+#[test]
+fn erasing_a_large_file_survives_anything() {
+    let mut rng = Rng::new(1);
+    let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
+    let diary = noise(&mut rng, 60_000);
+    files.push(("diary", diary.clone()));
+    let (mut rt, seen) = with_past(8192, &files, 700, &mut rng);
+    let before = known(&mut rt, &seen);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let disk = rt.into_device();
+    let mut cuts = 0;
+    for at in 0.. {
+        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        rt.device().crash_in = Some(at);
+        let done = erase(&mut rt);
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+        assert!(erase(&mut rt));
+        for part in [&diary[..60], &diary[30_000..30_060], &diary[59_900..59_960]] {
+            assert!(!rt.device().holds(part), "cut {at}: it can still be found");
+        }
+        assert_eq!(known(&mut rt, &seen), before, "cut {at}");
+        if done {
+            break;
+        }
+        cuts += 1;
+    }
+    println!("{cuts} cuts, {before} moments");
+    assert!(cuts > 30);
+}
+
+/// What is stored can be damaged, or left half done by an older version. Then nobody knows
+/// what is in there, and it may be what has to go.
+#[test]
+fn erasing_empties_what_nobody_can_read() {
+    let mut rng = Rng::new(1);
+    let (mut rt, _) = with_past(8192, &[("diary", "dear diary".into()), ("a", noise(&mut rng, 50_000))], 1500, &mut rng);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let mut log = Log::open(rt.into_device()).ok().unwrap().log;
+    let mut key = log.history_start(0).unwrap();
+    assert_eq!(key.kind, Kind::Key);
+    // Its end is missing, but not the file.
+    let half = |b: Vec<u8>| b[..b.len() - 9].to_vec();
+    let mut cut = 0;
+    loop {
+        if let Some(mut parts) = log.key(&key) {
+            let last = parts.last_mut().unwrap();
+            let content = half(last.1.open().unwrap());
+            cut += content.windows(10).any(|w| w == b"dear diary") as u32;
+            last.1 = Packed::of(&content);
+            assert!(log.rewrite_history(&parts).unwrap() == Rewrite::Done);
+        }
+        let Some(next) = log.history_from(0, key.end()) else { break };
+        key = next;
+    }
+    assert!(cut > 0);
+    let mut rt = Runtime::open(log.into_device(), 5000, &[]).ok().unwrap().0;
+    assert!(rt.device().holds("dear diary") && erase(&mut rt));
+    assert!(!rt.device().holds("dear diary"));
+}
+
+/// The same for records that have lost their beginning in both mirrors.
+#[test]
+fn erasing_clears_what_nobody_can_find() {
+    // With room for more, or what is damaged would soon be dropped anyway.
+    const BLOCKS: u64 = 16384;
+    let mut rng = Rng::new(1);
+    let words = "dear diary";
+    let (mut rt, _) = with_past(BLOCKS, &[("diary", words.into()), ("a", noise(&mut rng, 50_000))], 1800, &mut rng);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    // Each copy of a record with these words can still be unpacked.
+    let has = |b: &[u8]| history::content_at(b).is_some_and(|c| c.windows(words.len()).any(|w| w == words.as_bytes()));
+    let mut all = vec![0; BLOCKS as usize * BLOCK];
+    rt.device().read(0, &mut all).unwrap();
+    let places: Vec<usize> = (0..all.len()).step_by(BLOCK).filter(|at| has(&all[*at..])).collect();
+    assert!(places.len() >= 2, "{places:?}");
+    // What comes after the first block of each is noted, to look for it later.
+    let second: Vec<Vec<u8>> = places.iter().map(|at| all[at + BLOCK..at + 2 * BLOCK].to_vec()).collect();
+    assert!(second.iter().all(|b| b.iter().any(|b| *b != 0)));
+    let mut disk = rt.into_device();
+    for at in &places {
+        disk.rot_at((at / BLOCK) as u64, 0);
+    }
+    let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+    assert!(erase(&mut rt));
+    rt.device().read(0, &mut all).unwrap();
+    for (at, was) in places.iter().zip(second) {
+        assert!(all[at + BLOCK..at + 2 * BLOCK] != was, "block {} is as it was", at / BLOCK);
+    }
+}
+
+#[derive(PartialEq)]
+enum Wrong {
+    /// The power is cut, and then one copy is damaged, or a record loses its beginning.
+    Cut,
+    /// Some blocks can't be read or written for a while.
+    Broken,
+    /// The same, where the state is that isn't history yet.
+    Live,
+    Anything,
+}
+
+/// Everything that can go wrong with a disk, together and at any moment while a file is
+/// erased. Once the system says that it's gone, no block on the disk has any of it.
+fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
+    let mut rng = Rng::new(1);
+    // A state of three parts, and the file is in the last two.
+    let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
+    let diary = noise(&mut rng, 60_000);
+    files.extend([("diary", diary.clone()), ("e", noise(&mut rng, 55_000)), ("f", noise(&mut rng, 55_000))]);
+    let pieces: Vec<&str> = (0..59).map(|n| &diary[n * 1000..n * 1000 + 20]).collect();
+    // By how each starts, because this looks at whole disks.
+    let mut starts = vec![vec![]; 1 << 16];
+    pieces.iter().for_each(|p| starts[usize::from(p.as_bytes()[0]) << 8 | usize::from(p.as_bytes()[1])].push(p.as_bytes()));
+    let has = |c: &[u8]| c.windows(20).any(|w| starts[usize::from(w[0]) << 8 | usize::from(w[1])].contains(&w));
+    let all = |disk: &mut SimDisk| {
+        let mut all = vec![0; 8192 * BLOCK];
+        disk.read(0, &mut all).unwrap();
+        all
+    };
+    let (mut rt, _) = with_past(8192, &files, 700, &mut rng);
+    rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let mut before = rt.into_device();
+    let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();
+    let (mut unsure, mut restarted) = (0, 0);
+    let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+    // Until all that has it is in history, and the rewriting begins.
+    let last = rt.state().events;
+    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
+        rt.pump(5000).unwrap();
+    }
+    let mut disk = rt.into_device();
+    let was = all(&mut disk);
+    // The records that have some of it, and which of their blocks change if nothing goes wrong.
+    let places: Vec<usize> = (0..8192).filter(|at| history::content_at(&was[at * BLOCK..]).is_some_and(|c| has(&c))).collect();
+    let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+    assert!(erase(&mut rt));
+    let ops = rt.device().ops - disk.ops;
+    let clean = all(&mut rt.into_device());
+    let is: std::collections::HashSet<&[u8]> = clean.chunks(BLOCK).collect();
+    let bad: std::collections::HashSet<&[u8]> = places.iter().flat_map(|p| was[p * BLOCK..].chunks(BLOCK).take(70)).filter(|b| !is.contains(b)).collect();
+    println!("{} copies, {} blocks, {ops} operations", places.len(), bad.len());
+    assert!(places.len() >= 6 && bad.len() > 50);
+    let check = |disk: SimDisk, what: &str| {
+        let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+        assert!(erase(&mut rt));
+        let left = all(&mut rt.into_device());
+        for (n, b) in left.chunks(BLOCK).enumerate() {
+            assert!(!bad.contains(b), "{what}: block {n} is as it was");
+            assert!(!history::content_at(&left[n * BLOCK..]).is_some_and(|c| has(&c)), "{what}: record {n} can be read");
+        }
+    };
+    if goes_wrong == Wrong::Cut {
+        // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
+        // are dangerous, so it's all of them.
+        for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(4) {
+            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().crash_in = Some(cut);
+            assert!(!erase(&mut rt));
+            let mut disk = rt.into_device();
+            disk.cut_in_order(cut / 2 % 2 == 0);
+            disk.rot_at(at as u64, 0);
+            check(disk, &format!("cut {cut}, damage at {at}"));
+        }
+        // The beginning of any record, in both mirrors.
+        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(4) {
+            let mut disk = disk.clone();
+            (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
+            check(disk, &format!("no beginning at {pos}"));
+        }
+    }
+    if goes_wrong == Wrong::Broken {
+        // Blocks that fail for as long as that takes, and then work again. Either the system
+        // doesn't say that the file is gone, or it is. It never stops because of that.
+        let starts = places.iter().flat_map(|at| [*at as u64, *at as u64 + 1]);
+        for (n, at) in starts.enumerate().skip(part as usize).step_by(4) {
+            for cut in [None, Some(ops * 2 / 5)] {
+                let mut disk = disk.clone();
+                disk.broken = vec![at, places[(n + 3) % places.len()] as u64];
+                disk.crash_in = cut;
+                let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                for _ in 0..3 {
+                    erase(&mut rt);
+                    let mut disk = rt.into_device();
+                    disk.cut_in_order(false);
+                    rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                }
+                rt.device().broken.clear();
+                check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
+            }
+        }
+    }
+    if goes_wrong == Wrong::Live {
+        // A few writes fail, or one block still can't be written when the machine starts again.
+        let ring = history::blocks(8192).unwrap().start as usize;
+        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
+            // Only one write fails, or all of them.
+            for once in [true, false] {
+                let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+                rt.device().stuck = vec![*at as u64];
+                let mut now = 5000;
+                while once && now < 5400 && !rt.state().erasing.is_empty() && rt.device().refused == 0 {
+                    now += 1;
+                    rt.pump(now).unwrap();
+                }
+                if once {
+                    rt.device().stuck.clear();
+                }
+                if erase(&mut rt) {
+                    assert!(!has(&all(rt.device())), "{at} was broken, and has some of it");
+                } else {
+                    unsure += 1;
+                }
+                rt.device().stuck.clear();
+                check(rt.into_device(), &format!("{at} was broken"));
+            }
+            let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+            let start = rt.log().generation();
+            rt.device().stuck = vec![*at as u64];
+            while rt.log().generation() == start {
+                rt.pump(5000).unwrap();
+            }
+            if !rt.log().one_sided() {
+                continue; // Nothing was written there.
+            }
+            restarted += 1;
+            let mut rt = Runtime::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
+            rt.device().stuck.clear();
+            assert!(erase(&mut rt));
+            assert!(!has(&all(rt.device())), "{at} was broken at the start, and has some of it");
+        }
+        assert!(unsure > 0 && restarted > 0);
+        // One failed write long ago makes no difference, whichever area it was in.
+        for disk in [&before, &disk] {
+            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            rt.device().broken = (0..ring as u64).collect();
+            assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
+            rt.device().broken.clear();
+            assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
+        }
+    }
+    if goes_wrong == Wrong::Broken {
+        // It tries again by itself.
+        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        rt.device().broken = vec![places[part as usize] as u64];
+        assert!(!erase(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
+        rt.device().broken.clear();
+        let mut now = 700_000;
+        while !rt.state().erasing.is_empty() {
+            now += 1;
+            assert!(rt.pump(now).is_ok() && now < 720_000, "it never tries again");
+        }
+        check(rt.into_device(), "tried again");
+        // Any other block that can't be read may have some of it too: it could be from before
+        // the record that should be there. The machine goes on, and only doesn't say it's gone.
+        let start = |at: &usize| history::content_at(&was[at * BLOCK..]).is_some_and(|c| !has(&c));
+        let others: Vec<usize> = (0..8192).filter(start).skip(part as usize).step_by(9).collect();
+        assert!(!others.is_empty());
+        for at in others {
+            let mut disk = disk.clone();
+            disk.broken = vec![at as u64];
+            let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+            assert!(!erase(&mut rt) && !rt.device().crashed, "nobody knows what {at} has");
+            rt.device().broken.clear();
+            check(rt.into_device(), &format!("{at} is broken"));
+        }
+    }
+    if goes_wrong != Wrong::Anything {
+        return;
+    }
+    let (mut cuts, mut damaged) = (0, 0);
+    for seed in part * 12..part * 12 + 12 {
+        let mut rng = Rng::new(seed);
+        let mut disk = disk.clone();
+        disk.rng = Rng::new(seed);
+        for _ in 0..1 + rng.below(3) {
+            for _ in 0..rng.below(3) {
+                // In the first block of such a record or a later one, in one mirror or in both.
+                let at = places[rng.below(places.len() as u64) as usize] as u64 % 4096 + [0, rng.below(60)][rng.below(2) as usize];
+                let mirrors = [0..1, 1..2, 0..2][rng.below(3) as usize].clone();
+                for m in mirrors.filter(|_| history::blocks(8192).unwrap().contains(&at)) {
+                    disk.rot_at(at + m * 4096, rng.below(300) as usize);
+                    damaged += 1;
+                }
+            }
+            let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+            rt.device().read_error_permille = [0, 100, 600][rng.below(3) as usize];
+            rt.device().crash_in = Some(rng.below(ops));
+            cuts += !erase(&mut rt) as u32;
+            disk = rt.into_device();
+            disk.power_cycle();
+            disk.read_error_permille = 0;
+        }
+        check(disk, &format!("seed {seed}"));
+    }
+    println!("{cuts} cuts, {damaged} damaged");
+    assert!(cuts > 5 && damaged > 10);
+}
+#[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0) }
+#[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1) }
+#[test] fn erased_for_good_cut_c() { erasing_is_for_good(Wrong::Cut, 2) }
+#[test] fn erased_for_good_cut_d() { erasing_is_for_good(Wrong::Cut, 3) }
+#[test] fn erased_for_good_broken_a() { erasing_is_for_good(Wrong::Broken, 0) }
+#[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1) }
+#[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2) }
+#[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3) }
+#[test] fn erased_for_good_live_a() { erasing_is_for_good(Wrong::Live, 0) }
+#[test] fn erased_for_good_live_b() { erasing_is_for_good(Wrong::Live, 1) }
+#[test] fn erased_for_good_live_c() { erasing_is_for_good(Wrong::Live, 2) }
+#[test] fn erased_for_good_live_d() { erasing_is_for_good(Wrong::Live, 3) }
+#[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0) }
+#[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1) }
+#[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2) }
+#[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3) }
+
+/// While a file is erased, new records go to history, over something older that nobody
+/// needed any more. If that fails in one mirror, the older one is still there.
+#[test]
+fn erasing_notes_what_is_written_meanwhile() {
+    const BLOCKS: u64 = 2048;
+    let mut rng = Rng::new(1);
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(BLOCKS, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut write = |rt: &mut Runtime<SimDisk>, path: &str, n: usize| {
+        let content = noise(&mut rng, n);
+        assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
+        content
+    };
+    let diary = write(&mut rt, "diary", 9000);
+    (0..20).for_each(|_| _ = write(&mut rt, "other", 9000));
+    rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let last = rt.state().events;
+    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
+        rt.pump(1000).unwrap();
+    }
+    // An old record with the file is where a new one goes, as if the ring had gone round.
+    let mut disk = rt.into_device();
+    let mut log = Log::open(disk.clone()).ok().unwrap().log;
+    let next = history::blocks(BLOCKS).unwrap().start + log.history_end(0).map_or(0, |e| e.end());
+    let has = |b: &[u8]| history::content_at(b).is_some_and(|c| c.windows(60).any(|w| w == &diary.as_bytes()[..60]));
+    let mut all = vec![0; BLOCKS as usize * BLOCK];
+    disk.read(0, &mut all).unwrap();
+    let old = (0..all.len()).step_by(BLOCK).find(|at| has(&all[*at..])).unwrap();
+    let whole = (1..100).map(|n| &all[old..old + n * BLOCK]).find(|b| has(b)).unwrap();
+    let len = (whole.len() / BLOCK) as u64;
+    // After what is moved there once more at the start, and all of it inside the new one.
+    let place = next + len + 3;
+    (0..2).for_each(|m| disk.write(place + m * BLOCKS / 2, whole).unwrap());
+    disk.flush().unwrap();
+    let mut late = 0;
+    for (steps, m) in (0..40).flat_map(|n| [(n, 0), (n, 1)]) {
+        let mut rt = Runtime::open(disk.clone(), 1000, &[]).ok().unwrap().0;
+        (0..steps).for_each(|n| _ = rt.pump(1000 + n).unwrap());
+        if rt.state().erasing.is_empty() {
+            break;
+        }
+        rt.device().stuck = vec![place + m * BLOCKS / 2];
+        // Enough for a checkpoint, which moves what was live to history. One write fails.
+        (0..25).for_each(|_| _ = write(&mut rt, "other", 30_000));
+        for n in 0..3000 {
+            if rt.device().refused > 0 || rt.state().erasing.is_empty() {
+                break;
+            }
+            rt.pump(1100 + n).unwrap();
+        }
+        rt.device().stuck.clear();
+        // Nobody looks at the past meanwhile, because that repairs what it reads.
+        let done = (0..300).any(|n| rt.pump(4100 + n).is_ok() && rt.state().erasing.is_empty());
+        assert!(!done || !rt.device().holds(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
+        late += !done as u32;
+        let mut rt = Runtime::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
+        assert!(erase(&mut rt) && !rt.device().holds(&diary[..60]));
+    }
+    println!("noticed {late} times");
+    assert!(late > 10);
+}
+
 /// An agent has read a file in every way there is. Erasing it takes those copies along,
 /// whether the agent is still at it or not.
 #[test]
@@ -506,7 +971,7 @@ fn erasing_takes_what_an_agent_read() {
             }
         }
         let fetched = rt.state().files.iter().find(|(_, f)| f.fetched).unwrap().0.clone();
-        assert!(rt.state().turns.values().any(|t| t.feedback.iter().any(|f| f.contains("hunter2 page"))));
+        assert!(rt.state().turns.values().any(|t| t.feedback.iter().any(|f| f.text.contains("hunter2 page"))));
         // Much happens meanwhile, so that whole states with all this in them move to history.
         let mut rng = Rng::new(1);
         for n in 0..3000 {

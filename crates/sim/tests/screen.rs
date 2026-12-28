@@ -203,7 +203,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
         }
         if scrolls {
             let tree = fos_json::from_value(model::scrolling(seed % 2 == 1)).unwrap();
-            for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+            for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
         }
@@ -331,9 +331,13 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
 fn field_values_stay_data() {
     let action = fos_json::json!({"do": "message.send", "to": "Team", "body": "{{a}} {{b}}"});
     let fields = BTreeMap::from([("a".to_string(), "\", \"do\": \"power\" {{b}}".to_string())]);
-    let filled = fill_action(&action, &fields);
+    let filled = fill_action(&action, &fields).unwrap();
     assert_eq!(filled["do"], "message.send");
     assert_eq!(filled["body"], "\", \"do\": \"power\" {{b}} ");
+    // Nor can they make it as large as they like.
+    let many = fos_json::json!({"do": "message.send", "to": ["{{a}}".repeat(1000), "{{a}}".repeat(1000)]});
+    assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(8000))])).is_some());
+    assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(9000))])).is_none());
 }
 
 fn start(rt: &mut Runtime<SimDisk>, now: u64) -> Start {
@@ -410,7 +414,7 @@ fn a_turn_waits_for_the_web() {
     rt.effect_done(3000, web.id, EffectResult::Answer { status: 200, body: "the news".into(), truncated: false }).unwrap();
     let next = start(&mut rt, 3000);
     assert_eq!(next.request["step"], 2);
-    assert_eq!(next.request["results"][1], "GET a.test answered 200:\nthe news");
+    assert_eq!(next.request["results"][1]["result"], "GET a.test answered 200:\nthe news");
 }
 
 /// People read which site it was and what kind of problem. The agent gets the whole address and answer.
@@ -437,7 +441,7 @@ fn answers_are_short_for_people_and_whole_for_the_agent() {
         rt.effect_done(1000, model.id, EffectResult::Ok(reply)).unwrap();
         let id = start(&mut rt, 1000).id;
         rt.effect_done(1000, id, answer()).unwrap();
-        assert_eq!(start(&mut rt, 1000).request["results"][1], format!("GET {url} answered {status}:\nthe body"));
+        assert_eq!(start(&mut rt, 1000).request["results"][1]["result"], format!("GET {url} answered {status}:\nthe body"));
     }
     for (url, host) in [("a.test/x", "a.test"), ("http://a.test:81?x", "a.test:81"), ("https://good.test@evil.test/", "evil.test"), ("https://evil.test/@good.test", "evil.test"), ("", "")] {
         assert_eq!(Web { url: url.into(), ..Default::default() }.host(), host);
@@ -718,7 +722,7 @@ struct Desk {
 impl Desk {
     fn new(name: &str, code: &str) -> Desk {
         let mut rt = runtime();
-        let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()) };
+        let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None };
         let done = rt.submit(1000, Actor::User, save).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
@@ -1068,7 +1072,7 @@ fn an_agent_drives_an_app() {
     assert!(seen["results"].to_string().contains("boom isn't defined"));
     assert_eq!(d.rt.state().views["List"].vars, vars);
     let again = turn(&mut d, fos_json::json!([{"do": "app.key", "name": "List", "key": "a"}, {"do": "app.restart", "name": "List"}, {"do": "app.key", "name": "List", "key": "a"}]));
-    assert!(again["results"][0].as_str().unwrap().contains("has stopped"));
+    assert!(again["results"][0]["result"].as_str().unwrap().contains("has stopped"));
     assert_eq!(d.rt.state().views["List"].vars["shown"], "a");
     assert_eq!(d.rt.state().views["List"].vars["state"], vars["state"]);
 
@@ -1101,7 +1105,7 @@ fn the_agent_knows_what_was_done_by_hand() {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Groceries".into(), key: key.into() }).unwrap();
     }
     // A button on a fixed screen is the person's too, but not what the agent does.
-    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None, file: None }).unwrap();
     d.rt.submit_raw(0, d.now, "Fixed", &fos_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
     d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
     d.now += 7000;
@@ -1176,7 +1180,7 @@ fn the_agent_knows_what_a_press_led_to() {
         function view() { return [{type: 'button', label: 'Go', action: () => { state.n++; state.long = e;
             os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
         {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
-    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()) };
+    let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()), file: None };
     let first = |button: &str| Command::AppPress { name: "First".into(), press: fos_json::from_value(fos_json::json!({"button": button})).unwrap() };
     let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
     for c in [save, write, Command::ViewOpen { name: "First".into(), screen: None }, first("Go")] {
@@ -1271,7 +1275,7 @@ fn acts_are_neither_split_nor_merged() {
     // Also the very first ones.
     let mut rt = runtime();
     let agent = Actor::Agent { turn: 9 };
-    rt.submit(1000, agent, Command::ViewSave { name: "Walk".into(), tree: None, code: Some(WALKER.into()) }).unwrap();
+    rt.submit(1000, agent, Command::ViewSave { name: "Walk".into(), tree: None, code: Some(WALKER.into()), file: None }).unwrap();
     for key in ["a", "b"] {
         rt.submit(1000, Actor::User, Command::AppKey { name: "Walk".into(), key: key.into() }).unwrap();
     }
@@ -1405,7 +1409,7 @@ fn apps_tick_on_every_screen() {
     let mut rt = runtime();
     let app = "let n = 0; let every = 100; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
     for name in ["a", "b", "c"] {
-        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(app.into()) }).unwrap();
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(app.into()), file: None }).unwrap();
     }
     for (screen, name) in [(0, "a"), (1, "b"), (2, "b")] {
         assert!(rt.screen(1000, screen, true).unwrap());
@@ -1552,14 +1556,14 @@ fn keys_go_where_expected() {
 #[test]
 fn apps_that_break() {
     let mut rt = runtime();
-    let save = |code: &str| Command::ViewSave { name: "a".into(), tree: None, code: Some(code.into()) };
+    let save = |code: &str| Command::ViewSave { name: "a".into(), tree: None, code: Some(code.into()), file: None };
     let done = rt.submit(1000, Actor::User, save("function view() {\n return nope }")).unwrap();
     assert!(matches!(&done, Outcome::Rejected(why) if why.contains("line 2: nope isn't defined")), "{done:?}");
-    let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()) };
+    let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()), file: None };
     assert!(matches!(rt.submit(1000, Actor::User, both).unwrap(), Outcome::Rejected(_)));
     // A canvas with nothing on it is a slip, also without code.
     let blank = fos_json::from_value(fos_json::json!({"type": "canvas", "width": 9, "height": 9, "shapes": []})).unwrap();
-    let blank = rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: Some(blank), code: None }).unwrap();
+    let blank = rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: Some(blank), code: None, file: None }).unwrap();
     assert!(matches!(&blank, Outcome::Rejected(why) if why.contains("nothing on it")), "{blank:?}");
 
     // It only breaks after a while, so trying it out finds nothing.
@@ -1601,7 +1605,7 @@ fn an_app_changed_from_outside() {
     d.pass(1100);
     assert_eq!(d.data("Walk")["x"], 110);
     let code = WALKER.replace("+= 10", "+= 1").replace("ticks: 0", "ticks: 0, extra: true");
-    let save = Command::ViewSave { name: "Walk".into(), tree: None, code: Some(code) };
+    let save = Command::ViewSave { name: "Walk".into(), tree: None, code: Some(code), file: None };
     d.rt.submit(d.now, Actor::User, save).unwrap();
     d.key(Key::Right);
     d.pass(1100);
@@ -1704,7 +1708,7 @@ fn an_app_acts_where_it_is_seen() {
         let user = |rt: &mut Runtime<SimDisk>, screen, c| assert!(matches!(rt.submit_on(screen, 1000, Actor::User, c).unwrap(), Outcome::Done(_)));
         for (name, code) in [("app", code.as_str()), ("other", "")] {
             let code = Some(format!("{code} function view() {{ return {{type: 'text', text: 'x'}} }}"));
-            user(&mut rt, 0, Command::ViewSave { name: name.into(), tree: None, code });
+            user(&mut rt, 0, Command::ViewSave { name: name.into(), tree: None, code, file: None });
         }
         rt.network(1000, Some("here".into())).unwrap();
         assert!(rt.screen(1000, 1, true).unwrap());
@@ -1735,7 +1739,7 @@ fn going_back_is_for_every_screen() {
     };
     for name in ["a", "b", "c"] {
         let code = Some("function view() { return {type: 'text', text: 'x'} }".into());
-        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code }).unwrap();
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code, file: None }).unwrap();
     }
     open(&mut rt, 0, "a");
     open(&mut rt, 1, "b");
@@ -1759,11 +1763,11 @@ fn everything_has_its_screen() {
     let mut rt = runtime();
     let text = || Some("let n = 0; let every = 200; function tick() { n++ } function view() { return {type: 'text', text: 'x'} }".to_string());
     for name in ["a", "b"] {
-        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: text() }).unwrap();
+        rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: text(), file: None }).unwrap();
     }
     rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
     let turn = *rt.state().turns.keys().next().unwrap();
-    assert!(model_request(rt.state(), &[], turn).get("screens").is_none(), "one screen needs no list");
+    assert!(model_request(rt.state(), &[], turn, None, fos_json::Value::Null).get("screens").is_none(), "one screen needs no list");
     for screen in 1..4 {
         assert!(rt.screen(1000, screen, true).unwrap());
     }
@@ -1773,7 +1777,7 @@ fn everything_has_its_screen() {
     assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("a"), None]);
     // So that was the last one used, and an app that nobody sees opens things there.
     let code = "let every = 60000; function tick() { os({do: 'view.open', name: 'b'}) } function view() { return {type: 'text', text: 'x'} }";
-    rt.submit_on(2, 1000, Actor::User, Command::ViewSave { name: "slow".into(), tree: None, code: Some(code.into()) }).unwrap();
+    rt.submit_on(2, 1000, Actor::User, Command::ViewSave { name: "slow".into(), tree: None, code: Some(code.into()), file: None }).unwrap();
     rt.pump(1000).unwrap();
     rt.pump(70_000).unwrap();
     assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("b"), None]);
@@ -1812,12 +1816,12 @@ fn an_agent_looks_back() {
         let n = commands.as_array().unwrap().len();
         let reply = fos_json::json!({"commands": commands});
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
-        rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].to_vec()).unwrap_or_default()
+        rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].iter().map(|f| f.text.clone()).collect()).unwrap_or_default()
     };
     let found = step(&mut rt, fos_json::json!([{"do": "history.find", "text": "Poem"}, {"do": "file.find", "text": "MILK"}]));
     let line = found[0].lines().find(|l| l.contains("deleted poem")).unwrap_or_else(|| panic!("{found:?}"));
     let event: u64 = line.split(' ').next().unwrap().parse().unwrap();
-    assert!(found[1].contains("todo (4 bytes): milk"), "{found:?}");
+    assert!(found[1].contains("todo:1: milk"), "{found:?}");
     let seen = step(&mut rt, fos_json::json!([{"do": "history.read", "event": event - 1, "file": "poem"}, {"do": "history.read", "ago": 1}]));
     assert!(seen[0].contains("roses are red") && seen[1].contains("wrote poem"), "{seen:?}");
     let done = step(&mut rt, fos_json::json!([{"do": "rewind", "event": event - 1, "file": "poem"}, {"do": "file.write", "path": "todo", "content": "nothing"}, {"do": "file.write", "path": "new", "content": "x"}]));
@@ -1883,7 +1887,7 @@ fn a_timer_never_goes_off_twice() {
 fn undo_keeps_a_view_that_changed_since() {
     for changed in [false, true] {
         let mut rt = runtime();
-        let save = |code: &str| Command::ViewSave { name: "v".into(), tree: None, code: Some(format!("function view() {{ return {{type: 'text', text: '{code}'}} }}")) };
+        let save = |code: &str| Command::ViewSave { name: "v".into(), tree: None, code: Some(format!("function view() {{ return {{type: 'text', text: '{code}'}} }}")), file: None };
         let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(4000, Actor::User, c).unwrap(), Outcome::Done(_)));
         user(&mut rt, save("first"));
         user(&mut rt, Command::Prompt { text: "go".into() });
@@ -2000,7 +2004,7 @@ fn undo_is_offered_when_it_works() {
         }
         assert!(rt.state().views["Todo"].vars["state"]["n"].as_u64() > Some(5));
         if let Some((name, button)) = by {
-            user(&mut rt, Command::ViewSave { name: "Other".into(), tree: None, code: Some(other.into()) });
+            user(&mut rt, Command::ViewSave { name: "Other".into(), tree: None, code: Some(other.into()), file: None });
             let press = fos_json::from_value(fos_json::json!({"button": button})).unwrap();
             user(&mut rt, Command::AppPress { name: name.into(), press });
             assert_eq!(rt.state().views["Todo"].vars["state"]["items"][0], "milk");
@@ -2387,7 +2391,7 @@ fn what_the_agent_changed_glows() {
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
-    let save = |tree: fos_json::Value| Command::ViewSave { name: "a".into(), tree: fos_json::from_value(tree).unwrap(), code: None };
+    let save = |tree: fos_json::Value| Command::ViewSave { name: "a".into(), tree: fos_json::from_value(tree).unwrap(), code: None, file: None };
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
     rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false));
@@ -2514,19 +2518,42 @@ fn undo_fits_on_a_phone() {
     assert!(found.is_some_and(|x| x < PHONE - 16), "{found:?}");
 }
 
+/// An app that can't start because of what is in a file is fine again once that is, and
+/// what it said is gone with the file.
+#[test]
+fn a_file_mends_an_app() {
+    let mut d = Desk::new("R", "const w = read('w'); if (w) throw new Error(w); function view() { return [{type: 'button', label: 'Go', action: {do: 'prompt', text: 'fine'}}] }");
+    // What the first button in it asks for.
+    let asks = |d: &mut Desk| {
+        d.draw();
+        d.key(Key::Esc);
+        (0..20).find_map(|_| {
+            d.key(Key::Tab);
+            d.shell.focused().map(|a| a.to_string()).filter(|a| a.contains("prompt"))
+        })
+    };
+    assert!(asks(&mut d).unwrap().contains("fine"));
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "w".into(), content: "secret".into() }).unwrap();
+    // Someone who opens it now sees it stopped.
+    d.shell = Shell::new(d.rt.state());
+    assert!(asks(&mut d).unwrap().contains("secret"));
+    d.rt.submit(d.now, Actor::User, Command::FileErase { path: "w".into() }).unwrap();
+    assert!(asks(&mut d).unwrap().contains("fine"));
+}
+
 /// Of very many files, lists show the ones that changed last.
 #[test]
 fn long_lists_of_files_end() {
     let mut s = State::default();
     for n in 0..500u64 {
         // The last ones by name are the oldest.
-        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), fetched: false };
+        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), fetched: false, of: vec![] };
         s.apply(&Event { at: n, by: Actor::User, cause: None, asker: None, screen: 0, body });
     }
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
     assert_eq!(listed, (0..FILES_LISTED).map(name).collect::<Vec<_>>());
-    let request = model_request(&s, &[], 1);
+    let request = model_request(&s, &[], 1, None, fos_json::Value::Null);
     let told = request["files"].as_array().unwrap();
     assert_eq!(told.len(), 60);
     assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));
@@ -2638,7 +2665,7 @@ fn what_an_app_does_belongs_to_whoever_asked() {
     let new = || {
         let mut rt = runtime();
         for c in [
-            Command::ViewSave { name: "App".into(), tree: None, code: Some(code.into()) },
+            Command::ViewSave { name: "App".into(), tree: None, code: Some(code.into()), file: None },
             Command::FileWrite { path: "note".into(), content: "mine".into() },
         ] {
             assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
@@ -2773,7 +2800,7 @@ fn what_an_app_does_belongs_to_whoever_asked() {
     };
     step(&mut rt, fos_json::json!([press("Twice"), press("Twice")]), false);
     let mine = format!("{code} // mine");
-    rt.submit(3000, Actor::User, Command::ViewSave { name: "App".into(), tree: None, code: Some(mine.clone()) }).unwrap();
+    rt.submit(3000, Actor::User, Command::ViewSave { name: "App".into(), tree: None, code: Some(mine.clone()), file: None }).unwrap();
     step(&mut rt, fos_json::json!([press("Nothing")]), true);
     assert!(!undo(&mut rt, made));
     assert_eq!(rt.state().views["App"].code, mine);
@@ -2958,7 +2985,7 @@ fn what_needs_an_answer_is_one_press_away() {
 fn the_names_above_the_conversation_scroll() {
     let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
     for n in 0..40 {
-        let save = Command::ViewSave { name: format!("Screen {n:02}"), tree: None, code: Some("let state = {}; function view() { return [] }".into()) };
+        let save = Command::ViewSave { name: format!("Screen {n:02}"), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None };
         d.rt.submit(d.now, Actor::User, save).unwrap();
     }
     d.key(Key::Agent);
@@ -3288,7 +3315,7 @@ fn an_old_key_leaves_nothing_with_the_focus() {
     let mut d = Desk::new("One", &clear("same"));
     d.draw();
     let (n, one) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Clear").unwrap();
-    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Two".into(), tree: None, code: Some(clear("same")) }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Two".into(), tree: None, code: Some(clear("same")), file: None }).unwrap();
     d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "Two".into(), screen: None }).unwrap();
     d.draw();
     assert_eq!(d.shell.choose(n, &one.key, d.rt.state()), None);
@@ -4450,7 +4477,7 @@ fn a_map_is_moved_by_everything() {
     assert!(d.moved("Trip").unwrap().0.1 > was.1 + 0.5);
     // With nothing to press on it, two clicks come closer.
     let tree = fos_json::from_value(fos_json::json!({"type": "map", "center": [10, 10], "zoom": 4})).unwrap();
-    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Trip".into(), tree: Some(tree), code: None }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Trip".into(), tree: Some(tree), code: None, file: None }).unwrap();
     d.map();
     for _ in 0..2 {
         d.shell.down(x, y, d.rt.state());
@@ -4507,7 +4534,7 @@ fn a_map_can_be_moved_by_command() {
     // It keeps how close it was.
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
     // Moving it is nothing that someone did to the app, so undo and code don't mind it.
-    let same = Command::ViewSave { name: "Trip".into(), tree: None, code: Some(format!("{ATLAS} // again")) };
+    let same = Command::ViewSave { name: "Trip".into(), tree: None, code: Some(format!("{ATLAS} // again")), file: None };
     d.rt.submit(1000, Actor::User, same).unwrap();
     assert_eq!(d.moved("Trip"), Some(((40.7, -74.0), 5.0)));
 }
@@ -4519,7 +4546,7 @@ fn an_agent_knows_how_far_the_markers_are() {
     let mut run = |what: fos_json::Value| {
         let out = rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
         assert!(matches!(out, Outcome::Done(_)), "{out:?}");
-        model_request(rt.state(), &[], 0)["open_view_maps"].clone()
+        model_request(rt.state(), &[], 0, None, fos_json::Value::Null)["open_view_maps"].clone()
     };
     let save = |tree: fos_json::Value| fos_json::json!({"do": "view.save", "name": "Montreal", "tree": tree});
     let pins = fos_json::json!([{"at": [45.5032, -73.5711]}, {"at": [45.5075, -73.554], "label": "Old Port"}]);

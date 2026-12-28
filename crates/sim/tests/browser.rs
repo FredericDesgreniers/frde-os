@@ -81,7 +81,7 @@ impl Page {
     /// Start again with this open.
     fn show(&mut self, tree: Value) {
         let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-        for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+        for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
@@ -287,7 +287,7 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
 /// Start again with this app open, as often as there are names.
 fn with_app(p: &mut Page, names: &[&str], code: &str) {
     let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-    for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()) }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
+    for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()), file: None }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
         assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
     }
     p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());

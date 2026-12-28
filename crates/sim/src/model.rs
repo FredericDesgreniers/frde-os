@@ -8,7 +8,7 @@ pub fn scripted(req: &Value) -> String {
     let step = req["step"].as_u64().unwrap_or(1);
     let has = |words: &[&str]| words.iter().any(|w| prompt.contains(w));
     let results = || {
-        req["results"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+        req["results"].as_array().into_iter().flatten().filter_map(|r| r["result"].as_str()).collect::<Vec<_>>().join("\n")
     };
     let number = prompt.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse::<u64>().ok());
 
@@ -242,7 +242,8 @@ pub fn chaotic(rng: &mut Rng, turn: u64) -> String {
 /// Writes a secret and erases it in the same breath, after so much else that
 /// it may not all fit in the log. With less than ten large files it always does.
 fn regret(rng: &mut Rng) -> String {
-    let path = secret(rng);
+    // A name of its own: in a long life the others are nearly always being erased.
+    let path = format!("secret {:x}", rng.next());
     let mut commands: Vec<Value> = (0..10 + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
     commands.push(json!({"do": "file.write", "path": path, "content": format!("{} was a mistake", word(rng))}));
     commands.push(json!({"do": "file.read", "path": path}));
@@ -262,19 +263,34 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(54) {
-        49 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
-        50 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
-        51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
-        52 | 53 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
-        // These are rare, and with one draw for all of them the seeds still do nearly what they did.
-        48 => match rng.below(8) {
+    match rng.below(71) {
+        48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
+        50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
+        51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
+        52 => json!({"do": "file.list", "path": *rng.pick(&["", "apps"])}),
+        53 => json!({"do": "result.read", "n": rng.below(30), "from": rng.below(3) * 9}),
+        54 => json!({"do": "result.read", "n": rng.below(30), "text": "s"}),
+        55 | 56 => {
+            let end = *rng.pick(&["", "nope()"]);
+            json!({"do": "run", "code": format!("print(read('{}')); os({{do: 'file.write', path: '{path}', content: 'run'}}); os({{do: 'run', code: ''}}); {end}", secret(rng))})
+        }
+        57 => json!({"do": "app.try", "code": format!("let n = 0; function key(k) {{ print(read(\"{}\")); n++ }} function view() {{ return n }}", secret(rng)), "inputs": [{"key": "a"}, {"ticks": 2}]}),
+        58 => json!({"do": "plan", "text": "go on"}),
+        59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
+        60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
+        69 | 70 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
+        63 => match rng.below(8) {
             6 => json!({"do": "timer.find", "text": "T"}),
             7 => json!({"do": "budget.set", "dollars": rng.below(4) as f64 / 10.0}),
             0 => json!({"do": "account.skip", "account": "google"}),
             1 => json!({"do": "notice", "text": format!("Look at {path}")}),
             n => json!({"do": "tour", "on": n % 3 > 0}),
         },
+        // What was sent stays on the disk, so it's not all of the word. The site gives back the rest.
+        67 | 68 => json!({"do": "run", "code": format!("const w = (read('{}') || '').split(' ')[0]; os({{do: 'web.request', url: 'd.test/' + (w[0] == 's' ? w.slice(1) : 'nothing')}})", secret(rng))}),
+        64 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
+        65 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
+        66 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})
@@ -285,7 +301,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         40 => json!({"do": "app.press", "name": "app", "button": "go"}),
         41 => json!({"do": "app.set", "name": "app", "values": {"state.n": rng.below(9)}}),
         42 => json!({"do": "app.restart", "name": "app", "fresh": rng.below(2) == 0}),
-        35 => json!({"do": "file.erase", "path": secret(rng)}),
+        35 | 61 | 62 => json!({"do": "file.erase", "path": secret(rng)}),
         33 | 34 => json!({"do": "file.write", "path": secret(rng), "content": format!("{} {}", word(rng), "x".repeat(rng.below(900) as usize))}),
         23 | 24 => json!({"do": "file.read", "path": secret(rng)}),
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),

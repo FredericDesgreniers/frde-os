@@ -79,7 +79,7 @@ fn main() {
         let content = format!("Note {i}\n{}", "Some words that someone wrote down. ".repeat(rng.below(60) as usize));
         user(Command::FileWrite { path: format!("notes/{i}.md"), content }, now, &mut rt);
     }
-    user(Command::ViewSave { name: "Snake".into(), tree: None, code: Some(SNAKE.into()) }, now, &mut rt);
+    user(Command::ViewSave { name: "Snake".into(), tree: None, code: Some(SNAKE.into()), file: None }, now, &mut rt);
     user(Command::ViewOpen { name: "Snake".into(), screen: None }, now, &mut rt);
 
     let (mut idle, mut commit) = (Times::default(), Times::default());

@@ -17,6 +17,34 @@ use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 const MAX_DEPTH: u32 = 60;
 
+/// An object as JSON. Even one with a single value takes hundreds of bytes, far more
+/// than its text, so there is no other way to make one from what an app has.
+#[derive(Default)]
+pub struct Fields(Map);
+impl Fields {
+    /// The first comes with a table and room for a few more. When that's full, all of
+    /// it moves to twice the room.
+    const FIRST: usize = 640;
+    const MORE: usize = 130;
+    pub fn put(&mut self, m: &mut Machine, name: &str, v: Json) -> Res<()> {
+        m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;
+        // Making and clearing away an object takes about this long.
+        m.work(if self.0.is_empty() { 3 } else { 0 })?;
+        m.charge(name.len())?;
+        self.0.insert(name.into(), v);
+        Ok(())
+    }
+    pub fn done(self) -> Map {
+        self.0
+    }
+    /// One of the objects that say what JSON has no word for.
+    fn only(m: &mut Machine, name: &str, v: Json) -> Res<Json> {
+        let mut out = Fields::default();
+        out.put(m, name, v)?;
+        Ok(Json::Object(out.0))
+    }
+}
+
 #[derive(Clone)]
 enum Step {
     Key(Rc<str>),
@@ -38,10 +66,12 @@ impl Seen {
         self.places.push((parent, step));
         self.places.len() as u32
     }
-    fn path(&self, mut at: u32) -> Json {
+    /// The same thing may be found very often, so each path is paid for before it's made.
+    fn path(&self, m: &mut Machine, mut at: u32) -> Res<Json> {
         let mut out = vec![];
         while at > 0 {
             let (parent, step) = &self.places[at as usize - 1];
+            m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;
             out.push(match step {
                 Step::Key(k) => json!(&**k),
                 Step::Index(i) => json!(i),
@@ -49,7 +79,7 @@ impl Seen {
             at = *parent;
         }
         out.reverse();
-        Json::Array(out)
+        Ok(Json::Array(out))
     }
 }
 
@@ -88,7 +118,7 @@ impl Machine<'_> {
                 }
             }
         }
-        let mut out = Map::new();
+        let mut out = Fields::default();
         for (n, (name, v, constant)) in vars.iter().enumerate() {
             let first = initial.get(n);
             let unchanged = matches!((v, first), (Value::Function(a), Some(Value::Function(b))) if a == b);
@@ -106,13 +136,13 @@ impl Machine<'_> {
                 None => fixed,
             };
             if wanted {
-                out.insert(name.to_string(), j);
+                out.put(self, name, j)?;
             }
         }
         if constants.is_some() {
             self.nothing_hidden(&seen)?;
         }
-        Ok(Json::Object(out))
+        Ok(Json::Object(out.done()))
     }
 
     fn save_value(&mut self, v: &Value, first: Option<&Value>, seen: &mut Seen, at: u32, depth: u32) -> Res<Option<Json>> {
@@ -124,25 +154,26 @@ impl Machine<'_> {
             let known = seen.cells[i as usize];
             if known > 0 {
                 seen.links += 1;
-                return Ok(Some(json!({"$same": seen.path(known)})));
+                let path = seen.path(self, known)?;
+                return Fields::only(self, "$same", path).map(Some);
             }
             seen.cells[i as usize] = at;
         }
         Ok(Some(match v {
-            Value::Undefined => json!({"$undefined": true}),
+            Value::Undefined => Fields::only(self, "$undefined", true.into())?,
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
-            Value::Num(n) if !n.is_finite() => json!({"$number": crate::run::number(*n)}),
+            Value::Num(n) if !n.is_finite() => Fields::only(self, "$number", crate::run::number(*n).into())?,
             Value::Num(n) if libm::trunc(*n) == *n && n.abs() < 9e15 => Json::from(*n as i64),
             Value::Num(n) => Json::from(*n),
-            Value::Date(t) => json!({"$date": if t.is_finite() { Json::from(*t) } else { Json::Null }}),
+            Value::Date(t) => Fields::only(self, "$date", if t.is_finite() { Json::from(*t) } else { Json::Null })?,
             Value::Str(s) => {
                 self.charge(s.len())?;
                 Json::String(s.to_string())
             }
             Value::Array(i) => {
-                let items = self.list(*i).clone();
-                self.charge(items.len() * 32)?;
+                let items = self.copy_list(*i)?;
+                self.hold(items.len() * size_of::<Json>())?;
                 let mut out = Vec::with_capacity(items.len());
                 for (n, v) in items.iter().enumerate() {
                     let first = match first {
@@ -152,39 +183,43 @@ impl Machine<'_> {
                     let here = seen.add(at, Step::Index(n));
                     // The code makes the same function again in the same place.
                     let j = self.save_value(v, first.as_ref(), seen, here, depth + 1)?;
-                    out.push(j.unwrap_or_else(|| json!({"$same": seen.path(here)})));
+                    out.push(match j {
+                        Some(j) => j,
+                        None => {
+                            let path = seen.path(self, here)?;
+                            Fields::only(self, "$same", path)?
+                        }
+                    });
                 }
                 Json::Array(out)
             }
             Value::Object(i) => {
-                let props = self.props(*i).clone();
-                self.charge(props.len() * 48)?;
-                let mut out = Map::new();
+                let props = self.copy_props(*i)?;
+                let mut out = Fields::default();
                 for (k, v) in &props {
                     if matches!(v, Value::Undefined) {
                         continue;
                     }
                     let first = match first {
-                        Some(Value::Object(f)) => self.prop(*f, k),
+                        Some(Value::Object(f)) => self.prop(*f, k)?,
                         _ => None,
                     };
                     let here = seen.add(at, Step::Key(k.clone()));
                     if let Some(j) = self.save_value(v, first.as_ref(), seen, here, depth + 1)? {
-                        out.insert(k.to_string(), j);
+                        out.put(self, k, j)?;
                     }
                 }
+                let out = out.done();
                 match out.iter().next() {
                     Some((k, _)) if out.len() == 1 && k.starts_with('$') => {
                         let (k, v) = out.into_iter().next().unwrap_or_default();
-                        json!({"$object": [k, v]})
+                        Fields::only(self, "$object", json!([k, v]))?
                     }
                     _ => Json::Object(out),
                 }
             }
             Value::Table(i) => {
-                let (set, entries) = self.table(*i);
-                let entries = entries.clone();
-                self.charge(entries.len() * 64)?;
+                let (set, entries) = self.copy_table(*i)?;
                 let mut out = Vec::with_capacity(entries.len());
                 for (n, (k, v)) in entries.iter().enumerate() {
                     let entry = seen.add(at, Step::Index(n));
@@ -195,11 +230,11 @@ impl Machine<'_> {
                     let k = part(self, k, 0)?;
                     out.push(if set { k } else { json!([k, part(self, v, 1)?]) });
                 }
-                if set { json!({"$set": out}) } else { json!({"$map": out}) }
+                Fields::only(self, if set { "$set" } else { "$map" }, Json::Array(out))?
             }
             Value::Function(i) if matches!(first, Some(Value::Function(f)) if f == i) => return Ok(None),
             Value::Function(_) | Value::Native(_) => {
-                let path = seen.path(at);
+                let path = seen.path(self, at)?;
                 let path: Vec<String> = path.as_array().into_iter().flatten().map(|p| p.as_str().map_or(p.to_string(), String::from)).collect();
                 return self.throw(&format!(
                     "{} is a function made while the app runs, and only data is kept between inputs. Write it as a function at the top level instead",
@@ -273,7 +308,7 @@ impl Machine<'_> {
         let mut v = self.global(first)?;
         while let Some(s) = steps.next() {
             v = match v {
-                Value::Object(i) => self.prop(i, s.as_str()?)?,
+                Value::Object(i) => self.prop(i, s.as_str()?).ok()??,
                 Value::Array(i) => self.list(i).get(s.as_u64()? as usize)?.clone(),
                 Value::Table(i) => {
                     let which = steps.next()?.as_u64()?;
@@ -339,13 +374,16 @@ impl Machine<'_> {
             (_, Json::Object(o)) => {
                 let i = self.alloc(Cell::Object(Vec::with_capacity(o.len())))?;
                 let old = match first {
-                    Some(Value::Object(f)) => self.props(*f).clone(),
+                    Some(Value::Object(f)) => self.copy_props(*f)?,
                     _ => vec![],
                 };
                 for (k, j) in o {
                     let k: Rc<str> = k.as_str().into();
-                    let first = old.iter().find(|(name, _)| *name == k).map(|(_, v)| v);
-                    let v = self.load_value(j, first, links, &|| Link::Prop(i, k.clone()))?;
+                    let first = match first {
+                        Some(Value::Object(f)) => self.prop(*f, &k)?,
+                        _ => None,
+                    };
+                    let v = self.load_value(j, first.as_ref(), links, &|| Link::Prop(i, k.clone()))?;
                     self.props_mut(i)?.push((k, v));
                 }
                 for (k, v) in old {
@@ -364,7 +402,7 @@ impl Machine<'_> {
         let (Some(Value::Object(state)), Some(saved)) = (self.global("state"), saved.as_object()) else { return Ok(()) };
         let mut links = vec![];
         for (k, j) in saved {
-            let old = self.prop(state, k);
+            let old = self.prop(state, k)?;
             let k: Rc<str> = k.as_str().into();
             if matches!(special(j), Some(("$same", _))) {
                 continue;
@@ -397,8 +435,8 @@ const GROWS: usize = 64;
 
 /// What turns `old` into `new`.
 pub fn diff(old: &Json, new: &Json) -> Vec<Change> {
-    let mut out = vec![];
-    compare(old, new, &mut vec![], &mut out);
+    let mut out = compare(old, new, true);
+    out.iter_mut().for_each(|c| c.at.reverse());
     out
 }
 
@@ -413,8 +451,20 @@ fn equal(a: &Json, b: &Json) -> bool {
     }
 }
 
-fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) {
-    let start = out.len();
+/// The paths start at their end, so that each level only adds one step to them.
+fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
+    let mut out = vec![];
+    let whole = |at: Vec<Json>, v: &Json| Change { at, to: v.clone(), gone: false, more: false };
+    // What changed inside, one level up. Naming a long key for each of many changes
+    // can take far more than the whole, so then it's the whole.
+    let up = |mut inner: Vec<Change>, step: Json, v: &Json| {
+        let named = step.as_str().map_or(0, str::len) * inner.len();
+        if inner.len() > 1 && named > 1000 && crate::length(v, named - 1).is_some() {
+            inner = vec![whole(vec![], v)];
+        }
+        inner.iter_mut().for_each(|c| c.at.push(step.clone()));
+        inner
+    };
     let size = match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
             // Changes can only add at the end, so the rest must be in order.
@@ -423,50 +473,40 @@ fn compare(old: &Json, new: &Json, path: &mut Vec<Json>, out: &mut Vec<Change>) 
                 0
             } else {
                 for k in a.keys().filter(|k| !b.contains_key(k)) {
-                    let mut at = path.clone();
-                    at.push(json!(k));
-                    out.push(Change { at, to: Json::Null, gone: true, more: false });
+                    out.push(Change { at: vec![json!(k)], to: Json::Null, gone: true, more: false });
                 }
                 for (k, v) in b {
-                    path.push(json!(k));
                     match a.get(k) {
-                        Some(old) => compare(old, v, path, out),
-                        None => out.push(Change { at: path.clone(), to: v.clone(), gone: false, more: false }),
+                        Some(old) => out.extend(up(compare(old, v, false), json!(k), v)),
+                        None => out.push(whole(vec![json!(k)], v)),
                     }
-                    path.pop();
                 }
                 b.len()
             }
         }
         (Json::Array(a), Json::Array(b)) => {
             for (n, v) in b.iter().enumerate() {
-                path.push(json!(n));
                 match a.get(n) {
-                    Some(old) => compare(old, v, path, out),
-                    None => out.push(Change { at: path.clone(), to: v.clone(), gone: false, more: false }),
+                    Some(old) => out.extend(up(compare(old, v, false), json!(n), v)),
+                    None => out.push(whole(vec![json!(n)], v)),
                 }
-                path.pop();
             }
             if b.len() < a.len() {
-                let mut at = path.clone();
-                at.push(json!(b.len()));
-                out.push(Change { at, to: Json::Null, gone: true, more: false });
+                out.push(Change { at: vec![json!(b.len())], to: Json::Null, gone: true, more: false });
             }
             b.len()
         }
-        _ if equal(old, new) => return,
+        _ if equal(old, new) => return out,
         (Json::String(a), Json::String(b)) if a.len() >= GROWS && b.starts_with(a.as_str()) => {
-            out.push(Change { at: path.clone(), to: json!(b[a.len()..]), gone: false, more: true });
-            return;
+            return vec![Change { at: vec![], to: json!(b[a.len()..]), gone: false, more: true }];
         }
         _ => 0,
     };
     // When most of it changed, the whole is shorter. At the top, name each variable.
-    let count = out.len() - start;
-    if size == 0 && !equal(old, new) || (count > 3 && count > size / 2 && !path.is_empty()) {
-        out.truncate(start);
-        out.push(Change { at: path.clone(), to: new.clone(), gone: false, more: false });
+    if size == 0 && !equal(old, new) || (out.len() > 3 && out.len() > size / 2 && !top) {
+        return vec![whole(vec![], new)];
     }
+    out
 }
 
 /// Fold changes in. Those that don't fit are ignored.

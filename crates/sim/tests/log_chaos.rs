@@ -551,16 +551,23 @@ fn rewriting_history_survives_anything() {
             log.commit_history().unwrap();
             let e = log.entry(0, pos).unwrap();
             log.device().crash_in = Some(at);
-            let done = log.rewrite_history(&e, &Packed::of(b"public")).is_ok();
+            let done = log.rewrite_history(&[(e, Packed::of(b"public"))]).is_ok_and(|done| done == Rewrite::Done);
             let mut disk = log.into_device();
             disk.power_cycle();
             let mut log = Log::open(disk).unwrap().log;
             let e = log.entry(0, pos).expect("a record");
-            let is = log.content(&e).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
+            let mut is = None;
+            if seed % 2 == 0 {
+                // One copy may not be readable now, and come back later.
+                log.device().read_error_permille = 700;
+                is = (0..100).find_map(|_| log.content(&e));
+                log.device().read_error_permille = 0;
+            }
+            let is = is.or_else(|| log.content(&e)).unwrap_or_else(|| panic!("seed {seed}, cut {at}: neither the old nor the new one"));
             assert!(is == b"public" || !done && is == long("secret"), "seed {seed}, cut {at}");
             if is == b"public" { new += 1 } else { old += 1 }
             if is != b"public" {
-                assert!(log.rewrite_history(&e, &Packed::of(b"public")).unwrap());
+                assert!(log.rewrite_history(&[(e, Packed::of(b"public"))]).unwrap() == Rewrite::Done);
             }
             assert!(!log.device().holds("secret"), "seed {seed}, cut {at}: a copy is out of date");
             // The new content is short, so nothing may be left after the first sector.
@@ -575,6 +582,115 @@ fn rewriting_history_survives_anything() {
     }
     println!("{old} old, {new} new");
     assert!(old > 20 && new > 60);
+}
+
+/// A log with a state in three records, and where they are.
+fn with_state(seed: u64) -> (Log<SimDisk>, Vec<u64>) {
+    let mut log = Log::format(SimDisk::new(BLOCKS, seed), 1, &[]).unwrap();
+    let mut places = vec![];
+    for n in 0..3 {
+        let chapter = places.first().copied();
+        let note = Note { kind: Kind::Key, first: 1, last: 1, from: 1, to: 1, chapter, ends: n == 2, marks: [0; MARKS] };
+        places.push(log.put_history(0, note, &Packed::of(&part("first", n))).unwrap().unwrap());
+    }
+    log.commit_history().unwrap();
+    (log, places)
+}
+fn part(word: &str, n: usize) -> Vec<u8> {
+    (0..500).map(|i| format!("{word} {n} {i} ")).collect::<String>().into_bytes()
+}
+/// Which of these words the state has. It must be the same in all its parts.
+fn word(log: &mut Log<SimDisk>, first: u64, what: &str) -> Option<&'static str> {
+    let first = log.entry(0, first)?;
+    let parts: Vec<_> = log.key(&first)?.iter().map(|(_, p)| p.open().unwrap()).collect();
+    let is = ["first", "second", "third"].into_iter().find(|w| parts.iter().enumerate().all(|(n, p)| *p == part(w, n)));
+    assert!(is.is_some() && parts.len() == 3, "{what}: some parts are old and some are new");
+    is
+}
+/// Write another word, after reading what is there, and what an erase does if that can't be.
+fn rewrite(log: &mut Log<SimDisk>, places: &[u64], word: &str) -> bool {
+    let first = log.entry(0, places[0]);
+    let whole = first.and_then(|e| log.key(&e));
+    let entries: Vec<Entry> = match whole {
+        Some(parts) => parts.into_iter().map(|(e, _)| e).collect(),
+        None => places.iter().filter_map(|p| log.entry(0, *p)).collect(),
+    };
+    let records: Vec<_> = entries.iter().enumerate().map(|(n, e)| (*e, Packed::of(&part(word, n)))).collect();
+    log.rewrite_history(&records).is_ok_and(|done| done == Rewrite::Done)
+}
+
+/// The same for a state in several records. Some old and some new ones are no state at all.
+#[test]
+fn rewriting_a_state_survives_anything() {
+    let mut count = std::collections::BTreeMap::new();
+    for seed in 0..60 {
+        for at in 0.. {
+            let what = format!("seed {seed}, cut {at}");
+            let (mut log, places) = with_state(seed * 100 + at);
+            assert!(rewrite(&mut log, &places, "second"));
+            log.device().crash_in = Some(at);
+            let done = rewrite(&mut log, &places, "third");
+            let mut disk = log.into_device();
+            disk.power_cycle();
+            let mut log = Log::open(disk).unwrap().log;
+            let is = word(&mut log, places[0], &what).unwrap_or_else(|| panic!("{what}: neither the old nor the new one"));
+            assert!(is == "third" || is == "second" && !done, "{what}: {is}");
+            *count.entry(is).or_insert(0) += 1;
+            assert!(rewrite(&mut log, &places, "third"));
+            assert!(!log.device().holds("second"), "{what}: a copy is out of date");
+            if done {
+                break;
+            }
+        }
+    }
+    println!("{count:?}");
+    assert!(count.len() == 2 && count.values().all(|n| *n > 60));
+}
+
+/// Two rewrites, each with a cut anywhere, and damage to any copy between them, after them,
+/// or both. What can be read is one state, or nothing. That is also so when a part is lost.
+#[test]
+fn a_state_is_whole_or_nothing() {
+    let ring = blocks(BLOCKS).unwrap().start;
+    let mut count = std::collections::BTreeMap::new();
+    // All that was written before the cut has landed, or all but the last write.
+    let cut = |log: Log<SimDisk>, lost: bool| {
+        let mut disk = log.into_device();
+        disk.cut_in_order(lost);
+        Log::open(disk).unwrap().log
+    };
+    for (first, second) in (0..9).flat_map(|a| (0..9).map(move |b| (a, b))) {
+        for (damaged, lost) in (0..49).map(|n| (n, (first + second + n) % 2 == 1)) {
+            let (mut log, places) = with_state(1);
+            let what = format!("cuts {first} and {second}, damage {damaged}");
+            let rot = |log: &mut Log<SimDisk>, n: u64| {
+                if let Some(pos) = places.get(n as usize / 2) {
+                    log.device().rot_at(ring + pos + n % 2 * BLOCKS / 2, [0, 300][(first + second) as usize % 2]);
+                }
+            };
+            log.device().crash_in = Some(first);
+            rewrite(&mut log, &places, "second");
+            let mut log = cut(log, lost);
+            rot(&mut log, damaged % 7);
+            log.device().crash_in = Some(second);
+            rewrite(&mut log, &places, "third");
+            let mut log = cut(log, lost);
+            rot(&mut log, damaged / 7);
+            let is = word(&mut log, places[0], &what);
+            *count.entry(is).or_insert(0) += 1;
+            // What was read once stays that way.
+            assert!(is.is_none() || is == word(&mut log, places[0], &what), "{what}");
+        }
+    }
+    println!("{count:?}");
+    assert!(count.len() == 4);
+    for lost in 0..3 {
+        let (mut log, places) = with_state(1);
+        for m in 0..2 {
+            log.device().rot_at(ring + places[lost] + m * BLOCKS / 2, 0);
+        }
+        assert_eq!(word(&mut log, places[0], "a part is lost"), None);
+    }
 }
 
 /// A record is whole when its last sector is still the old one, if the record
@@ -660,6 +776,184 @@ fn dropped_history_is_cleared_too() {
         while !log.wipe_unused(&mut wipe).unwrap() {}
         assert!(!log.device().holds("secret"), "full: {full}");
     }
+}
+
+/// Taking words out can make the rest a little larger, however full its blocks are.
+#[test]
+fn a_record_has_room_to_be_packed_again() {
+    let mut rng = Rng::new(1);
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    // Nothing that gets smaller, up to the end of the first block and past it.
+    for len in BLOCK - 400..BLOCK {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let mut content = (0..len).map(|_| rng.below(256) as u8).collect::<Vec<_>>();
+        let pos = log.put_history(0, note, &Packed::of(&content)).unwrap().unwrap();
+        let e = log.history_from(0, pos).unwrap();
+        content.extend_from_slice(b"a few more");
+        assert!(log.rewrite_history(&[(e, Packed::of(&content))]).unwrap() == Rewrite::Done, "{len}");
+    }
+}
+
+/// A record that doesn't fit before the end of a ring leaves a gap there, which counts
+/// as used. What was in it before has to go too.
+#[test]
+fn gaps_in_history_are_cleared_too() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut rng = Rng::new(1);
+    // Nothing that gets smaller, so that it takes this many blocks.
+    let mut large = |blocks: usize| (0..blocks * BLOCK - 1000).map(|_| rng.below(256) as u8).collect::<Vec<_>>();
+    let mut secret = large(3);
+    let at = secret.len() - 20;
+    secret[at..at + 6].copy_from_slice(b"secret");
+    let len = log.history_size(0);
+    // Goes on until three blocks before the end, and gives up what is there.
+    let near_end = |log: &mut Log<SimDisk>| {
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+    };
+    near_end(&mut log);
+    assert_eq!(log.put_history(0, note, &Packed::of(&secret)).unwrap(), Some(len - 3));
+    log.drop_history(0, u64::MAX);
+    log.commit_history().unwrap();
+    near_end(&mut log);
+    assert!(log.device().holds("secret"));
+    assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(2 * len));
+    cleared(&mut log, 2 * len);
+    // Older versions left what was there. Damage next to it makes no difference.
+    for damage in [None, Some(len + len - 4), Some(2 * len)] {
+        let mut disk = log.device().clone();
+        disk.power_cycle();
+        let start = blocks(BLOCKS).unwrap().start;
+        for m in 0..2 {
+            let ring = start + m * BLOCKS / 2;
+            disk.write(ring + len - 2, &b"secret".repeat(BLOCK)[..BLOCK]).unwrap();
+            damage.inspect(|pos| disk.rot_at(ring + pos % len, 0));
+        }
+        disk.flush().unwrap();
+        let mut log = Log::open(disk).unwrap().log;
+        assert!(log.device().holds("secret"));
+        let mut at = 0;
+        while let Some(e) = log.clear_history_to(0, at).unwrap() {
+            at = e.end();
+        }
+        // It counts at once, also if the power fails now.
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        assert!(!disk.holds("secret"), "{damage:?}");
+    }
+    // It may also be a record that never counted, and still looks like one.
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+    log.commit_history().unwrap();
+    log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap();
+    log.put_history(0, note, &Packed::of(b"secret")).unwrap().unwrap();
+    log.revert_history();
+    let before = log.history_from(0, 4).unwrap().pos;
+    log.drop_history(0, before);
+    log.commit_history().unwrap();
+    assert_eq!(log.put_history(0, note, &Packed::of(&large(4))).unwrap(), Some(len));
+    cleared(&mut log, len);
+}
+
+/// The power fails at every point while one mirror of the live area is mended. The other one
+/// has all of it until then.
+#[test]
+fn mending_survives_anything() {
+    let event = |n: usize| vec![b'a' + n as u8; 9000 + n];
+    let mut log = Log::format(SimDisk::new(2048, 1), 1, b"state").unwrap();
+    log.append(&[event(0)]).unwrap();
+    let area = log.capacity_bytes() / BLOCK as u64;
+    let (mut cuts, mut mended) = (0, 0);
+    for m in 0..2 {
+        let areas: Vec<u64> = (1..=2 * area).map(|b| b + m * 1024).collect();
+        // One event reaches only the other mirror, and what comes later reaches both.
+        let mut log = Log::open(log.device().clone()).unwrap().log;
+        log.device().stuck = areas.clone();
+        log.append(&[event(1)]).unwrap();
+        log.device().stuck.clear();
+        (2..5).for_each(|n| _ = log.append(&[event(n)]).unwrap());
+        for seed in 0..20 {
+            for at in 0.. {
+                // Opened while it can't be written, or the start would mend it.
+                let mut disk = log.device().clone();
+                (disk.rng, disk.stuck) = (Rng::new(seed * 100 + at), areas.clone());
+                let mut log = Log::open(disk).unwrap().log;
+                assert!(log.one_sided());
+                log.device().stuck.clear();
+                log.device().crash_in = Some(at);
+                let done = loop {
+                    match log.mend() {
+                        // Also if it couldn't write any more.
+                        Ok(true) => break !log.one_sided(),
+                        Ok(false) => {}
+                        Err(_) => break false,
+                    }
+                };
+                let mut disk = log.into_device();
+                disk.power_cycle();
+                let is = Log::open(disk).map_err(|(e, _)| e).unwrap();
+                assert!(is.events == (0..5).map(event).collect::<Vec<_>>(), "mirror {m}, seed {seed}, cut {at}");
+                if done {
+                    mended += 1;
+                    break;
+                }
+                cuts += 1;
+            }
+        }
+    }
+    println!("{cuts} cuts, mended {mended} times");
+    assert!(cuts >= 80 && mended == 40);
+}
+
+/// The start of a gap can also go wrong in one mirror, and leave what was there before.
+#[test]
+fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
+    let ring = blocks(BLOCKS).unwrap().start;
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    let mut rng = Rng::new(1);
+    let large = Packed::of(&(0..4 * BLOCK - 1000).map(|_| rng.below(256) as u8).collect::<Vec<_>>());
+    for m in 0..2 {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        let len = log.history_size(0);
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 2 {}
+        assert_eq!(log.put_history(0, note, &Packed::of(b"secret")).unwrap(), Some(len - 1));
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 2 {}
+        log.drop_history(0, u64::MAX);
+        log.commit_history().unwrap();
+        let gap = ring + len - 1 + m * BLOCKS / 2;
+        log.device().broken = vec![gap];
+        assert_eq!(log.put_history(0, note, &large).unwrap(), Some(2 * len));
+        let all = |log: &mut Log<SimDisk>| {
+            let (mut at, before) = (0, log.history().missed());
+            while let Some(e) = log.clear_history_to(0, at).unwrap() {
+                at = e.end();
+            }
+            log.history().missed() == before
+        };
+        assert!(log.history().missed() == 1 && !all(&mut log), "mirror {m}: nobody was told");
+        log.device().broken.clear();
+        assert!(log.device().holds("secret") && all(&mut log));
+        let mut disk = log.into_device();
+        disk.power_cycle();
+        assert!(!disk.holds("secret"), "mirror {m}");
+    }
+}
+
+fn cleared(log: &mut Log<SimDisk>, last: u64) {
+    let mut wipe = Wipe::default();
+    while !log.wipe_unused(&mut wipe).unwrap() {}
+    assert!(!log.device().holds("secret"));
+    let mut at = 0;
+    while let Some(e) = log.history_from(0, at) {
+        assert!(log.content(&e).is_some(), "{e:?}");
+        at = e.end();
+        assert!(e.pos <= last);
+    }
+    assert!(at > last);
 }
 
 /// Until it works, as a page does.

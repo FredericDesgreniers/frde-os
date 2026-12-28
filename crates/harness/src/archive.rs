@@ -6,7 +6,7 @@
 //! become one event with the same effect, first those within a second, later
 //! whole runs. Replaying thinned history gives exactly the same states.
 use crate::{
-    state::{forget, summary, File, State, View},
+    state::{about, forget_answer, forget_result, gone, summary, File, State, View},
     types::*,
 };
 use alloc::{
@@ -18,7 +18,7 @@ use alloc::{
 };
 use fos_app::Input;
 use fos_log::{
-    history::{mark, Entry, Fits, Kind, Note, Wipe, MARKS, TIERS},
+    history::{mark, Entry, Fits, Kind, Note, Rewrite, Wipe, MARKS, TIERS},
     AppendError, BlockDevice, Cursor, Log, Packed, Packer, Piece,
 };
 use fos_json::{FromJson, ToJson};
@@ -288,6 +288,8 @@ struct Thin {
     /// Whether the other ring needs this chapter's key.
     keep_key: bool,
     key: Vec<u8>,
+    /// Its parts that are still to be moved.
+    parts: vec::IntoIter<(Entry, Packed)>,
     state: Option<State>,
     /// Lines of the record at hand, and how far we are.
     lines: Vec<u8>,
@@ -305,7 +307,7 @@ impl Thin {
         let keep_key = needs_key(log, to, start.last + 1);
         let chapter = if keep_key { None } else { log.history_end(to).map(|e| e.chapter) };
         Thin {
-            tier: start.tier, start: start.pos, next: start.pos, keep_key, key: vec![], state: None, lines: vec![], done: 0,
+            tier: start.tier, start: start.pos, next: start.pos, keep_key, key: vec![], parts: vec![].into_iter(), state: None, lines: vec![], done: 0,
             run: None, pack: Pack::new(), chapter, broken: false,
         }
     }
@@ -323,6 +325,23 @@ impl Thin {
             self.events(log)?;
             return Ok(Step::More);
         }
+        if let Some((e, packed)) = self.parts.next().filter(|_| !self.broken) {
+            self.next = e.end();
+            let Some(raw) = packed.open() else {
+                self.broken = true;
+                return Ok(Step::More);
+            };
+            if self.keep_key {
+                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, ..BLANK };
+                self.put(log, note, &packed)?;
+            }
+            self.key.extend_from_slice(&raw);
+            if e.ends {
+                self.state = read_state(&core::mem::take(&mut self.key));
+                self.broken |= self.state.is_none();
+            }
+            return Ok(Step::More);
+        }
         let entry = log.history_from(self.tier, self.next).filter(|e| !self.broken && e.chapter == self.start);
         let Some(e) = entry else {
             self.end_run();
@@ -338,25 +357,16 @@ impl Thin {
             };
         };
         self.next = e.end();
-        let packed = log.packed(&e);
-        let Some((packed, raw)) = packed.and_then(|p| Some((p.open()?, p))).map(|(raw, p)| (p, raw)) else {
-            self.broken = true;
-            return Ok(Step::More);
-        };
         if e.kind == Kind::Key {
-            if self.keep_key {
-                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, ..BLANK };
-                self.put(log, note, &packed)?;
-            }
-            self.key.extend_from_slice(&raw);
-            if e.ends {
-                self.state = read_state(&core::mem::take(&mut self.key));
-                self.broken |= self.state.is_none();
-            }
-        } else {
+            let parts = log.key(&e);
+            self.broken |= parts.is_none();
+            self.parts = parts.unwrap_or_default().into_iter();
+        } else if let Some(raw) = log.content(&e) {
             // Without what came before it, this means nothing.
             self.broken |= self.state.as_ref().is_none_or(|s| s.events + 1 != e.first);
             (self.lines, self.done) = (raw, 0);
+        } else {
+            self.broken = true;
         }
         Ok(Step::More)
     }
@@ -433,6 +443,10 @@ impl Erasing {
     fn has(&self, path: &str, n: u64) -> bool {
         self.0.iter().any(|(p, last)| p == path && n <= *last)
     }
+    /// Whether something about these may quote one of them.
+    fn made_from(&self, of: &[String], n: u64) -> bool {
+        self.0.iter().any(|(p, last)| n <= *last && about(of, p))
+    }
 
     /// Take what the files held out of event number `n`. True if there was something.
     fn redact(&self, n: u64, ev: &mut Event) -> bool {
@@ -440,14 +454,18 @@ impl Erasing {
             return false;
         }
         match &mut ev.body {
-            Body::FileWritten { path, content, .. } if self.has(path, n) && !content.is_empty() => content.clear(),
+            Body::FileWritten { path, content, of, .. } if (self.has(path, n) || self.made_from(of, n)) && !content.is_empty() => content.clear(),
             Body::FileEdited { path, start, end, text } if self.has(path, n) && (*end > 0 || !text.is_empty()) => {
                 (*start, *end) = (0, 0);
                 text.clear();
             }
-            Body::TurnFeedback { text, .. } => {
-                return self.0.iter().filter(|(_, last)| n <= *last).fold(false, |found, (p, _)| forget(text, p) | found);
+            Body::TurnFeedback { text, did, of, .. } => {
+                let old = self.0.iter().filter(|(_, last)| n <= *last);
+                return old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found);
             }
+            // A service may repeat what it was asked, and that had what the agent read.
+            Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
+            Body::EffectFinished { result, of, .. } if self.made_from(of, n) => return forget_answer(result),
             _ => return false,
         }
         true
@@ -457,33 +475,88 @@ impl Erasing {
     pub fn state(&self, s: &mut State, seq: u64) -> bool {
         let mut found = false;
         for (path, _) in self.0.iter().filter(|(_, last)| seq <= last + 1) {
-            if let Some(f) = s.files.get_mut(path).filter(|f| !f.content.is_empty()) {
+            for f in s.files.iter_mut().filter(|(p, f)| (*p == path || about(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f) {
                 f.content = "".into();
                 found = true;
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
-                found |= forget(t, path);
+                found |= t.forget(path);
             }
         }
         found
     }
 }
 
+/// Packed so that it fits there, if there's a way. Older records have no room to spare.
+fn pack_for(e: &Entry, raw: &[u8]) -> Option<Packed> {
+    let packed = Packed::of(raw);
+    if e.fits(&packed) { Some(packed) } else { Some(packed.tighter()).filter(|p| e.fits(p)) }
+}
+
+/// Cut a state into parts that fit there, at the same lengths as before if possible. What
+/// packed well may be gone, and other things take its place. Then a part gets as much as
+/// fits, and the next ones have to take the rest.
+fn cut_again(new: &[u8], parts: &[(Entry, usize)]) -> Option<Vec<Packed>> {
+    let mut out = vec![];
+    let (mut done, mut goal) = (0, 0);
+    for (i, (part, len)) in parts.iter().enumerate() {
+        goal = if i + 1 == parts.len() { new.len() } else { new.len().min(goal + len) };
+        let mut packed = pack_for(part, &new[done..goal]);
+        let mut end = goal;
+        if packed.is_none() {
+            // Every try packs it again, so this only gets close.
+            let (mut fits, mut too_far) = (done, goal);
+            packed = Some(Packed::default());
+            for _ in 0..7 {
+                let middle = (fits + too_far) / 2;
+                let p = Packed::of(&new[done..middle]);
+                if part.fits(&p) {
+                    (fits, packed) = (middle, Some(p));
+                } else {
+                    too_far = middle;
+                }
+            }
+            end = fits;
+        }
+        out.push(packed?);
+        done = end;
+    }
+    (done == new.len()).then_some(out)
+}
+
 /// Takes files out of the history that is already stored.
 struct Erase {
     what: Erasing,
+    /// First both mirrors of the live area have to be the same.
+    mended: bool,
     tier: usize,
     next: u64,
     /// Then clear unused space, which still has what was there before.
     wipe: Option<Wipe>,
+    /// Not every block could be checked or written, in both mirrors. Whatever is there could
+    /// have some of it once it works again.
+    unsure: bool,
+    /// Writes to history that had failed when this began.
+    missed: u64,
 }
+
+/// Until the next try to erase something, if a part of the disk is broken.
+const TRY_AGAIN_MS: u64 = 600_000;
 
 impl Erase {
     fn step<D: BlockDevice>(&mut self, log: &mut Log<D>) -> Result<Step, AppendError> {
-        if let Some(wipe) = &mut self.wipe {
-            return Ok(if log.wipe_unused(wipe)? { Step::Done } else { Step::More });
+        if !self.mended {
+            self.mended = log.mend()?;
+            return Ok(Step::More);
         }
-        let Some(e) = log.history_from(self.tier, self.next) else {
+        if let Some(wipe) = &mut self.wipe {
+            let done = log.wipe_unused(wipe)?;
+            // Also what was written meanwhile, over something older.
+            self.unsure |= done && (log.history().missed() != self.missed || log.one_sided());
+            return Ok(if done { Step::Done } else { Step::More });
+        }
+        let next = log.clear_history_to(self.tier, self.next)?;
+        let Some(e) = next else {
             (self.tier, self.next) = (self.tier + 1, 0);
             if self.tier == TIERS {
                 self.wipe = Some(Wipe::default());
@@ -492,7 +565,7 @@ impl Erase {
         };
         self.next = e.end();
         if e.kind == Kind::Events {
-            let Some(raw) = log.content(&e) else { return Ok(Step::More) };
+            let Some(raw) = log.content(&e) else { return self.empty(log, &[e]) };
             let mut p = Packer::default();
             let mut n = e.first;
             let mut found = false;
@@ -509,41 +582,49 @@ impl Erase {
                 p.add(b"\n");
             }
             if found {
-                self.rewrite(log, &e, &p.finish())?;
+                let content = p.finish();
+                let mut done = log.rewrite_history(&[(e, content.clone())])?;
+                if done == Rewrite::TooLarge {
+                    // Older records have no room to spare.
+                    done = log.rewrite_history(&[(e, content.tighter())])?;
+                }
+                if done == Rewrite::TooLarge {
+                    return self.empty(log, &[e]);
+                }
+                self.unsure |= done == Rewrite::Broken;
             }
             return Ok(Step::More);
         }
-        // A key: put its parts together, and cut the same places out of each.
+        // A key: put its parts together, and cut the same places out of each. What is
+        // between them is cleared.
         let mut parts = vec![e];
-        while let Some(more) = log.history_from(self.tier, self.next).filter(|m| m.kind == Kind::Key && m.chapter == e.pos) {
+        loop {
+            let more = log.clear_history_to(self.tier, self.next)?;
+            let Some(more) = more.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) else { break };
             self.next = more.end();
             parts.push(more);
         }
-        let mut raws = vec![];
-        for p in &parts {
-            let Some(raw) = log.content(p) else { return Ok(Step::More) };
-            raws.push(raw);
-        }
-        let Some(mut state) = read_state(&raws.concat()) else { return Ok(Step::More) };
+        let whole = log.key(&e).and_then(|key| {
+            let raws = key.iter().map(|(_, p)| p.open()).collect::<Option<Vec<_>>>()?;
+            Some((read_state(&raws.concat())?, raws))
+        });
+        let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
-            let mut done = 0;
-            for (i, (part, raw)) in parts.iter().zip(&raws).enumerate() {
-                // What is left over goes in the last part, which can't need more than all did.
-                let end = if i + 1 == parts.len() { new.len() } else { new.len().min(done + raw.len()) };
-                self.rewrite(log, part, &Packed::of(&new[done..end]))?;
-                done = end;
-            }
+            let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
+            // If nothing fits, it goes entirely, like what can't be read.
+            let cut = cut_again(&new, &old).unwrap_or_else(|| vec![Packed::default(); parts.len()]);
+            // Together, because a new part and an old one are no state.
+            self.unsure |= log.rewrite_history(&parts.into_iter().zip(cut).collect::<Vec<_>>())? != Rewrite::Done;
         }
         Ok(Step::More)
     }
 
-    /// If it doesn't fit, it goes entirely: erasing was asked for, and comes first.
-    fn rewrite<D: BlockDevice>(&self, log: &mut Log<D>, e: &Entry, content: &Packed) -> Result<(), AppendError> {
-        if !log.rewrite_history(e, content)? {
-            log.rewrite_history(e, &Packed::default())?;
-        }
-        Ok(())
+    /// What doesn't fit or can't be read goes entirely: erasing was asked for, and comes
+    /// first. Nobody can say what is in there, and it's of no use to anyone else.
+    fn empty<D: BlockDevice>(&mut self, log: &mut Log<D>, records: &[Entry]) -> Result<Step, AppendError> {
+        self.unsure |= log.rewrite_history(&records.iter().map(|e| (*e, Packed::default())).collect::<Vec<_>>())? != Rewrite::Done;
+        Ok(Step::More)
     }
 }
 
@@ -554,6 +635,8 @@ pub(crate) struct Keeper {
     archive: Option<Archive>,
     thin: Option<Thin>,
     erase: Option<Erase>,
+    /// What couldn't be erased for sure, and when to try again.
+    again: Option<(Erasing, u64)>,
     /// Bytes of the latest snapshot.
     dumped: usize,
     written: usize,
@@ -637,15 +720,19 @@ impl Keeper {
             self.written = 0;
             return Ok(None);
         }
-        if !erasing.is_empty() {
-            let new = || Erase { what: erasing.clone(), tier: 0, next: 0, wipe: None };
+        if !erasing.is_empty() && self.again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+            let missed = log.history().missed();
+            let new = || Erase { what: erasing.clone(), mended: false, tier: 0, next: 0, wipe: None, unsure: false, missed };
             let e = self.erase.get_or_insert_with(new);
             if e.what != erasing {
                 *e = new();
             }
             if e.step(log)? == Step::Done {
-                self.erase = None;
                 self.moved += 1;
+                self.again = self.erase.take().filter(|e| e.unsure).map(|e| (e.what, now + TRY_AGAIN_MS));
+                if self.again.is_some() {
+                    return Ok(None);
+                }
                 return Ok(Some(erasing.0.into_iter().map(|(p, _)| p).collect()));
             }
             return Ok(None);
@@ -656,6 +743,7 @@ impl Keeper {
             self.scrub = match log.history_from(tier, pos) {
                 Some(e) => {
                     log.content(&e);
+                    log.key(&e);
                     (tier, e.end(), now)
                 }
                 None => ((tier + 1) % TIERS, 0, now),

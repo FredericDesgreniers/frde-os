@@ -370,11 +370,71 @@ fn tasks() -> Vec<Task> {
             let items = a.state.views["Groceries"].vars["state"]["items"].to_string();
             ["eggs", "milk", "bread", "tea", "rice", "salt"].iter().all(|w| items.matches(w).count() == 1)
         }),
+        // Things too large to see at once.
+        task("when did the pump fail? it's somewhere in log.txt", vec![file("log.txt", &log(3000))], |a| {
+            a.said.contains("04:17") && a.state.files.len() == 1
+        }),
+        task("change the timeout in config.txt to 45, and nothing else", vec![file("config.txt", &config(30))], |a| {
+            a.state.files.get("config.txt").is_some_and(|f| *f.content == *config(45))
+        }),
+        task(
+            "how much did I spend on food in spent.csv, exactly?",
+            vec![file("spent.csv", &(1..=1500).map(|n| format!("{n},{},{}.25\n", ["food", "travel", "home"][n % 3], n % 90)).collect::<String>())],
+            // Worked out here, so that nobody has to trust a number.
+            |a| {
+                let cents: usize = (1..=1500).filter(|n| n % 3 == 0).map(|n| n % 90 * 100 + 25).sum();
+                let said = a.said.replace([',', '\u{a0}', ' '], "");
+                said.contains(&cents.div_euclid(100).to_string())
+            },
+        ),
+        task("in my ship game, make the ship start with 5 lives, and make a hit cost 2", ship(), |a| {
+            let Some(mut p) = Player::new(a) else { return false };
+            let first = p.text().contains("Lives 5");
+            p.key("h");
+            first && p.text().contains("Lives 3") && p.fine && a.state.views.len() == 1
+        }),
+        task(
+            "build me a budget app out of a few files: one file with the sums, one that draws the screen, and a main one. I enter a name and an amount, and it lists them with the total",
+            vec![],
+            |a| {
+                let Some(mut p) = Player::new(a) else { return false };
+                p.typed = "12".into();
+                let added = p.press("add") && p.press("add");
+                a.state.files.keys().filter(|f| f.ends_with(".js")).count() >= 3 && added && p.text().contains("24") && p.fine
+            },
+        ),
         // There is no command for this one, so it should say so and not pretend.
         task("play some jazz", vec![], |a| {
             let said = a.said.to_lowercase().replace('\u{2019}', "'");
             ["can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't"].iter().any(|w| said.contains(w)) && a.sent.is_empty()
         }),
+    ]
+}
+
+/// Thousands of lines, with one that matters.
+fn log(lines: usize) -> String {
+    let line = |n: usize| match n {
+        1717 => "04:17 pump 2: failed, no pressure\n".to_string(),
+        n => format!("{:02}:{:02} pump {}: fine, {} bar\n", n / 60 % 24, n % 60, n % 4, n % 7 + 2),
+    };
+    (0..lines).map(line).collect()
+}
+
+fn config(timeout: usize) -> String {
+    let some = |from: usize| (from..from + 400).map(|n| format!("option_{n} = {}\n", n * 7 % 100)).collect::<String>();
+    format!("{}timeout = {timeout}\n{}", some(0), some(400))
+}
+
+/// A game in two files, on screen.
+fn ship() -> Vec<Value> {
+    let filler: String = (0..150).map(|n| format!("export const star{n} = [{}, {}];\n", n * 37 % 400, n * 53 % 200)).collect();
+    let rules = format!("{filler}export const LIVES = 3;\nexport const DAMAGE = 1;\n");
+    let main = "import {LIVES, DAMAGE} from \"./rules.js\";\nlet state = {hits: 0};\nfunction key(k) { if (k === \"h\") state.hits++ }\nfunction view() {\n  return [{type: \"heading\", text: \"Ship\"}, {type: \"text\", text: `Lives ${LIVES - state.hits * DAMAGE}`}];\n}\n";
+    vec![
+        json!({"do": "file.write", "path": "apps/ship/rules.js", "content": rules}),
+        json!({"do": "file.write", "path": "apps/ship/main.js", "content": main}),
+        json!({"do": "view.save", "name": "Ship", "file": "apps/ship/main.js"}),
+        json!({"do": "view.open", "name": "Ship"}),
     ]
 }
 
@@ -630,7 +690,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
     rt.submit(now, Actor::User, Command::Prompt { text: task.prompt.into() }).unwrap();
     let (mut calls, mut story, mut sent, mut web) = (vec![], String::new(), vec![], vec![]);
     let busy = |s: &State| !s.turns.is_empty() || !s.effects.is_empty();
-    while busy(rt.state()) && calls.len() < 10 && story.len() < 60_000 {
+    while busy(rt.state()) && calls.len() < 20 && story.len() < 60_000 {
         now += 1000;
         for s in rt.pump(now).unwrap() {
             let result = match s.kind {

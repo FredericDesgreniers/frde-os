@@ -14,7 +14,7 @@
 //!
 //! Nothing here counts until [`Log::commit_history`]. Until then, only space
 //! that was already free is written to, so a crash leaves the old history whole.
-use crate::{clear_rest, crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
+use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
@@ -61,6 +61,8 @@ pub struct History {
     pub(crate) done: Heads,
     /// Events for the snapshot that is being written.
     pub(crate) extra: Vec<Vec<u8>>,
+    /// Writes that failed in one mirror.
+    pub(crate) missed: u64,
 }
 
 /// What a record holds, without its content.
@@ -83,6 +85,8 @@ pub struct Entry {
     pub ends: bool,
     /// Which words are inside, see [`mark`].
     pub marks: [u64; MARKS],
+    /// Which rewrite it's from, or 0. All parts of a key say the same, and no two rewrites do.
+    version: u64,
     n: u64,
     prev: u64,
     jump: Jump,
@@ -99,6 +103,25 @@ struct Jump {
     from: u64,
 }
 
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rewrite {
+    Done,
+    /// It doesn't fit there, so nothing was written.
+    TooLarge,
+    /// The disk didn't take all of it. What was there may still be.
+    Broken,
+}
+
+/// A record as one mirror has it.
+#[derive(Clone, Debug)]
+struct Copy {
+    entry: Entry,
+    content: Packed,
+    /// Nothing else is in its blocks.
+    clean: bool,
+}
+
 /// What the writer of a record says about it.
 #[derive(Clone, Copy, Debug)]
 pub struct Note {
@@ -111,6 +134,15 @@ pub struct Note {
     pub chapter: Option<u64>,
     pub ends: bool,
     pub marks: [u64; MARKS],
+}
+
+/// Room to leave after a record. When words are taken out of it, it's packed again, and
+/// that can take a few bytes more although there is less in it.
+const fn spare(len: usize) -> usize {
+    64 + len / 32
+}
+fn blocks_for(len: usize) -> u64 {
+    (ENTRY + len + spare(len)).div_ceil(BLOCK) as u64
 }
 
 /// Whether something fits in a ring.
@@ -126,8 +158,10 @@ pub enum Fits {
 #[derive(Clone, Debug, Default)]
 pub struct Wipe {
     from: u64,
-    /// Where history was, now and for the disk.
-    heads: (Heads, Heads),
+    /// Which area was live, and where history was, now and for the disk.
+    heads: (u64, Heads, Heads),
+    /// Not all of the spare area could be cleared.
+    failed: bool,
 }
 
 /// Note that `word` is inside. A search can skip records without its marks.
@@ -166,18 +200,23 @@ impl History {
     pub(crate) fn new(salt: u64, through: u64) -> History {
         let ring = Ring { last: NOWHERE, ..Default::default() };
         let heads = Heads { through, rings: [ring; TIERS] };
-        History { salt, now: heads, done: heads, extra: vec![] }
+        History { salt, now: heads, done: heads, extra: vec![], missed: 0 }
     }
     pub(crate) fn encode(&self) -> [u8; HEADS] {
         self.now.encode()
     }
     pub(crate) fn decode(b: &[u8]) -> History {
         let heads = Heads::decode(b);
-        History { salt: 0, now: heads, done: heads, extra: vec![] }
+        History { salt: 0, now: heads, done: heads, extra: vec![], missed: 0 }
     }
     /// The last event that has moved here.
     pub fn through(&self) -> u64 {
         self.now.through
+    }
+    /// Goes up with every write to history that failed in one mirror. That one can have
+    /// anything that was there before, until all of history is looked at again.
+    pub fn missed(&self) -> u64 {
+        self.missed
     }
     /// Whether there are changes that don't count yet.
     pub fn pending(&self) -> bool {
@@ -218,7 +257,7 @@ impl Entry {
             self.chapter, self.n, self.prev, self.jump.pos, self.jump.n, self.jump.first, self.jump.from,
             self.raw as u64 | (self.len as u64) << 32, self.blocks as u64 | (self.crc as u64) << 32,
         ];
-        for (i, v) in words.iter().chain(&self.marks).enumerate() {
+        for (i, v) in words.iter().chain(&self.marks).chain([&self.version]).enumerate() {
             b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
         }
         let crc = crc32c(0, &b[..ENTRY - 4]);
@@ -242,6 +281,7 @@ impl Entry {
             chapter: v(7), n: v(8), prev: v(9), jump: Jump { pos: v(10), n: v(11), first: v(12), from: v(13) },
             raw: v(14) as u32, len: (v(14) >> 32) as u32, blocks: v(15) as u32, crc: (v(15) >> 32) as u32,
             marks: core::array::from_fn(|i| v(16 + i)),
+            version: v(16 + MARKS),
         })
     }
 
@@ -256,6 +296,10 @@ impl Entry {
     }
     pub fn bytes(&self) -> usize {
         self.blocks as usize * BLOCK
+    }
+    /// Whether this can take the place of what is inside.
+    pub fn fits(&self, content: &Packed) -> bool {
+        ENTRY + content.bytes.len() <= self.bytes()
     }
 }
 
@@ -294,7 +338,7 @@ impl<D: BlockDevice> Log<D> {
         }
         let (raw_len, content) = (content.raw, &content.bytes[..]);
         let len = self.layout.tiers[tier];
-        let blocks = (ENTRY + content.len()).div_ceil(BLOCK) as u64;
+        let blocks = blocks_for(content.len());
         let limit = self.history.done.rings[tier].tail + len;
         let mut ring = self.history.now.rings[tier];
         if len == 0 || blocks > len {
@@ -308,10 +352,11 @@ impl<D: BlockDevice> Log<D> {
         let nowhere = Jump { pos: NOWHERE, n: 0, first: 0, from: 0 };
         let mut entry = Entry {
             tier, pos: ring.head, kind: Kind::Pad, first: note.first, last: note.last, from: note.from, to: note.to, chapter: NOWHERE,
-            raw: 0, ends: false, marks: [0; MARKS], n: ring.n, prev: ring.last, jump: nowhere, len: 0, blocks: to_end as u32, crc: 0,
+            raw: 0, ends: false, marks: [0; MARKS], version: 0, n: ring.n, prev: ring.last, jump: nowhere, len: 0, blocks: to_end as u32, crc: 0,
         };
         if start != ring.head {
-            let mut raw = vec![0u8; BLOCK];
+            // All of it, because this counts as used, so nobody would clear it later.
+            let mut raw = vec![0u8; to_end as usize * BLOCK];
             raw[..ENTRY].copy_from_slice(&entry.encode(self.salt));
             self.put(self.place(tier, ring.head), &raw)?;
             ring.head = start;
@@ -379,6 +424,11 @@ impl<D: BlockDevice> Log<D> {
         self.history.now = self.history.done;
     }
 
+    /// Reading can fail once and work the next time. What can't be read may be given up.
+    fn read_again(&mut self, block: u64, b: &mut [u8]) -> Result<(), crate::IoError> {
+        self.dev.read(block, b).or_else(|_| self.dev.read(block, b))
+    }
+
     /// The record at a position, if it is still there and readable.
     pub fn entry(&mut self, tier: usize, pos: u64) -> Option<Entry> {
         let r = self.history.now.rings[tier];
@@ -388,52 +438,91 @@ impl<D: BlockDevice> Log<D> {
         let place = self.place(tier, pos);
         let mut b = vec![0u8; BLOCK];
         (0..2).find_map(|m| {
-            self.dev.read(place + m * self.layout.mirror, &mut b).ok()?;
+            self.read_again(place + m * self.layout.mirror, &mut b).ok()?;
             Entry::decode(&b, self.salt).filter(|e| (e.tier, e.pos) == (tier, pos) && e.end() <= r.head)
         })
     }
 
-    /// A record's content.
+    /// The content of a record of events. Those of a key only come together, see `key`.
     pub fn content(&mut self, e: &Entry) -> Option<Vec<u8>> {
         self.packed(e)?.open()
     }
 
-    /// A record's content as it is stored, to put it elsewhere. If one mirror's
-    /// copy is bad, it is repaired.
+    /// The same as it is stored, to put it elsewhere. If one mirror's copy is bad, it is
+    /// repaired.
     ///
     /// When the power fails while a record is rewritten, one copy can be new and
     /// the other old, or one can be broken. So each is judged by its own header,
     /// and the first good one wins, which either finishes or undoes the rewrite.
     pub fn packed(&mut self, e: &Entry) -> Option<Packed> {
-        let r = self.history.now.rings[e.tier];
-        if e.pos < r.tail || e.kind == Kind::Pad {
+        if e.kind != Kind::Events {
             return None;
         }
-        let place = self.place(e.tier, e.pos);
-        let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
-        let mut copies = [None, None];
-        for m in 0..2 {
+        let copies = self.copies(e);
+        let good = copies.iter().flatten().next()?.clone();
+        self.settle(&good, &copies)?;
+        Some(good.content)
+    }
+
+    /// All parts of the key that starts here, or `None` if one of them is missing or they
+    /// don't belong together. Some old and some new ones could look like a state that never
+    /// was, so nothing else gives out a part.
+    pub fn key(&mut self, first: &Entry) -> Option<Vec<(Entry, Packed)>> {
+        if first.kind != Kind::Key || first.chapter != first.pos {
+            return None;
+        }
+        let mut last = *first;
+        let mut parts = vec![self.copies(first)];
+        while !last.ends {
+            let next = self.history_from(last.tier, last.end())?;
+            if next.kind != Kind::Key || next.chapter != first.pos || next.n != last.n + 1 {
+                return None;
+            }
+            parts.push(self.copies(&next));
+            last = next;
+        }
+        // The first version that all of them have. While a key is rewritten, one mirror
+        // always has all of one.
+        let of = |copies: &[Option<Copy>; 2], v: u64| copies.iter().flatten().find(|c| c.entry.version == v).cloned();
+        let versions = parts[0].each_ref().map(|c| c.as_ref().map(|c| c.entry.version));
+        let whole: Vec<Copy> = versions.into_iter().flatten().find_map(|v| parts.iter().map(|copies| of(copies, v)).collect())?;
+        for (good, copies) in whole.iter().zip(&parts) {
+            self.settle(good, copies)?;
+        }
+        Some(whole.into_iter().map(|c| (c.entry, c.content)).collect())
+    }
+
+    /// The good copies of a record.
+    fn copies(&mut self, e: &Entry) -> [Option<Copy>; 2] {
+        let r = self.history.now.rings[e.tier];
+        [0, 1].map(|m| {
             let mut b = vec![0u8; e.bytes()];
-            if self.dev.read(place + m * self.layout.mirror, &mut b).is_ok() {
-                let found = Entry::decode(&b, self.salt).filter(same);
-                let packed = found.and_then(|f| f.packed(&b).filter(|p| crc32c(0, &p.bytes) == f.crc));
-                copies[m as usize] = Some((b, packed));
+            self.read_again(self.place(e.tier, e.pos) + m * self.layout.mirror, &mut b).ok().filter(|()| e.pos >= r.tail)?;
+            let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
+            let entry = Entry::decode(&b, self.salt).filter(same)?;
+            let content = entry.packed(&b).filter(|p| crc32c(0, &p.bytes) == entry.crc)?;
+            // There can be something old behind it.
+            let clean = b[ENTRY + content.bytes.len()..].iter().all(|b| *b == 0);
+            Some(Copy { entry, content, clean })
+        })
+    }
+
+    /// Make both copies of a record like the good one.
+    fn settle(&mut self, good: &Copy, copies: &[Option<Copy>; 2]) -> Option<()> {
+        // What can't be read now may be an old copy, which could come back later. Those that
+        // aren't like it come first, so that there is always one that is.
+        let like = |c: &Option<Copy>| c.as_ref().is_some_and(|c| c.entry == good.entry && c.content.bytes == good.content.bytes);
+        for alike in [false, true] {
+            for (m, copy) in copies.iter().enumerate().filter(|(_, c)| like(c) == alike) {
+                if alike && copy.as_ref().is_some_and(|c| c.clean) {
+                    continue;
+                }
+                self.history.missed += self.put_again(m as u64, &good.entry, &good.content).is_err() as u64;
+                // One copy at a time, also when the caller goes on to rewrite this record.
+                self.flush().ok()?;
             }
         }
-        let good = copies.iter().position(|c| c.as_ref().is_some_and(|(_, packed)| packed.is_some()))?;
-        let packed = copies[good].as_mut()?.1.take()?;
-        let mut whole = copies[good].as_ref()?.0.clone();
-        clear_rest(&mut whole, ENTRY + packed.bytes.len());
-        for m in [1 - good, good] {
-            let Some((_, was)) = copies[m].take().filter(|(bytes, _)| *bytes != whole) else { continue };
-            let written = self.dev.write(place + m as u64 * self.layout.mirror, &whole);
-            // Failing to repair a broken copy is no reason to fail: the good one is
-            // still there. But a whole one that is out of date must not stay.
-            self.failed |= (m == good || was.is_some()) && written.is_err();
-            // One copy at a time, also when the caller goes on to rewrite this record.
-            self.flush().ok()?;
-        }
-        Some(packed)
+        Some(())
     }
 
     /// Where the chapter that starts with this record ends.
@@ -455,7 +544,10 @@ impl<D: BlockDevice> Log<D> {
     fn measure(&mut self, start: &Entry) -> (u64, u64) {
         let mut at = *start;
         let mut largest = 0;
+        // Older records have no room to spare, and get it there.
+        let mut more = 0;
         let end = loop {
+            more += blocks_for(at.len as usize).saturating_sub(at.end() - at.pos);
             // As much as the largest record can be lost at the end of a ring.
             largest = largest.max(at.end() - at.pos);
             match self.history_from(at.tier, at.end()) {
@@ -464,7 +556,7 @@ impl<D: BlockDevice> Log<D> {
                 None => break u64::MAX,
             }
         };
-        (end, at.end() - start.pos + largest + 2)
+        (end, at.end() - start.pos + more + largest + 2)
     }
 
     /// The first readable record at or after a position. Padding and damage are skipped.
@@ -479,6 +571,65 @@ impl<D: BlockDevice> Log<D> {
             }
         }
         None
+    }
+
+    /// The same, but what is on the way there is cleared: gaps of older versions, and what is
+    /// left of damaged records. Those are of no use, and can still have all the rest.
+    pub fn clear_history_to(&mut self, tier: usize, pos: u64) -> Result<Option<Entry>, AppendError> {
+        let r = self.history.now.rings[tier];
+        let mut pos = pos.max(r.tail);
+        let (mut next, mut cleared) = (None, false);
+        while pos < r.head {
+            match self.entry(tier, pos) {
+                Some(e) if e.kind == Kind::Pad => {
+                    self.clear_gap(&e)?;
+                    pos = e.end();
+                }
+                Some(e) => {
+                    next = Some(e);
+                    break;
+                }
+                None => {
+                    for m in 0..2 {
+                        cleared |= self.clear(self.place(tier, pos) + m * self.layout.mirror, 1);
+                    }
+                    pos += 1;
+                }
+            }
+        }
+        if cleared {
+            self.flush()?;
+        }
+        Ok(next)
+    }
+
+    /// Leave nothing of a gap but its start, which says how long it is. That may have reached
+    /// only one mirror, so it's checked too.
+    fn clear_gap(&mut self, e: &Entry) -> Result<(), AppendError> {
+        let mut clean = vec![0u8; e.bytes()];
+        clean[..ENTRY].copy_from_slice(&e.encode(self.salt));
+        let mut b = vec![0u8; e.bytes()];
+        for m in 0..2 {
+            let block = self.place(e.tier, e.pos) + m * self.layout.mirror;
+            if self.dev.read(block, &mut b).is_err() || b != clean {
+                self.history.missed += self.dev.write(block, &clean).is_err() as u64;
+                // One at a time, or both could lose their start.
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear some blocks. True if that has to be flushed: writing only where it's needed
+    /// keeps a virtual disk small.
+    fn clear(&mut self, block: u64, n: u64) -> bool {
+        let mut b = vec![0u8; n as usize * BLOCK];
+        let needed = n > 0 && (self.dev.read(block, &mut b).is_err() || b.iter().any(|x| *x != 0));
+        if needed {
+            b.fill(0);
+            self.history.missed += self.dev.write(block, &b).is_err() as u64;
+        }
+        needed
     }
 
     /// The oldest record of a ring.
@@ -497,26 +648,40 @@ impl<D: BlockDevice> Log<D> {
         self.entry(e.tier, e.prev).or_else(|| self.last_before(e.tier, e.pos))
     }
 
-    /// Replace a record's content where it is. False if it doesn't fit there.
-    /// One mirror at a time, so that there is a good copy at every moment.
-    pub fn rewrite_history(&mut self, e: &Entry, content: &Packed) -> Result<bool, AppendError> {
+    /// Replace the content of a record, or of all parts of a key, where it is. One mirror at a time, so that there is a good copy of all of it at
+    /// every moment. Read it first, which settles what an earlier try has left.
+    pub fn rewrite_history(&mut self, records: &[(Entry, Packed)]) -> Result<Rewrite, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        let (raw, content) = (content.raw, &content.bytes[..]);
-        if ENTRY + content.len() > e.bytes() {
-            return Ok(false);
+        if !records.iter().all(|(e, content)| e.fits(content)) {
+            return Ok(Rewrite::TooLarge);
         }
+        // Made from all that is in it, so only the same content has the same version.
+        let sum = records.iter().fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.raw.to_le_bytes()), &p.bytes));
+        let version = 1 << 32 | sum as u64;
+        // Reading looks at the first mirror first.
+        for m in [1, 0] {
+            let mut written = true;
+            for (e, content) in records {
+                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
+            }
+            self.flush()?;
+            // Then the other mirror may have the only copy.
+            if !written {
+                return Ok(Rewrite::Broken);
+            }
+        }
+        Ok(Rewrite::Done)
+    }
+
+    fn put_again(&mut self, mirror: u64, e: &Entry, content: &Packed) -> Result<(), crate::IoError> {
+        let (raw, content) = (content.raw, &content.bytes[..]);
         let new = Entry { raw, len: content.len() as u32, crc: crc32c(0, content), ..*e };
         let mut b = vec![0u8; e.bytes()];
         b[..ENTRY].copy_from_slice(&new.encode(self.salt));
         b[ENTRY..ENTRY + content.len()].copy_from_slice(content);
-        let place = self.place(e.tier, e.pos);
-        for m in 0..2 {
-            self.failed |= self.dev.write(place + m * self.layout.mirror, &b).is_err();
-            self.flush()?;
-        }
-        Ok(true)
+        self.dev.write(self.place(e.tier, e.pos) + mirror * self.layout.mirror, &b)
     }
 
     /// Clear what is left of old data in unused space, a piece at a time. True
@@ -533,10 +698,10 @@ impl<D: BlockDevice> Log<D> {
         }
         // First the spare area, then the end of the live one, and the free part of each ring.
         let area = self.layout.area;
-        let heads = (self.history.now, self.history.done);
+        let heads = (self.gen, self.history.now, self.history.done);
         if heads != wipe.heads {
             // Records that came or went have moved the unused space.
-            *wipe = Wipe { from: 0, heads };
+            *wipe = Wipe { from: 0, heads, failed: false };
         }
         let mut from = wipe.from;
         if (area..area + self.tail).contains(&from) {
@@ -560,17 +725,19 @@ impl<D: BlockDevice> Log<D> {
         }
         let Some((block, left)) = place else { return Ok(true) };
         let n = left.min(PIECE);
-        let mut b = vec![0u8; n as usize * BLOCK];
+        let missed = self.history.missed;
         for m in 0..2 {
-            // Writing only where it's needed keeps a virtual disk small.
-            let read = self.dev.read(block + m * self.layout.mirror, &mut b);
-            if read.is_err() || b.iter().any(|x| *x != 0) {
-                b.fill(0);
-                self.failed |= self.dev.write(block + m * self.layout.mirror, &b).is_err();
+            if self.clear(block + m * self.layout.mirror, n) {
                 self.flush()?;
             }
         }
         wipe.from = from + n;
+        if from < area {
+            wipe.failed |= self.history.missed != missed;
+            if wipe.from == area && !wipe.failed {
+                self.one_sided[1 - self.area as usize] = false;
+            }
+        }
         Ok(false)
     }
 

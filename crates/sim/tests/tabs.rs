@@ -296,7 +296,7 @@ fn an_app_works_in_a_tab_without_the_machine() {
     b.ask("b", "hello");
     b.run(3);
     let turn = *b.state("b").turns.keys().next().unwrap();
-    let shown = fos_harness::model_request(b.state("b"), &[], turn);
+    let shown = fos_harness::model_request(b.state("b"), &[], turn, None, fos_json::Value::Null);
     assert_eq!(shown["open_view"], "Ring");
     assert_eq!(shown["screens"][0]["asked_here"], false);
     assert_eq!(shown["screens"][1]["asked_here"], true);

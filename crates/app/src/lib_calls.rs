@@ -1,7 +1,8 @@
 //! The language's built-in functions and methods.
-use crate::run::{number, Cell, Error, Machine, Res, Value, MAX_LIST, MAX_STR};
+use crate::keep::Fields;
+use crate::run::{number, Cell, Error, Machine, Res, Text, Value, MAX_LIST, MAX_STR};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
-use fos_json::{List as _, Object as _, Opened, Text, Value as Json};
+use fos_json::{List as _, Object as _, Opened, Value as Json};
 
 /// What an object takes as [`Json`], and what each thing in it adds.
 const OBJECT: usize = 128;
@@ -10,7 +11,7 @@ const ENTRY: usize = 72;
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
-    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "read", "structuredClone",
+    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone",
     "Array.from", "Array.isArray", "Array.of", "Date.UTC", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
@@ -19,10 +20,47 @@ const NATIVES: &[&str] = &[
     "Object.keys", "Object.values", "String.fromCharCode", "console.error", "console.log", "console.warn",
 ];
 
+/// The methods of each kind of value. One that isn't here can't be called, so
+/// the tests can go through all of them.
+const METHODS: &[(&str, &[&str])] = &[
+    ("list", &[
+        "push", "pop", "at", "indexOf", "lastIndexOf", "includes", "shift", "unshift", "splice", "reverse", "fill", "slice",
+        "concat", "join", "map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every",
+        "reduce", "reduceRight", "sort", "toSorted", "toReversed", "flat", "flatMap", "keys", "values", "entries", "toString",
+    ]),
+    ("text", &[
+        "slice", "substring", "substr", "charAt", "at", "charCodeAt", "codePointAt", "indexOf", "lastIndexOf", "includes",
+        "startsWith", "endsWith", "localeCompare", "toUpperCase", "toLocaleUpperCase", "toLowerCase", "toLocaleLowerCase",
+        "trim", "trimStart", "trimEnd", "concat", "repeat", "padStart", "padEnd", "replace", "replaceAll", "split", "toString",
+    ]),
+    ("number", &["toFixed", "toString", "toLocaleString"]),
+    ("table", &["add", "set", "has", "get", "delete", "clear", "forEach", "keys", "values", "entries", "toString"]),
+    ("date", &[
+        "getTime", "getFullYear", "getMonth", "getDate", "getDay", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
+        "getTimezoneOffset", "getUTCTime", "getUTCFullYear", "getUTCMonth", "getUTCDate", "getUTCDay", "getUTCHours",
+        "getUTCMinutes", "getUTCSeconds", "getUTCMilliseconds", "getUTCTimezoneOffset", "toISOString", "toJSON",
+        "toLocaleDateString", "toDateString", "toLocaleTimeString", "toTimeString", "toLocaleString", "toString", "valueOf",
+    ]),
+    ("object", &["hasOwnProperty", "toString"]),
+    ("function", &["call", "toString"]),
+    ("other", &["toString"]),
+];
+
+/// Everything that's built in, for tests: the functions by their full names, and
+/// the methods by the kind of value they belong to.
+pub fn built_in() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let methods = METHODS.iter().flat_map(|(kind, names)| names.iter().map(|n| (*kind, *n)));
+    NATIVES.iter().map(|n| ("", *n)).chain(methods)
+}
+
+const MAX_PRINTED: usize = 64 << 10;
+const CUT: &str = "(more was printed than fits)\n";
+
 pub fn is_native(group: &str, name: &str) -> Option<&'static str> {
-    NATIVES.iter().copied().find(|n| match n.split_once('.') {
-        None => group.is_empty() && *n == name,
-        Some((g, rest)) => g == group && rest == name,
+    // This is asked very often, and the length already tells most of them apart.
+    let start = if group.is_empty() { 0 } else { group.len() + 1 };
+    NATIVES.iter().copied().find(|n| {
+        n.len() == start + name.len() && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
     })
 }
 
@@ -111,15 +149,15 @@ pub fn iso(t: f64) -> String {
 }
 
 /// Where in a list `v` points: from the end if negative, as `slice` counts.
-fn place(v: Option<&Value>, len: usize, default: usize, m: &Machine) -> usize {
-    match v {
+fn place(v: Option<&Value>, len: usize, default: usize, m: &mut Machine) -> Res<usize> {
+    Ok(match v {
         None | Some(Value::Undefined) => default,
         Some(v) => {
-            let n = m.num(v);
+            let n = m.num(v)?;
             let n = if n.is_nan() { 0.0 } else { libm::trunc(n) };
             (if n < 0.0 { n + len as f64 } else { n }).clamp(0.0, len as f64) as usize
         }
-    }
+    })
 }
 
 fn found(i: Option<usize>) -> Value {
@@ -127,31 +165,39 @@ fn found(i: Option<usize>) -> Value {
 }
 
 impl Machine<'_> {
+    /// Every built-in starts here, so that none is free on long texts, whichever
+    /// place they are in. What goes over a list or object pays for that where it
+    /// takes it.
+    fn weigh(&mut self, of: Option<&Value>, args: &[Value]) -> Res<()> {
+        let texts = of.into_iter().chain(args).map(|v| if let Value::Str(s) = v { s.len() / 16 } else { 0 });
+        self.work(1 + args.len() + texts.sum::<usize>())
+    }
+
     pub fn native(&mut self, name: &str, args: Vec<Value>) -> Res<Value> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
-        let n = |m: &Self, i: usize| args.get(i).map_or(f64::NAN, |v| m.num(v));
-        self.work(1 + args.len())?;
+        let n = |m: &mut Self, i: usize| args.get(i).map_or(Ok(f64::NAN), |v| m.num(v));
+        self.weigh(None, &args)?;
         if let Some(f) = name.strip_prefix("Math.") {
-            let x = n(self, 0);
-            let all = || args.iter().map(|v| self.num(v));
+            let x = n(self, 0)?;
+            let mut all = || args.iter().map(|v| self.num(v)).collect::<Res<Vec<f64>>>();
             return Ok(Value::Num(match f {
                 "abs" => libm::fabs(x),
                 "acos" => libm::acos(x),
                 "asin" => libm::asin(x),
                 "atan" => libm::atan(x),
-                "atan2" => libm::atan2(x, n(self, 1)),
+                "atan2" => libm::atan2(x, n(self, 1)?),
                 "cbrt" => libm::cbrt(x),
                 "ceil" => libm::ceil(x),
                 "cos" => libm::cos(x),
                 "exp" => libm::exp(x),
                 "floor" => libm::floor(x),
-                "hypot" => libm::sqrt(all().map(|v| v * v).sum()),
+                "hypot" => libm::sqrt(all()?.into_iter().map(|v| v * v).sum()),
                 "log" => libm::log(x),
                 "log10" => libm::log10(x),
                 "log2" => libm::log2(x),
-                "max" => all().fold(f64::NEG_INFINITY, |a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }),
-                "min" => all().fold(f64::INFINITY, |a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }),
-                "pow" => libm::pow(x, n(self, 1)),
+                "max" => all()?.into_iter().fold(f64::NEG_INFINITY, |a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }),
+                "min" => all()?.into_iter().fold(f64::INFINITY, |a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }),
+                "pow" => libm::pow(x, n(self, 1)?),
                 "random" => self.chance(),
                 "round" => libm::floor(x + 0.5),
                 "sign" if x == 0.0 || x.is_nan() => x,
@@ -164,8 +210,10 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
-                let command = self.json_of(&arg(0), 0, None)?;
-                if self.commands.len() >= 20 {
+                let before = self.held();
+                let command = self.leaving(&arg(0), crate::GIVEN, None)?;
+                self.given += self.held() - before;
+                if self.commands.len() >= self.most_commands || self.given > crate::GIVEN.0 {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
@@ -179,7 +227,9 @@ impl Machine<'_> {
                 }
             }
             "files" => {
-                let all = self.host.files().iter().map(|f| self.string(f)).collect::<Res<_>>()?;
+                let all = self.host.files();
+                self.work(all.len() * 4)?;
+                let all = all.iter().map(|f| self.string(f)).collect::<Res<_>>()?;
                 self.array(all)?
             }
             // All dates are in UTC here, so this is what `new Date` does with parts.
@@ -190,10 +240,9 @@ impl Machine<'_> {
             "now" | "Date.now" => Value::Num(self.host.now() as f64),
             "parseInt" | "Number.parseInt" => {
                 let s = self.text(&arg(0))?;
-                let radix = match args.get(1) {
-                    Some(r) if (2.0..=36.0).contains(&self.num(r)) => self.num(r) as u32,
-                    _ => 10,
-                };
+                self.work(s.len() / 4)?;
+                let radix = n(self, 1)?;
+                let radix = if (2.0..=36.0).contains(&radix) { radix as u32 } else { 10 };
                 let s = s.trim();
                 let (sign, s) = match s.strip_prefix('-') {
                     Some(s) => (-1.0, s),
@@ -207,17 +256,18 @@ impl Machine<'_> {
             }
             "parseFloat" | "Number.parseFloat" => {
                 let s = self.text(&arg(0))?;
+                self.work(s.len() / 4)?;
                 let s = s.trim();
                 let end = s.char_indices().find(|(_, c)| !(c.is_ascii_digit() || "+-.eE".contains(*c))).map_or(s.len(), |(i, _)| i);
                 // The longest start that is a number.
                 let best = (1..=end.min(40)).rev().find_map(|e| s[..e].parse::<f64>().ok());
                 Value::Num(best.unwrap_or(f64::NAN))
             }
-            "isNaN" | "Number.isNaN" => Value::Bool(n(self, 0).is_nan() && (name == "isNaN" || matches!(arg(0), Value::Num(_)))),
-            "isFinite" => Value::Bool(n(self, 0).is_finite()),
+            "isNaN" | "Number.isNaN" => Value::Bool(n(self, 0)?.is_nan() && (name == "isNaN" || matches!(arg(0), Value::Num(_)))),
+            "isFinite" => Value::Bool(n(self, 0)?.is_finite()),
             "Number.isFinite" => Value::Bool(matches!(arg(0), Value::Num(x) if x.is_finite())),
             "Number.isInteger" => Value::Bool(matches!(arg(0), Value::Num(x) if x.is_finite() && libm::trunc(x) == x)),
-            "Number" => Value::Num(if args.is_empty() { 0.0 } else { n(self, 0) }),
+            "Number" => Value::Num(if args.is_empty() { 0.0 } else { n(self, 0)? }),
             "String" => {
                 if args.is_empty() {
                     return self.string("");
@@ -226,7 +276,8 @@ impl Machine<'_> {
             }
             "Boolean" => Value::Bool(Self::truthy(&arg(0))),
             "String.fromCharCode" => {
-                let s: String = args.iter().filter_map(|v| char::from_u32(self.num(v) as u32)).collect();
+                let codes = args.iter().map(|v| self.num(v)).collect::<Res<Vec<f64>>>()?;
+                let s: String = codes.into_iter().filter_map(|n| char::from_u32(n as u32)).collect();
                 self.string(&s)?
             }
             "Array.isArray" => Value::Bool(matches!(arg(0), Value::Array(_))),
@@ -235,7 +286,7 @@ impl Machine<'_> {
             "Array.from" => {
                 let items = match arg(0) {
                     Value::Object(i) => {
-                        let len = self.prop(i, "length").map_or(0.0, |v| self.num(&v));
+                        let len = self.prop(i, "length")?.map_or(Ok(0.0), |v| self.num(&v))?;
                         self.blank(len)?
                     }
                     v => self.items(&v)?,
@@ -252,6 +303,7 @@ impl Machine<'_> {
             "Object.values" | "Object.entries" => {
                 let mut out = vec![];
                 for k in self.keys(&arg(0))? {
+                    self.work(2)?;
                     let v = self.get(&arg(0), &k)?;
                     out.push(if name == "Object.values" { v } else { self.array(vec![k, v])? });
                 }
@@ -270,7 +322,7 @@ impl Machine<'_> {
                 if let Value::Object(to) = arg(0) {
                     for from in args.iter().skip(1) {
                         if let Value::Object(from) = from {
-                            for (k, v) in self.props(*from).clone() {
+                            for (k, v) in self.copy_props(*from)? {
                                 self.set_prop(to, k, v)?;
                             }
                         }
@@ -300,13 +352,30 @@ impl Machine<'_> {
                     Value::Num(n) => n.clamp(0.0, 8.0) as usize,
                     _ => 0,
                 };
-                let mut out = String::new();
+                let mut out = Text::default();
                 self.stringify(&arg(0), &mut out, indent, 0)?;
-                self.string(&out)?
+                out.done()
+            }
+            "print" | "console.log" | "console.warn" | "console.error" => {
+                let mut line = Text::default();
+                for (i, v) in args.iter().enumerate() {
+                    line.add(self, if i > 0 { " " } else { "" })?;
+                    match v {
+                        Value::Object(_) | Value::Array(_) => self.stringify(v, &mut line, 0, 0)?,
+                        v => line.write(self, v)?,
+                    }
+                }
+                if self.printed.len() + line.len() < MAX_PRINTED {
+                    self.printed += &line;
+                    self.printed.push('\n');
+                } else if !self.printed.ends_with(CUT) {
+                    self.printed += CUT;
+                }
+                Value::Undefined
             }
             "encodeURIComponent" => {
                 let s = self.text(&arg(0))?;
-                self.work(s.len())?;
+                self.work(s.len() * 4)?;
                 let mut out = String::new();
                 for b in s.bytes() {
                     match b {
@@ -337,7 +406,6 @@ impl Machine<'_> {
                     None => return self.throw("that isn't base64"),
                 }
             }
-            "console.log" | "console.warn" | "console.error" => Value::Undefined,
             _ => return self.throw(&format!("{name} isn't a function")),
         })
     }
@@ -359,6 +427,7 @@ impl Machine<'_> {
     }
 
     pub fn construct(&mut self, what: &str, args: Vec<Value>) -> Res<Value> {
+        self.weigh(None, &args)?;
         let first = args.first().cloned().unwrap_or(Value::Undefined);
         match what {
             "Array" => {
@@ -388,16 +457,18 @@ impl Machine<'_> {
                 self.object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), m)])
             }
             "Date" => {
-                let at = |i: usize, d: f64| args.get(i).map_or(d, |v| self.num(v)) as i64;
+                let given = args.iter().map(|v| self.num(v)).collect::<Res<Vec<f64>>>()?;
+                let at = |i: usize, d: f64| given.get(i).copied().unwrap_or(d) as i64;
                 Ok(Value::Date(match (&first, args.len()) {
                     (_, 0) => self.host.now() as f64,
                     (Value::Str(s), _) => {
+                        self.work(s.len() / 4)?;
                         let mut parts = s.split(|c: char| !c.is_ascii_digit()).filter_map(|p| p.parse::<i64>().ok()).map(|n| n.min(99_999));
                         let mut next = |d: i64| parts.next().unwrap_or(d);
                         let day = days(next(1970), next(1) - 1, next(1));
                         (((day * 24 + next(0)) * 60 + next(0)) * 60_000 + next(0) * 1000) as f64
                     }
-                    (v, 1) => self.num(v),
+                    (_, 1) => given[0],
                     _ => {
                         let at = |i, d| at(i, d).clamp(-1_000_000, 1_000_000);
                         let day = days(at(0, 1970.0), at(1, 0.0), at(2, 1.0));
@@ -410,9 +481,9 @@ impl Machine<'_> {
     }
 
     fn slot(&mut self, t: u32, k: &Value) -> Res<Option<usize>> {
-        let entries = self.table(t).1;
-        let len = entries.len();
-        let at = entries.iter().position(|(e, _)| Self::same(e, k));
+        let len = self.table(t).1.len();
+        self.comparing(k, len)?;
+        let at = self.table(t).1.iter().position(|(e, _)| Self::same(e, k));
         self.work(at.unwrap_or(len) / 4)?;
         Ok(at)
     }
@@ -438,8 +509,24 @@ impl Machine<'_> {
 
     /// Call a method that isn't one of the object's own functions.
     pub fn method(&mut self, of: &Value, name: &str, args: Vec<Value>) -> Res<Value> {
-        self.work(1 + args.len())?;
+        self.weigh(Some(of), &args)?;
+        let kind = match of {
+            Value::Array(_) => "list",
+            Value::Str(_) => "text",
+            Value::Num(_) => "number",
+            Value::Table(_) => "table",
+            Value::Date(_) => "date",
+            Value::Object(_) => "object",
+            Value::Function(_) => "function",
+            _ => "other",
+        };
+        let known = METHODS.iter().any(|(k, names)| *k == kind && names.contains(&name));
         let out = match of {
+            Value::Undefined | Value::Null => {
+                let what = if matches!(of, Value::Null) { "null" } else { "undefined" };
+                return self.throw(&format!("can't call {name} of {what}"));
+            }
+            _ if !known => None,
             Value::Array(i) => self.list_method(*i, of, name, &args)?,
             Value::Str(s) => self.text_method(&s.clone(), name, &args)?,
             Value::Num(n) => self.number_method(*n, name, &args)?,
@@ -448,14 +535,10 @@ impl Machine<'_> {
                 Ok(n) => Value::Num(n),
                 Err(s) => Value::Str(s.into()),
             }),
-            Value::Undefined | Value::Null => {
-                let what = if matches!(of, Value::Null) { "null" } else { "undefined" };
-                return self.throw(&format!("can't call {name} of {what}"));
-            }
             Value::Object(i) => match name {
                 "hasOwnProperty" => {
                     let k = self.text(args.first().unwrap_or(&Value::Undefined))?;
-                    Some(Value::Bool(self.prop(*i, &k).is_some()))
+                    Some(Value::Bool(self.prop(*i, &k)?.is_some()))
                 }
                 _ => None,
             },
@@ -496,9 +579,13 @@ impl Machine<'_> {
             }
             "pop" => return Ok(Some(self.list_mut(i)?.pop().unwrap_or(Value::Undefined))),
             "at" => {
-                let n = self.num(&arg(0));
+                let n = self.num(&arg(0))?;
                 let n = if n < 0.0 { n + len as f64 } else { n };
                 return Ok(Some(if n >= 0.0 { self.list(i).get(n as usize).cloned() } else { None }.unwrap_or(Value::Undefined)));
+            }
+            "indexOf" | "lastIndexOf" | "includes" => {
+                self.work(len / 8)?;
+                self.comparing(&arg(0), len)?;
             }
             _ => self.work(len / 8)?,
         }
@@ -513,9 +600,9 @@ impl Machine<'_> {
                 return Ok(Some(Value::Num((len + args.len()) as f64)));
             }
             "splice" => {
-                let start = place(args.first(), len, 0, self);
+                let start = place(args.first(), len, 0, self)?;
                 let count = match args.get(1) {
-                    Some(v) => self.num(v).clamp(0.0, (len - start) as f64) as usize,
+                    Some(v) => self.num(v)?.clamp(0.0, (len - start) as f64) as usize,
                     None => len - start,
                 };
                 let new: Vec<Value> = args.iter().skip(2).cloned().collect();
@@ -531,30 +618,32 @@ impl Machine<'_> {
                 return Ok(Some(of.clone()));
             }
             "fill" => {
-                let (a, b) = (place(args.get(1), len, 0, self), place(args.get(2), len, len, self));
+                let (a, b) = (place(args.get(1), len, 0, self)?, place(args.get(2), len, len, self)?);
                 if a < b {
                     self.list_mut(i)?[a..b].fill(arg(0));
                 }
                 return Ok(Some(of.clone()));
             }
             "indexOf" | "includes" => {
-                let from = place(args.get(1), len, 0, self);
+                let from = place(args.get(1), len, 0, self)?;
                 let at = self.list(i)[from..].iter().position(|v| Self::same(v, &arg(0))).map(|n| n + from);
                 return Ok(Some(if name == "includes" { Value::Bool(at.is_some()) } else { found(at) }));
             }
             "lastIndexOf" => {
-                let last = args.get(1).map_or(len, |v| (place(Some(v), len, len, self) + 1).min(len));
+                let last = match args.get(1) {
+                    Some(v) => (place(Some(v), len, len, self)? + 1).min(len),
+                    None => len,
+                };
                 return Ok(Some(found(self.list(i)[..last].iter().rposition(|v| Self::same(v, &arg(0))))));
             }
             _ => {}
         }
-        self.charge(len * 32)?;
-        let items = self.list(i).clone();
+        let items = self.copy_list(i)?;
         let f = arg(0);
         let on = |m: &mut Self, n: usize| m.call(&f, vec![items[n].clone(), Value::Num(n as f64), of.clone()], None);
         Ok(Some(match name {
             "slice" => {
-                let (a, b) = (place(args.first(), len, 0, self), place(args.get(1), len, len, self));
+                let (a, b) = (place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?);
                 self.array(if a < b { items[a..b].to_vec() } else { vec![] })?
             }
             "concat" => {
@@ -569,19 +658,17 @@ impl Machine<'_> {
             }
             "join" => {
                 let sep = if args.is_empty() { ",".into() } else { self.text(&arg(0))? };
-                let mut out = String::new();
+                let mut out = Text::default();
                 for (n, v) in items.iter().enumerate() {
+                    self.work(1)?;
                     if n > 0 {
-                        out.push_str(&sep);
+                        out.add(self, &sep)?;
                     }
                     if !matches!(v, Value::Undefined | Value::Null) {
-                        out.push_str(&self.text(v)?);
-                    }
-                    if out.len() > MAX_STR {
-                        return self.stop("that text is too long");
+                        out.write(self, v)?;
                     }
                 }
-                self.string(&out)?
+                out.done()
             }
             "map" => self.map(&items, &f)?,
             "forEach" => {
@@ -685,10 +772,12 @@ impl Machine<'_> {
         while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
             self.work(1)?;
             let later = if matches!(f, Value::Undefined) {
-                self.text(x)? > self.text(y)?
+                let (x, y) = (self.text(x)?, self.text(y)?);
+                self.work(x.len().min(y.len()) / 64)?;
+                x > y
             } else {
                 let order = self.call(f, vec![x.clone(), y.clone()], None)?;
-                self.num(&order) > 0.0
+                self.num(&order)? > 0.0
             };
             out.extend(if later { b.next() } else { a.next() });
         }
@@ -698,7 +787,6 @@ impl Machine<'_> {
     }
 
     fn text_method(&mut self, s: &Rc<str>, name: &str, args: &[Value]) -> Res<Option<Value>> {
-        self.work(s.len() / 16)?;
         let arg = |n: usize| args.get(n).cloned().unwrap_or(Value::Undefined);
         let chars = |s: &str| s.chars().count();
         // Positions count characters. For plain ASCII those are bytes.
@@ -708,22 +796,32 @@ impl Machine<'_> {
         let position = |b: Option<usize>| found(b.map(|b| chars(&s[..b])));
         let first = if args.is_empty() { "".into() } else { self.text(&arg(0))? };
         let len = chars(s);
+        // Each letter is looked up in tables for this.
+        if name == "localeCompare" || name.ends_with("Case") {
+            self.work((s.len() + first.len()) / 4)?;
+        }
         let out: String = match name {
-            "slice" => cut(s, place(args.first(), len, 0, self), place(args.get(1), len, len, self)),
+            "slice" => cut(s, place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?),
             "substring" | "substr" => {
-                let at = |v: Option<&Value>, d: usize| v.map_or(d, |v| self.num(v).clamp(0.0, len as f64) as usize);
-                let (a, b) = (at(args.first(), 0), at(args.get(1), len));
+                let mut at = |v: Option<&Value>, d: usize| v.map_or(Ok(d), |v| Ok(self.num(v)?.clamp(0.0, len as f64) as usize));
+                let (a, b) = (at(args.first(), 0)?, at(args.get(1), len)?);
                 if name == "substr" { cut(s, a, (a + b).min(len)) } else { cut(s, a.min(b), a.max(b)) }
             }
-            "charAt" => cut(s, place(args.first(), len, 0, self), (place(args.first(), len, 0, self) + 1).min(len)),
-            "at" => return self.get(&Value::Str(s.clone()), &Value::Num(place(args.first(), len, 0, self) as f64)).map(Some),
+            "charAt" => cut(s, place(args.first(), len, 0, self)?, (place(args.first(), len, 0, self)? + 1).min(len)),
+            "at" => {
+                let n = place(args.first(), len, 0, self)?;
+                return self.get(&Value::Str(s.clone()), &Value::Num(n as f64)).map(Some);
+            }
             "charCodeAt" | "codePointAt" => {
-                let c = s.chars().nth(place(args.first(), len, 0, self));
+                let c = s.chars().nth(place(args.first(), len, 0, self)?);
                 return Ok(Some(Value::Num(c.map_or(f64::NAN, |c| c as u32 as f64))));
             }
             "indexOf" | "includes" | "startsWith" | "lastIndexOf" => {
                 // Where to begin looking, or for the last one, where it begins at the latest.
-                let from = args.get(1).filter(|v| !matches!(v, Value::Undefined)).map(|v| (self.num(v).max(0.0) as usize).min(len));
+                let from = match args.get(1).filter(|v| !matches!(v, Value::Undefined)) {
+                    Some(v) => Some((self.num(v)?.max(0.0) as usize).min(len)),
+                    None => None,
+                };
                 let from = from.map(|n| if n == len { s.len() } else { s.char_indices().nth(n).map_or(s.len(), |(b, _)| b) });
                 let rest = &s[from.unwrap_or(0)..];
                 return Ok(Some(match name {
@@ -741,14 +839,15 @@ impl Machine<'_> {
             "trimStart" => s.trim_start().into(),
             "trimEnd" => s.trim_end().into(),
             "concat" => {
-                let mut out = s.to_string();
+                let mut out = Text::default();
+                out.add(self, s)?;
                 for a in args {
-                    out.push_str(&self.text(a)?);
+                    out.write(self, a)?;
                 }
-                out
+                return Ok(Some(out.done()));
             }
             "repeat" => {
-                let n = self.num(&arg(0)).clamp(0.0, MAX_STR as f64 + 1.0) as usize;
+                let n = self.num(&arg(0))?.clamp(0.0, MAX_STR as f64 + 1.0) as usize;
                 if n * s.len() > MAX_STR {
                     return self.stop("that text is too long");
                 }
@@ -756,40 +855,42 @@ impl Machine<'_> {
                 s.repeat(n)
             }
             "padStart" | "padEnd" => {
-                let want = self.num(&arg(0)).clamp(0.0, 10_000.0) as usize;
+                let want = self.num(&arg(0))?.clamp(0.0, 10_000.0) as usize;
+                self.work(want / 16)?;
                 let with = if args.len() > 1 { self.text(&arg(1))? } else { " ".into() };
                 let pad: String = if with.is_empty() { String::new() } else { with.chars().cycle().take(want.saturating_sub(len)).collect() };
                 if name == "padStart" { pad + s } else { s.to_string() + &pad }
             }
             "replace" | "replaceAll" => {
                 let with = arg(1);
-                let mut out = String::new();
+                let mut out = Text::default();
                 let mut rest = &**s;
                 while let Some(at) = rest.find(&*first) {
-                    out.push_str(&rest[..at]);
+                    self.work(8)?;
+                    out.add(self, &rest[..at])?;
                     let new = match &with {
                         Value::Function(_) => self.call(&with, vec![Value::Str(first.clone())], None)?,
                         v => v.clone(),
                     };
-                    out.push_str(&self.text(&new)?);
+                    out.write(self, &new)?;
                     rest = &rest[at + first.len()..];
-                    if out.len() > MAX_STR {
-                        return self.stop("that text is too long");
-                    }
                     if name == "replace" || first.is_empty() {
                         break;
                     }
                 }
-                out + rest
+                out.add(self, rest)?;
+                return Ok(Some(out.done()));
             }
             "split" => {
+                // One more than fits in a list says that it doesn't.
+                let most = args.get(1).map_or(Ok(usize::MAX), |v| self.num(v).map(|n| n as usize))?.min(MAX_LIST + 1);
                 let parts: Vec<&str> = match args.first() {
-                    None | Some(Value::Undefined) => vec![s],
-                    _ if first.is_empty() => s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()]).collect(),
-                    _ => s.split(&*first).collect(),
+                    None | Some(Value::Undefined) => [&**s].into_iter().take(most).collect(),
+                    _ if first.is_empty() => s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()]).take(most).collect(),
+                    _ => s.split(&*first).take(most).collect(),
                 };
-                let most = args.get(1).map_or(usize::MAX, |v| self.num(v) as usize);
-                let parts = parts.into_iter().take(most).map(|p| self.string(p)).collect::<Res<_>>()?;
+                self.work(parts.len())?;
+                let parts = parts.into_iter().map(|p| self.string(p)).collect::<Res<_>>()?;
                 return self.array(parts).map(Some);
             }
             _ => return Ok(None),
@@ -798,7 +899,7 @@ impl Machine<'_> {
     }
 
     fn number_method(&mut self, n: f64, name: &str, args: &[Value]) -> Res<Option<Value>> {
-        let digits = args.first().map_or(0.0, |v| self.num(v));
+        let digits = args.first().map_or(Ok(0.0), |v| self.num(v))?;
         let s = match name {
             "toFixed" if n.abs() < 1e21 => {
                 let d = digits.clamp(0.0, 20.0) as usize;
@@ -861,6 +962,9 @@ impl Machine<'_> {
             "delete" => {
                 let at = self.slot(t, &arg(0))?;
                 if let Some(i) = at {
+                    // This moves the ones after it.
+                    let len = self.table(t).1.len();
+                    self.work((len - i) / 8)?;
                     self.table_mut(t)?.remove(i);
                 }
                 Value::Bool(at.is_some())
@@ -870,16 +974,15 @@ impl Machine<'_> {
                 Value::Undefined
             }
             "forEach" => {
-                let (set, entries) = self.table(t);
-                for (k, v) in entries.clone() {
+                let (set, entries) = self.copy_table(t)?;
+                for (k, v) in entries {
                     let v = if set { k.clone() } else { v };
                     self.call(&arg(0), vec![v, k], None)?;
                 }
                 Value::Undefined
             }
             "keys" | "values" | "entries" => {
-                let (set, entries) = self.table(t);
-                let entries = entries.clone();
+                let (set, entries) = self.copy_table(t)?;
                 let out = match name {
                     "entries" => entries.into_iter().map(|(k, v)| self.array(vec![k.clone(), if set { k } else { v }])).collect::<Res<_>>()?,
                     "values" if !set => entries.into_iter().map(|(_, v)| v).collect(),
@@ -907,6 +1010,7 @@ impl Machine<'_> {
             Json::Object(o) => {
                 let mut props = Vec::with_capacity(o.len());
                 for (k, v) in o {
+                    self.charge(k.len())?;
                     props.push((k.as_str().into(), self.value_of(v)?));
                 }
                 self.object(props)?
@@ -914,10 +1018,25 @@ impl Machine<'_> {
         })
     }
 
+    /// Data for someone outside of the code, and the only way out. It's copied and
+    /// written as text a few more times there, so both sizes have a limit.
+    pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
+        let before = self.held();
+        let out = self.json_of(v, 0, actions)?;
+        let length = crate::length(&out, long);
+        // Some letters are written as six, one by one.
+        self.work(length.unwrap_or(long) / 64)?;
+        if self.held() - before > room || length.is_none() {
+            return self.stop("this is too large to give to the system or another app");
+        }
+        Ok(out)
+    }
+
     /// Plain data. Functions are collected into `actions` if there is such a
     /// list, and are an error if not.
-    pub fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
-        self.work(1)?;
+    fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
+        // What will be shown is gone over a few more times, see `show`.
+        self.work(if actions.is_some() { 10 } else { 1 })?;
         if depth > 40 {
             return self.throw("this is nested too deeply, or contains itself");
         }
@@ -933,8 +1052,8 @@ impl Machine<'_> {
                 Json::String(s.to_string())
             }
             Value::Array(i) => {
-                let items = self.list(*i).clone();
-                self.charge(items.len() * size_of::<Json>())?;
+                let items = self.copy_list(*i)?;
+                self.hold(items.len() * size_of::<Json>())?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in &items {
                     out.push(self.json_of(v, depth + 1, actions.as_deref_mut())?);
@@ -942,15 +1061,15 @@ impl Machine<'_> {
                 Json::Array(out)
             }
             Value::Object(i) => {
-                let props = self.props(*i).clone();
-                self.charge(OBJECT + props.len() * (size_of::<Json>() + ENTRY))?;
-                let mut out = Vec::with_capacity(props.len());
+                let props = self.copy_props(*i)?;
+                let mut out = Fields::default();
                 for (k, v) in &props {
                     if !matches!(v, Value::Undefined) {
-                        out.push((k.to_string(), self.json_of(v, depth + 1, actions.as_deref_mut())?));
+                        let v = self.json_of(v, depth + 1, actions.as_deref_mut())?;
+                        out.put(self, k, v)?;
                     }
                 }
-                let mut out: fos_json::Map = out.into_iter().collect();
+                let mut out = out.done();
                 // Its number says nothing about what it does, and is another one's in the next view.
                 if out.get("action").is_some_and(|a| a["do"] == crate::CALL) && out.get("key").is_some_and(Json::is_string) {
                     let key = out.remove("key");
@@ -961,7 +1080,10 @@ impl Machine<'_> {
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    fos_json::json!({"do": crate::CALL, "n": list.len() - 1})
+                    let mut out = Fields::default();
+                    out.put(self, "do", crate::CALL.into())?;
+                    out.put(self, "n", (list.len() - 1).into())?;
+                    Json::Object(out.done())
                 }
                 None => return self.throw("only plain data can be used here, not a function"),
             },
@@ -969,66 +1091,66 @@ impl Machine<'_> {
         })
     }
 
-    fn stringify(&mut self, v: &Value, out: &mut String, indent: usize, depth: usize) -> Res<()> {
-        self.work(1)?;
+    fn stringify(&mut self, v: &Value, out: &mut Text, indent: usize, depth: usize) -> Res<()> {
+        self.work(2)?;
         if depth > 40 {
             return self.throw("this is nested too deeply, or contains itself");
         }
-        if out.len() > MAX_STR {
-            return self.stop("that text is too long");
-        }
-        let line = |out: &mut String, depth: usize| {
-            if indent > 0 {
-                out.push('\n');
-                out.extend(core::iter::repeat_n(' ', indent * depth));
-            }
+        let line = |m: &mut Self, out: &mut Text, depth: usize| match indent {
+            0 => Ok(()),
+            _ => out.add(m, &format!("\n{}", " ".repeat(indent * depth))),
+        };
+        // Quoting reads every letter.
+        let quoted = |m: &mut Self, out: &mut Text, s: &str| {
+            m.work(s.len() / 16)?;
+            out.add(m, &Json::String(s.to_string()).to_string())
         };
         match v {
             Value::Array(i) => {
-                out.push('[');
-                let items = self.list(*i).clone();
+                out.add(self, "[")?;
+                let items = self.copy_list(*i)?;
                 for (n, v) in items.iter().enumerate() {
                     if n > 0 {
-                        out.push(',');
+                        out.add(self, ",")?;
                     }
-                    line(out, depth + 1);
+                    line(self, out, depth + 1)?;
                     self.stringify(v, out, indent, depth + 1)?;
                 }
                 if !items.is_empty() {
-                    line(out, depth);
+                    line(self, out, depth)?;
                 }
-                out.push(']');
+                out.add(self, "]")?;
             }
             Value::Object(i) => {
-                out.push('{');
-                let props = self.props(*i).clone();
+                out.add(self, "{")?;
+                let props = self.copy_props(*i)?;
                 let mut any = false;
                 for (k, v) in &props {
                     if matches!(v, Value::Undefined | Value::Function(_)) {
                         continue;
                     }
                     if core::mem::replace(&mut any, true) {
-                        out.push(',');
+                        out.add(self, ",")?;
                     }
-                    line(out, depth + 1);
-                    out.push_str(&Json::String(k.to_string()).to_string());
-                    out.push(':');
+                    line(self, out, depth + 1)?;
+                    quoted(self, out, k)?;
+                    out.add(self, ":")?;
                     if indent > 0 {
-                        out.push(' ');
+                        out.add(self, " ")?;
                     }
                     self.stringify(v, out, indent, depth + 1)?;
                 }
                 if any {
-                    line(out, depth);
+                    line(self, out, depth)?;
                 }
-                out.push('}');
+                out.add(self, "}")?;
             }
-            Value::Num(n) if n.is_finite() => out.push_str(&number(*n)),
-            Value::Bool(_) => out.push_str(&self.text(v)?),
-            Value::Str(s) => out.push_str(&Json::String(s.to_string()).to_string()),
-            Value::Date(t) => out.push_str(&format!("\"{}\"", iso(*t))),
-            Value::Table(_) => out.push_str("{}"),
-            _ => out.push_str("null"),
+            Value::Num(n) if n.is_finite() => out.add(self, &number(*n))?,
+            Value::Bool(_) => out.write(self, v)?,
+            Value::Str(s) => quoted(self, out, s)?,
+            Value::Date(t) => out.add(self, &format!("\"{}\"", iso(*t)))?,
+            Value::Table(_) => out.add(self, "{}")?,
+            _ => out.add(self, "null")?,
         }
         Ok(())
     }
@@ -1080,13 +1202,9 @@ impl Read<'_, '_> {
         })
     }
 
-    fn value(&mut self, from: &mut Text) -> fos_json::Result<Value> {
+    fn value(&mut self, from: &mut fos_json::Text) -> fos_json::Result<Value> {
         let opened = from.open()?;
-        // A step for each, so there are never more than a run may take. `value_of` counts the others.
-        if !matches!(opened, Opened::Other(_)) {
-            let counted = self.to.work(1);
-            self.within(counted)?;
-        }
+        // Each takes a step, however small it is, so there are never more than a run may take.
         let made = match opened {
             Opened::Other(v) => self.to.value_of(&v),
             Opened::List(mut from) => {
@@ -1133,5 +1251,5 @@ pub fn size(data: &Json) -> usize {
             _ => 0,
         }
     }
-    data.to_string().len().max(memory(data) / 16)
+    crate::length(data, usize::MAX).unwrap_or(usize::MAX).max(memory(data) / 16)
 }

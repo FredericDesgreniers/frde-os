@@ -1,9 +1,9 @@
 use crate::{
-    state::{cut, dollars, EffectState, State},
+    state::{cut, dollars, EffectState, State, Turn, PREVIEWED},
     types::*,
 };
 use crate::library::Extension;
-use alloc::{string::{String, ToString}, vec::Vec};
+use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
 const PREVIEW: usize = 400;
@@ -14,7 +14,13 @@ const MAX_LISTED: usize = 60;
 /// Of the conversation, this many of the last lines.
 const MAX_CHAT: usize = 12;
 /// Largest view tree to show the model in full.
-const MAX_TREE: usize = 16 * 1024;
+pub(crate) const MAX_TREE: usize = 16 * 1024;
+
+/// Bytes of all results that are shown in full, apart from the last one. The rest are
+/// shortened, and then only counted: `result.read` has them.
+const RESULTS: usize = 64 << 10;
+const SHORT: usize = 200;
+const SHORTENED: usize = 60;
 
 /// What a model needs to know to run this computer. Goes before every request.
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -33,16 +39,51 @@ pub struct Reply {
     pub done: bool,
 }
 
+/// What a turn did so far, newest in full.
+fn results(t: &Turn) -> Vec<Value> {
+    let (mut room, mut short) = (RESULTS, SHORTENED);
+    let mut out = Vec::new();
+    for (i, f) in t.feedback.iter().enumerate().rev() {
+        let n = t.gone + 1 + i as u64;
+        let size = f.text.len();
+        let most = if size <= room || out.is_empty() { usize::MAX } else { SHORT };
+        // Once one didn't fit, older ones are short too, so that it's clear where it ends.
+        room = room.saturating_sub(size);
+        if most == SHORT {
+            if short == 0 {
+                out.push(json!({"n": n, "result": format!("results up to this one are left out here: result.read has them from {}", t.gone + 1)}));
+                break;
+            }
+            short -= 1;
+        }
+        let mut row = json!({"n": n, "result": cut(&f.text, most)});
+        if !f.did.is_empty() {
+            row["did"] = f.did.as_str().into();
+        }
+        if f.text.len() > most {
+            row["more"] = format!("this is only the start of {} bytes: result.read has the rest", f.text.len()).into();
+        }
+        out.push(row);
+    }
+    if t.gone > 0 {
+        out.push(json!({"result": format!("{} earlier results made way for later ones", t.gone)}));
+    }
+    out.reverse();
+    out
+}
+
 /// Everything the model sees for the next step of a turn. Built from state when
-/// the call starts, so a retry after a crash sees what is true now.
-pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Value {
+/// the call starts, so a retry after a crash sees what is true now. Runs no code
+/// of apps: `app` is the one it looks at, and `actions` what each can be asked to do.
+pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Option<Value>, actions: Value) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
-    let mut files: Vec<_> = state.files.iter().collect();
-    if files.len() > MAX_LISTED {
-        files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
-        files.truncate(MAX_LISTED);
-    }
+    let mut files = state.latest_files();
+    files.truncate(MAX_LISTED);
+    let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < PREVIEWED {
+        true => json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)}),
+        false => json!({"path": p, "bytes": f.content.len()}),
+    };
     let mut timers: Vec<_> = state.timers.iter().collect();
     timers.sort_by_key(|(_, t)| t.due);
     timers.truncate(MAX_LISTED);
@@ -51,25 +92,20 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
     let open_view = state.open_on(here);
     let open = open_view.and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
-    let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
-    let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
-    let gone = turn.map_or(0, |t| t.gone);
-    let gone = (gone > 0).then(|| alloc::format!("({gone} earlier results made way for later ones.)"));
-    let results: Vec<&String> = gone.iter().chain(turn.into_iter().flat_map(|t| &t.feedback)).collect();
     let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
         // At the end of it, the request stops.
         "budget": {"spent": dollars(turn.map_or(0, |t| t.spent)), "of": dollars(state.budget)},
         "prompt": turn.map_or("", |t| &t.prompt),
-        "results": results,
+        "plan": turn.map(|t| t.plan.as_str()).filter(|p| !p.is_empty()),
+        "results": turn.map_or(Vec::new(), results),
         "chat": state.chat.iter().rev().take(MAX_CHAT).rev()
             .map(|c| json!({"from": c.from, "text": cut(&c.text, PREVIEW), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
-        "files": files.iter()
-            .map(|(p, f)| json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)})).collect::<Vec<_>>(),
+        "files": files.iter().enumerate().map(file).collect::<Vec<_>>(),
         // More than are shown: `file.find` searches them all.
         "files_in_total": state.files.len(),
         "timers": timers.iter()
@@ -77,7 +113,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
         // `timer.find` searches them all.
         "timers_in_total": state.timers.len(),
         "views": state.views.keys().collect::<Vec<_>>(),
-        "actions": crate::apps::actions(state),
+        "actions": actions,
         "can_install": library.iter().filter(|a| !state.views.contains_key(a.name))
             .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
         "open_view": open_view,
@@ -96,7 +132,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
                 if let EffectKind::Web(w) = &mut kind {
                     w.body = cut(&w.body, 1000);
                 }
-                json!({"id": id, "effect": kind})
+                json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(kind) }})
             }).collect::<Vec<_>>(),
         "now": state.now,
     });
@@ -126,7 +162,12 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
     if memory > MAX_REPLY {
         return Err("the reply had too much in it at once: give the rest in a next one".into());
     }
-    fos_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
+    // Only where, because the error itself quotes the reply, and that may quote a file.
+    let wrong = |e: fos_json::Error| {
+        let (line, column) = e.place().unwrap_or((1, 1));
+        alloc::format!("the reply isn't JSON of the right form: `say` is a text, `commands` a list and `done` true or false, each at most once. It went wrong at line {line}, column {column}")
+    };
+    fos_json::from_str(body).map_err(wrong)
 }
 
 /// What a step cost, in millionths of a dollar. Whoever asks the model for us says so in a last line,
@@ -153,7 +194,7 @@ pub(crate) fn said_so_far(text: &str) -> Option<String> {
     (0..12).find_map(|cut| fos_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
 }
 
-/// Check a command from an untrusted source.
+/// Check a command from an untrusted source. What's wrong may quote any of it.
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
-    fos_json::from_value(v.clone()).map_err(|e| alloc::format!("{e}"))
+    fos_json::from_value(v.clone()).map_err(|e| fos_app::start(&e, 2000))
 }

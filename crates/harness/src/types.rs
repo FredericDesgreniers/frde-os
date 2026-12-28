@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use fos_app::{Change, Input, Press};
 use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
@@ -17,6 +17,13 @@ pub const WATCH_TURN_MS: u64 = 10_000;
 pub const TURNS_AT_ONCE: usize = 8;
 /// Bytes of a text that stay in the conversation. Of a longer one that's the start, and all of it goes to a file.
 pub const MAX_PROMPT: usize = 8 * 1024;
+/// Work that one step may do, in steps of code, so that nothing else waits long.
+/// About 3 seconds on a slow machine. Even if each took as long as the tests allow,
+/// and `LAST_WORK` came after it, it would be done before the kernel gives up, which
+/// is after 15.
+pub const MAX_WORK: u64 = 45_000_000;
+/// The most that a single command can do. One that starts below `MAX_WORK` is finished.
+pub const LAST_WORK: u64 = 28_000_000;
 /// What one request may cost, until someone changes it. All of these are in millionths of a dollar.
 pub const BUDGET: u64 = 1_000_000;
 /// What a step counts for if nobody says what it cost, and at least. A model that costs nothing would never stop otherwise.
@@ -28,7 +35,7 @@ pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 pub const T3: &str = "t3://";
 /// How long a request that watches waits before it leaves, so that news comes at most this often.
 pub const WATCH_GAP_MS: u64 = 250;
-/// Bytes of results that the model is shown at once. The oldest are shortened first.
+/// Bytes of results that a request keeps, to show and to read again. The oldest are shortened first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
 /// Characters of one thing that the model is shown, unless it asks for more, and the most
 /// it can ask for. This is about its context. What there is can be as large as the storage.
@@ -95,9 +102,22 @@ pub enum Command {
         #[json(flatten)]
         part: Part,
     },
-    /// Put something else in the place of a text that is in the file once.
+    /// Replace one piece of a file, or add to its end when there is no `old`.
     #[json(rename = "file.edit")]
-    FileEdit { path: String, old: String, new: String },
+    FileEdit {
+        path: String,
+        #[json(default)]
+        old: String,
+        new: String,
+        #[json(default)]
+        all: bool,
+    },
+    /// What is in a folder.
+    #[json(rename = "file.list")]
+    FileList {
+        #[json(rename = "path", alias = "in", default)]
+        within: String,
+    },
     #[json(rename = "file.delete")]
     FileDelete { path: String },
     #[json(rename = "file.move")]
@@ -106,9 +126,10 @@ pub enum Command {
     #[json(rename = "file.find")]
     FileFind {
         text: String,
-        #[json(default)]
-        path: Option<String>,
-        /// In one file, only look from this character on.
+        /// Only in this file or folder.
+        #[json(rename = "path", alias = "in", default)]
+        within: String,
+        /// In one file the character to look from, and otherwise how many places to leave out.
         #[json(default)]
         from: usize,
     },
@@ -127,6 +148,27 @@ pub enum Command {
         /// Of the file or view.
         #[json(flatten)]
         part: Part,
+    },
+    /// See more of what an earlier command of this request gave.
+    #[json(rename = "result.read")]
+    ResultRead {
+        n: u64,
+        /// Only the lines with this.
+        #[json(default)]
+        text: Option<String>,
+        #[json(flatten)]
+        part: Part,
+    },
+    /// Keep a plan in sight for the rest of a request.
+    #[json(rename = "plan")]
+    Plan { text: String },
+    /// Run code once, from here or from a file.
+    #[json(rename = "run")]
+    Run {
+        #[json(default)]
+        code: Option<String>,
+        #[json(default)]
+        file: Option<String>,
     },
     /// Search what happened, newest first.
     #[json(rename = "history.find")]
@@ -167,6 +209,9 @@ pub enum Command {
         tree: Option<Node>,
         #[json(default)]
         code: Option<String>,
+        /// Where the app's code is, instead of `code`.
+        #[json(default)]
+        file: Option<String>,
     },
     /// See a view's tree, or an app's code and variables.
     #[json(rename = "view.read")]
@@ -174,6 +219,21 @@ pub enum Command {
         name: String,
         #[json(flatten)]
         part: Part,
+        /// Put the code or the tree in this file instead.
+        #[json(default)]
+        save: Option<String>,
+    },
+    /// Use an app without anything happening: new code, or one that is there.
+    #[json(rename = "app.try")]
+    AppTry {
+        #[json(default)]
+        name: Option<String>,
+        #[json(default)]
+        code: Option<String>,
+        #[json(default)]
+        file: Option<String>,
+        #[json(default)]
+        inputs: Vec<Trial>,
     },
     #[json(rename = "view.open")]
     ViewOpen {
@@ -257,13 +317,34 @@ pub enum Command {
     AccountSkip { account: String },
 }
 
-/// Which characters of a text to show.
+/// Which part of a text to show, in characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Part {
     #[json(default)]
     pub from: usize,
+    /// Start at this line instead, from 1.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<usize>,
+}
+
+/// One thing to do to an app that is being tried out.
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+pub struct Trial {
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub ticks: Option<u32>,
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
+    /// One of its actions, with what it takes.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[json(default, skip_serializing_if = "Value::is_null")]
+    pub with: Value,
+    #[json(flatten)]
+    pub press: Press,
 }
 
 /// A moment in the past, in one of these ways.
@@ -292,6 +373,20 @@ impl When {
 }
 
 impl Command {
+    /// The files that it names and may say something about.
+    pub fn files(&self) -> Vec<&String> {
+        use Command::*;
+        match self {
+            FileWrite { path, .. } | FileRead { path, .. } | FileEdit { path, .. } | FileDelete { path } => vec![path],
+            FileMove { path, to } => vec![path, to],
+            HistoryRead { file, .. } | Rewind { file, .. } | Run { file, .. } | ViewSave { file, .. } | AppTry { file, .. } => file.iter().collect(),
+            ViewRead { save, .. } => save.iter().collect(),
+            FileFind { within, .. } => vec![within],
+            Web(w) => w.save.iter().collect(),
+            _ => vec![],
+        }
+    }
+
     /// What this does, in words.
     pub fn describe(&self) -> String {
         use Command::*;
@@ -301,9 +396,15 @@ impl Command {
             FileWrite { path, content } => format!("Write {} bytes to {path}", content.len()),
             FileRead { path, .. } => format!("Read {path}"),
             FileEdit { path, .. } => format!("Edit {path}"),
+            FileList { within } => format!("List the files in {}", if within.is_empty() { "the top folder" } else { within }),
             FileDelete { path } => format!("Delete the file {path}"),
             FileMove { path, to } => format!("Rename {path} to {to}"),
-            FileFind { text, path: Some(path), .. } => format!("Search {path} for {text}"),
+            ResultRead { n, .. } => format!("Read result {n} again"),
+            Plan { .. } => "Make a plan".into(),
+            Run { file: Some(f), .. } => format!("Run {f}"),
+            Run { .. } => "Run a script".into(),
+            AppTry { name, file, .. } => format!("Try out {}", name.as_ref().or(file.as_ref()).map_or("an app", String::as_str)),
+            FileFind { text, within, .. } if !within.is_empty() => format!("Search {within} for {text}"),
             FileFind { text, .. } => format!("Search the files for {text}"),
             FileErase { path } => format!("Erase the file {path} for good"),
             HistoryRead { point, file, view, .. } => {
@@ -442,7 +543,17 @@ pub enum Body {
     TurnStarted { id: u64, prompt: String },
     AgentSaid { turn: u64, text: String },
     /// Outcome of one agent command, shown to the model on its next step.
-    TurnFeedback { turn: u64, text: String },
+    TurnFeedback {
+        turn: u64,
+        text: String,
+        /// The command, in short.
+        #[json(default, skip_serializing_if = "String::is_empty")]
+        did: String,
+        /// Files that these may quote, so that erasing one takes them along.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
+    },
+    TurnPlanned { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },
     FileWritten {
         path: String,
@@ -450,6 +561,9 @@ pub enum Body {
         /// A long answer from the web, which nobody asked to keep.
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         fetched: bool,
+        /// Files that such an answer may quote.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
     },
     /// Only part of a file changed: the bytes from `start` to `end` became `text`.
     FileEdited { path: String, start: usize, end: usize, text: String },
@@ -468,6 +582,9 @@ pub enum Body {
         /// Only in old logs: an app's `state`.
         #[json(default, skip_serializing_if = "Value::is_null")]
         data: Value,
+        /// The file its code is from.
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// Only in old logs.
     ViewDataChanged { name: String, data: Value },
@@ -524,11 +641,25 @@ pub enum Body {
         /// The turn that waits for it, if an app asked for it on behalf of an agent.
         #[json(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
+        /// Files that it may quote.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
     },
     /// Logged before the machine is told to act.
-    EffectStarted { id: u64 },
+    EffectStarted {
+        id: u64,
+        /// For a call of the model: files that apps on the screen or their actions may quote to it.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        saw: Vec<String>,
+    },
     EffectRetry { id: u64, not_before: u64, reason: String },
-    EffectFinished { id: u64, result: EffectResult },
+    EffectFinished {
+        id: u64,
+        result: EffectResult,
+        /// Files that what was sent was made from, so that the answer may quote them.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
+    },
     EffectResolved { id: u64, again: bool },
     /// Something that the person should know, from whoever did this.
     Noticed { text: String },

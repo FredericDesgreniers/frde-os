@@ -93,6 +93,11 @@ impl Error {
     pub fn new(what: impl Into<String>) -> Error {
         Error(Box::new(Why { what: what.into(), place: None }))
     }
+    /// The line and column in the text, from 1. For who can't repeat the rest, because it
+    /// quotes the text.
+    pub fn place(&self) -> Option<(usize, usize)> {
+        self.0.place
+    }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

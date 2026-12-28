@@ -16,6 +16,8 @@
 //! [`Input`], and returns the new variables and the commands it gave, so an
 //! app's state is a reduction of its inputs. Whoever calls it keeps both.
 //!
+//! The same language also runs scripts, which run once and keep nothing.
+//!
 //! Owns: the language, its limits, and what one run of an app changes.
 //! Never: keeps the system's copy of an app's variables, or carries out its commands. `App` keeps them only to try one out.
 //! Instead: both go in `harness`; components go in `ui`.
@@ -24,12 +26,15 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod files;
 mod keep;
 mod lib_calls;
 mod parse;
 mod run;
+mod size;
 
 use alloc::{
+    rc::Rc,
     format,
     string::{String, ToString},
     vec,
@@ -37,18 +42,43 @@ use alloc::{
 };
 use core::cell::RefCell;
 use fos_ui::{At, Node};
+pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
 pub use lib_calls::size;
 pub use run::Host;
+pub use size::{length, start, Start};
+use core::cell::Cell;
+pub use lib_calls::built_in;
 use run::{Error, Machine, Res, Value};
 use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
+/// Most that something may take when an app gives it to others: in memory, and as
+/// JSON. This is only so that it fits in memory: a file as large as the storage can go
+/// in a command.
+type Limit = (usize, usize);
+const GIVEN: Limit = (16 << 20, 24 << 20);
+/// Bytes that say what went wrong.
+const MAX_WHY: usize = 1000;
+/// Everything on the screen, with what its buttons do.
+const SCREEN: Limit = (24 << 20, 4 << 20);
+/// Most that the names and descriptions of an app's actions may take together. An agent sees
+/// all of them in every step.
+const MAX_ACTIONS: usize = 64 * 1024;
+/// Bytes that a word or sign in the code may take once it's read.
+const TREE: usize = 144;
 /// Steps one call may take. At most about 50 ms on a slow machine.
 const STEPS: u64 = 1_000_000;
+/// What each statement at the top adds to that whenever the code starts.
+const STATEMENT: u64 = 20;
+/// And how many of its names, or bytes of its variables, make one more.
+const PER_STEP: u64 = 8;
 /// Steps for trying an app out before it's saved.
-const TRIAL_STEPS: u64 = 6_000_000;
+const TRIAL_STEPS: u64 = 10_000_000;
+
+/// Steps for a script, which runs once.
+const SCRIPT_STEPS: u64 = 5_000_000;
 
 /// The one way anything reaches an app.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
@@ -109,22 +139,27 @@ pub struct Did {
     /// The new variables, if any changed.
     pub vars: Option<Json>,
     pub commands: Vec<Json>,
+    /// About how much memory those take.
+    pub given: usize,
     /// What the function returned, for whoever asked. Only for actions and events.
     pub answer: Option<Json>,
     /// Milliseconds until the next tick, if the app has any.
     pub every: Option<u64>,
-    /// Steps it took.
-    pub cost: u64,
+    pub printed: String,
 }
 
 /// An app's code, ready to run on any state of it.
 pub struct Program {
-    names: parse::Names,
+    names: Rc<parse::Names>,
+    room: usize,
     code: Vec<parse::Stmt>,
     constants: Map,
     /// The code runs from the top around every input. Giving it the same
     /// random numbers and time makes that come out the same.
     born: u64,
+    /// What it takes just to get going, in steps. All of the code runs from the
+    /// top each time, and defining a function counts as very little.
+    start: u64,
     pub ticks: bool,
     pub keys: bool,
     pub hears: bool,
@@ -146,13 +181,19 @@ impl Host for AtBirth<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files()
     }
+    fn spent(&self, steps: u64) {
+        self.0.spent(steps);
+    }
 }
 
 impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
-        let mut names = parse::Names::default();
-        let code = parse::parse(code, &mut names).map_err(|(line, why)| format!("line {line}: {why}"))?;
-        let mut p = Program { names, code, constants: Map::new(), born, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
+        host.spent(files::PARSING * code.len() as u64);
+        let code_len = code.len();
+        let (names, code) = read(code)?;
+        let start = STATEMENT * code.len() as u64 + names.list.len() as u64 / PER_STEP;
+        let room = names.size * TREE + code_len;
+        let mut p = Program { names, room, code, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
@@ -162,15 +203,25 @@ impl Program {
         if !shows && !p.hears && p.actions.is_empty() {
             return Err("the app needs a function view() that returns components, or else actions or a function event()".into());
         }
+        let before = m.held();
         let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
+        // A few letters can make very large ones.
+        p.room += m.held() - before;
         if let Json::Object(c) = constants {
             p.constants = c;
         }
         Ok(p)
     }
 
+    /// About how much memory it takes to keep this, at most. A single letter of
+    /// code can take hundreds of bytes.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
     /// Run the code from the top.
     fn top<'h>(&self, host: &'h dyn Host) -> Result<(Machine<'h>, Vec<Value>), String> {
+        host.spent(self.start);
         let mut m = Machine::new(self.names.clone(), host, self.born);
         m.refill(STEPS);
         m.program(&self.code).map_err(|e| explain(&mut m, e))?;
@@ -187,7 +238,10 @@ impl Program {
         m.host = host;
         m.refill(STEPS);
         // Every input gets its own random numbers.
-        m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ (vars.to_string().len() as u64) << 40;
+        let size = length(vars, usize::MAX).unwrap_or(0) as u64;
+        // They are read and written as text a few times in each run.
+        host.spent(size / PER_STEP);
+        m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ size << 40;
         Ok((m, initial))
     }
 
@@ -197,11 +251,11 @@ impl Program {
     pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
         let birth = AtBirth(host, self.born);
         let (mut m, initial) = self.top(&birth)?;
-        let commands = core::mem::take(&mut m.commands);
+        let (commands, given, printed) = (core::mem::take(&mut m.commands), m.given, core::mem::take(&mut m.printed));
         m.refill(STEPS);
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { commands, every, ..Default::default() }))
+        Ok((vars, Did { commands, given, every, printed, ..Default::default() }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -231,7 +285,7 @@ impl Program {
             Input::Run { action, with } => {
                 if !self.actions.iter().any(|(name, _)| name == action) {
                     let all: Vec<&str> = self.actions.iter().map(|(name, _)| name.as_str()).collect();
-                    return Err(Fault::Refused(format!("it has no action {action}, only: {}", all.join(", "))));
+                    return Err(Fault::Refused(format!("it has no action {}, only: {}", start(action, 100), start(&all.join(", "), MAX_WHY))));
                 }
                 ("an action", run_of(&mut m, action), vec![with.clone()])
             }
@@ -244,8 +298,11 @@ impl Program {
                 if action["do"] != CALL {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
-                    let commands = vec![fos_ui::fill_action(&action, &fields)];
-                    return Ok(Did { vars: None, commands, answer: None, every: self.every_in(&mut m), cost: m.spent });
+                    let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::Refused("too much was typed for this button".into()))?;
+                    // It's another command than the one that `view` gave, and maybe much longer.
+                    let command = m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None));
+                    let commands = vec![command.map_err(|e| Fault::Refused(explain(&mut m, e)))?];
+                    return Ok(Did { vars: None, commands, given: m.held(), answer: None, every: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
@@ -262,7 +319,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (asked || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.json_of(&returned, 0, None) {
+                match m.leaving(&returned, GIVEN, None) {
                     Ok(v) => answer = Some(v),
                     Err(e) if asked => return Err(broke(&mut m, e)),
                     // Most events are nobody's question, so what comes back may be anything.
@@ -278,7 +335,8 @@ impl Program {
             new = Some(now);
         }
         m.refill(STEPS);
-        Ok(Did { vars: new, commands, answer, every: self.every_in(&mut m), cost: m.spent })
+        let printed = core::mem::take(&mut m.printed);
+        Ok(Did { vars: new, commands, given: m.given, answer, every: self.every_in(&mut m), printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -289,30 +347,71 @@ impl Program {
     }
 }
 
+/// Parse code, which may be made of several files.
+fn read(code: &str) -> Result<(Rc<parse::Names>, Vec<parse::Stmt>), String> {
+    files::fits(code.len(), 0)?;
+    let mut names = parse::Names::default();
+    names.files = files::marks(code);
+    let out = parse::parse(code, &mut names).map_err(|(line, why)| at(&names, line, &why))?;
+    // Only needed to put files together.
+    names.imports.clear();
+    names.declares.clear();
+    Ok((Rc::new(names), out))
+}
+
+/// What a script did.
+#[derive(Debug, Default)]
+pub struct Ran {
+    pub printed: String,
+    /// None if it failed, because half of its work may be worse than nothing.
+    pub commands: Vec<Json>,
+    pub error: Option<String>,
+}
+
+/// Run code from the top, once.
+pub fn script(code: &str, host: &dyn Host) -> Ran {
+    host.spent(files::PARSING * code.len() as u64);
+    let (names, code) = match read(code) {
+        Ok(it) => it,
+        Err(e) => return Ran { error: Some(e), ..Default::default() },
+    };
+    let mut m = Machine::new(names, host, host.now());
+    // The memory they take is all that counts.
+    m.most_commands = usize::MAX;
+    m.refill(SCRIPT_STEPS);
+    let error = m.program(&code).err().map(|e| explain(&mut m, e));
+    let commands = if error.is_none() { core::mem::take(&mut m.commands) } else { vec![] };
+    Ran { printed: core::mem::take(&mut m.printed), commands, error }
+}
+
 /// The function of an action.
 fn run_of(m: &mut Machine, name: &str) -> Option<Value> {
     let Some(Value::Object(all)) = m.global("actions") else { return None };
-    let Some(Value::Object(one)) = m.prop(all, name) else { return None };
-    m.prop(one, "run").filter(|f| matches!(f, Value::Function(_)))
+    let Some(Value::Object(one)) = m.prop(all, name).ok()? else { return None };
+    m.prop(one, "run").ok()?.filter(|f| matches!(f, Value::Function(_)))
 }
 
 /// The actions of an app. A variable that only happens to have that name has no functions in it.
 fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
     let Some(Value::Object(all)) = m.global("actions") else { return Ok(vec![]) };
-    let names: Vec<String> = m.props(all).iter().map(|(name, _)| name.to_string()).collect();
+    let names: Vec<Rc<str>> = m.props(all).iter().map(|(name, _)| name.clone()).collect();
     let runs: Vec<bool> = names.iter().map(|n| run_of(m, n).is_some()).collect();
     if !runs.contains(&true) {
         return Ok(vec![]);
     }
-    let mut out = vec![];
+    let (mut out, mut left) = (vec![], MAX_ACTIONS);
     for (name, runs) in names.into_iter().zip(runs) {
-        let about = match m.prop(all, &name) {
-            Some(Value::Object(one)) => m.prop(one, "about"),
+        let about = match m.prop(all, &name).ok().flatten() {
+            Some(Value::Object(one)) => m.prop(one, "about").ok().flatten(),
             _ => None,
         };
         match about {
-            Some(Value::Str(about)) if runs => out.push((name, about.to_string())),
-            _ => return Err(format!("the action {name} needs a text `about` that says what it does and takes, and a function `run`")),
+            Some(Value::Str(about)) if runs => {
+                // Many may share one long text, and each would get its own copy.
+                left = left.checked_sub(name.len() + about.len()).ok_or("the names and descriptions of its actions take more than 64 KiB")?;
+                out.push((name.to_string(), about.to_string()))
+            }
+            _ => return Err(format!("the action {} needs a text `about` that says what it does and takes, and a function `run`", start(&name, 100))),
         }
     }
     Ok(out)
@@ -321,28 +420,30 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
 fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, String> {
     m.looking = true;
     let shown = match m.global("view") {
-        Some(f) => m.call(&f, vec![], None).and_then(|v| m.json_of(&v, 0, Some(actions))),
+        Some(f) => m.call(&f, vec![], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))),
         None => return Ok(without_a_screen(m)),
     };
+    // It may quote whatever is there.
+    let wrong = |e: &dyn core::fmt::Display| format!("view() returned a component that isn't right: {}", start(&e, 500));
     let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;
-    m.commands.clear();
+    m.unsay();
     let tree = match tidy(tree, false) {
         Some(Json::Array(children)) => json!({"type": "column", "children": children}),
         Some(v) => v,
         None => return Err("view() returned nothing".into()),
     };
     let read = |tree: &Json| {
-        let node = fos_json::from_value::<Node>(tree.clone()).map_err(|e| e.to_string())?;
+        let node = fos_json::from_value::<Node>(tree.clone()).map_err(|e| start(&e, 500))?;
         node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
         Ok(node)
     };
     // One that is being tried out hears of every mistake. One that is in use may be
     // from before some of them were mistakes.
     let node = match read(&tree) {
-        Err(why) if !strict => read(&Node::as_before(&tree)).map_err(|_: String| why),
+        Err(why) if !strict => read(&Node::as_before(tree)).map_err(|_: String| why),
         node => node,
     };
-    node.map_err(|e| format!("view() returned a component that isn't right: {e}"))
+    node.map_err(|e| wrong(&e))
 }
 
 /// What there is to see of an app that has no view().
@@ -402,7 +503,7 @@ fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
     let found = all.iter().find(numbered).or_else(|| press.button.as_deref().and_then(by_name));
     let Some((_, action)) = found else {
         let labels: Vec<&str> = all.iter().map(|(l, _)| l.as_str()).take(40).collect();
-        return Err(format!("there's no such button now, only: {}", labels.join(", ")));
+        return Err(format!("there's no such button now, only: {}", start(&labels.join(", "), MAX_WHY)));
     };
     let mut form = Map::new();
     tree.walk(&mut |n| {
@@ -461,15 +562,20 @@ fn compatible(old: &Value, new: &Value) -> bool {
         || Machine::kind(old) == Machine::kind(new) && matches!(old, Value::Array(_)) == matches!(new, Value::Array(_))
 }
 
+/// A mistake, and where it is. It may quote what an app made, which can be megabytes.
+fn at(names: &parse::Names, line: u32, why: &str) -> String {
+    format!("{}: {}", files::place(&names.files, line), start(&why, MAX_WHY))
+}
+
 fn explain(m: &mut Machine, e: Error) -> String {
     match e {
-        Error::Stop(why, line) => format!("line {line}: {why}"),
+        Error::Stop(why, line) => at(&m.names, line, &why),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
-            let message = if let Value::Object(i) = v { m.prop(i, "message") } else { None };
+            let message = if let Value::Object(i) = v { m.prop(i, "message").ok().flatten() } else { None };
             let text = m.text(&message.unwrap_or(v)).map_or("an error".to_string(), |t| t.chars().take(300).collect());
-            format!("line {line}: {text}")
+            at(&m.names, line, &text)
         }
     }
 }
@@ -579,13 +685,53 @@ fn whole(n: &fos_json::Number) -> Json {
     Json::from(libm::round(n.clamp(-1e15, 1e15)) as i64)
 }
 
+/// Counts the steps of what runs with it.
+struct Counting<'a> {
+    host: &'a dyn Host,
+    steps: Cell<u64>,
+}
+impl Host for Counting<'_> {
+    fn now(&self) -> u64 {
+        self.host.now()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.host.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.host.files()
+    }
+    fn spent(&self, steps: u64) {
+        self.steps.set(self.steps.get() + steps);
+        self.host.spent(steps);
+    }
+}
+
+/// Why trying an app out ends early. As an error, so that `?` passes it on and no
+/// loop can go on by mistake.
+enum End {
+    /// It took as much as it may, and nothing was wrong until then.
+    Enough,
+    Wrong(String),
+}
+impl From<String> for End {
+    fn from(e: String) -> Self {
+        End::Wrong(e)
+    }
+}
+
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.
 pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
-    let mut cost = 0;
-    // False when it has been tried enough.
+    match try_all(code, saved, host, valid) {
+        Err(End::Wrong(e)) => Err(e),
+        Ok(()) | Err(End::Enough) => Ok(()),
+    }
+}
+
+fn try_all(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), End> {
+    let host = &Counting { host, steps: Cell::new(0) };
     let tags = RefCell::new(Vec::<Json>::new());
-    let mut check = |did: Did, app: &App| -> Result<bool, String> {
+    let check = |did: Did, app: &App| -> Result<(), End> {
         for c in &did.commands {
             let mut tags = tags.borrow_mut();
             if c["tag"].is_string() && !tags.contains(&c["tag"]) && tags.len() < 20 {
@@ -595,8 +741,7 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
         }
         let node = app.view(host)?;
         node.validate(&mut |a| if a["do"] == CALL { Ok(()) } else { valid(a) }).map_err(|e| e.0)?;
-        cost += did.cost;
-        Ok(cost < TRIAL_STEPS)
+        if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }
     };
     let (mut app, did) = App::start(code, saved, host)?;
     app.program.strict = true;
@@ -607,16 +752,12 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
     for round in 0..3 {
         for _ in 0..if app.program.ticks { 20 } else { 0 } {
             let did = app.tick(host)?;
-            if !check(did, &app)? {
-                return Ok(());
-            }
+            check(did, &app)?;
         }
         if app.program.keys && round < 2 {
             for k in ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft", " ", "Enter", "w", "a"] {
                 let did = app.key(host, k)?;
-                if !check(did, &app)? {
-                    return Ok(());
-                }
+                check(did, &app)?;
             }
         }
         // Buttons may only make sense on the screen they are on, so start from there.
@@ -638,9 +779,7 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) 
             for p in presses.into_iter().take(24) {
                 app.vars = begun.clone();
                 let did = app.input(host, Input::Press(p))?;
-                if !check(did, &app)? {
-                    return Ok(());
-                }
+                check(did, &app)?;
             }
             app.vars = later;
         }

@@ -7,6 +7,8 @@ pub const MAX_NODES: usize = 10_000;
 pub const MAX_DEPTH: usize = 14;
 /// Bytes, of all text in a view together.
 pub const MAX_TEXT: usize = 512 << 10;
+/// The most of the text in a box that is its name, if it has no label.
+const MAX_NAME: usize = 200;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
@@ -274,11 +276,12 @@ impl Node {
         }
     }
 
-    /// The text in it, or without any, its first icon.
+    /// The text in it as far as a name goes, or without any, its first icon.
     fn says(&self) -> String {
         let (mut out, mut icon) = (String::new(), "");
         self.walk(&mut |n| match n {
-            Node::Text(t) => {
+            // There can be thousands of texts in it.
+            Node::Text(t) if out.len() < MAX_NAME => {
                 let plain = t.plain();
                 if !plain.is_empty() {
                     out.push_str(if out.is_empty() { "" } else { " " });
@@ -288,6 +291,10 @@ impl Node {
             Node::Icon(i) if icon.is_empty() => icon = &i.name,
             _ => {}
         });
+        if out.len() > MAX_NAME {
+            out.truncate(out.floor_char_boundary(MAX_NAME));
+            out.push('…');
+        }
         if out.is_empty() { icon.to_string() } else { out }
     }
 
@@ -309,26 +316,26 @@ impl Node {
 
     /// A component as it was understood before there were primitives. What it had
     /// besides that did nothing, so an app from then may still say anything there.
-    pub fn as_before(v: &Value) -> Value {
-        let Some(o) = v.as_object() else { return v.clone() };
-        let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
+    /// Takes parts out of what it's given, because a copy for each level could be very large.
+    pub fn as_before(mut v: Value) -> Value {
+        let Some(o) = v.as_object_mut() else { return v };
         let has: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => &["text", "tone", "mono"],
             "row" | "column" => &["children"],
             "input" => &["name", "label", "placeholder", "value"],
             "canvas" => &["width", "height", "background", "shapes", "action"],
             "card" => &["title", "children"],
-            _ => return v.clone(),
+            _ => return v,
         };
-        let only = |o: &fos_json::Map, has: &[&str]| o.iter().filter(|(k, _)| *k == "type" || has.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<fos_json::Map>();
-        let mut out = only(o, has);
-        if let Some(Value::Array(all)) = out.get_mut("children") {
-            all.iter_mut().for_each(|c| *c = Node::as_before(c));
+        let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
+        o.retain(|k, _| k == "type" || has.contains(&k.as_str()));
+        if let Some(Value::Array(all)) = o.get_mut("children") {
+            all.iter_mut().for_each(|c| *c = Node::as_before(core::mem::take(c)));
         }
-        if let Some(Value::Array(all)) = out.get_mut("shapes") {
-            all.iter_mut().filter_map(|s| s.as_object_mut()).for_each(|s| *s = only(s, &shape));
+        if let Some(Value::Array(all)) = o.get_mut("shapes") {
+            all.iter_mut().filter_map(|s| s.as_object_mut()).for_each(|s| s.retain(|k, _| k == "type" || shape.contains(&k.as_str())));
         }
-        Value::Object(out)
+        v
     }
 
     /// Visit everything that can be pressed: its action, what its inputs would
