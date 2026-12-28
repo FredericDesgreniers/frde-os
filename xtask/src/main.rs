@@ -27,6 +27,7 @@ mod gallery;
 mod land;
 mod migrate;
 mod model;
+mod names;
 mod passed;
 mod picture;
 mod site;
