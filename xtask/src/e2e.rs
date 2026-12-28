@@ -172,6 +172,7 @@ fn app_runs_without_the_model(m: &mut Machine) {
 }
 
 /// The one case that needs this computer to be online.
+/// Bad certificates are for `https_works_and_rejects_impostors`, which has its own.
 fn real_https(m: &mut Machine) {
     use std::net::ToSocketAddrs;
     if ("example.com", 443).to_socket_addrs().is_err() {
@@ -184,10 +185,6 @@ fn real_https(m: &mut Machine) {
     m.expect("view Web opened");
     thread::sleep(Duration::from_millis(300));
     m.screenshot("9-internet");
-    m.type_line("/get https://expired.badssl.com/");
-    m.expect("certificate has expired");
-    m.type_line("/get https://wrong.host.badssl.com/");
-    m.expect("belongs to a different site");
 }
 
 /// The machine gets a token for each request, and it never reaches the disk.

@@ -36,6 +36,8 @@ pub struct Agent {
     bubble: Ease,
     /// What it's saying while its answer is still coming.
     saying: Option<ChatItem>,
+    /// What the person asked for, to show until the agent says something.
+    asked: Option<ChatItem>,
     /// The last thing in the conversation when we last looked.
     seen: Option<ChatItem>,
     angle: i32,
@@ -211,6 +213,7 @@ impl Agent {
             said_ms: 0,
             bubble: Ease::default(),
             saying: None,
+            asked: None,
             seen: state.chat.back().cloned(),
             // Lit from the top left, like everything else.
             angle: 0xa000,
@@ -259,6 +262,7 @@ impl Agent {
     /// What it's saying now, if it hasn't finished.
     pub fn hear(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
+            self.asked = None;
             self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
         }
     }
@@ -270,7 +274,11 @@ impl Agent {
             return;
         }
         self.seen = last.cloned();
-        let Some(item) = last.filter(|i| i.from != Chat::User) else { return self.hush() };
+        let Some(item) = last.filter(|i| i.from != Chat::User) else {
+            self.asked = self.seen.clone();
+            return self.hush();
+        };
+        self.asked = None;
         self.said_ms = match item.from {
             // A problem stays until you've done something about it.
             Chat::Error => u64::MAX,
@@ -397,6 +405,8 @@ impl Agent {
             // Nothing to move from yet.
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
+        // The screen can get narrower at once, as when someone turns a phone.
+        self.w.clamp(0, (full.w - 32).max(PILL));
         let panel = Rect::new((full.w - self.w.get()) / 2, bottom - BOTTOM - self.h.get(), self.w.get(), self.h.get());
 
         let line = |(i, part): (usize, Range<usize>)| {
@@ -411,18 +421,30 @@ impl Agent {
 
         // What it said, just above the pill.
         let most = 480.min(full.w - 72);
-        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0));
+        if state.turns.is_empty() {
+            self.asked = None;
+        }
+        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
         let (text, color) = match (talk.notice, said) {
             (Some(n), _) => (Some(n), t.warn),
-            (_, Some(item)) => (Some(item.text.as_str()), if item.from == Chat::Error { t.bad } else { t.text }),
+            (_, Some(item)) => {
+                let color = match item.from {
+                    Chat::Error => t.bad,
+                    Chat::User => t.muted,
+                    _ => t.text,
+                };
+                (Some(item.text.as_str()), color)
+            }
             _ => (None, t.text),
         };
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let shown = !self.open && (text.is_some() || hint.is_some());
         self.bubble.aim(if shown { 256 } else { 0 });
+        // Undo sits beside what was said.
+        let undo_w = undo_width(fonts);
         // While it fades, it keeps what it had.
         if shown {
-            let mut said = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most));
+            let mut said = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most - turn.map_or(0, |_| undo_w + 6)));
             if said.len() > 5 {
                 said.truncate(5);
                 said[4].push('…');
@@ -444,8 +466,6 @@ impl Agent {
         }
         let mut widest = |lines: &[String]| lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
         let (said_w, hint_w) = (widest(&words.said), widest(&words.hint));
-        // Undo sits beside what was said.
-        let undo_w = undo_width(fonts);
         let bubble_w = (said_w + words.undo.map_or(0, |_| undo_w + 6)).max(hint_w).max(wide) + 36;
         let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + 4) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
@@ -458,13 +478,24 @@ impl Agent {
         let said_h = words.said.len() as i32 * body.line_height();
         let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
         self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
-        let bubble = (visible > 0 && words != Words::default()).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
+        // What fades keeps its lines, and those may be from when the screen was wider.
+        let fits = shown || b.w <= full.w;
+        let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble { at: self.bubble_at, visible, words, offers: self.offers.clone(), undo });
 
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - chat_h - head);
         for (r, _, _) in &mut chips {
             (r.x, r.y) = (r.x + left + 16, r.y + top + 16);
         }
+
+        // Clipping hides what sticks out, so the tests look for it here, at any size.
+        let inside = |r: &Rect, of: &Rect| r.x >= of.x && r.x + r.w <= of.x + of.w;
+        debug_assert!(inside(&panel, &full), "the pill sticks out: {panel:?}");
+        if let Some(b) = &bubble {
+            debug_assert!(inside(&b.at, &full), "the bubble sticks out: {:?}", b.at);
+            debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &b.at)), "a button sticks out of the bubble");
+        }
+        debug_assert!(chips.iter().all(|(r, _, _)| inside(r, &full.inset(16))), "a page's name sticks out: {chips:?}");
 
         // Which part of the page behind this layer looks different.
         let opened = self.opened.get();

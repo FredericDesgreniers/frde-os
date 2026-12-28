@@ -95,6 +95,14 @@ impl Scene {
         })
     }
 
+    /// Something that is partly to the left or to the right of a page this wide.
+    fn sticks_out(&self, width: i32) -> Option<&Op> {
+        self.ops.iter().find(|op| match op {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
+        })
+    }
+
     /// The part to draw again when this takes the place of `old`.
     pub fn changed(&self, old: &Scene) -> Rect {
         let mut out = Rect::default();
@@ -309,6 +317,9 @@ pub fn layout(
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default() };
     let h = cx.node(node, 0, 0, width.max(1));
     cx.scene.height = h;
+    // Clipping hides what sticks out, so every test that shows a page looks for it here.
+    // Narrower than on a screen of 320 pixels, not everything can fit.
+    debug_assert!(width < 272 || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
     cx.scene
 }
 
@@ -513,7 +524,7 @@ impl Ctx<'_> {
                 for p in points {
                     let name = cx.fitted(&p.label, Style::CAPTION, name_w);
                     cx.line(x, y + h, Style::CAPTION, t.muted, &name);
-                    let value = p.value.to_string();
+                    let value = cx.fitted(&p.value.to_string(), Style::CAPTION, w - name_w - GAP);
                     let vw = cx.fonts.width(Style::CAPTION, &value);
                     cx.line(x + w - vw, y + h, Style::CAPTION, t.text, &value);
                     let bar_w = w - name_w - vw - 2 * GAP;

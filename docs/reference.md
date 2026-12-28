@@ -197,8 +197,9 @@ implementations (ring and AWS-LC).
 The page fills the screen, and the agent is a layer on top of it.
 
 - You talk to it in the pill at the bottom. The f in it opens into an
-  amber ring and the room lights up while it works. What it says shows above the pill for a moment, and
-  problems stay until you press Esc.
+  amber ring and the room lights up while it works. Your request stays above the pill until it
+  answers. What it says shows there for a moment, and problems stay until you press Esc.
+- A page comes in from a little below, and what the agent just made or changed glows.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
@@ -455,6 +456,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Traffic to a site that can do it is safe from a later quantum computer.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
 - Any component tree from a model is either rejected or drawn inside its area.
+- Nothing sticks out at the sides of the screen, from 320 pixels up: no part of a page, of the pill or of what
+  shows above it. The drawing code itself checks this in every test, because clipping would hide it.
 
 ## Not there yet
 

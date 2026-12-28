@@ -28,7 +28,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         if node.validate(&mut |_| Ok(())).is_err() {
             continue;
         }
-        let area = Rect { w: *rng.pick(&[1, 60, 333, 900]), ..area };
+        let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
         for h in &scene.hits {
@@ -136,7 +136,9 @@ fn random_input(seeds: std::ops::Range<u64>) {
             // Drawing only what is new must look like drawing everything.
             for moving in 0..if rng.below(4) == 0 { 3 } else { 0 } {
                 if moving == 0 && rng.below(4) == 0 {
-                    (w, h) = (W - rng.below(300) as i32, H - rng.below(300) as i32);
+                    // Sometimes a phone.
+                    w = if rng.below(2) == 0 { 320 + rng.below(120) as i32 } else { W - rng.below(300) as i32 };
+                    h = H - rng.below(300) as i32;
                     px = vec![0; (w * h) as usize];
                 }
                 let before = px.clone();
@@ -163,6 +165,8 @@ fn random_input(seeds: std::ops::Range<u64>) {
 }
 #[test] fn random_input_a() { random_input(0..40) }
 #[test] fn random_input_b() { random_input(40..80) }
+// Seed 575 once changed a page that was still coming in.
+#[test] fn random_input_c() { random_input(560..600) }
 
 #[test]
 fn field_values_stay_data() {
@@ -1187,6 +1191,10 @@ fn going_back_in_time() {
 
     // Looking changes nothing.
     d.key(Key::F(3));
+    d.draw();
+    // Until the page has come in, with the caret in sight.
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
     let now = d.draw();
     // While something is typed, the arrows are for that.
     d.key(Key::Char('a'));
@@ -1913,6 +1921,7 @@ fn what_the_agent_changed_glows() {
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
     rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false));
+    while shell.glide(100) {}
     rt.submit(1000, Actor::User, save(tree("3", "2"))).unwrap();
     assert_eq!(glowing(&rt, &mut shell), (false, false), "a person did that");
 
@@ -1923,6 +1932,110 @@ fn what_the_agent_changed_glows() {
     assert_eq!(glowing(&rt, &mut shell), (false, true));
     while shell.glide(100) {}
     assert_eq!(glowing(&rt, &mut shell), (false, false), "it fades");
+}
+
+/// After asking, the words stay in sight until there is an answer. Then the new
+/// page comes in from below, glowing, instead of being there all at once.
+#[test]
+fn it_shows_what_happens_after_asking() {
+    let mut rt = runtime();
+    let mut shell = Shell::new(rt.state());
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
+    let mut look = |rt: &Runtime<SimDisk>, shell: &mut Shell, saying: Option<&str>| {
+        shell.draw(rt.state(), 1000, Status { saying, ..STATUS }, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+        px.clone()
+    };
+    rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
+    look(&rt, &mut shell, None);
+    let bubble = |px: &[u32]| px[((H - 110) * W) as usize..((H - 90) * W) as usize].to_vec();
+    // The f in the pill and the light in the room move too, so compare two requests.
+    let asked = ["one", "another"].map(|text| {
+        let mut rt = runtime();
+        rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
+        let mut shell = Shell::new(rt.state());
+        rt.submit(1000, Actor::User, Command::Prompt { text: text.into() }).unwrap();
+        for _ in 0..40 {
+            look(&rt, &mut shell, None);
+            shell.glide(50);
+        }
+        let waiting = bubble(&look(&rt, &mut shell, None));
+        let answering = bubble(&look(&rt, &mut shell, Some("Here")));
+        (waiting, answering)
+    });
+    assert!(asked[0].0 != asked[1].0, "the request isn't there");
+    assert!(asked[0].1 == asked[1].1, "it's still there next to the answer");
+
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    look(&rt, &mut shell, None);
+    let model = start(&mut rt, 1000);
+    let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.accent).map(|i| i as i32 / W);
+    assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
+    // The upper edge of the card is the most amber line up there.
+    let edge = |px: &[u32]| {
+        let amber = |y: &i32| px[(y * W + W / 2) as usize] as i32;
+        (0..100).rev().max_by_key(|y| (amber(y) >> 16 & 0xff) - (amber(y) & 0xff)).unwrap()
+    };
+    let (mut tops, mut lit) = (vec![], false);
+    // Once it's there, it glows at its brightest.
+    while !lit && shell.glide(16) {
+        let px = look(&rt, &mut shell, None);
+        lit = top(&px).is_some();
+        tops.push(edge(&px));
+    }
+    assert!(lit, "it doesn't glow");
+    while shell.glide(100) {}
+    tops.dedup();
+    assert!(tops.len() > 2 && tops.is_sorted_by(|a, b| a > b), "it doesn't come up: {tops:?}");
+
+    // Opened again later, it isn't new.
+    shell.key(Key::F(1), rt.state());
+    look(&rt, &mut shell, None);
+    rt.submit(1000, Actor::User, Command::ViewClose { screen: None }).unwrap();
+    look(&rt, &mut shell, None);
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    while shell.glide(16) {
+        assert_eq!(top(&look(&rt, &mut shell, None)), None);
+    }
+}
+
+/// On the narrowest phone, what goes wrong stays in the status line, and the time makes room for it.
+#[test]
+fn the_status_line_keeps_what_matters() {
+    const PHONE: i32 = 320;
+    let mut rt = runtime();
+    rt.network(1000, None).unwrap();
+    for n in 0..3 {
+        rt.submit(1000, Actor::User, Command::MessageSend { to: "Sam".into(), body: format!("{n}") }).unwrap();
+    }
+    let line = |durable: bool, now: u64| {
+        let mut px = vec![0u32; (PHONE * H) as usize];
+        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        px.truncate((PHONE * 40) as usize);
+        px
+    };
+    let bad = |px: &[u32]| px.contains(&Theme::DARK.bad);
+    assert!(bad(&line(false, 1000)) && !bad(&line(true, 1000)));
+    assert!(line(false, 1000) == line(false, 9_000_000), "the time is still there");
+}
+
+/// On a phone, a long answer leaves room for Undo beside it.
+#[test]
+fn undo_fits_on_a_phone() {
+    const PHONE: i32 = 412;
+    let mut rt = runtime();
+    let mut shell = Shell::new(rt.state());
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = start(&mut rt, 1000);
+    let reply = serde_json::json!({"say": "word ".repeat(30), "commands": [{"do": "file.write", "path": "a", "content": "b"}], "done": true});
+    rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (PHONE * H) as usize]);
+    shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut fonts);
+    let mut undo = |x: i32| (H / 2..H - 80).step_by(8).any(|y| matches!(shell.click(x, y, rt.state()), Some(Intent::User(Command::Undo { .. }))));
+    // Right to left, because a click beside it opens the conversation.
+    let found = (0..PHONE).rev().step_by(4).find(|x| undo(*x));
+    assert!(found.is_some_and(|x| x < PHONE - 16), "{found:?}");
 }
 
 /// Of very many files, lists show the ones that changed last.
