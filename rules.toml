@@ -403,10 +403,8 @@ test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 [[rule]]
 rule = "A long answer that an app made from a file goes with it"
 file = "crates/harness/src/runtime.rs"
-code = '''
-// Code may have said it, so like any result of that it can be from all that the agent has seen.
-        self.named.list(&t.seen);'''
-without = "_ = t;"
+code = "turn.seen.clone()"
+without = "{ _ = turn; vec![] }"
 test = "crates/sim/tests/tools.rs long_answers_leave_with_the_file"
 
 [[rule]]
@@ -457,6 +455,13 @@ file = "crates/harness/src/runtime.rs"
 code = "its.flatten().is_some_and(|t| t.stale(&of))"
 without = "false"
 test = "crates/sim/tests/tools.rs long_words_leave_with_the_file"
+
+[[rule]]
+rule = "What a request that is over saw can be any file"
+file = "crates/harness/src/runtime.rs"
+code = "Vec::from([ANY.into()])"
+without = "vec![]"
+test = "crates/sim/tests/tools.rs what_an_app_was_told_leaves_with_the_file"
 
 [[rule]]
 rule = "Nor is one of an app that erased the file itself"

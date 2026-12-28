@@ -987,6 +987,28 @@ fn long_words_of_an_app_leave_with_the_file() {
     }
 }
 
+/// An app can also end the request that told it the words.
+#[test]
+fn what_an_app_was_told_leaves_with_the_file() {
+    let app = "const actions = {tell: {about: 'tells', run({word, turn}) { os({do: 'turn.cancel', turn}); os({do: 'prompt', text: 'well '.repeat(3000) + word}) }}}; function view() { return ['x'] }";
+    for late in [false, true] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 131_072);
+        d.step(json!([{"do": "view.save", "name": "R", "code": app}, {"do": "file.read", "path": "diary"}]));
+        let tell = json!({"do": "app.run", "name": "R", "action": "tell", "with": {"word": "xyzzy", "turn": d.call.request["turn"]}});
+        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
+        if late {
+            erase(&mut d);
+        }
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [tell]}).to_string())).unwrap();
+        assert!(d.rt.state().chat.back().unwrap().text.starts_with("well well"));
+        assert_eq!(d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), !late);
+        if !late {
+            erase(&mut d);
+        }
+        assert!(!d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), "late: {late}");
+    }
+}
+
 #[test]
 fn a_script_that_stops_its_request_is_over() {
     let mut d = Desk::new(&[]);

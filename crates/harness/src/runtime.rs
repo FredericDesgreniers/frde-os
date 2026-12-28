@@ -1352,23 +1352,16 @@ impl<D: BlockDevice> Runtime<D> {
     /// What an app answered, for a turn to read. A long answer goes to a file, so that it can read on.
     fn quote(&mut self, what: String, answer: &Value) -> String {
         let said = format!("{what}: {answer}");
-        let Some(t) = self.asker.and_then(|t| self.state.turns.get(&t)) else { return said };
-        // Code may have said it, so like any result of that it can be from all that the agent has seen.
-        self.named.list(&t.seen);
-        let of = self.quotes(true);
-        // What may quote a file that was erased isn't told, so it isn't kept either.
-        if t.stale(&of) || said.chars().nth(SHOWN).is_none() {
+        let Some(turn) = self.asker.filter(|t| self.state.turns.contains_key(t)) else { return said };
+        if said.chars().nth(SHOWN).is_none() {
             return said;
         }
         let mut text = answer.as_str().map_or_else(|| answer.to_string(), String::from);
         text.retain(printable);
-        let all = text.len();
-        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of))));
-        let path = format!("web/app {}", self.state.events);
-        let told = filed(&what, &path, &text, text.len() < all);
-        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: true, of });
+        // What may quote a file that was erased isn't told, so it isn't kept either.
+        let Some((path, whole)) = self.keep_long("web/app ", &text, false, Some(turn)) else { return said };
         self.quoted.file(&self.state, &path);
-        told
+        filed(&what, &path, &text, !whole)
     }
 
     /// What stays of a text in the conversation. All of a long one goes to a file. What a person
@@ -1378,30 +1371,44 @@ impl<D: BlockDevice> Runtime<D> {
         if text.len() <= MAX_PROMPT {
             return text;
         }
-        let (start, all) = (cut(&text, MAX_PROMPT / 2), text.chars().count());
         let personal = matches!(by, Actor::User | Actor::Press { .. });
         let turn = if let Actor::Agent { turn } = by { Some(*turn) } else { self.asker };
+        let (start, all) = (cut(&text, MAX_PROMPT / 2), text.chars().count());
+        match self.keep_long(&format!("{what}/"), &text, personal, turn) {
+            Some((path, whole)) => {
+                let left = if whole { "" } else { ", as far as there was room" };
+                format!("{start}\n(This is only the start. All {all} characters are in {path}{left}.)")
+            }
+            None => format!("{start}\n(This is only the start. The rest isn't kept, because it may repeat a file that was erased.)"),
+        }
+    }
+
+    /// Keep a long text in a file of its own: where, and whether there was room for all of it.
+    /// Unless a person wrote it, it can have words of all that this turn has seen, so it goes
+    /// when one of those files is erased, and isn't kept if one was. This is the only way to
+    /// keep what an agent or an app came up with, or one of these would be forgotten.
+    fn keep_long(&mut self, name: &str, text: &str, personal: bool, turn: Option<u64>) -> Option<(String, bool)> {
         let mut of = vec![];
         if !personal {
-            // It can have words of all that was seen. The conversation keeps those that are in it, but a file doesn't.
             let its = turn.map(|t| self.state.turns.get(&t));
-            match its {
-                Some(Some(t)) => self.named.list(&t.seen),
+            let saw = match its {
+                Some(Some(turn)) => turn.seen.clone(),
                 // It's over, so nobody knows what it saw.
-                Some(None) => self.named.any(),
-                None => {}
-            }
+                Some(None) => Vec::from([ANY.into()]),
+                None => vec![],
+            };
+            self.named.list(&saw);
             of.extend(self.quotes(true));
             let erased = its.flatten().is_some_and(|t| t.stale(&of)) || self.state.erasing.keys().any(|p| about(&of, p));
             if erased {
-                return format!("{start}\n(This is only the start. The rest isn't kept, because it may repeat a file that was erased.)");
+                return None;
             }
         }
-        text.truncate(text.floor_char_boundary(self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of))));
-        let path = format!("{what}/{}", self.state.events);
-        let left = if text.chars().count() < all { ", as far as there was room" } else { "" };
-        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: text, fetched: !personal, of });
-        format!("{start}\n(This is only the start. All {all} characters are in {path}{left}.)")
+        let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of));
+        let content = &text[..text.floor_char_boundary(room)];
+        let path = format!("{name}{}", self.state.events);
+        self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: content.into(), fetched: !personal, of });
+        Some((path, content.len() == text.len()))
     }
 
     fn find_timers(&self, text: &str) -> String {
