@@ -209,6 +209,7 @@ enum Event { AppSet { name: String, #[json(default)] values: Map } }
 - What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
   of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.rs` holds that.
 - It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
+- Other than with serde, a struct is always an object, and never a list of its fields.
 - A key that is there twice is an error in a type. In a `Value` the last one counts.
 
 ## Network stack

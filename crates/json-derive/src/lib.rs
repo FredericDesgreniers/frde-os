@@ -558,3 +558,11 @@ pub fn derive_from(s: TokenStream) -> TokenStream {
 pub fn derive_to(s: TokenStream) -> TokenStream {
     derive(s, to_json)
 }
+
+#[test]
+fn a_name_needs_no_escapes() {
+    assert_eq!(unquote("\"at once é\"").unwrap(), "at once é");
+    for bad in ["plain", r#""a\"b""#, r#""a\\b""#, r#""a\nb""#, "\"a\u{1}b\"", "\"a\nb\""] {
+        assert!(unquote(bad).is_err(), "{bad}");
+    }
+}
