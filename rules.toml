@@ -326,6 +326,13 @@ without = 'false'
 test = "crates/sim/tests/tools.rs code_may_have_words_of_deleted_files"
 
 [[rule]]
+rule = "The diary doesn't say why a turn failed, because that may repeat a file"
+file = "crates/harness/src/diary.rs"
+code = """"Couldn't finish".into()"""
+without = '''match &ev.body { Body::TurnEnded { error: Some(why), .. } => why.clone(), _ => String::new() }'''
+test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
+
+[[rule]]
 rule = "Apps don't hear what the model's service said"
 file = "crates/harness/src/state.rs"
 code = 'self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));'

@@ -401,7 +401,7 @@ fn answers_are_short_for_people_and_whole_for_the_agent() {
         rt.effect_done(1000, model.id, EffectResult::Ok(reply)).unwrap();
         let id = start(&mut rt, 1000).id;
         rt.effect_done(1000, id, answer()).unwrap();
-        assert_eq!(start(&mut rt, 1000).request["results"][1], format!("GET {url} answered {status}:\nthe body"));
+        assert_eq!(start(&mut rt, 1000).request["results"][1]["result"], format!("GET {url} answered {status}:\nthe body"));
     }
     for (url, host) in [("a.test/x", "a.test"), ("http://a.test:81?x", "a.test:81"), ("https://good.test@evil.test/", "evil.test"), ("https://evil.test/@good.test", "evil.test"), ("", "")] {
         assert_eq!(Web { url: url.into(), ..Default::default() }.host(), host);

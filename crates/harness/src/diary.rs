@@ -60,7 +60,9 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
     let what = match &ev.body {
         Body::Booted => "Started up".into(),
         Body::TurnStarted { prompt, .. } => format!("Asked: {}", clip(prompt)),
-        Body::TurnEnded { error: Some(why), .. } => format!("Couldn't finish: {}", clip(why)),
+        // The chat says why. This list stays when a file is erased, and the model's service
+        // may repeat what it was asked.
+        Body::TurnEnded { error: Some(_), .. } => "Couldn't finish".into(),
         Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => format!("Saved {path}"),
         Body::FileDeleted { path } => format!("Deleted {path}"),
         Body::Erased { path } => format!("Erased {path} for good"),
@@ -78,7 +80,8 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::NetworkChanged { address: Some(_) } => "Connected".into(),
         Body::NetworkChanged { address: None } => "Lost the network".into(),
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),
-        Body::EffectFinished { result, .. } => match result {
+        Body::EffectFinished { result, of, .. } => match result {
+            EffectResult::Failed(_) if !of.is_empty() => "Didn't go through".into(),
             EffectResult::Failed(why) => format!("Didn't go through: {}", clip(why)),
             EffectResult::Unknown => "Was interrupted".into(),
             EffectResult::Answer { status, .. } if *status != 200 => format!("A website answered {status}"),

@@ -1199,7 +1199,7 @@ impl State {
         let sending = matches!(kind, EffectKind::Send { .. });
         // What people read says which website, and the agent gets the whole address.
         let whose = match &kind {
-            EffectKind::Web(w) => format!("Your request to {}", w.host()),
+            EffectKind::Web(w) if !e.hidden => format!("Your request to {}", w.host()),
             _ => what.clone(),
         };
         let (from, short, full) = match result {
