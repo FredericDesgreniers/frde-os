@@ -877,6 +877,65 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
 #[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2) }
 #[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3) }
 
+/// While a file is erased, new records go to history, over something older that nobody
+/// needed any more. If that fails in one mirror, the older one is still there.
+#[test]
+fn erasing_notes_what_is_written_meanwhile() {
+    const BLOCKS: u64 = 2048;
+    let mut rng = Rng::new(1);
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(BLOCKS, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut write = |rt: &mut Runtime<SimDisk>, path: &str, n: usize| {
+        let content = noise(&mut rng, n);
+        assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
+        content
+    };
+    let diary = write(&mut rt, "diary", 9000);
+    (0..20).for_each(|_| _ = write(&mut rt, "other", 9000));
+    rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
+    let last = rt.state().events;
+    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
+        rt.pump(1000).unwrap();
+    }
+    // Old records with the file are where the next ones go, as if the ring had gone round.
+    let mut disk = rt.into_device();
+    let mut log = Log::open(disk.clone()).ok().unwrap().log;
+    let next = history::blocks(BLOCKS).unwrap().start + log.history_end(0).map_or(0, |e| e.end());
+    let has = |b: &[u8]| history::content_at(b).is_some_and(|c| c.windows(60).any(|w| w == &diary.as_bytes()[..60]));
+    let mut all = vec![0; BLOCKS as usize * BLOCK];
+    disk.read(0, &mut all).unwrap();
+    let old = (0..all.len()).step_by(BLOCK).find(|at| has(&all[*at..])).unwrap();
+    let places: Vec<u64> = (0..12).map(|n| next + n * 20).collect();
+    for at in &places {
+        (0..2).for_each(|m| disk.write(at + m * BLOCKS / 2, &all[old..old + 20 * BLOCK]).unwrap());
+    }
+    disk.flush().unwrap();
+    let mut late = 0;
+    for (steps, m) in (0..40).flat_map(|n| [(n, 0), (n, 1)]) {
+        let mut rt = Runtime::open(disk.clone(), 1000, &[]).ok().unwrap().0;
+        (0..steps).for_each(|n| _ = rt.pump(1000 + n).unwrap());
+        if rt.state().erasing.is_empty() {
+            break;
+        }
+        rt.device().stuck = places.iter().map(|at| at + m * BLOCKS / 2).collect();
+        // Enough for a checkpoint, which moves what was live to history. One write fails.
+        (0..25).for_each(|_| _ = write(&mut rt, "other", 30_000));
+        for n in 0..3000 {
+            if rt.device().refused > 0 || rt.state().erasing.is_empty() {
+                break;
+            }
+            rt.pump(1100 + n).unwrap();
+        }
+        rt.device().stuck.clear();
+        let done = erase(&mut rt);
+        assert!(!done || !rt.device().holds(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
+        late += !done as u32;
+        let mut rt = Runtime::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
+        assert!(erase(&mut rt) && !rt.device().holds(&diary[..60]));
+    }
+    println!("noticed {late} times");
+    assert!(late > 10);
+}
+
 /// An agent has read a file in every way there is. Erasing it takes those copies along,
 /// whether the agent is still at it or not.
 #[test]

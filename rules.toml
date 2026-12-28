@@ -154,7 +154,7 @@ rule = "A new record that reaches only one mirror is noted, because the other ca
 file = "crates/log/src/lib.rs"
 code = "self.history.missed += (ok == 1) as u64"
 without = "()"
-test = "crates/sim/tests/log_chaos.rs the_start_of_a_gap_is_the_same_in_both_mirrors"
+test = "crates/sim/tests/history.rs erasing_notes_what_is_written_meanwhile"
 
 [[rule]]
 rule = "A block of the live area that can't be repaired isn't forgotten when the machine starts"

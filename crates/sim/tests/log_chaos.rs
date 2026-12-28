@@ -817,6 +817,56 @@ fn gaps_in_history_are_cleared_too() {
     cleared(&mut log, len);
 }
 
+/// The power fails at every point while one mirror of the live area is mended. The other one
+/// has all of it until then.
+#[test]
+fn mending_survives_anything() {
+    let event = |n: usize| vec![b'a' + n as u8; 9000 + n];
+    let mut log = Log::format(SimDisk::new(2048, 1), 1, b"state").unwrap();
+    log.append(&[event(0)]).unwrap();
+    let area = log.capacity_bytes() / BLOCK as u64;
+    let (mut cuts, mut mended) = (0, 0);
+    for m in 0..2 {
+        let areas: Vec<u64> = (1..=2 * area).map(|b| b + m * 1024).collect();
+        // One event reaches only the other mirror, and what comes later reaches both.
+        let mut log = Log::open(log.device().clone()).unwrap().log;
+        log.device().stuck = areas.clone();
+        log.append(&[event(1)]).unwrap();
+        log.device().stuck.clear();
+        (2..5).for_each(|n| _ = log.append(&[event(n)]).unwrap());
+        for seed in 0..20 {
+            for at in 0.. {
+                // Opened while it can't be written, or the start would mend it.
+                let mut disk = log.device().clone();
+                (disk.rng, disk.stuck) = (Rng::new(seed * 100 + at), areas.clone());
+                let mut log = Log::open(disk).unwrap().log;
+                assert!(log.one_sided());
+                log.device().stuck.clear();
+                log.device().crash_in = Some(at);
+                let done = loop {
+                    match log.mend() {
+                        // Also if it couldn't write any more.
+                        Ok(true) => break !log.one_sided(),
+                        Ok(false) => {}
+                        Err(_) => break false,
+                    }
+                };
+                let mut disk = log.into_device();
+                disk.power_cycle();
+                let is = Log::open(disk).unwrap();
+                assert!(is.events == (0..5).map(event).collect::<Vec<_>>(), "mirror {m}, seed {seed}, cut {at}");
+                if done {
+                    mended += 1;
+                    break;
+                }
+                cuts += 1;
+            }
+        }
+    }
+    println!("{cuts} cuts, mended {mended} times");
+    assert!(cuts >= 80 && mended == 40);
+}
+
 /// The start of a gap can also go wrong in one mirror, and leave what was there before.
 #[test]
 fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
