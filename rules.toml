@@ -487,3 +487,24 @@ file = "crates/shell/src/lib.rs"
 code = "!self.agent.covers(x, y)"
 without = "true"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
+
+[[rule]]
+rule = "A press counts only if it ends on what it began on"
+file = "crates/shell/src/hand.rs"
+code = "*now == aim"
+without = "true || *now == aim"
+test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
+
+[[rule]]
+rule = "Who hears the screen presses what was read to them, or nothing"
+file = "crates/shell/src/words.rs"
+code = "read.text == text"
+without = "true || read.text == text"
+test = "crates/sim/tests/screen.rs the_screen_can_be_heard"
+
+[[rule]]
+rule = "Drawing a page twice looks the same, also while something is said above the pill"
+file = "crates/shell/src/lib.rs"
+code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
+without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
+test = "crates/sim/tests/screen.rs random_input_b"

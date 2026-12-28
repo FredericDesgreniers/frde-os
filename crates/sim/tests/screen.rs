@@ -2782,6 +2782,13 @@ fn a_press_counts_where_it_ends() {
     assert_eq!(d.data("Press")["n"], 0);
     press(&mut d, (x, y), (x, y));
     assert_eq!(d.data("Press")["n"], 1);
+    // From one thing to another is neither.
+    for (from, to) in [((x, y), (40, 24)), ((40, 24), (x, y))] {
+        d.shell.down(from.0, from.1, d.rt.state());
+        d.shell.drag(to.0, to.1);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        assert!(up.is_none() && d.shell.depth() == 1, "it pressed where it came up");
+    }
     // The agent's own buttons and the way back wait too.
     for at in [(W / 2 + 193, H - 47), (40, 24)] {
         assert_eq!(d.shell.down(at.0, at.1, d.rt.state()), None);
