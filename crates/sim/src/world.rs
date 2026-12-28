@@ -29,6 +29,9 @@ pub struct Stats {
     /// How often a request was undone, and how many files of the user were there then.
     pub undone: u64,
     pub spared: u64,
+    /// Answers too long to show at once, and those that made way for something else.
+    pub filed: u64,
+    pub evicted: u64,
     pub compactions: u64,
     /// How often a batch didn't fit while the other area still had to go to history.
     pub squeezed: u64,
@@ -131,18 +134,24 @@ pub struct World {
 }
 
 fn print(s: &State) -> String {
-    // What erased files held is the one thing that may go from the past.
+    // What erased files held is the one thing that may go from the past, with the files made from them.
     let mut s = s.clone();
-    s.files.iter_mut().filter(|(p, _)| p.starts_with("secret")).for_each(|(_, f)| f.content = "".into());
+    let about = |of: &[String]| of.iter().any(|p| p.starts_with("secret") || p.starts_with('#') || p == ANY);
+    s.files.iter_mut().filter(|(p, f)| p.starts_with("secret") || about(&f.of)).for_each(|(_, f)| f.content = "".into());
     let sizeless = |l: &mut String| {
-        if l.contains("wrote secret") {
+        if l.contains("wrote secret") || l.contains("wrote web/") {
             l.truncate(l.find(" (").unwrap_or(l.len()));
         }
     };
     s.recent.iter_mut().chain(s.acts.iter_mut().flat_map(|a| core::iter::once(&mut a.what).chain(&mut a.changed))).for_each(sizeless);
+    // Nor may why a request that was made from them failed.
+    for c in s.chat.iter_mut() {
+        const WHY: &str = "didn't go through: ";
+        c.text.truncate(c.text.find(WHY).map_or(c.text.len(), |at| at + WHY.len()));
+    }
     // Neither may what an agent read in them.
     let quote = |l: &String| (l.contains("secret ") || l.contains("(this quoted ") || l == "(erased)" || l == "-") && !l.contains("wrote secret") || l.contains(" files have ") || l.contains("Found \"");
-    for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| f.of.iter().any(|p| p.starts_with("secret") || p.starts_with('#') || p == ANY)) {
+    for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| about(&f.of)) {
         (f.did, f.text) = (String::new(), String::new());
     }
     s.recent.iter_mut().filter(|l| quote(l)).for_each(|l| *l = "about a secret".into());
@@ -296,6 +305,9 @@ impl World {
                 // Until ticks are written, a power cut may take them back.
                 if self.rt().settled() {
                     let state = self.rt().state().clone();
+                    let long = |s: &State| s.files.values().filter(|f| f.fetched).count();
+                    self.stats.filed += (long(&state) > long(&self.acked)) as u64;
+                    self.stats.evicted += (long(&state) < long(&self.acked)) as u64;
                     self.acknowledge(state);
                 } else {
                     self.stats.unwritten += 1;
@@ -383,7 +395,7 @@ impl World {
                     if all {
                         // What is being erased doesn't come back.
                         let files = |s: &State| -> Vec<_> {
-                            let kept = s.files.iter().filter(|(p, _)| !p.starts_with("secret"));
+                            let kept = s.files.iter().filter(|(p, f)| !p.starts_with("secret") && !f.fetched);
                             kept.map(|(p, f)| (p.clone(), f.content.clone())).collect()
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
@@ -505,7 +517,7 @@ impl World {
                     self.hidden.push((path.clone(), word.into()));
                     self.stats.confided += 1;
                 }
-                Command::FileEdit { path, new, .. } if path.starts_with("secret") => {
+                Command::FileEdit { path, new, .. } if path.starts_with("secret") && new.starts_with('s') => {
                     self.hidden.push((path.clone(), new.split(' ').next().unwrap_or_default().into()));
                 }
                 Command::Run { code: Some(code), .. } | Command::AppTry { code: Some(code), .. } => {
@@ -575,7 +587,10 @@ impl World {
                     } else {
                         self.deliver(&w.start);
                     }
-                    let body = "p".repeat(self.rng.below(9000) as usize);
+                    // Now and then too long to show at once.
+                    let most = *self.rng.pick(&[9000, 9000, 90_000]);
+                    // What was asked may be from a file that is erased later.
+                    let body = format!("s{} ", web.url.rsplit('/').next().unwrap_or_default()) + &"p".repeat(self.rng.below(most) as usize);
                     EffectResult::Answer { status: *self.rng.pick(&[200, 404]), body, truncated: false }
                 }
                 _ => {
@@ -584,7 +599,7 @@ impl World {
                 }
             };
             // Now and then the user pastes so much first that the reply may not fit.
-            let flood = !erases.is_empty() && self.rng.below(2) == 0;
+            let flood = !erases.is_empty() && self.rng.below(4) > 0;
             while flood && self.rt().log().used_percent() < 90 {
                 let content = self.rng.next().to_string().repeat(180);
                 if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {

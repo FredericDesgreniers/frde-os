@@ -128,7 +128,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 53 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 56 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -211,6 +211,8 @@ enum Event { AppSet { name: String, #[json(default)] values: Map } }
 - It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
 - Other than with serde, a struct is always an object, and never a list of its fields.
 - A key that is there twice is an error in a type. In a `Value` the last one counts.
+- A `Value` can take many times the memory of its text. `read_str` gives a text in pieces, to count them
+  before the rest is read. `JSON.parse` in an app uses that.
 
 ## Network stack
 
@@ -327,7 +329,7 @@ will be familiar.
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
 - A property, colour or icon that doesn't exist is an error that says which ones do, so that
   a model can correct itself.
-- A view has at most 1200 components, 14 deep. Its paths and arcs have at most 20,000 points
+- A view has at most 10,000 components, 14 deep, and 512 KB of text. Its paths and arcs have at most 20,000 points
   together, where a full arc counts for 181 and each point of a smooth path for 8.
 
 What is missing: photos, dragging one thing onto another, and anything that moves by itself,
@@ -372,7 +374,10 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error
-  and the machine keeps running.
+  and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
+  a megabyte of it is too much for the memory, so data belongs in files.
+- A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240. There can be as many as fit.
+- Data of very many tiny values counts for more than its length as text, because it takes much more memory.
 - Only apps on a screen tick, unless their `every` is a minute or more: those
   always do. All of them hear `event(e)`, open or not.
 - By itself, an app may give 30 commands at once, and one more every 5 seconds.
@@ -382,12 +387,11 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 - Larger apps are made of files, such as `apps/snake/main.js`, which import from each
   other. `view.save` with a `file` puts them together into one piece of code, so
   the files are a draft: the app stays as it was until it's saved again, and needs
-  none of them to run. An error names the file and its own line. Together they can have 256 KiB.
-- What an action or `event(e)` answers can be 256 KiB, and the names and descriptions
-  of all actions of an app 64 KiB together.
-- One command of an app can be 2 MB, also with what was typed into it, and all that it
-  gives for one input 4 MB together.
-- An app's variables hold at most 128 KiB together. Functions made while it runs
+  none of them to run. An error names the file and its own line. There can be any number of
+  them, but they can't import each other over 64 deep.
+- All that an app gives for one input, or answers, can take 16 MB of memory together.
+  Names and descriptions of its actions can have 64 KiB, because an agent sees them in every step.
+- An app's variables and files can take all the storage there is. Functions made while it runs
   can't be kept, and are refused with an explanation.
 - Classes, regular expressions and `async` are missing.
   `crates/harness/src/instructions.md` describes the rest.
@@ -422,6 +426,9 @@ const actions = {
   once. If an agent's request led to it, that request waits, and gets what `event` returns.
   A POST that was cut off by a power failure is the exception: as with any other,
   you or the agent decide first.
+- **What an agent sees of it.** A request isn't over while an app still waits for an answer
+  that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
+  and sees what the page says, so that it notices an error that the app only shows.
 - **`sign_in: "google"`** uses your account. The log, the agent and the app only
   know that name. The part of the system that sends requests gets a token for each,
   shows it only to Google's own addresses, and takes it out of any answer.
@@ -444,29 +451,6 @@ everyone are in `extensions/`. An edition is a list of the ones that a build off
 Installing copies the code into the log. From then on it's the machine's own: it
 stays, also under a build that doesn't offer it, and a newer version of the file
 changes nothing until you install it again, which replaces the code there.
-
-## How the agent works on large things
-
-A request can take up to 100 steps, with up to 32 commands in each. The model never
-gets everything at once, but it can always get at the rest:
-
-- `file.read` gives 16 KB of a file at most, or the lines that were asked for, and
-  says how to go on. `file.find` searches files and apps by line, also in one folder,
-  `file.list` lists a folder, and `file.edit` replaces one piece of text.
-- It sees what it did in this request: each command in short, and its result. The
-  newest results are whole, up to 48 KB together. Older ones are shortened, and
-  `result.read` has the first 64 KB of each. The last 128 KB are kept until the request ends.
-- `plan` keeps a text of its own in sight.
-- `run` runs a script once, in the language of the apps. The commands that it gives run after
-  it ends, and none do if it fails. A step can only do so much work, and write 4 MB
-  at most, so that nothing else waits long. The rest is refused, and goes in the next step.
-- However much apps do, a request to the model waits for them at most twice. What an app can
-  do is then left out if it isn't known yet, and the model is told so.
-- `app.try` uses an app without anything happening, and tells what each of at most 60 inputs does.
-- One answer of the model can have 20,000 objects and lists in it. Larger data belongs in files.
-- Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
-
-`tools.rs` in `crates/harness` has all of this.
 
 ## Your calendar and mail
 
@@ -535,6 +519,48 @@ Measured with Snake running all the time, on a PC:
 before there was history is converted at the next start, and the old one is kept
 next to it as `disk-before-history.img`.
 
+## Large things
+
+Nothing an agent may do has a limit on size, apart from the storage. Only what the model is
+shown at once is limited, and then it's told how much there is and how to see the rest.
+
+Files and results:
+
+- `file.read` shows 32 thousand characters, or up to 64 with `length`, starting at `from` or at a `line`.
+  `file.find` searches files and apps by line, 100 at a time, and with the `path` of a file it gives each
+  place in it. `file.list` lists a folder, and `file.edit` changes one piece of a file.
+- `view.read` and `history.read` read on in the same way, and `view.read` can `save` all of it in a file.
+- An answer from the web or of an app that is longer than 32 thousand characters is kept whole in a file
+  under `web/`, and the agent sees its start. When something else needs the room, the oldest of these go
+  first. One that is renamed or changed stays. If what it answers was made from a file, and that is
+  erased, it goes too.
+- The agent sees what it did in this request: each command in short, and its result. The newest results are
+  whole, up to 64 KB together. Older ones are shortened, and `result.read` has them. When they are more
+  than 128 KB together, the oldest are shortened for good, and then left out. Both are said.
+- `plan` keeps a text of its own in sight.
+- Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
+- A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
+  timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.
+
+Work:
+
+- A request can take up to 100 steps. All commands in a reply run, however many there are.
+- `run` runs a script once, in the language of the apps. The commands that it gives run after it ends, and
+  none do if it fails. `app.try` uses an app without anything happening, and tells what each input does.
+- Code that fails its trial is kept as a new file in `apps/`, so that one edit can fix it.
+- One step does only so much work, about 3 seconds of it, and writes 4 MB, or one thing that is larger. So nothing
+  else waits long. The rest is refused, and goes in the next step.
+- However much apps do, a request to the model waits for them at most twice. What an app can
+  do is then left out if it isn't known yet, and the model is told so.
+- An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
+  Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
+  million values from it in one run takes too long.
+- When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
+- Events that are too large for the log at once are saved in a snapshot. If they don't
+  fit there either, their result is saved, and history has a gap.
+
+`tools.rs` in `crates/harness` has most of this.
+
 ## Rules the tests enforce
 
 `rules.toml` names the most important of these, the code that sees to each and the
@@ -555,6 +581,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   of the disk is broken, it goes on without saying so, and tries again every ten minutes and at every start.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides.
+- An agent sees what its apps made of the answers they waited for, before its request is over.
+- What is left out of something for lack of room is said, to an agent and to an app.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
 - What proves who you are to a site never reaches the log, an app or the agent, and goes to no other site.
 - Work that needs the network waits for it, also across restarts.
@@ -571,8 +599,10 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 
 - **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
   PC needs NVMe, USB and its own network card driver.
-- **Network limits.** IPv4 only, and only outgoing connections. Files hold at
-  most 256 KiB, and what isn't saved to one 64 KiB, so longer pages are cut off.
+- **Network limits.** IPv4 only, and only outgoing connections. At most 8 MB of
+  an answer is downloaded.
+- **Large storage.** All files and apps are in memory and in each snapshot, so together
+  they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
 - **Isolation.** Everything runs in one address space on one core. There are no
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in

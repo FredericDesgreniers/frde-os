@@ -263,12 +263,12 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(64) {
+    match rng.below(69) {
         48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
         50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
         51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
-        52 => json!({"do": "file.list", "in": *rng.pick(&["", "apps"])}),
-        53 => json!({"do": "result.read", "n": rng.below(30), "from": 1 + rng.below(3)}),
+        52 => json!({"do": "file.list", "path": *rng.pick(&["", "apps"])}),
+        53 => json!({"do": "result.read", "n": rng.below(30), "from": rng.below(3) * 9}),
         54 => json!({"do": "result.read", "n": rng.below(30), "text": "s"}),
         55 | 56 => {
             let end = *rng.pick(&["", "nope()"]);
@@ -279,6 +279,11 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         63 => json!({"do": "tour", "on": rng.below(3) > 0}),
+        // What was sent stays on the disk, so it's not all of the word. The site gives back the rest.
+        67 | 68 => json!({"do": "run", "code": format!("const w = (read('{}') || '').split(' ')[0]; os({{do: 'web.request', url: 'd.test/' + (w[0] == 's' ? w.slice(1) : 'nothing')}})", secret(rng))}),
+        64 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
+        65 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
+        66 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
             json!({"do": "rewind", "ago": rng.below(60), what: if what == "view" { "app" } else { &path }})
@@ -295,7 +300,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
         27 => json!({"do": "file.find", "text": "s"}),
         28 => json!({"do": "history.find", "text": "wrote"}),
-        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"])}),
+        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"]), "from": rng.below(2) * 40}),
         30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
         31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
         32 => json!({"do": "view.delete", "name": "v"}),

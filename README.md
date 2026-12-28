@@ -68,7 +68,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
-| **Evals** | Real models get 53 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 56 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 
@@ -76,6 +76,8 @@ The system checks every action of the model before carrying it out:
 
 - **Validation.** Every command and screen is checked before it does anything. What
   is rejected goes back to the model with the reason, so that it can correct itself.
+- **Seeing the result.** A request isn't over until the agent has seen what its app made of
+  the answers it waited for. What is too long to show at once is kept whole, and it can read on.
 - **Atomic steps.** Each step of the agent is saved whole or not at all.
 - **Sandboxed, metered code.** Apps run in our own interpreter, with limits on
   steps and memory. New code is tried on a copy first, and if it fails, the old

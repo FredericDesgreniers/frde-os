@@ -1,14 +1,9 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use fos_app::{Change, Input, Press};
 use fos_ui::Node;
-use fos_json::{FromJson, List, Map, Source, ToJson, Value};
+use fos_json::{FromJson, Map, ToJson, Value};
 
 pub const MAX_PATH: usize = 120;
-pub const MAX_FILE: usize = 256 * 1024;
-/// Most of what is on its way: a request, or an answer that isn't saved to a file.
-pub const MAX_SENT: usize = 64 * 1024;
-pub const MAX_FILES: usize = 10_000;
-pub const MAX_VIEWS: usize = 32;
 pub const MAX_TIMERS: usize = 64;
 /// Places to look at the machine, such as tabs of a browser.
 pub const MAX_SCREENS: usize = 16;
@@ -23,16 +18,14 @@ pub const MAX_STEPS: u32 = 100;
 pub const MAX_WORK: u64 = 45_000_000;
 /// The most that a single command can do. One that starts below `MAX_WORK` is finished.
 pub const LAST_WORK: u64 = 28_000_000;
-/// Inputs for an app that is being tried out.
-pub const MAX_TRIALS: usize = 60;
-/// Objects and lists in one answer of the model. In memory each takes hundreds of times its text.
-pub const MAX_PARTS: usize = 20_000;
-/// Commands in one answer of the model.
-pub const MAX_COMMANDS: usize = 32;
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
-/// Results a turn may hold for the model. The oldest go first.
+/// Bytes of results that a request keeps, to show and to read again. The oldest are shortened first.
 pub const MAX_FEEDBACK: usize = 128 * 1024;
+/// Characters of one thing that the model is shown, unless it asks for more, and the most
+/// it can ask for. This is about its context. What there is can be as large as the storage.
+pub const SHOWN: usize = 32 * 1024;
+pub const MOST_SHOWN: usize = 64 * 1024;
 
 /// Who caused something. Recorded on every event. Everyone may do everything.
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -103,20 +96,23 @@ pub enum Command {
     /// What is in a folder.
     #[json(rename = "file.list")]
     FileList {
-        #[json(rename = "in", default)]
+        #[json(rename = "path", alias = "in", default)]
         within: String,
     },
     #[json(rename = "file.delete")]
     FileDelete { path: String },
     #[json(rename = "file.move")]
     FileMove { path: String, to: String },
-    /// Search the names and contents of files.
+    /// Search the names and contents of files, or all of one file.
     #[json(rename = "file.find")]
     FileFind {
         text: String,
-        /// Only in this folder or file.
-        #[json(rename = "in", default)]
+        /// Only in this file or folder.
+        #[json(rename = "path", alias = "in", default)]
         within: String,
+        /// In one file the character to look from, and otherwise how many places to leave out.
+        #[json(default)]
+        from: usize,
     },
     /// Delete a file, if it's still there, and everything it ever held from history.
     #[json(rename = "file.erase")]
@@ -130,6 +126,9 @@ pub enum Command {
         file: Option<String>,
         #[json(default)]
         view: Option<String>,
+        /// Of the file or view.
+        #[json(flatten)]
+        part: Part,
     },
     /// See more of what an earlier command of this request gave.
     #[json(rename = "result.read")]
@@ -196,6 +195,8 @@ pub enum Command {
     #[json(rename = "view.read")]
     ViewRead {
         name: String,
+        #[json(flatten)]
+        part: Part,
         /// Put the code or the tree in this file instead.
         #[json(default)]
         save: Option<String>,
@@ -209,7 +210,7 @@ pub enum Command {
         code: Option<String>,
         #[json(default)]
         file: Option<String>,
-        #[json(default, deserialize_with = "trials")]
+        #[json(default)]
         inputs: Vec<Trial>,
     },
     #[json(rename = "view.open")]
@@ -275,30 +276,16 @@ pub enum Command {
     Resolve { id: u64, again: bool },
 }
 
-/// Which lines of a text.
+/// Which part of a text to show, in characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Part {
-    /// The first line, from 1.
+    #[json(default)]
+    pub from: usize,
+    /// Start at this line instead, from 1.
     #[json(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<usize>,
+    pub line: Option<usize>,
     #[json(default, skip_serializing_if = "Option::is_none")]
-    pub lines: Option<usize>,
-    /// Characters to leave out of the first line, for lines that are too long.
-    #[json(default, skip_serializing_if = "Option::is_none")]
-    pub skip: Option<usize>,
-}
-
-/// Refuses more than may be tried before they take any memory.
-fn trials<S: Source>(from: S) -> fos_json::Result<Vec<Trial>> {
-    let mut all = from.list("a list of inputs")?;
-    let mut out = vec![];
-    while let Some(one) = all.next()? {
-        if out.len() == MAX_TRIALS {
-            return Err(fos_json::Error::new(format!("there can be at most {MAX_TRIALS} inputs at once")));
-        }
-        out.push(Trial::read(one)?);
-    }
-    Ok(out)
+    pub length: Option<usize>,
 }
 
 /// One thing to do to an app that is being tried out.
@@ -353,6 +340,7 @@ impl Command {
             FileMove { path, to } => vec![path, to],
             HistoryRead { file, .. } | Rewind { file, .. } | Run { file, .. } | ViewSave { file, .. } | AppTry { file, .. } => file.iter().collect(),
             ViewRead { save, .. } => save.iter().collect(),
+            FileFind { within, .. } => vec![within],
             Web(w) => w.save.iter().collect(),
             _ => vec![],
         }
@@ -375,9 +363,10 @@ impl Command {
             Run { file: Some(f), .. } => format!("Run {f}"),
             Run { .. } => "Run a script".into(),
             AppTry { name, file, .. } => format!("Try out {}", name.as_ref().or(file.as_ref()).map_or("an app", String::as_str)),
+            FileFind { text, within, .. } if !within.is_empty() => format!("Search {within} for {text}"),
             FileFind { text, .. } => format!("Search the files for {text}"),
             FileErase { path } => format!("Erase the file {path} for good"),
-            HistoryRead { point, file, view } => {
+            HistoryRead { point, file, view, .. } => {
                 let what = file.as_ref().or(view.as_ref()).map_or("things", String::as_str);
                 format!("Look at how {what} was at {}", point.describe())
             }
@@ -463,6 +452,8 @@ pub enum EffectResult {
     Ok(String),
     /// A web server answered, whatever it thought of the request.
     Answer { status: u16, body: String, truncated: bool },
+    /// The same, with an answer too long to show at once. All of it is in this file.
+    Filed { status: u16, path: String, truncated: bool },
     /// It definitely didn't happen.
     Failed(String),
     /// It may or may not have happened.
@@ -508,7 +499,16 @@ pub enum Body {
     },
     TurnPlanned { turn: u64, text: String },
     TurnEnded { turn: u64, error: Option<String> },
-    FileWritten { path: String, content: String },
+    FileWritten {
+        path: String,
+        content: String,
+        /// A long answer from the web, which nobody asked to keep.
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        fetched: bool,
+        /// Files that such an answer may quote.
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
+        of: Vec<String>,
+    },
     /// Only part of a file changed: the bytes from `start` to `end` became `text`.
     FileEdited { path: String, start: usize, end: usize, text: String },
     FileDeleted { path: String },

@@ -1,8 +1,12 @@
 //! The language's built-in functions and methods.
 use crate::keep::Fields;
-use crate::run::{number, Cell, Machine, Res, Text, Value, MAX_LIST, MAX_STR};
-use alloc::{format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
-use fos_json::Value as Json;
+use crate::run::{number, Cell, Error, Machine, Res, Text, Value, MAX_LIST, MAX_STR};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
+use fos_json::{List as _, Object as _, Opened, Value as Json};
+
+/// What an object takes as [`Json`], and what each thing in it adds.
+const OBJECT: usize = 128;
+const ENTRY: usize = 72;
 
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
@@ -207,9 +211,9 @@ impl Machine<'_> {
         Ok(match name {
             "os" => {
                 let before = self.held();
-                let command = self.leaving(&arg(0), crate::COMMAND, None)?;
+                let command = self.leaving(&arg(0), crate::GIVEN, None)?;
                 self.given += self.held() - before;
-                if self.commands.len() >= self.most_commands.0 || self.given > self.most_commands.1 {
+                if self.commands.len() >= self.most_commands || self.given > crate::GIVEN.0 {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
@@ -333,10 +337,14 @@ impl Machine<'_> {
             }
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
-                self.work(s.len())?;
-                match fos_json::from_str::<Json>(&s) {
-                    Ok(j) => self.value_of(&j)?,
-                    Err(e) => return self.throw(&format!("that isn't JSON: {e}")),
+                // Much quicker for each letter than a step of an app.
+                self.work(s.len() / 32)?;
+                let mut read = Read { to: self, over: None };
+                let made = fos_json::read_str(&s, |text| read.value(text));
+                match (read.over, made) {
+                    (Some(over), _) => return Err(over),
+                    (_, Ok(v)) => v,
+                    (_, Err(e)) => return self.throw(&format!("that isn't JSON: {e}")),
                 }
             }
             "JSON.stringify" => {
@@ -1025,7 +1033,7 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * 32)?;
+                self.hold(items.len() * size_of::<Json>())?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in &items {
                     out.push(self.json_of(v, depth + 1, actions.as_deref_mut())?);
@@ -1150,4 +1158,76 @@ fn date_method(t: f64, name: &str) -> Option<Result<f64, String>> {
             };
         }
     }))
+}
+
+/// Reads JSON straight into values of an app, so that each is counted before the next is
+/// read. A few bytes of it can take a hundred times as many in memory.
+struct Read<'m, 'h> {
+    to: &'m mut Machine<'h>,
+    /// The limit that was met.
+    over: Option<Error>,
+}
+
+impl Read<'_, '_> {
+    fn within<T>(&mut self, r: Res<T>) -> fos_json::Result<T> {
+        r.map_err(|e| {
+            self.over = Some(e);
+            fos_json::Error::new("too much")
+        })
+    }
+
+    fn value(&mut self, from: &mut fos_json::Text) -> fos_json::Result<Value> {
+        let opened = from.open()?;
+        // A step for each, so there are never more than a run may take. `value_of` counts the others.
+        if !matches!(opened, Opened::Other(_)) {
+            let counted = self.to.work(1);
+            self.within(counted)?;
+        }
+        let made = match opened {
+            Opened::Other(v) => self.to.value_of(&v),
+            Opened::List(mut from) => {
+                let mut out = Vec::new();
+                while let Some(v) = from.next()? {
+                    out.push(self.value(v)?);
+                }
+                self.to.array(out)
+            }
+            Opened::Object(mut from) => {
+                let mut props: Vec<(Rc<str>, Value)> = Vec::new();
+                // Of a name that is there twice, the last one counts.
+                let mut places = BTreeMap::new();
+                while let Some(name) = from.key()? {
+                    let counted = self.to.charge(100 + name.len());
+                    self.within(counted)?;
+                    let v = self.value(from.value())?;
+                    let name: Rc<str> = name.as_ref().into();
+                    match places.get(&name) {
+                        Some(at) => {
+                            let at: usize = *at;
+                            props[at].1 = v;
+                        }
+                        None => {
+                            places.insert(name.clone(), props.len());
+                            props.push((name, v));
+                        }
+                    }
+                }
+                self.to.object(props)
+            }
+        };
+        self.within(made)
+    }
+}
+
+/// What data takes to keep: as text on the disk, or a part of what it takes in memory if
+/// that is more. Otherwise many tiny values could fill the memory long before the disk.
+pub fn size(data: &Json) -> usize {
+    fn memory(v: &Json) -> usize {
+        size_of::<Json>() + match v {
+            Json::Array(a) => a.iter().map(memory).sum(),
+            Json::Object(o) => OBJECT + o.values().map(|v| ENTRY + memory(v)).sum::<usize>(),
+            _ => 0,
+        }
+    }
+    crate::length(data, usize::MAX).unwrap_or(usize::MAX).max(memory(data) / 16)
 }

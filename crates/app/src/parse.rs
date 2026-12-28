@@ -35,6 +35,11 @@ pub type Sym = u32;
 const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
+/// Memory that reading an app's code may take, and roughly what each word or sign takes for as
+/// long as the app is there. This is far more code than anyone writes, but the memory has to hold it.
+pub const MAX_MEMORY: usize = 64 << 20;
+pub const PER_TOKEN: usize = 250;
+
 pub type Result<T> = core::result::Result<T, (u32, String)>;
 
 #[derive(Debug)]
@@ -335,7 +340,13 @@ fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<
     Ok(())
 }
 
-fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
+fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
+    let mut take = |bytes: usize, line: u32| {
+        *room = room.checked_sub(bytes).ok_or((line, "this is too much code for one app: keep data in files, and the rest in more apps".to_string()))?;
+        Ok::<(), (u32, String)>(())
+    };
+    // As characters, and once more in the tokens.
+    take(src.len() * 5, line)?;
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
     // For each `${` that we're in: how many braces are open in it, and its line.
@@ -367,6 +378,7 @@ fn tokens(src: &str, mut line: u32) -> Result<Vec<Token>> {
             i += 2;
             continue;
         }
+        take(PER_TOKEN, line)?;
         let at = line;
         let tok = if c.is_ascii_digit() || c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
             let radix = match chars.get(i + 1) {
@@ -491,7 +503,7 @@ fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool
 }
 
 pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let toks = tokens(src, 1)?;
+    let toks = tokens(src, 1, &mut MAX_MEMORY.clone())?;
     names.size = toks.len();
     let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];

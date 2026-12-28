@@ -7,7 +7,8 @@
 use crate::{
     apps::{describe, explain},
     model::parse_command,
-    state::{clip, cut, mark, Live, State, ANY},
+    runtime::FULL,
+    state::{clip, cut, mark, part, Live, State, ANY},
     types::*,
 };
 use alloc::{
@@ -21,9 +22,7 @@ use core::fmt::Write;
 use fos_app::{App, Did, Host, Input, Start};
 use fos_json::{json, Value};
 
-/// Bytes of a text to give at once.
-pub const PAGE: usize = 16 << 10;
-pub const TOO_LARGE: &str = "files can be at most 256 KiB";
+/// Places to show at once.
 const FOUND: usize = 100;
 const LISTED: usize = 200;
 /// Most to tell about all of that. The result keeps less of it.
@@ -32,65 +31,32 @@ const MAX_TICKS: u32 = 2000;
 /// Steps that trying an app out may take in all.
 const TRIAL_COST: u64 = 40_000_000;
 
-/// Part of a text, and where it's from if it isn't all of it.
-pub fn page(text: &str, part: &Part) -> Result<(String, String), String> {
-    if text.len() <= PAGE && *part == Part::default() {
-        return Ok((text.into(), String::new()));
-    }
-    let total = text.lines().count();
-    let first = part.from.unwrap_or(1).max(1);
-    if first > total.max(1) {
-        return Err(format!("it has only {total} lines"));
-    }
-    let (mut out, mut skip, mut next) = (String::new(), part.skip.unwrap_or(0), None);
-    let mut last = first;
-    for (n, line) in (1..).zip(text.lines()).skip(first - 1) {
-        if n - first >= part.lines.map_or(usize::MAX, |n| n.max(1)) {
-            next = Some(format!("\"from\": {n}"));
-            break;
-        }
-        let rest = line.char_indices().nth(skip).map_or("", |(at, _)| &line[at..]);
-        if out.len() + rest.len() >= PAGE {
-            // Only a line that never fits is cut.
-            if n == first {
-                out += &rest[..rest.floor_char_boundary(PAGE)];
-                next = Some(format!("\"from\": {n}, \"skip\": {}", skip + out.chars().count()));
-            } else {
-                next = Some(format!("\"from\": {n}"));
-            }
-            break;
-        }
-        out += rest;
-        out.push('\n');
-        (last, skip) = (n, 0);
-    }
-    let more = next.map_or(String::new(), |n| format!(", go on with {n}"));
-    Ok((out, format!(" (lines {first} to {last} of {total}{more})")))
-}
-
-pub fn read_file(s: &State, path: &str, part: &Part) -> Result<String, String> {
-    let content = s.files.get(path).map_or("", |f| &*f.content);
-    let (text, place) = page(content, part)?;
-    Ok(format!("{path}{place} contains:\n{text}"))
-}
-
 /// Part of an earlier result, or its lines with some text.
-pub fn read_result(t: &crate::Turn, quoted: &Quoted, n: u64, text: Option<&str>, part: &Part) -> Result<String, String> {
+pub fn read_result(t: &crate::Turn, quoted: &Quoted, n: u64, text: Option<&str>, which: Part) -> Result<String, String> {
     let have = || format!("there are results {} to {}", t.gone + 1, t.gone + t.feedback.len() as u64);
     let i = n.checked_sub(t.gone + 1).ok_or_else(have)? as usize;
     let from = t.feedback.get(i).ok_or_else(have)?;
     quoted.borrow_mut().extend(from.of.iter().cloned());
     let all = &from.text;
     if let Some(text) = text {
-        let (lines, count) = grep(all, text);
-        return Ok(format!("Result {n} has {count} lines with \"{}\":\n{}", clip(text), lines.join("\n")));
+        let mut skip = which.from;
+        let (lines, count) = grep(all, text, &mut skip, FOUND);
+        return Ok(format!("Result {n} has {count} lines with \"{}\"{}:\n{}", clip(text), rest(which.from, lines.len(), count), lines.join("\n")));
     }
-    let (text, place) = page(all, part)?;
-    Ok(format!("Result {n}{place}:\n{text}"))
+    let (place, shown) = part(all, which);
+    Ok(format!("Result {n}{place}:\n{shown}"))
 }
 
-/// The first lines with some text, by number, and how many there are.
-fn grep(content: &str, text: &str) -> (Vec<String>, usize) {
+/// What to say when only `shown` of `all` are, after the first `from`.
+fn rest(from: usize, shown: usize, all: usize) -> String {
+    match from + shown < all {
+        true => format!(". These are {shown} of them, and the rest is from {} on", from + shown),
+        false => String::new(),
+    }
+}
+
+/// Lines with some text, by number, and how many there are. The first `skip` are left out.
+fn grep(content: &str, text: &str, skip: &mut usize, most: usize) -> (Vec<String>, usize) {
     let low = text.to_lowercase();
     let mut count = 0;
     let mut out = Vec::new();
@@ -102,7 +68,9 @@ fn grep(content: &str, text: &str) -> (Vec<String>, usize) {
         }
         let Some(at) = lower.find(&low) else { continue };
         count += 1;
-        if out.len() < FOUND {
+        if *skip > 0 {
+            *skip -= 1;
+        } else if out.len() < most {
             // In a very long line, what was looked for may be far along.
             let start = line.floor_char_boundary(at.saturating_sub(60).min(line.len()));
             let start = if line.len() <= 200 { 0 } else { start };
@@ -118,20 +86,31 @@ fn inside(path: &str, within: &str) -> bool {
     within.is_empty() || path == within || path.strip_prefix(within).is_some_and(|rest| rest.starts_with('/'))
 }
 
-pub fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str) -> String {
+/// Places with some text, in one file, a folder or all files, some at a time.
+pub fn find(s: &State, quoted: &Quoted, text: &str, within: &str, from: usize) -> String {
+    match s.files.get(within) {
+        Some(f) => find_in(within, &f.content, text, from),
+        None => find_files(s, quoted, text, within, from),
+    }
+}
+
+fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str, from: usize) -> String {
     let low = text.to_lowercase();
-    let (mut hits, mut lines, mut files) = (Vec::new(), 0, 0);
+    let (mut hits, mut skip, mut names, mut lines, mut files) = (Vec::new(), from, 0, 0, 0);
     let mut look = |name: String, named: bool, content: &str| {
-        let (found, count) = grep(content, text);
+        names += named as usize;
+        if named && skip > 0 {
+            skip -= 1;
+        } else if named && hits.len() < FOUND {
+            hits.push(format!("{name} ({} bytes)", content.len()));
+        }
+        let (found, count) = grep(content, text, &mut skip, FOUND - hits.len());
         files += (named || count > 0) as usize;
         lines += count;
-        if count > 0 && hits.len() < FOUND {
-            quoted.borrow_mut().insert(name.clone());
+        if !found.is_empty() {
+            quote(s, quoted, &name);
         }
-        let line = named.then(|| format!("{name} ({} bytes)", content.len()));
-        let lines = found.into_iter().map(|l| format!("{name}:{l}"));
-        // One more than are shown says that there are more.
-        hits.extend(line.into_iter().chain(lines).take((FOUND + 1).saturating_sub(hits.len())));
+        hits.extend(found.into_iter().map(|l| format!("{name}:{l}")));
     };
     for (path, f) in s.files.iter().filter(|(p, _)| inside(p, within)) {
         look(path.clone(), path.to_lowercase().contains(&low), &f.content);
@@ -139,9 +118,51 @@ pub fn find_files(s: &State, quoted: &Quoted, text: &str, within: &str) -> Strin
     if within.is_empty() {
         s.views.iter().filter(|(_, v)| v.is_app()).for_each(|(name, v)| look(format!("the app {name}"), false, &v.code));
     }
-    let more = if hits.len() > FOUND { format!(" The first {FOUND}, so look for something longer or in one folder:") } else { String::new() };
-    hits.truncate(FOUND);
-    format!("Found \"{}\" in {lines} lines of {files} files{}{more}\n{}", clip(text), if hits.is_empty() { "." } else { ":" }, hits.join("\n"))
+    let more = rest(from, hits.len(), names + lines);
+    format!("Found \"{}\" in {lines} lines of {files} files{more}{}\n{}", clip(text), if hits.is_empty() { "." } else { ":" }, hits.join("\n"))
+}
+
+/// Every place in one file that has a text, by its line and by its character, which is what
+/// `file.read` takes.
+fn find_in(path: &str, content: &str, text: &str, from: usize) -> String {
+    const MOST: usize = 20;
+    // One character for each, so that they stay in the same place.
+    let low = |s: &str| s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<String>();
+    let (all, wanted) = (low(content), low(text));
+    let start = all.char_indices().nth(from).map_or(all.len(), |(i, _)| i);
+    let (mut at, mut last, mut found, mut next) = (from, start, 0, None);
+    let mut line = 1 + all[..start].matches('\n').count();
+    // Goes along, so that a place far into a file is not looked for from its start again.
+    let mut ahead = content.char_indices();
+    let mut passed = 0;
+    let mut out = String::new();
+    for (i, _) in all[start..].match_indices(&wanted) {
+        let between = &all[last..start + i];
+        at += between.chars().count();
+        line += between.matches('\n').count();
+        last = start + i;
+        found += 1;
+        if found > MOST {
+            next = next.or(Some(at));
+            continue;
+        }
+        while passed < at.saturating_sub(100) && ahead.next().is_some() {
+            passed += 1;
+        }
+        let around = ahead.as_str().chars().take(400);
+        out += &format!("\n{at} (line {line}): {}", around.map(|c| if c == '\n' { ' ' } else { c }).collect::<String>());
+    }
+    let more = next.map_or(String::new(), |n| format!(" The first {MOST}, and the rest is from {n} on."));
+    format!("{path} has \"{}\" in {found} places from character {from} on.{more}{out}", clip(text))
+}
+
+/// Remember that a file may be quoted now, and with it those that it may quote itself.
+pub fn quote(s: &State, quoted: &Quoted, path: &str) {
+    let mut quoted = quoted.borrow_mut();
+    if !quoted.contains(path) {
+        quoted.insert(path.into());
+        quoted.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
+    }
 }
 
 /// What is directly in a folder. Folders are only the `/` in names.
@@ -167,8 +188,8 @@ pub fn list_files(s: &State, within: &str) -> String {
     out
 }
 
-/// A file's content after an edit, and what that did in words.
-pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(String, String), String> {
+/// A file's content after an edit, and what that did in words. `most` is what there is room for.
+pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool, most: usize) -> Result<(String, String), String> {
     if old.is_empty() {
         return Ok(([content.unwrap_or(""), new].concat(), "added at the end".into()));
     }
@@ -183,8 +204,8 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
         }
     }
     // Before it's made, because many small places can make a very large text.
-    if (count == 1 || all) && (content.len() - count * old.len()) as u64 + count as u64 * new.len() as u64 > MAX_FILE as u64 {
-        return Err(TOO_LARGE.into());
+    if (count == 1 || all) && (content.len() - count * old.len()) as u64 + count as u64 * new.len() as u64 > most as u64 {
+        return Err(FULL.into());
     }
     match places[..] {
         [] => {
@@ -359,7 +380,7 @@ pub fn brief(command: &Value, host: &Noting) -> String {
         host.spent(forgot.len() as u64);
         // Looking for words can say what a file held, whether they are found or not.
         let looks = matches!(command["do"].as_str(), Some("file.find" | "history.find"));
-        let within = command["in"].as_str().is_some_and(|f| host.live.0.files.contains_key(f) || forgot.contains(f));
+        let within = [&command["path"], &command["in"]].into_iter().filter_map(Value::as_str).any(|f| host.live.0.files.contains_key(f) || forgot.contains(f));
         if forgot.contains(ANY) || looks && !within {
             host.named.borrow_mut().insert(ANY.into());
         }
@@ -425,9 +446,7 @@ impl Host for Noting<'_> {
             }
             return None;
         };
-        if !self.quoted.borrow().contains(path) {
-            self.quoted.borrow_mut().insert(path.into());
-        }
+        quote(self.live.0, self.quoted, path);
         Some(text)
     }
     fn files(&self) -> Vec<String> {

@@ -209,7 +209,7 @@ fn nothing_runs_away() {
         };
         let marks = |n: usize, imports: usize| format!("//# file b\n{}{}", "import'b'\n".repeat(imports), format!("//# file {}\n", "a/".repeat(95)).repeat(n));
         assert!(quick(&marks(60, 14_000), vec![]).is_ok());
-        assert!(quick(&marks(1000, 1000), vec![]).unwrap_err().contains("only for code that was put together"));
+        assert!(quick(&marks(1000, 14_000), vec![]).is_ok());
         let exports: String = (0..4000).map(|n| format!("export const a{n} = 1\n")).collect();
         let names = format!("import {{{}}} from 'l'", "a3999,".repeat(20_000));
         assert!(quick(&names, vec![("l.js", &exports)]).is_ok());
@@ -217,7 +217,7 @@ fn nothing_runs_away() {
         assert!(quick(&"import 'l'\n".repeat(5000), vec![("l.js", &large)]).is_ok());
         let chain: Vec<(String, String)> = (0..200).map(|n| (format!("f{n}"), format!("import 'f{}'", n + 1))).collect();
         let chain = chain.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
-        assert!(quick("import 'f0'", chain).unwrap_err().contains("at most 64 files"));
+        assert!(quick("import 'f0'", chain).unwrap_err().contains("over 64 deep"));
 
         // What code costs has to be counted, whatever makes it slow. Otherwise
         // nobody knows when it has been enough. So a step can't take long.
@@ -390,9 +390,9 @@ fn only_so_much_comes_out() {
     };
     let run = || Some(Input::Run { action: "big".into(), with: Value::Null });
     let key = || Some(Input::Key("a".into()));
-    for list in ["Array(20).fill(k)", "k", "odd", "Array(40).fill(odd)", "Array(20000).fill({a: 0})"] {
-        limited(&format!("const actions = {{big: {{about: 'b', run() {{ return {list} }}}}}}"), run(), "too large to give");
-        limited(&format!("function key() {{ os({{do: 'file.list', l: [k, odd, {list}]}}) }}"), key(), "too large to give");
+    for list in ["Array(20).fill(k)", "Array(40).fill(odd)", "Array(40000).fill({a: 0})"] {
+        limited(&format!("const actions = {{big: {{about: 'b', run() {{ return {list} }}}}}}"), run(), "too l");
+        limited(&format!("function key() {{ os({{do: 'file.list', l: [k, odd, {list}]}}) }}"), key(), "too l");
         // Nobody asked for that.
         limited(&format!("function event() {{ return {list} }}"), Some(Input::Event(json!({}))), "");
     }
@@ -413,28 +413,28 @@ fn only_so_much_comes_out() {
     }
     // Nor does what is on a button.
     let button = |l: &str| format!("let on = 0; function key() {{ on = 1 }} function view() {{ return on ? [{{type: 'button', label: 'b', action: {{do: 'file.list', l: {l}}}}}] : ['x'] }}");
-    for list in ["Array(20).fill(k)", "odd", "Array(40).fill(odd)"] {
+    for list in ["Array(20).fill(k)", "Array(40).fill(odd)"] {
         let most = used(|| {
             let code = format!("const k = 'x'.repeat(1000000), odd = '\\u0001'.repeat(1000000);\n{}", button(list));
             let (mut app, _) = App::start(&code, &Value::Null, &Nothing).unwrap();
             app.input(&Nothing, Input::Key("a".into())).unwrap();
-            assert!(app.view(&Nothing).unwrap_err().contains("too large to give"), "{list}");
+            assert!(app.view(&Nothing).unwrap_err().contains("too l"), "{list}");
         });
         assert!(most < 100, "{most} MB: {list}");
     }
     // What is typed goes in many places, or is written with six letters for each.
-    for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, "\u{1}".repeat(1_000_000))] {
+    for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, "\u{1}".repeat(5_000_000))] {
         let press = Press { button: Some("b".into()), form: fos_json::from_value(json!({"a": typed})).unwrap(), ..Default::default() };
         let code = format!("function view() {{ return [{{type: 'button', label: 'b', action: {{do: 'file.read', path: '{{{{a}}}}'.repeat({places})}}}}] }}");
-        limited(&code, Some(Input::Press(press)), if places == 1 { "too large to give" } else { "too much was typed" });
+        limited(&code, Some(Input::Press(press)), if places == 1 { "too l" } else { "too much was typed" });
     }
     // Many together may be as much as one.
-    limited("function key() { for (let i = 0; i < 9; i++) os({do: k}) }", key(), "too many commands at once");
+    limited("function key() { for (let i = 0; i < 18; i++) os({do: k}) }", key(), "too many commands at once");
     // What it gave when it started, or for the screen, isn't part of that.
-    let four = "for (let i = 0; i < 4; i++) os({do: 'x'.repeat(900000)})";
-    let (mut app, _) = App::start(&format!("{four}; function key() {{ {four} }} function view() {{ {four}; return [{{type: 'button', label: 'b', action: key}}] }}"), &Value::Null, &Nothing).unwrap();
+    let many = "for (let i = 0; i < 15; i++) os({do: 'x'.repeat(400000)})";
+    let (mut app, _) = App::start(&format!("{many}; function key() {{ {many} }} function view() {{ {many}; return [{{type: 'button', label: 'b', action: key}}] }}"), &Value::Null, &Nothing).unwrap();
     for input in [key().unwrap(), Input::Press(Press { button: Some("b".into()), ..Default::default() })] {
-        assert_eq!(app.input(&Nothing, input).unwrap().commands.len(), 4);
+        assert_eq!(app.input(&Nothing, input).unwrap().commands.len(), 15);
     }
     // A function on a button is an object there.
     let most = used(|| {
@@ -445,10 +445,8 @@ fn only_so_much_comes_out() {
     // Nor does an error say all of what is wrong.
     let (app, _) = App::start("function view() { return [{type: 'x'.repeat(1000000)}] }", &Value::Null, &Nothing).unwrap();
     assert!(app.view(&Nothing).unwrap_err().len() < 1000);
-    for n in [22, 40] {
-        limited(&format!("function key() {{ state.l = Array({n}).fill(odd) }}"), key(), "more than 128 KiB");
-        limited(&format!("state.l = Array({n}).fill(odd)"), None, "more than 128 KiB");
-    }
+    limited("function key() { state.l = Array(60).fill(odd) }", key(), "too much memory");
+    limited("state.l = Array(60).fill(odd)", None, "too much memory");
     limited("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
     limited("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
 }
@@ -458,15 +456,14 @@ fn only_so_much_comes_out() {
 fn long_files_are_not_all_read() {
     let names: String = (0..40_000).map(|i| format!("z{i},")).collect();
     let file = |n: usize| (format!("f{n}.js"), format!("import './f{}.js'; export let {}y", n + 1, names.replace('z', &format!("z{n}_")).chars().take(250_000).collect::<String>()));
-    let all: Vec<_> = (1..40).map(file).collect();
+    let all: Vec<_> = (1..60).map(file).collect();
     let host = files(all.iter().map(|(path, code)| (&**path, &**code)).collect());
-    let most = used(|| assert!(fos_app::bundle("f0.js", &file(0).1, &host).unwrap_err().contains("at most 256 KiB")));
-    assert!(most < 40, "{most} MB");
+    let most = used(|| assert!(fos_app::bundle("f0.js", &file(0).1, &host).unwrap_err().contains("too much code")));
+    assert!(most < 160, "{most} MB");
     // In code that was put together, each import looks for its file among the names in it.
-    for named in ["//# file a\n".repeat(65), format!("//# file {}a\n", "x/".repeat(100))] {
-        let made = fos_app::bundle("", &format!("{named}import './a'"), &files(vec![]));
-        assert!(made.unwrap_err().contains("only for code that was put together"));
-    }
+    let named = format!("//# file {}a\n", "x/".repeat(100));
+    let made = fos_app::bundle("", &format!("{named}import './a'"), &files(vec![]));
+    assert!(made.unwrap_err().contains("only for code that was put together"));
 }
 
 /// Text that is much larger than code may be is never read as code.
@@ -476,11 +473,11 @@ fn only_so_much_is_read() {
     for start in ["", "//# file a\n"] {
         let code = format!("{start}function f() {{ return\n{} }} function view() {{ return ['x'] }}", ";".repeat(1_000_000));
         let most = used(|| {
-            assert!(fos_app::script(&code, &host).error.unwrap().contains("at most 256 KiB"));
-            assert!(fos_app::bundle("", &code, &host).unwrap_err().contains("at most 256 KiB"));
-            assert!(fos_app::Program::new(&code, 0, &host).err().unwrap().contains("at most 256 KiB"));
+            assert!(fos_app::script(&code, &host).error.unwrap().contains("too much code"));
+            assert!(fos_app::bundle("", &code, &host).unwrap_err().contains("too much code"));
+            assert!(fos_app::Program::new(&code, 0, &host).err().unwrap().contains("too much code"));
         });
-        assert!(most < 10, "{most} MB");
+        assert!(most < 160, "{most} MB");
     }
 }
 
@@ -764,8 +761,9 @@ fn large_apps_are_paid_for() {
                 fine(&format!("{size}, {what}"), &host, &mut || drop(app.input(&host, Input::Key("a".into()))));
                 // What changed is kept in the log, so it can't be much larger than all of it.
                 let mut changes = vec![];
-                assert!(used(|| changes = diff(&before, &app.vars)) < 20, "{size}, {what}");
-                assert!(fos_json::to_string(&changes).len() < 200_000, "{size}, {what}");
+                let all = fos_app::size(&before) + fos_app::size(&app.vars);
+                assert!(used(|| changes = diff(&before, &app.vars)) < 20 + ((8 * all as isize) >> 20), "{size}, {what}");
+                assert!(fos_json::to_string(&changes).len() < 200_000 + 2 * all, "{size}, {what}");
                 let mut after = before;
                 apply(&mut after, &changes);
                 assert!(after == app.vars, "{size}, {what}");
@@ -819,6 +817,53 @@ fn timed(code: &str, time: u64) -> (u64, u64, isize) {
     assert!(host.0.get() > 1 || ran.error.is_some_and(|e| e.contains("too")), "this isn't code: {}", code.chars().take(300).collect::<String>());
     let took = host.1.get().map_or(0, |start| worked() - start);
     (took, host.2.get(), most)
+}
+
+/// What is small from outside can't take more memory than a machine with 512 MB can spare.
+#[test]
+fn nothing_fills_the_memory() {
+    struct Outside(String);
+    impl Host for Outside {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, _: &str) -> Option<String> { Some(self.0.clone()) }
+        fn files(&self) -> Vec<String> { vec![] }
+        fn spent(&self, _: u64) {}
+    }
+    let large = 5 << 20;
+    let of = |piece: &str| piece.repeat(large / piece.len());
+    // Each stops while it's read. By the time that all of it is there, it's too late.
+    for json in [format!("[{}0]", of("0,")), format!("[{}0]", of("[],")), format!("[{}0]", of("{\"a\":0},")), format!("[{}0]", of("[0,0,0],")), format!("{{{}\"b\":0}}", of("\"a\":0,"))] {
+        let host = Outside(json);
+        let code = "let a = JSON.parse(read('x')); function view() { return [] }";
+        let used = used(|| assert!(App::start(code, &Value::Null, &host).is_err_and(|e| e.contains("took too long"))));
+        assert!(used < 160, "{used} MB for {}", &host.0[..20]);
+    }
+    let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));
+    for code in [of(";"), of("a,"), of("a=1;"), of("`${1}`;"), of("a.b;")] {
+        let used = used(|| assert!(App::start(&code, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much code"))));
+        assert!(used < 160, "{used} MB for {}", &code[..20]);
+    }
+    let nested = nested.replace('1', &format!("'{}'", of("x")));
+    assert!(used(|| drop(App::start(&nested, &Value::Null, &Nothing))) < 160);
+    // A long article is no problem, nor is a long list, and it's what it was.
+    let rows: Vec<Value> = (0..5_000).map(|n| json!({"n": n, "name": format!("row \"{n}\""), "of": [n, -1.5, null, true]})).collect();
+    let all = json!({"text": "Canada, a country. ".repeat(100_000), "rows": rows});
+    let host = Outside(all.to_string());
+    let code = "function make() { const all = JSON.parse(read('x')); return {text: all.text.length, rows: all.rows} } let state = make(); function view() { return [] }";
+    let app = App::start(code, &Value::Null, &host).unwrap().0;
+    assert_eq!(app.vars["state"], json!({"text": all["text"].as_str().unwrap().len(), "rows": rows}));
+    is("JSON.parse('{\"b\": 1, \"a\": 2, \"b\": 3}')", json!({"b": 3, "a": 2}));
+    is("let why; try { JSON.parse('[1, 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
+    is("let why; try { JSON.parse('1 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
+
+    // What it takes to keep says so too.
+    let data = json!({"what": "Call the dentist about Tuesday", "done": false});
+    assert_eq!(fos_app::size(&data), data.to_string().len());
+    let keys = |n: u32| Value::Object((0..n).map(|k| (format!("{k:x}"), json!(0))).collect());
+    for tiny in [json!(vec![0; 1 << 20]), keys(1 << 18), json!(vec![keys(1); 1 << 17])] {
+        let used = used(|| drop(tiny.clone())) as usize;
+        assert!(fos_app::size(&tiny) * 20 > used << 20, "{used}");
+    }
 }
 
 const COUNTER: &str = r#"
@@ -1210,9 +1255,9 @@ fn scripts_are_held_in() {
     assert!(ran.commands.is_empty() && ran.printed == "here\n" && ran.error.unwrap().contains("nope isn't defined"));
     assert!(run("while (true) print('x'.repeat(1000))").printed.len() < 70 << 10);
     assert!(run("while (true) {}").error.unwrap().contains("took too long"));
-    // The largest file fits in a command, and something that takes many times more room doesn't.
-    assert_eq!(run("os({do: 'file.write', path: 'a', content: 'x'.repeat(256 * 1024)})").error, None);
-    assert!(run("os({do: 'file.list', l: Array(20000).fill({a: 0})})").error.unwrap().contains("too large"));
+    // A file as large as the storage fits in a command, and something that takes many times more room doesn't.
+    assert_eq!(run("os({do: 'file.write', path: 'a', content: 'x'.repeat(8 << 20)})").error, None);
+    assert!(run("os({do: 'file.list', l: Array(40000).fill({a: 0})})").error.unwrap().contains("too large"));
     assert_eq!(fos_app::start(&json!(["éé", 1]), 5), "[\"é…");
     assert_eq!((fos_app::start(&12345, 5), fos_app::length(&12345, 5), fos_app::length(&12345, 4)), ("12345".into(), Some(5), None));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));

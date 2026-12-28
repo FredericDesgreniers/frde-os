@@ -10,7 +10,7 @@ use fos_app::{buttons, Host, Program};
 use fos_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
-/// Variables beyond `most` bytes in total are left out by size.
+/// Variables beyond `most` bytes in total are left out by size, and code beyond twice that is cut.
 pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
     if !v.is_app() {
@@ -25,23 +25,46 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Valu
             }
         }
     }
-    let mut out = json!({"variables": vars});
-    if v.code.len() > most {
-        out["code"] = format!("({} bytes, view.read with save puts it in a file)", v.code.len()).into();
-    } else {
-        out["code"] = v.code.as_str().into();
+    let mut out = json!({"code": v.code, "variables": vars});
+    if v.code.len() > most.saturating_mul(2) {
+        out["code"] = cut(&v.code, 2 * most).into();
+        out["code_cut"] = format!("this is only the start of {} bytes, view.read shows the rest, and with save it puts all of it in a file", v.code.len()).into();
     }
     if let Some(path) = v.source.as_ref().filter(|p| state.files.contains_key(*p)) {
         out["source"] = path.as_str().into();
     }
     match Program::new(&v.code, v.born, host).and_then(|p| p.view(&v.vars, host)) {
-        Ok(tree) => out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect(),
+        Ok(tree) => {
+            out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
+            // So that an agent sees when all that a page says is that something went wrong.
+            let mut said = Vec::new();
+            words(&fos_json::to_value(&tree), &mut said);
+            out["shows"] = cut(&said.join(" | "), 2000).into();
+        }
         Err(e) => out["error"] = e.into(),
     }
     if let Some(e) = &v.error {
         out["error"] = e.as_str().into();
     }
     out
+}
+
+/// What a tree says, from top to bottom.
+fn words(tree: &Value, said: &mut Vec<String>) {
+    match tree {
+        Value::Array(all) => all.iter().for_each(|v| words(v, said)),
+        Value::Object(all) if all.get("type").is_none_or(|t| t != "button") => {
+            // What a press does isn't on the page.
+            for (key, v) in all.iter().filter(|(k, _)| *k != "action") {
+                match v {
+                    Value::String(s) if ["text", "title", "label", "value", "detail", "badge"].contains(&key.as_str()) && !s.is_empty() => said.push(s.clone()),
+                    Value::Array(spans) if key == "spans" => said.extend(spans.iter().filter_map(|s| s.as_str().or(s["text"].as_str())).map(String::from)),
+                    v => words(v, said),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What changed in an app's variables, in words.

@@ -443,6 +443,10 @@ impl Erasing {
     fn has(&self, path: &str, n: u64) -> bool {
         self.0.iter().any(|(p, last)| p == path && n <= *last)
     }
+    /// Whether something about these may quote one of them.
+    fn made_from(&self, of: &[String], n: u64) -> bool {
+        self.0.iter().any(|(p, last)| n <= *last && about(of, p))
+    }
 
     /// Take what the files held out of event number `n`. True if there was something.
     fn redact(&self, n: u64, ev: &mut Event) -> bool {
@@ -450,7 +454,7 @@ impl Erasing {
             return false;
         }
         match &mut ev.body {
-            Body::FileWritten { path, content } if self.has(path, n) && !content.is_empty() => content.clear(),
+            Body::FileWritten { path, content, of, .. } if (self.has(path, n) || self.made_from(of, n)) && !content.is_empty() => content.clear(),
             Body::FileEdited { path, start, end, text } if self.has(path, n) && (*end > 0 || !text.is_empty()) => {
                 (*start, *end) = (0, 0);
                 text.clear();
@@ -461,7 +465,7 @@ impl Erasing {
             }
             // A service may repeat what it was asked, and that had what the agent read.
             Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
-            Body::EffectFinished { result, of, .. } if self.0.iter().any(|(p, last)| n <= *last && about(of, p)) => return forget_answer(result),
+            Body::EffectFinished { result, of, .. } if self.made_from(of, n) => return forget_answer(result),
             _ => return false,
         }
         true
@@ -471,7 +475,7 @@ impl Erasing {
     pub fn state(&self, s: &mut State, seq: u64) -> bool {
         let mut found = false;
         for (path, _) in self.0.iter().filter(|(_, last)| seq <= last + 1) {
-            if let Some(f) = s.files.get_mut(path).filter(|f| !f.content.is_empty()) {
+            for f in s.files.iter_mut().filter(|(p, f)| (*p == path || about(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f) {
                 f.content = "".into();
                 found = true;
             }

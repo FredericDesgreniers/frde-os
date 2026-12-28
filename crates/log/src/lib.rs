@@ -600,10 +600,14 @@ impl<D: BlockDevice> Log<D> {
     // Checkpoints.
 
     /// Write a whole snapshot at once. `extra` are the events that it includes
-    /// but that didn't fit in the live area.
+    /// but that didn't fit in the live area. If they don't fit here either, only history misses them.
     pub fn checkpoint(&mut self, snapshot: &[u8], extra: &[Vec<u8>]) -> Result<(), AppendError> {
         self.abandon_checkpoint();
-        self.start_checkpoint(extra)?;
+        let size = prologue(&self.history, extra).len() + snapshot.len();
+        let fits = blocks_for(size) + self.layout.reserve() <= self.layout.area;
+        self.start_checkpoint(if fits { extra } else { &[] })?;
+        self.writing.iter_mut().filter(|_| !fits).for_each(|w| w.seq += extra.len() as u64);
+        self.next_seq += if fits { 0 } else { extra.len() as u64 };
         self.write_checkpoint(snapshot)?;
         self.finish_checkpoint()
     }
@@ -678,7 +682,8 @@ impl<D: BlockDevice> Log<D> {
         }
         let gen = self.gen + 1;
         let mut header = Header {
-            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq: w.seq, count: 0, len: w.len as u32, chain: 0, payload_crc: w.crc, n: 0, crc: 0,
+            // How many events were carried over, so that losing them can't look like a torn write.
+            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq: w.seq, count: w.carried.len() as u32, len: w.len as u32, chain: 0, payload_crc: w.crc, n: 0, crc: 0,
         };
         let head = header.encode();
         let mut chain = header.crc;
@@ -875,6 +880,10 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
         same &= repair(dev, &layout, area, start, &rec, &mut report);
     }
 
+    // What was carried over was there before the snapshot counted.
+    if snap.header.count > 0 && at.n == 1 {
+        return Err(corrupt);
+    }
     if at.offset < layout.area {
         // A record is only written once the one before it was acknowledged,
         // so anything later than the gap proves the gap is damage.

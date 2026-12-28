@@ -12,7 +12,7 @@ const MAX_DEPTH: u32 = 1500;
 /// Bytes one call may allocate.
 const MAX_ALLOC: usize = 48 << 20;
 pub const MAX_LIST: usize = 100_000;
-pub const MAX_STR: usize = 1 << 20;
+pub const MAX_STR: usize = 8 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -104,8 +104,8 @@ pub struct Machine<'h> {
     pub random: u64,
     /// Commands the app gave during this call.
     pub commands: Vec<fos_json::Value>,
-    /// And how much memory they may take.
-    pub most_commands: (usize, usize),
+    /// And how many it may give.
+    pub most_commands: usize,
     pub given: usize,
     /// What it printed, for whoever is trying it out.
     pub printed: String,
@@ -199,7 +199,7 @@ impl<'h> Machine<'h> {
             line: 0,
             random,
             commands: vec![],
-            most_commands: (20, crate::GIVEN),
+            most_commands: 20,
             given: 0,
             printed: String::new(),
             host,

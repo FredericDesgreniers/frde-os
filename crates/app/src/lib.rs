@@ -44,6 +44,7 @@ use core::cell::RefCell;
 use fos_ui::Node;
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
+pub use lib_calls::size;
 pub use run::Host;
 pub use size::{length, start, Start};
 use core::cell::Cell;
@@ -53,22 +54,17 @@ use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
-pub const MAX_CODE: usize = 256 * 1024;
-/// Most an app's variables may take, as JSON.
-pub const MAX_DATA: usize = 128 * 1024;
 /// Most that something may take when an app gives it to others: in memory, and as
-/// JSON. The largest file fits in a command, whatever is in it.
+/// JSON. This is only so that it fits in memory: a file as large as the storage can go
+/// in a command.
 type Limit = (usize, usize);
-const COMMAND: Limit = (4 << 20, 2 << 20);
-/// Most memory for all commands of one input. An app may wait for others with these
-/// at hand, and those for others again.
-const GIVEN: usize = 4 << 20;
-const ANSWER: Limit = (4 << 20, 256 << 10);
+const GIVEN: Limit = (16 << 20, 24 << 20);
 /// Bytes that say what went wrong.
 const MAX_WHY: usize = 1000;
 /// Everything on the screen, with what its buttons do.
 const SCREEN: Limit = (24 << 20, 4 << 20);
-/// Most that the names and descriptions of an app's actions may take together.
+/// Most that the names and descriptions of an app's actions may take together. An agent sees
+/// all of them in every step.
 const MAX_ACTIONS: usize = 64 * 1024;
 /// Bytes that a word or sign in the code may take once it's read.
 const TREE: usize = 144;
@@ -83,8 +79,6 @@ const TRIAL_STEPS: u64 = 10_000_000;
 
 /// Steps for a script, which runs once.
 const SCRIPT_STEPS: u64 = 5_000_000;
-/// Commands one script may give.
-const SCRIPT_COMMANDS: usize = 200;
 
 /// The one way anything reaches an app.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
@@ -142,6 +136,8 @@ pub struct Did {
     /// The new variables, if any changed.
     pub vars: Option<Json>,
     pub commands: Vec<Json>,
+    /// About how much memory those take.
+    pub given: usize,
     /// What the function returned, for whoever asked. Only for actions and events.
     pub answer: Option<Json>,
     /// Milliseconds until the next tick, if the app has any.
@@ -252,12 +248,11 @@ impl Program {
     pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
         let birth = AtBirth(host, self.born);
         let (mut m, initial) = self.top(&birth)?;
-        let (commands, printed) = (core::mem::take(&mut m.commands), core::mem::take(&mut m.printed));
+        let (commands, given, printed) = (core::mem::take(&mut m.commands), m.given, core::mem::take(&mut m.printed));
         m.refill(STEPS);
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
-        fitting(&vars)?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { commands, every, printed, ..Default::default() }))
+        Ok((vars, Did { commands, given, every, printed, ..Default::default() }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -302,9 +297,9 @@ impl Program {
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::Refused("too much was typed for this button".into()))?;
                     // It's another command than the one that `view` gave, and maybe much longer.
-                    let command = m.value_of(&filled).and_then(|v| m.leaving(&v, COMMAND, None));
+                    let command = m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None));
                     let commands = vec![command.map_err(|e| Fault::Refused(explain(&mut m, e)))?];
-                    return Ok(Did { vars: None, commands, answer: None, every: self.every_in(&mut m), printed: String::new() });
+                    return Ok(Did { vars: None, commands, given: m.held(), answer: None, every: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).cloned(), arg)
@@ -321,7 +316,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args| m.call(&f, args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (asked || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.leaving(&returned, ANSWER, None) {
+                match m.leaving(&returned, GIVEN, None) {
                     Ok(v) => answer = Some(v),
                     Err(e) if asked => return Err(broke(&mut m, e)),
                     // Most events are nobody's question, so what comes back may be anything.
@@ -334,12 +329,11 @@ impl Program {
         if m.changed() {
             m.refill(STEPS);
             let now = m.save(&initial, Some(&self.constants)).map_err(|e| broke(&mut m, e))?;
-            fitting(&now).map_err(Fault::Broke)?;
             new = Some(now);
         }
         m.refill(STEPS);
         let printed = core::mem::take(&mut m.printed);
-        Ok(Did { vars: new, commands, answer, every: self.every_in(&mut m), printed })
+        Ok(Did { vars: new, commands, given: m.given, answer, every: self.every_in(&mut m), printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -352,7 +346,7 @@ impl Program {
 
 /// Parse code, which may be made of several files.
 fn read(code: &str) -> Result<(Rc<parse::Names>, Vec<parse::Stmt>), String> {
-    files::fits(code.len())?;
+    files::fits(code.len(), 0)?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
     let out = parse::parse(code, &mut names).map_err(|(line, why)| at(&names, line, &why))?;
@@ -379,7 +373,8 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
         Err(e) => return Ran { error: Some(e), ..Default::default() },
     };
     let mut m = Machine::new(names, host, host.now());
-    m.most_commands = (SCRIPT_COMMANDS, usize::MAX);
+    // The memory they take is all that counts.
+    m.most_commands = usize::MAX;
     m.refill(SCRIPT_STEPS);
     let error = m.program(&code).err().map(|e| explain(&mut m, e));
     let commands = if error.is_none() { core::mem::take(&mut m.commands) } else { vec![] };
@@ -417,13 +412,6 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(out)
-}
-
-fn fitting(vars: &Json) -> Result<(), String> {
-    if length(vars, MAX_DATA).is_none() {
-        return Err("the app's variables hold more than 128 KiB".into());
-    }
-    Ok(())
 }
 
 fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, String> {

@@ -1,13 +1,14 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names}, run::Host, start, MAX_CODE, MAX_WHY};
+use crate::{parse::{parse, Import, Names, MAX_MEMORY, PER_TOKEN}, run::Host, start, MAX_WHY};
 use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 
 /// Comes before each file in the whole, so that errors can say where they are.
 const MARK: &str = "//# file ";
 /// What code that isn't from a file is called there, before its folder if it has one.
 const LOOSE_IN: &str = "the code in ";
-const MAX_FILES: usize = 64;
+/// Imports inside imports. The machine's stack has to hold them.
+const MAX_DEPTH: usize = 64;
 /// Longer than any path and what comes before it.
 const MAX_NAME: usize = 200;
 /// What reading a byte of code costs, in steps.
@@ -22,13 +23,13 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
 }
 
 fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
-    fits(code.len())?;
+    fits(code.len(), 0)?;
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
         return again(code, host);
     }
-    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), size: 0, out: String::new() };
-    b.add(path, code)?;
+    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), size: (0, 0), out: String::new() };
+    b.add(path, code, 0)?;
     if b.done.len() < 2 {
         return Ok(code.into());
     }
@@ -46,9 +47,10 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
 }
 
 /// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
-pub fn fits(len: usize) -> Result<(), String> {
-    if len > MAX_CODE {
-        return Err(format!("code can have at most {} KiB, with everything it imports", MAX_CODE >> 10));
+/// `size` is how many words and signs there are, as far as that's known.
+pub fn fits(len: usize, size: usize) -> Result<(), String> {
+    if len * 5 + size * PER_TOKEN > MAX_MEMORY {
+        return Err("this is too much code for one app, with everything it imports: keep data in files, and the rest in more apps".into());
     }
     Ok(())
 }
@@ -58,13 +60,12 @@ pub fn fits(len: usize) -> Result<(), String> {
 fn again(code: &str, host: &dyn Host) -> Result<String, String> {
     host.spent(PARSING * code.len() as u64);
     let marks = marks(code);
-    // They are gone through for every import.
-    if marks.len() > MAX_FILES || marks.iter().any(|(_, file)| file.len() > MAX_NAME) {
+    if marks.iter().any(|(_, file)| file.len() > MAX_NAME) {
         return Err(format!("lines that start with {MARK:?} are only for code that was put together from files"));
     }
     let there: BTreeSet<&str> = marks.iter().map(|(_, file)| &**file).collect();
     let known = |i: &Import| {
-        let importer = marks.iter().rev().find(|(start, _)| *start < i.line).map_or("", |(_, file)| file);
+        let importer = marks[..marks.partition_point(|(start, _)| *start < i.line)].last().map_or("", |(_, file)| file);
         let importer = importer.strip_prefix(LOOSE_IN).filter(|f| f.ends_with('/')).unwrap_or(importer);
         resolve(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
     };
@@ -82,15 +83,15 @@ struct Bundle<'a> {
     done: BTreeMap<String, (usize, BTreeSet<Rc<str>>)>,
     /// Which file has a name. They share one top level, so there can be only one.
     taken: BTreeMap<Rc<str>, Rc<str>>,
-    /// How long the whole will be with every file that was read so far.
-    size: usize,
+    /// How long the whole will be with every file that was read so far, and of how many words and signs.
+    size: (usize, usize),
     out: String,
 }
 
 impl Bundle<'_> {
-    fn add(&mut self, path: &str, code: &str) -> Result<(), String> {
-        if self.done.len() >= MAX_FILES {
-            return Err(format!("an app can have at most {MAX_FILES} files"));
+    fn add(&mut self, path: &str, code: &str, depth: usize) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err(format!("files import each other over {MAX_DEPTH} deep: import some of them from an earlier one"));
         }
         let loose = path.is_empty() || path.ends_with('/');
         let called: &Rc<str> = &match path {
@@ -99,14 +100,17 @@ impl Bundle<'_> {
             file => file.into(),
         };
         // Before it's read and what it imports is too, because all of that is held at once.
-        self.size += MARK.len() + called.len() + code.len() + 2;
-        fits(self.size)?;
+        self.size.0 += MARK.len() + called.len() + code.len() + 2;
+        fits(self.size.0, self.size.1)?;
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
         parse(code, &mut names).map_err(|(line, why)| match loose {
             true => format!("line {line}: {why}"),
             false => format!("{path} line {line}: {why}"),
         })?;
+        // Every name in it is held until all are read.
+        self.size.1 += names.size;
+        fits(self.size.0, self.size.1)?;
         for (name, _) in &names.declares {
             if let Some(other) = self.taken.insert(name.clone(), called.clone()).filter(|o| o != called) {
                 return Err(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one"));
@@ -115,11 +119,13 @@ impl Bundle<'_> {
         // Known before its imports are read, so files may import each other.
         let exports = names.declares.iter().filter(|(_, exported)| *exported).map(|(name, _)| name.clone()).collect();
         self.done.insert(path.into(), (names.declares.len(), exports));
-        for i in &names.imports {
+        let imports = core::mem::take(&mut names.imports);
+        drop(names);
+        for i in &imports {
             let place = format!("{called} line {}", i.line);
             let (from, code) = self.find(path, &i.from).map_err(|why| format!("{place}: {why}"))?;
             if let Some(code) = code {
-                self.add(&from, &code)?;
+                self.add(&from, &code, depth + 1)?;
             }
             for name in &i.names {
                 if !self.done[&from].1.contains(name) {

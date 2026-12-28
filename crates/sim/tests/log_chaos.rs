@@ -4,12 +4,15 @@ use fos_sim::{disk::SimDisk, Rng};
 
 const BLOCKS: u64 = 128; // 15-block areas, so checkpoints happen constantly
 
-/// Reference state: the full list of events. The snapshot is that list.
+/// An event of this size alone is more than an area holds, and is the same byte again and again.
+const LARGE: usize = 70_000;
+/// Reference state: the full list of events. The snapshot is that list. It says
+/// in short what a large event is, as real state is smaller than what led to it.
 fn encode(events: &[Vec<u8>]) -> Vec<u8> {
     let mut out = vec![];
     for e in events {
         out.extend((e.len() as u32).to_le_bytes());
-        out.extend(e);
+        out.extend(if e.len() == LARGE { &e[..1] } else { e });
     }
     out
 }
@@ -17,8 +20,9 @@ fn decode(mut b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![];
     while !b.is_empty() {
         let n = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
-        out.push(b[4..4 + n].to_vec());
-        b = &b[4 + n..];
+        let kept = if n == LARGE { 1 } else { n };
+        out.push(if n == LARGE { vec![b[4]; n] } else { b[4..4 + n].to_vec() });
+        b = &b[4 + kept..];
     }
     out
 }
@@ -109,7 +113,11 @@ fn workload(disk: SimDisk, seed: u64, steps: u64) -> Run {
     run.formatted = true;
     let mut frozen: Vec<u8> = vec![];
     for _ in 0..steps {
-        let batch: Vec<_> = (0..1 + rng.below(3)).map(|_| random_event(&mut rng)).collect();
+        let mut batch: Vec<_> = (0..1 + rng.below(3)).map(|_| random_event(&mut rng)).collect();
+        let large = seed % 5 == 4 && rng.below(20) == 0;
+        if large {
+            batch[0] = vec![rng.next() as u8; LARGE];
+        }
         let mut r = log.append(&batch);
         if r == Err(AppendError::Full) {
             // Keep the reference state small enough to fit in one area.
@@ -123,9 +131,9 @@ fn workload(disk: SimDisk, seed: u64, steps: u64) -> Run {
                     break;
                 }
             }
-            run.gaps |= log.unarchived().is_some() || log.history().pending();
-            r = if rng.below(2) == 0 {
-                // What didn't fit goes along with the snapshot.
+            run.gaps |= large || log.unarchived().is_some() || log.history().pending();
+            r = if large || rng.below(2) == 0 {
+                // What didn't fit goes along with the snapshot, or is only in its state.
                 let mut all = run.acked.clone();
                 all.extend(batch.iter().cloned());
                 log.checkpoint(&encode(&all), &batch).map(|_| 0)
@@ -237,8 +245,33 @@ fn check_history(log: &mut Log<SimDisk>, all: &[Vec<u8>], whole: bool, what: &st
     }
 }
 
+/// What the areas hold is what happened, and what is missing between them is said.
+fn check_areas(log: &mut Log<SimDisk>, all: &[Vec<u8>], what: &str) -> bool {
+    let (mut seen, mut gap, mut gaps) = (None, false, false);
+    for mut at in log.unarchived().into_iter().chain([log.live()]) {
+        while let Some(p) = log.read(&mut at).unwrap() {
+            match p {
+                Piece::Snapshot { seq, bytes } => {
+                    assert!(gap || seen.is_none_or(|n| seq <= n), "{what}: a gap before event {seq} that nobody hears of");
+                    assert!(decode(&bytes) == all[..seq as usize - 1], "{what}: snapshot");
+                    seen = Some(seq);
+                }
+                Piece::Events { first, events } => {
+                    assert!(events[..] == all[first as usize - 1..][..events.len()], "{what}: area");
+                    seen = Some(first + events.len() as u64);
+                }
+                Piece::Damaged => (gap, gaps) = (true, true),
+            }
+        }
+    }
+    assert_eq!((seen, log.next_seq()), (Some(all.len() as u64 + 1), all.len() as u64 + 1), "{what}: numbers go on");
+    gaps
+}
+
 fn crash_at_every_op(seeds: std::ops::Range<u64>) {
     let (mut crashes, mut whole) = (0, 0);
+    // Crashes while more was saved than an area holds: it's gone, it's there, and it was there before with its gap in sight.
+    let mut large = [0; 3];
     for seed in seeds {
         let total = workload(SimDisk::new(BLOCKS, seed), seed, 60).disk.ops;
         for at in 0..total {
@@ -262,6 +295,11 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
                     check(&got, &run, &what);
                     assert!(o.log.history().through() >= run.archived, "{what}: history went back");
                     check_history(&mut o.log, &got, !run.gaps, &what);
+                    let gap = check_areas(&mut o.log, &got, &what);
+                    if run.in_flight.iter().any(|e| e.len() == LARGE) {
+                        large[(got.len() > run.acked.len()) as usize] += 1;
+                    }
+                    large[2] += (gap && got.iter().any(|e| e.len() == LARGE)) as u64;
                     // It must still be usable, and what it recovered must be stable.
                     archive(&mut o.log, &mut Rng::new(at)).unwrap();
                     got.push(b"after".to_vec());
@@ -272,6 +310,7 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
                     let mut again = Log::open(o.log.into_device()).unwrap();
                     assert!(recovered(&again) == got, "{what}: unstable");
                     check_history(&mut again.log, &got, !run.gaps, &what);
+                    check_areas(&mut again.log, &got, &what);
                 }
                 Err((OpenError::Blank, _)) if !run.formatted => {}
                 // A garbage sector can land on the header of a device being formatted.
@@ -282,7 +321,8 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
             whole += !run.gaps as u64;
         }
     }
-    println!("{crashes} crashes, {whole} of them without gaps");
+    println!("{crashes} crashes, {whole} of them without gaps, {large:?} around a large batch");
+    assert!(large.iter().all(|n| *n > 0), "{large:?}");
     assert!(crashes > 500 && whole > crashes / 2);
 }
 #[test] fn crash_at_every_op_a() { crash_at_every_op(0..25) }

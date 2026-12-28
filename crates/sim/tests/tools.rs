@@ -6,6 +6,10 @@ use fos_harness::*;
 use fos_sim::disk::SimDisk;
 use fos_json::{json, Value};
 
+/// What a large file and many apps are here. Nothing but storage limits either.
+const LARGE: usize = 256 * 1024;
+const MANY: usize = 64;
+
 struct Desk {
     rt: Runtime<SimDisk>,
     call: Start,
@@ -105,31 +109,30 @@ fn a_long_file_is_read_in_parts() {
     let long: String = (1..=5000).map(|n| format!("line {n} é\n")).collect();
     let wide = "é".repeat(20_000);
     let mut d = Desk::new(&[("long", &long), ("wide", &wide), ("short", "a\nb\nc"), ("empty", "")]);
-    // Follow what each part says about the next one, and nothing is missing.
-    for (path, whole) in [("long", &long), ("wide", &format!("{wide}\n"))] {
-        let (mut got, mut next) = (String::new(), json!({}));
-        for _ in 0..20 {
-            next["do"] = "file.read".into();
-            next["path"] = path.into();
-            let said = d.give(next.clone());
+    // Go on where each part ends, and nothing is missing.
+    for (path, whole) in [("long", &long), ("wide", &wide)] {
+        let (mut got, all) = (String::new(), whole.chars().count());
+        while got.chars().count() < all {
+            let from = got.chars().count();
+            let said = d.give(json!({"do": "file.read", "path": path, "from": from}));
             let (head, text) = said.split_once('\n').unwrap();
-            assert!(head.starts_with(path) && head.ends_with(" contains:") && said.len() < 17 << 10, "{head}");
-            // A line that is cut ends where the next part begins.
-            let cut = head.contains("\"skip\"");
+            let to = from + text.chars().count();
+            assert!(to > from && said.len() < 70_000, "{head}");
+            let place = if text == whole { String::new() } else { format!(" characters {from} to {to} of {all}") };
+            assert_eq!(head, format!("{path} contains{place}:"));
             got += text;
-            let Some((_, more)) = head.split_once("go on with ") else { break };
-            assert!(cut == (path == "wide"), "{head}");
-            next = fos_json::from_str(&format!("{{{}}}", more.strip_suffix(") contains:").unwrap())).unwrap();
         }
         assert!(got == *whole, "{path}: {} of {}", got.len(), whole.len());
     }
     assert_eq!(d.give(json!({"do": "file.read", "path": "short"})), "short contains:\na\nb\nc");
     assert_eq!(d.give(json!({"do": "file.read", "path": "empty"})), "empty contains:\n");
-    let part = d.give(json!({"do": "file.read", "path": "short", "from": 2, "lines": 1}));
-    assert_eq!(part, "short (lines 2 to 2 of 3, go on with \"from\": 3) contains:\nb\n");
-    assert!(d.give(json!({"do": "file.read", "path": "short", "from": 9})).contains("only 3 lines"));
-    // Asking for nothing still gets on.
-    assert!(d.give(json!({"do": "file.read", "path": "short", "lines": 0})).contains("go on with \"from\": 2) contains:\na\n"));
+    // Errors name lines, so a part can start at one.
+    let line = d.give(json!({"do": "file.read", "path": "long", "line": 4321, "length": 12}));
+    assert!(line.starts_with("long contains characters ") && line.ends_with(":\nline 4321 é\n"), "{line}");
+    assert_eq!(d.give(json!({"do": "file.read", "path": "short", "line": 1, "length": 1})), "short contains characters 0 to 1 of 5:\na");
+    for past in [json!({"do": "file.read", "path": "short", "from": 9}), json!({"do": "file.read", "path": "short", "line": 9})] {
+        assert!(d.give(past).ends_with(" of 5:\n"));
+    }
 }
 
 #[test]
@@ -176,8 +179,8 @@ fn what_it_did_stays_within_reach() {
     assert!(old["more"].is_string() && old["result"].as_str().unwrap().len() < 300, "{old}");
     assert!(new["more"].is_null() && new["result"].as_str().unwrap().contains("some words"));
     let n = old["n"].clone();
-    let again = d.give(json!({"do": "result.read", "n": n, "from": 2, "lines": 1}));
-    assert!(again.starts_with("Result 2 (lines 2 to 2 of 1302") && again.ends_with(":\nfirst\n"), "{again}");
+    let again = d.give(json!({"do": "result.read", "n": n, "line": 2, "length": 6}));
+    assert!(again.starts_with("Result 2 characters ") && again.ends_with(":\nfirst\n"), "{again}");
     assert!(d.give(json!({"do": "result.read", "n": n, "text": "FIRST"})).contains("2: first"));
     assert!(d.give(json!({"do": "result.read", "n": 99})).contains("there are results 1 to"));
 
@@ -187,10 +190,11 @@ fn what_it_did_stays_within_reach() {
     }
     assert!(d.call.request.to_string().len() < 90_000);
     let t = d.rt.state().turns.values().next().unwrap();
-    assert!(t.gone > 0 && d.call.request["results"].as_array().unwrap().last().unwrap()["n"] == t.gone + t.feedback.len() as u64);
-    // More than fits in one answer isn't dropped in silence.
-    let many = vec![json!({"do": "file.list"}); MAX_COMMANDS + 1];
-    assert!(d.step(json!(many)).last().unwrap()["result"].as_str().unwrap().contains("Only the first"));
+    assert!(t.feedback.iter().map(|f| f.text.len()).sum::<usize>() < 200_000 && t.feedback.iter().any(|f| f.text.contains("made way")));
+    assert!(d.call.request["results"].as_array().unwrap().last().unwrap()["n"] == t.gone + t.feedback.len() as u64);
+    // However many commands there are, all of them are run.
+    d.step(json!((0..500).map(|n| json!({"do": "file.write", "path": "last", "content": n.to_string()})).collect::<Vec<_>>()));
+    assert_eq!(d.file("last"), "499");
 }
 
 const MAIN: &str = "import {step} from \"./step.js\";\nlet state = {n: 0};\nfunction key(k) { state.n = step(state.n); print(\"now\", state.n) }\nfunction view() { return [{type: \"text\", text: `At ${state.n}`}, {type: \"button\", label: \"Back\", action: () => { state.n = 0 }}] }";
@@ -397,8 +401,8 @@ fn erasing_a_file_takes_every_quote_along() {
     // Every way to quote one, by itself, so that no other hides a miss.
     let long = " ".repeat(300);
     let ways = json!([
-        [{"do": "file.read", "path": "diary", "from": 1, "lines": 1}, {"do": "result.read", "n": 1}],
-        [{"do": "file.find", "text": "dear"}, {"do": "result.read", "n": 1, "text": "dear"}, {"do": "result.read", "n": 1, "from": 2, "skip": 9}],
+        [{"do": "file.read", "path": "diary", "line": 1, "length": 10}, {"do": "result.read", "n": 1}],
+        [{"do": "file.find", "text": "dear"}, {"do": "result.read", "n": 1, "text": "dear"}, {"do": "result.read", "n": 1, "from": 9}],
         [{"do": "file.edit", "path": "diary", "old": "nope", "new": "xyzzy2"}],
         [{"do": "file.write", "path": "diary", "content": "xyzzy3"}, {"do": "file.move", "path": "diary", "to": "diary"}],
         [{"do": "run", "code": "print(read('diary'))"}],
@@ -755,6 +759,78 @@ fn what_apps_say_may_have_words_of_files() {
     }
 }
 
+/// Long answers are kept as files. One that may repeat what a file said goes when that is erased.
+#[test]
+fn long_answers_leave_with_the_file() {
+    let app = "const actions = {say: {about: 'say it', run(w) { return (w.what + 'zy').repeat(10000) }}}; function view() { return ['x'] }";
+    let web = json!({"do": "run", "code": "os({do: 'web.request', url: 'https://a.b/?q=' + read('diary').slice(5, 8)})"});
+    for (what, command) in [("app", json!({"do": "app.run", "name": "A", "action": "say", "with": {"what": "xyz"}})), ("web", web)] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy"), ("other", "qqq")]);
+        d.step(json!([{"do": "view.save", "name": "A", "code": app}, {"do": "file.read", "path": "diary"}]));
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [command]}).to_string())).unwrap();
+        let mut now = 1000;
+        for s in d.rt.pump(now).unwrap() {
+            match s.kind {
+                EffectKind::Web(_) => d.rt.effect_done(now, s.id, EffectResult::Answer { status: 200, body: "no xyzzy here. ".repeat(4000), truncated: false }).unwrap(),
+                _ => d.call = s,
+            }
+        }
+        let kept = |d: &Desk| d.rt.state().files.iter().filter(|(p, f)| p.starts_with("web/") && f.content.contains("xyzzy")).count();
+        assert_eq!(kept(&d), 1, "{what}: {:?}", d.rt.state().files.keys());
+        let erase = |d: &mut Desk, path: &str| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: path.into() }).unwrap(), Outcome::Done(_)));
+        erase(&mut d, "other");
+        assert_eq!(kept(&d), 1, "{what}: that file had nothing to do with it");
+        erase(&mut d, "diary");
+        assert_eq!(kept(&d), 0, "{what}");
+        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            now += 10;
+            assert!(now < 2_000_000, "erasing never ends");
+            drop(d.rt.pump(now).unwrap());
+        }
+        assert!(!d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+    }
+}
+
+/// All places that a search finds can be seen, some at a time.
+#[test]
+fn a_search_goes_on() {
+    let many: String = (0..250).map(|n| format!("needle {n}.\n")).collect();
+    let mut d = Desk::new(&[("in/a", &many), ("in/b", &many)]);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut from = 0;
+    for asked in 1.. {
+        let said = d.give(json!({"do": "file.find", "text": "needle", "path": "in", "from": from}));
+        assert!(said.starts_with("Found \"needle\" in 500 lines of 2 files"), "{said:.200}");
+        for line in said.lines().skip(1) {
+            assert!(seen.insert(line.to_string()), "twice: {line}");
+        }
+        let Some((_, rest)) = said.lines().next().unwrap().split_once("the rest is from ") else { break };
+        from = rest.split(' ').next().unwrap().parse().unwrap();
+        assert!(from == seen.len() && asked < 10, "{said:.200}");
+    }
+    assert_eq!(seen.len(), 500);
+    assert!(seen.contains("in/a:1: needle 0.") && seen.contains("in/b:250: needle 249."));
+}
+
+/// Apps can have others give commands too, and all of them wait in memory for the last.
+#[test]
+fn apps_in_a_row_fit_in_memory() {
+    for (row, fits) in [(3, true), (5, false)] {
+        let mut d = Desk::new(&[]);
+        for n in 1..=row {
+            let then = if n == row { "os({do: 'theme.set', name: 'light'})".into() } else { format!("os({{do: 'app.key', name: 'A{}', key: 'a'}})", n + 1) };
+            let code = format!("function key() {{ {then}; os({{do: 'file.list', l: Array(14).fill('x'.repeat(1000000))}}) }} function view() {{ return ['x'] }}");
+            let said = d.give(json!({"do": "view.save", "name": format!("A{n}"), "code": code}));
+            assert!(!said.contains("rejected"), "{said}");
+        }
+        let before = d.rt.state().theme.clone();
+        d.step(json!([{"do": "app.key", "name": "A1", "key": "a"}]));
+        assert_eq!(d.rt.state().theme != before, fits, "{row}");
+        println!("{row}: {:?}", d.cost);
+        assert!(d.cost.1 < 130, "{row}: {} MB", d.cost.1);
+    }
+}
+
 /// The service of the model may say what is wrong with what it was asked, in its words.
 #[test]
 fn errors_of_the_service_leave_with_the_file() {
@@ -801,7 +877,7 @@ fn errors_of_the_service_leave_with_the_file() {
 /// A step ends in reasonable time and memory, whatever the model asks for.
 #[test]
 fn no_step_takes_forever() {
-    let a = "a".repeat(MAX_FILE);
+    let a = "a".repeat(LARGE);
     let functions: String = (0..12_000).map(|n| format!("function f{n}() {{}}\n")).collect();
     let app = format!("{functions}function tick() {{}}\nfunction view() {{ return [] }}");
     let edit = |new: &str, all: bool| json!({"do": "file.edit", "path": "a", "old": "a", "new": new, "all": all});
@@ -882,7 +958,7 @@ fn no_step_takes_forever() {
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
     const { assert!((MAX_WORK + LAST_WORK) * cost::STEP < 15_000_000_000) };
     for (what, commands) in steps.into_iter().chain(more) {
-        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
+        let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(LARGE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
         d.step(json!(commands));
@@ -923,10 +999,10 @@ fn crowded_answers_are_small() {
     let nested = (0..115).fold(json!(vec![0; 60_000]), |a, _| json!({"code": "x".repeat(241), "a": a}));
     let empty = json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 15_000]});
     for (command, says) in [
-        (json!({"do": "file.list", "l": vec![json!({"": 0}); 200_000]}), "too many parts"),
-        (json!({"do": "file.list", "l": vec![json!([0]); 200_000]}), "too many parts"),
+        (json!({"do": "file.list", "l": vec![json!({"": 0}); 200_000]}), "too much in it at once"),
+        (json!({"do": "file.list", "l": vec![json!([0]); 200_000]}), "The top has 0 files"),
         (json!({"do": "app.set", "name": "S", "values": {(".".repeat(1_900_000)): 1}}), "too long for a place"),
-        (empty, "at most 60 inputs"),
+        (empty, "an input has a key"),
         (json!({"do": "theme.set", "name": "dark", "l": nested}), "dark"),
     ] {
         let mut d = Desk::new(&[]);
@@ -982,12 +1058,12 @@ fn finding_names_in_code_is_paid_for() {
 /// out runs them, so with many requests at once some wait a little.
 #[test]
 fn asking_is_paid_for() {
-    // As slow as an app may be, with as much code as it may have.
-    let code = &format!("{}//{}", "const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }", "x".repeat(200_000));
+    // As slow as an app may be, and as large as so many can be on this disk.
+    let code = &format!("{}//{}", "const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }", "x".repeat(10_000));
     let mut d = Desk::with(&[("a.js", code)], 131_072);
-    while d.rt.state().views.len() < MAX_VIEWS {
+    while d.rt.state().views.len() < MANY {
         let n = d.rt.state().views.len();
-        d.step(json!((n..MAX_VIEWS.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
+        d.step(json!((n..MANY.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
     d.step(json!([{"do": "view.open", "name": "v1"}]));
     for _ in 0..7 {
@@ -1009,7 +1085,7 @@ fn asking_is_paid_for() {
     assert!(d.counted > MAX_WORK && d.counted < MAX_WORK + 5_000_000, "{}", d.counted);
     assert!(asked.len() >= 7, "{} requests", asked.len());
     for a in &asked {
-        assert_eq!(a.request["actions"].as_object().unwrap().len(), MAX_VIEWS);
+        assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY);
         assert_eq!(a.request["actions"]["v3"]["a"], "does it");
         assert!(a.request["open_app"]["code"].is_string());
     }
@@ -1021,9 +1097,9 @@ fn asking_is_paid_for() {
 fn busy_apps_hold_nobody_up() {
     let code = "let state = {n: 0, t: 0}; function burn() { for (let i = 0; i < 150000; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
     let mut d = Desk::new(&[("a.js", code)]);
-    while d.rt.state().views.len() < MAX_VIEWS {
+    while d.rt.state().views.len() < MANY {
         let n = d.rt.state().views.len();
-        d.step(json!((n..MAX_VIEWS.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+        d.step(json!((n..MANY.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
     let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
     d.rt.effect_done(1000, d.call.id, ended()).unwrap();
@@ -1195,7 +1271,7 @@ fn changing_files_hold_nobody_up() {
 /// A box without a label is called by the text in it. That can be megabytes, for each box.
 #[test]
 fn large_boxes_have_short_names() {
-    let code = "const t = 'x'.repeat(3900); function view() { let all = []; for (let i = 0; i < 900; i++) all.push(t); let box = {type: 'box', children: all}; for (let i = 0; i < 10; i++) box = {type: 'box', action: () => 1, children: [box]}; return box }";
+    let code = "const t = 'x'.repeat(3900); function view() { let all = []; for (let i = 0; i < 120; i++) all.push(t); let box = {type: 'box', children: all}; for (let i = 0; i < 10; i++) box = {type: 'box', action: () => 1, children: [box]}; return box }";
     let mut d = Desk::new(&[]);
     let saved = d.step(json!([{"do": "view.save", "name": "R", "code": code}, {"do": "view.open", "name": "R"}]));
     let app = &d.call.request["open_app"];
@@ -1363,9 +1439,11 @@ fn scripts_in_one_step_are_limited() {
 #[test]
 fn no_step_writes_too_much() {
     let mut d = Desk::new(&[]);
-    let code = "const a = 'a'.repeat(250000), b = 'b'.repeat(250000); for (let i = 0; i < 190; i++) os({do: 'file.write', path: 'f', content: i % 2 ? a : b})";
-    let said = d.give(json!({"do": "run", "code": code}));
-    assert!(said.contains("too much at once") && d.file("f").len() == 250_000, "{said}");
+    let code = "const a = 'a'.repeat(1000000), b = 'b'.repeat(1000000); for (let i = 0; i < 14; i++) os({do: 'file.write', path: 'f', content: i % 2 ? a : b})";
+    let said = d.step(json!(vec![json!({"do": "run", "code": code}); 4]));
+    let refused = |n: usize| said[n]["result"].as_str().unwrap().contains("too much at once");
+    assert!(!refused(0) && !refused(1) && refused(2) && refused(3) && d.file("f").len() == 1_000_000, "{said:?}");
+    assert!(d.cost.1 < 200, "{} MB", d.cost.1);
     let seen = d.step(json!([{"do": "file.write", "path": "g", "content": "g"}]));
     assert!(!seen[0]["result"].as_str().unwrap().contains("rejected"), "{seen:?}");
     assert_eq!(&*d.restart().state().files["g"].content, "g");
@@ -1391,10 +1469,10 @@ fn actions_can_be_tried_out() {
 
 /// Files may be larger than one record of the log's history, and still come back.
 #[test]
-fn the_largest_file_has_a_past() {
-    let big: String = (0..).map(|n| format!("{n} ")).scan(0, |all, s| { *all += s.len(); (*all <= MAX_FILE).then_some(s) }).collect();
+fn a_large_file_has_a_past() {
+    let big: String = (0..).map(|n| format!("{n} ")).scan(0, |all, s| { *all += s.len(); (*all <= LARGE).then_some(s) }).collect();
     let mut d = Desk::new(&[("big", &big)]);
-    assert!(big.len() > MAX_FILE - 10);
+    assert!(big.len() > LARGE - 10);
     let event = d.rt.state().events;
     d.give(json!({"do": "file.delete", "path": "big"}));
     for n in 0..300u64 {

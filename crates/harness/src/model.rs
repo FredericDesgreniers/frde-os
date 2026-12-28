@@ -7,15 +7,16 @@ use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
 const PREVIEW: usize = 400;
+/// Memory that reading a reply may take. Far more than a model can write in one.
+const MAX_REPLY: usize = 64 << 20;
 /// Files to show the model. Of more, those that changed last.
 const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
 pub(crate) const MAX_TREE: usize = 16 * 1024;
 
-/// Bytes of one result to show, and of all that are shown in full. The rest
-/// are shortened, and then only counted: `result.read` has them.
-const RESULT: usize = crate::tools::PAGE + 1024;
-const RESULTS: usize = 48 << 10;
+/// Bytes of all results that are shown in full, apart from the last one. The rest are
+/// shortened, and then only counted: `result.read` has them.
+const RESULTS: usize = 64 << 10;
 const SHORT: usize = 200;
 const SHORTENED: usize = 60;
 
@@ -42,8 +43,8 @@ fn results(t: &Turn) -> Vec<Value> {
     let mut out = Vec::new();
     for (i, f) in t.feedback.iter().enumerate().rev() {
         let n = t.gone + 1 + i as u64;
-        let size = f.text.len().min(RESULT);
-        let most = if size <= room { RESULT } else { SHORT };
+        let size = f.text.len();
+        let most = if size <= room || out.is_empty() { usize::MAX } else { SHORT };
         // Once one didn't fit, older ones are short too, so that it's clear where it ends.
         room = room.saturating_sub(size);
         if most == SHORT {
@@ -61,6 +62,9 @@ fn results(t: &Turn) -> Vec<Value> {
             row["more"] = format!("this is only the start of {} bytes: result.read has the rest", f.text.len()).into();
         }
         out.push(row);
+    }
+    if t.gone > 0 {
+        out.push(json!({"result": format!("{} earlier results made way for later ones", t.gone)}));
     }
     out.reverse();
     out
@@ -105,13 +109,22 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
         "open_view": open_view,
         "open_app": app,
-        "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
+        "open_view_tree": tree.map(|t| match t.to_string().len() {
+            0..=MAX_TREE => t,
+            n => alloc::format!("({n} bytes, view.read shows them)").into(),
+        }),
         "theme": state.theme,
         "tour": state.tour.map(|t| t.says(state, open_view).0),
         "online": state.network.is_some(),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
-            .map(|(id, e)| json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(e.kind) }})).collect::<Vec<_>>(),
+            .map(|(id, e)| {
+                let mut kind = e.kind.clone();
+                if let EffectKind::Web(w) = &mut kind {
+                    w.body = cut(&w.body, 1000);
+                }
+                json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(kind) }})
+            }).collect::<Vec<_>>(),
         "now": state.now,
     });
     if state.screens.len() > 1 {
@@ -127,18 +140,10 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         (Some(a), Some(b)) if a < b => &text[a..=b],
         _ => return Err("the reply wasn't a JSON object".into()),
     };
-    let (mut inside, mut escaped, mut parts) = (false, false, 0);
-    for c in body.bytes() {
-        match c {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = inside,
-            b'"' => inside = !inside,
-            b'{' | b'[' if !inside => parts += 1,
-            _ => {}
-        }
-    }
-    if parts > MAX_PARTS {
-        return Err("the reply has too many parts. Large data belongs in a file, or let a script make it".into());
+    // A few bytes can take a hundred times as many once they're read.
+    let memory: usize = body.bytes().map(|b| match b { b'{' => 700, b':' => 120, b',' | b'[' => 80, _ => 1 }).sum();
+    if memory > MAX_REPLY {
+        return Err("the reply had too much in it at once: give the rest in a next one".into());
     }
     // Only where, because the error itself quotes the reply, and that may quote a file.
     let wrong = |e: fos_json::Error| {
