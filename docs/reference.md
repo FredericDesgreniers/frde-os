@@ -307,10 +307,14 @@ will be familiar.
   colours for code whose language is named, and line numbers for ```` ```diff ````. What isn't finished yet
   shows as far as it goes.
 - **A page that grows at its end**, such as a conversation, has `follow` on the box around everything, with
-  a name for what it shows. It begins at the end and stays there, unless someone scrolled up.
+  a name for what it shows. It begins at the end and stays there, unless someone scrolled up. After a look at
+  another page of the app, it's where it was. A child with `"begin": true` is where it opens when that one appears.
 - **The last child of that box can be its `foot`**, with `"foot": true`. It stays in sight at the bottom while
   the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end, and so does a round button
   above it that comes when someone reads further up. What the agent says shows above it too, so nothing moves.
+- **A press counts only if nothing around it changed meanwhile**, but for numbers, because an app's button
+  may be for something else by then. With a `key` next to its `action`, an app says that it always does the same,
+  and then a press counts whatever else moves.
 - A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
@@ -508,9 +512,11 @@ t3 pair                                    # on the computer that runs T3 Code. 
 A running system sees it at once: `/install Threads`, or ask for it. More computers can be added the
 same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` removes one.
 
-- What it does: read, search, send, queue, steer and stop, approve and answer, look at changes, start
+- What it does: read, search, send, queue, steer, stop and go on, approve, refuse with what to do instead, answer, look at changes,
+  reply to an answer or fork from it, go back to before a message, also with the files if the thread has a copy of its own, start
   threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
-  may do, plan first, and pin, settle, snooze, archive and rename.
+  may do, plan first, and pin, settle, snooze, archive, rename and delete.
+- After a stop, messages that wait stay where they are until you press Go on.
 - When a thread needs you or is done while you're elsewhere, it says so above the pill. That can be turned off.
 - The system's own agent can do the same through the actions of the app: `what are my threads doing?`,
   `tell the login thread to add a test`.
@@ -526,7 +532,8 @@ same way. `./os connect t3` lists them, and `./os connect t3 forget <name>` remo
   conversation, and gets the rest when you ask for it.
 - It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
   says so, and skips what it doesn't know.
-- Not there: pictures and other attachments, the terminal, the browser preview, voice, and adding projects.
+- Not there: pictures and other attachments, the terminal, the browser preview, voice, adding projects,
+  moving a thread to another one, and finding words within one thread other than by searching all.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.
 

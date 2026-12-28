@@ -255,6 +255,8 @@ pub struct Shell {
     left_at: Vec<(Page, i32)>,
     /// Where this page was scrolled to before it became one that is read from its end.
     listed: i32,
+    /// Where someone was in such a page when it gave way to another one, if that wasn't its end.
+    read_at: Option<(String, i32)>,
     /// What was pressed on it last, until that changed something.
     tapped_at: Option<Rect>,
     /// Someone pressed something and did nothing since. An input that asks for it gets the focus when it
@@ -367,6 +369,7 @@ impl Shell {
             caret_ms: 0,
             scroll: Ease::default(),
             listed: 0,
+            read_at: None,
             tapped_at: None,
             came: false,
             pull: Ease::default(),
@@ -501,7 +504,7 @@ impl Shell {
             // Going back, it's as someone left it.
             let was = self.left_at.iter().find(|(p, _)| back && *p == page).map_or(0, |(_, at)| *at);
             self.scroll = Ease::rest(was);
-            (self.listed, self.tapped_at) = (0, None);
+            (self.listed, self.read_at, self.tapped_at) = (0, None, None);
         }
         self.welcomed |= page == Page::About;
         self.page = page;
@@ -1493,21 +1496,29 @@ impl Shell {
 
     /// Whoever is at the end of a page that is read from there, such as a conversation, stays
     /// there when it grows. Whoever reads further up stays where they are.
-    fn follow(&mut self, old: &Node, at_end: bool) {
+    fn follow(&mut self, old: &Node, at_end: bool, began: Option<i32>) {
         let about = |n: &Node| if let Node::Frame(f) = n { f.follow.clone() } else { String::new() };
         let (was, is, end) = (if self.scene_page == self.page { about(old) } else { String::new() }, about(&self.tree), self.ends_page());
         let tapped = if *old == self.tree { None } else { self.tapped_at.take() };
         if was != is {
             if was.is_empty() {
                 self.listed = self.scroll.target();
+            } else {
+                // Whoever read further up comes back to there, such as after a look at what changed.
+                self.read_at = (!at_end).then(|| (was, self.scroll.target()));
             }
-            self.scroll = Ease::rest(if is.is_empty() { self.listed } else { end });
-        } else if !is.is_empty() && at_end {
+            let read = self.read_at.as_ref().filter(|(about, _)| *about == is).map(|(_, y)| *y);
+            self.scroll = Ease::rest(if is.is_empty() { self.listed } else { read.unwrap_or(end) });
+        } else if !is.is_empty() && at_end && began.is_none() {
             // What someone just opened doesn't run away from under their hand.
             let stays = tapped.is_some_and(|r| self.scene.hits.iter().any(|h| (h.rect.x, h.rect.y) == (r.x, r.y)));
             if !stays {
                 self.scroll.aim(end);
             }
+        }
+        // It comes a moment after the rest of its page.
+        if let Some(y) = self.scene.begins.filter(|_| began.is_none()) {
+            self.scroll = Ease::rest((y - RING).clamp(0, end.max(0)));
         }
     }
 
@@ -1797,9 +1808,10 @@ impl Shell {
             self.touched.clear();
         }
         self.notice_changes(&old, state);
-        self.follow(&old, at_end);
+        self.follow(&old, at_end, old_scene.begins);
         self.scene_page = self.page.clone();
         self.keep_in_reach();
+        self.press_goes_along();
         self.look_under();
     }
 

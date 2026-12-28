@@ -183,11 +183,16 @@ fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
     let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
     let kids = lines.into_iter().map(|l| {
         let fill = match l.mark {
-            '+' => "good/8",
-            '-' => "bad/8",
+            '+' => "good",
+            '-' => "bad",
             _ => "",
         };
-        let mut parts = vec![];
+        // Which lines they are is quicker to see at the edge than by a colour behind the words.
+        let mut edge = Frame { place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
+        if !fill.is_empty() {
+            edge.fill = Fill(vec![fill.into()]);
+        }
+        let mut parts = vec![frame(edge, vec![])];
         if l.mark == '@' {
             let about: String = l.text.iter().map(|s| s.text.as_str()).collect();
             parts.push(wide(code(format!("… {about}"), "muted")));
@@ -202,11 +207,11 @@ fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
             parts.push(mark);
             parts.push(wide(spans(l.text, Text { mono: true, ..Default::default() })));
         }
-        let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![fill.into()]) };
-        let above = if l.mark == '@' { 6 } else { 1 };
-        frame(Frame { flow: Flow::Row, gap: Gap(8, 8), align: Some(Align::Start), pad: Pad([above, 12, above, 12]), fill, ..Default::default() }, parts)
+        let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![format!("{fill}/4")]) };
+        let above = if l.mark == '@' { 6 } else { 0 };
+        frame(Frame { flow: Flow::Row, gap: Gap(8, 8), align: Some(Align::Start), pad: Pad([above, 12, above, 0]), fill, ..Default::default() }, parts)
     });
-    frame(Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([6, 0, 6, 0]), ..Default::default() }, kids.collect())
+    frame(Frame { pad: Pad([6, 0, 6, 0]), ..Default::default() }, kids.collect())
 }
 
 /// How much a file holds, as people say it.

@@ -165,8 +165,9 @@ pub fn short(id: &str) -> String {
 }
 
 /// What T3 Code says about an item somewhere else than in it: that it's a message that waits for its
-/// turn, and what someone decided about what it asks.
-const MARKS: [&str; 2] = ["waits", "decided"];
+/// turn, what someone decided about what it asks, that a refusal can say what to do instead, and
+/// whether the conversation can go back to before it, also with its files.
+const MARKS: [&str; 4] = ["waits", "decided", "advice", "back"];
 
 pub const TURN: u64 = 1_000_000;
 
@@ -357,6 +358,12 @@ fn given(input: &Value) -> String {
     found.map_or_else(String::new, |s| line(s, 200))
 }
 
+/// The name of a tool as people would say it. Those of other programs begin with `mcp__` and whose they are.
+fn called_by(tool: &str) -> String {
+    let Some((whose, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) else { return tool.into() };
+    alloc::format!("{} of {}", name.replace('_', " "), whose.replace('_', " "))
+}
+
 /// What a shell was started for. Some agents start one for each command: `/bin/bash -lc 'npm test'`. If
 /// it isn't certain where that ends, it stays as it is.
 fn script(command: &str) -> String {
@@ -485,8 +492,15 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
         }
         "file_search" => did("searched", line(text(&raw["pattern"]), 200)),
         "web_search" => did("looked up", line(text(&raw["patterns"][0]), 200)),
+        // What these ask, plan or list is an item of its own.
+        "dynamic_tool" if matches!(text(&raw["toolName"]), "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode" | "TodoWrite") => None,
         "dynamic_tool" => {
-            let (mut v, t) = did("used", line(text(&raw["toolName"]), 100))?;
+            let tool = text(&raw["toolName"]);
+            let path = raw["input"]["file_path"].as_str().or(raw["input"]["path"].as_str());
+            if let (true, Some(path)) = (matches!(tool.to_ascii_lowercase().as_str(), "read" | "read_file" | "view"), path) {
+                return did("read", clip(path, 300));
+            }
+            let (mut v, t) = did("used", line(&called_by(tool), 100))?;
             v["detail"] = json!(given(&raw["input"]));
             Some((v, t))
         }

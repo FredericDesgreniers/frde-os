@@ -10,7 +10,7 @@
 //! simulator can take their place. Only the fields that are shown are read, and
 //! what isn't known is skipped, so that a newer T3 Code keeps working.
 //!
-//! Owns: T3 Code's protocol, what of it is worth showing, and which changes someone hasn't seen.
+//! Owns: T3 Code's protocol, what of it is worth showing, which changes someone hasn't seen, and when a connection is safe enough.
 //! Never: opens a connection, holds what proves who we are, or decides what to do.
 //! Instead: connections and signing in go in `xtask`, and what is shown and asked for goes in the app.
 //! Distrusts: what a T3 server sends, and the addresses and text that apps ask with.
@@ -21,11 +21,12 @@ extern crate alloc;
 mod ask;
 mod rows;
 mod talk;
+pub mod trust;
 
 pub use ask::Ask;
 
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -86,6 +87,12 @@ struct Open {
     early: BTreeMap<String, Value>,
     /// What was decided about what the agent asked, by the id of the request.
     decided: BTreeMap<String, Value>,
+    /// Requests whose refusal can say what to do instead.
+    advised: BTreeSet<String>,
+    /// How each turn left things, by its number, and before the first by 0: what to go back to.
+    points: BTreeMap<u64, Point>,
+    /// What only follows a folder that the thread also reaches. Nobody goes back to that.
+    beside: BTreeSet<String>,
     items: Vec<Item>,
     /// Items that are no longer there, and since when.
     gone: Vec<(String, u64)>,
@@ -94,6 +101,14 @@ struct Open {
     since: u64,
     /// Where the part of it that we don't have starts.
     history: Option<String>,
+}
+
+/// Where a conversation can go back to.
+struct Point {
+    id: String,
+    scope: String,
+    /// The files can go back too.
+    files: bool,
 }
 
 /// Something that a T3 server was asked.
@@ -260,6 +275,9 @@ impl Bridge {
                 runs: BTreeMap::new(),
                 early: BTreeMap::new(),
                 decided: BTreeMap::new(),
+                advised: BTreeSet::new(),
+                points: BTreeMap::new(),
+                beside: BTreeSet::new(),
                 items: Vec::new(),
                 gone: Vec::new(),
                 head: Published::default(),

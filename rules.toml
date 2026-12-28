@@ -442,7 +442,7 @@ test = "crates/sim/tests/screen.rs undo_has_room_beside_every_answer"
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
 file = "crates/ui/src/arrange.rs"
-code = "width + dots > r.w << 6 && text.pop().is_some()"
+code = "used > r.w << 6"
 without = "false"
 test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"
 
@@ -625,14 +625,14 @@ test = "crates/sim/tests/t3.rs watching"
 
 [[rule]]
 rule = "What isn't encrypted only goes to where nobody can read along"
-file = "xtask/src/t3.rs"
-code = "self.secure || ours(a.ip())"
-without = "self.secure || ours(a.ip()) || true"
-test = "xtask/src/main.rs t3::tests::links_that_pair"
+file = "crates/t3/src/trust.rs"
+code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip))"
+without = "true"
+test = "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private"
 
 [[rule]]
 rule = "A sign-in to T3 Code is only good together with our key"
-file = "xtask/src/t3.rs"
-code = 'v["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop"))'
+file = "crates/t3/src/trust.rs"
+code = 'answer["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop"))'
 without = "true"
-test = "xtask/src/main.rs t3::tests::servers_that_give_it_away"
+test = "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused"

@@ -1,6 +1,6 @@
 //! T3 Code's protocol: frames of JSON over a WebSocket. Requests have a number.
 //! An answer is an `Exit`, and what goes on arrives in `Chunk`s before that.
-use crate::{ask::sort_out, clip, id_text, rows::{self, Item}, text, word, Bridge, Fetch, Machine, Open, Reading, Ticket, CALL_MS};
+use crate::{ask::sort_out, clip, id_text, rows::{self, Item}, text, word, Bridge, Fetch, Machine, Open, Point, Reading, Ticket, CALL_MS};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -233,7 +233,9 @@ impl Bridge {
                 open.early.clear();
                 p["runs"].as_array().into_iter().flatten().for_each(|r| open.run(r));
                 p["messages"].as_array().into_iter().flatten().for_each(|m| open.message(m));
-                open.decided.clear();
+                (open.decided, open.advised, open.points, open.beside) = Default::default();
+                p["checkpointScopes"].as_array().into_iter().flatten().for_each(|s| open.scope(s));
+                p["checkpoints"].as_array().into_iter().flatten().for_each(|c| open.point(c));
                 p["runtimeRequests"].as_array().into_iter().flatten().for_each(|r| open.decide(r));
                 open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
@@ -269,10 +271,22 @@ impl Bridge {
                     "run.created" | "run.updated" => {
                         open.run(payload);
                         new = true;
+                        // Someone went back to before it.
+                        if payload["status"] == "rolled_back" {
+                            let run = text(&payload["id"]);
+                            let over: Vec<String> = open.items.iter().filter(|i| i.run.as_deref() == Some(run)).map(|i| i.id.clone()).collect();
+                            open.items.retain(|i| !over.contains(&i.id));
+                            open.gone.extend(over.into_iter().map(|id| (id, version)));
+                        }
+                    }
+                    "checkpoint-scope.created" => open.scope(payload),
+                    "checkpoint.captured" => {
+                        open.point(payload);
+                        new = true;
                     }
                     "runtime-request.updated" => {
                         open.decide(payload);
-                        new = open.decided.contains_key(text(&payload["id"]));
+                        new = true;
                     }
                     "thread.deleted" => open.refused = Some("that thread was deleted".into()),
                     k if k.starts_with("thread.") && payload["id"] == *id => {
@@ -313,7 +327,7 @@ impl Bridge {
 impl Open {
     fn run(&mut self, r: &Value) {
         let Some(id) = id_text(&r["id"]) else { return };
-        let kept = json!({"ordinal": r["ordinal"], "status": r["status"], "startedAt": r["workStartedAt"].as_str().or(r["startedAt"].as_str()), "requestedAt": r["requestedAt"], "completedAt": r["completedAt"], "message": r["userMessageId"]});
+        let kept = json!({"ordinal": r["ordinal"], "status": r["status"], "held": r["queueHeld"] == true, "startedAt": r["workStartedAt"].as_str().or(r["startedAt"].as_str()), "requestedAt": r["requestedAt"], "completedAt": r["completedAt"], "message": r["userMessageId"]});
         self.runs.insert(id, kept);
     }
 
@@ -334,6 +348,47 @@ impl Open {
         if let Some(id) = id_text(&r["id"]).filter(|_| r["decision"].is_string() && self.decided.len() < 1000) {
             self.decided.insert(id, word(&r["decision"]));
         }
+        if let Some(id) = id_text(&r["id"]).filter(|_| r["responseCapability"]["supportsFeedback"] == true && self.advised.len() < 1000) {
+            self.advised.insert(id);
+        }
+    }
+
+    fn scope(&mut self, s: &Value) {
+        if let Some(id) = id_text(&s["id"]).filter(|_| !s["repositoryPath"].is_null() && self.beside.len() < 1000) {
+            self.beside.insert(id);
+        }
+    }
+
+    /// How a turn left things.
+    fn point(&mut self, c: &Value) {
+        let (Some(id), Some(scope)) = (id_text(&c["id"]), id_text(&c["scopeId"])) else { return };
+        let within = c["ordinalWithinScope"].as_u64().filter(|n| *n == 0 || c["conversationOnly"] == true);
+        let Some(turn) = c["appRunOrdinal"].as_u64().or(within.filter(|_| c["appRunOrdinal"].is_null())) else { return };
+        if self.beside.contains(&scope) {
+            return;
+        }
+        if c["status"] == "stale" {
+            if self.points.get(&turn).is_some_and(|p| p.id == id) {
+                self.points.remove(&turn);
+            }
+        } else if self.points.len() < 1000 {
+            self.points.insert(turn, Point { id, scope, files: c["status"] == "ready" && c["conversationOnly"] != true });
+        }
+    }
+
+    /// What to go back to so that this message was never sent, if there is something. A message that
+    /// came in during a turn is a part of that turn.
+    pub(crate) fn before(&self, item: &Item) -> Option<&Point> {
+        let turn = self.runs.get(item.run.as_ref()?)?["ordinal"].as_u64()?;
+        let first = self.items.iter().find(|i| i.run == item.run && i.kind() == "user")?;
+        self.points.get(&turn.checked_sub(1)?).filter(|_| first.id == item.id && !item.early)
+    }
+
+    /// The turn that someone stopped, if it's the last one, and whether messages wait until it goes on.
+    pub(crate) fn stopped(&self) -> (Option<&String>, bool) {
+        let last = self.runs.iter().filter(|(_, r)| !matches!(text(&r["status"]), "queued" | "cancelled" | "rolled_back")).max_by_key(|(_, r)| r["ordinal"].as_u64());
+        let held = self.runs.values().any(|r| r["status"] == "queued" && r["held"] == true);
+        (last.filter(|(_, r)| r["status"] == "interrupted").map(|(id, _)| id), held)
     }
 
     /// An item came or changed. True if that is something to show.
@@ -389,6 +444,17 @@ impl Open {
             if let Some(d) = i.request.as_ref().and_then(|r| self.decided.get(r)).cloned() {
                 i.mark("decided", Some(d), version);
             }
+            if i.request.as_ref().is_some_and(|r| self.advised.contains(r)) {
+                i.mark("advice", Some(json!(true)), version);
+            }
+        }
+        let back: Vec<Option<Value>> = self.items.iter().map(|i| {
+            let point = if i.kind() == "user" { self.before(i) } else { None };
+            // T3 Code only takes files back where nobody else works on them.
+            point.map(|p| json!(if p.files && self.thread["worktreePath"].is_string() { "files" } else { "talk" }))
+        }).collect();
+        for (i, back) in self.items.iter_mut().zip(back) {
+            i.mark("back", back, version);
         }
         while self.gone.len() > 500 {
             self.since = self.gone.remove(0).1;
@@ -419,7 +485,7 @@ impl Open {
             "title": clip(text(&t["title"]), 200), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
             "access": word(&t["runtimeMode"]), "plan": t["interactionMode"] == "plan", "branch": t["branch"].as_str().map(|s| clip(s, 400)), "folder": t["worktreePath"].as_str().map(|s| clip(s, 400)),
             "settled": t["settledOverride"] == "settled", "pinned": !t["pinnedAt"].is_null(),
-            "run": run, "last": last.map(|r| word(&r["status"])), "turns": turns,
+            "run": run, "stopped": self.stopped().0.is_some(), "held": self.stopped().1, "last": last.map(|r| word(&r["status"])), "turns": turns,
         });
         self.head.set(head, version);
     }

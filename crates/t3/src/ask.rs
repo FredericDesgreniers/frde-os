@@ -155,18 +155,51 @@ impl Bridge {
                 v
             }
             "stop" => match running {
-                Some(run) => json!({"type": "run.interrupt", "runId": run}),
+                // What waits would begin at once otherwise, and whoever stops it wants quiet first.
+                Some(run) => json!({"type": "run.interrupt", "runId": run, "holdQueue": true}),
                 None => json!({"type": "thread.stop"}),
             },
             "answer" => {
                 let request = item()?.request.clone().ok_or((400, "that isn't a question".to_string()))?;
                 let mut v = json!({"type": "runtime-request.respond", "requestId": request});
                 match (body["decision"].as_str(), body["answers"].is_object()) {
+                    (Some("decline"), _) if request_says(body) => {
+                        (v["decision"], v["feedback"]) = (json!("decline"), json!(words("text")?));
+                    }
                     (Some(d @ ("accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel")), _) => v["decision"] = json!(d),
                     (None, true) => v["answers"] = body["answers"].clone(),
                     _ => return no(400, "give a `decision` or `answers`"),
                 }
                 v
+            }
+            // The turn that was stopped goes on.
+            "resume" => {
+                let stopped = self.open.get(*thread).and_then(|o| o.stopped().0.cloned());
+                let run = stopped.ok_or((409, "nothing in that thread was stopped".to_string()))?;
+                json!({
+                    "type": "message.dispatch", "creationSource": "web", "createdBy": "user", "messageId": command, "text": "Continue where you left off.",
+                    "attachments": [], "dispatchMode": {"type": "start_immediately"}, "manualContinuationOfRunId": run,
+                })
+            }
+            // So does what waits behind it.
+            "release" => json!({"type": "queue.resume"}),
+            "edit" => json!({"type": "queued-run.edit", "runId": run()?, "text": words("text")?}),
+            "back" => {
+                let point = self.open.get(*thread).and_then(|o| o.before(o.items.iter().find(|i| body["item"] == *i.id)?));
+                let point = point.ok_or((409, "T3 Code can't go back to before that".to_string()))?;
+                json!({"type": "checkpoint.rollback", "scopeId": point.scope, "checkpointId": point.id, "restoreFiles": body["files"] == true})
+            }
+            "delete" => json!({"type": "thread.delete"}),
+            "retitle" => json!({"type": "thread.metadata.update", "regenerateTitle": true}),
+            "fork" => {
+                let run = item()?.run.clone().ok_or((400, "that isn't an answer".to_string()))?;
+                let (new, title) = (uuid(&command), self.open.get(*thread).map_or("", |o| text(&o.thread["title"])));
+                let payload = json!({
+                    "type": "thread.fork", "commandId": command, "createdBy": "user", "creationSource": "web", "sourceThreadId": thread, "targetThreadId": new,
+                    "sourcePoint": {"type": "run", "runId": run}, "title": format!("{} fork", clip(title, 190)).trim(),
+                });
+                self.found.insert(new.clone(), machine);
+                return Ok(self.wait(now, machine, "orchestration.dispatchCommand", payload, Reading::Done(json!({"thread": new}))));
             }
             "unsettle" | "unsnooze" => json!({"type": format!("thread.{what}"), "reason": "user"}),
             "settle" | "archive" | "unarchive" | "pin" | "unpin" | "mark-unread" => json!({"type": format!("thread.{what}")}),
@@ -266,6 +299,11 @@ impl Bridge {
             None => (404, "that isn't in this thread any more".into()),
         }
     }
+}
+
+/// Whether a refusal says what to do instead.
+fn request_says(body: &Value) -> bool {
+    body["text"].as_str().is_some_and(|t| !t.trim().is_empty())
 }
 
 fn page(items: &[rows::Item], end: usize, more: bool) -> String {

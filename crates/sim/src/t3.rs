@@ -19,6 +19,10 @@ pub struct Thread {
     pub visited: bool,
     /// How many items at the start are only in the history.
     pub hidden: usize,
+    /// How each turn left things.
+    pub points: Vec<Value>,
+    /// It works in a folder of its own.
+    pub copy: bool,
 }
 
 pub struct T3 {
@@ -56,7 +60,7 @@ impl T3 {
     }
 
     pub fn add(&mut self, id: &str, title: &str) {
-        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, hidden: 0 };
+        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, hidden: 0, points: vec![], copy: false };
         self.threads.insert(id.into(), t);
         self.show(id);
     }
@@ -78,7 +82,7 @@ impl T3 {
         json!({
             "id": t.id, "projectId": PROJECT, "title": t.title, "status": t.status, "providerInstanceId": "claudeAgent",
             "modelSelection": {"instanceId": "claudeAgent", "model": "claude-test"}, "runtimeMode": "full-access", "interactionMode": "default",
-            "branch": "main", "worktreePath": null, "lineage": {"parentThreadId": null, "relationshipToParent": null},
+            "branch": "main", "worktreePath": if t.copy { json!("/home/sam/copy") } else { Value::Null }, "lineage": {"parentThreadId": null, "relationshipToParent": null},
             "activeRunId": last.filter(|r| r["status"] == "running").map(|r| r["id"].clone()), "pendingRuntimeRequest": t.request,
             "latestVisibleMessage": null, "activityRunStartedAt": last.map(|r| r["startedAt"].clone()), "latestUserMessageAt": last.map(|r| r["requestedAt"].clone()),
             "latestRunCompletedAt": ended, "createdAt": "2026-12-27T09:00:00.000Z", "updatedAt": at(self.clock), "archivedAt": null, "deletedAt": null,
@@ -112,8 +116,22 @@ impl T3 {
         let items: Vec<Value> = t.items.iter().enumerate().skip(t.hidden).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i})).collect();
         json!({
             "kind": "snapshot", "snapshotSequence": 1, "hasMoreHistory": t.hidden > 0, "historyCursor": if t.hidden > 0 { json!("before") } else { Value::Null },
-            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": [], "messages": t.early, "visibleTurnItems": items},
+            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": self.requests(t), "checkpoints": t.points, "checkpointScopes": [{"id": "scope:root"}, {"id": "scope:beside", "repositoryPath": "lib"}], "messages": t.early, "visibleTurnItems": items},
         })
+    }
+
+    fn requests(&self, t: &Thread) -> Vec<Value> {
+        let live = |r: &Value| json!({"id": r["id"], "status": "pending", "responseCapability": {"type": "live", "supportsFeedback": r["kind"] != "user_input"}});
+        t.request.is_object().then(|| live(&t.request)).into_iter().collect()
+    }
+
+    /// Note how things are after this turn, and also in a folder beside its own.
+    fn point(&mut self, id: &str, turn: usize) {
+        for (scope, name) in [("scope:root", "root"), ("scope:beside", "beside")] {
+            let p = json!({"id": format!("checkpoint:{name}:{turn}"), "scopeId": scope, "ordinalWithinScope": turn, "appRunOrdinal": if turn == 0 { Value::Null } else { json!(turn) }, "status": "ready", "files": []});
+            self.threads.get_mut(id).unwrap().points.push(p.clone());
+            self.event(id, "checkpoint.captured", &p);
+        }
     }
 
     /// The page that comes before what a snapshot holds.
@@ -163,6 +181,10 @@ impl T3 {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
         let n = t.runs.len() + 1;
+        if n == 1 {
+            self.point(id, 0);
+        }
+        let t = self.threads.get_mut(id).unwrap();
         let run = json!({"id": format!("run:thread:{id}:ordinal:{n}"), "ordinal": n, "status": status, "requestedAt": now, "startedAt": if status == "running" { json!(now) } else { Value::Null }, "completedAt": null});
         t.runs.push(run.clone());
         if status == "running" {
@@ -181,6 +203,7 @@ impl T3 {
         (t.status, t.visited, t.request) = (status.into(), false, Value::Null);
         let run = run.clone();
         self.event(id, "run.updated", &run);
+        self.point(id, run["ordinal"].as_u64().unwrap() as usize);
         self.show(id);
         self.next(id);
     }
@@ -188,7 +211,7 @@ impl T3 {
     /// What waited is next. First its message becomes an item, and then its run begins.
     fn next(&mut self, id: &str) {
         let now = self.time();
-        let next = self.threads.get_mut(id).unwrap().runs.iter_mut().find(|r| r["status"] == "queued").map(|r| {
+        let next = self.threads.get_mut(id).unwrap().runs.iter_mut().find(|r| r["status"] == "queued" && r["queueHeld"] != true).map(|r| {
             (r["status"], r["startedAt"]) = (json!("running"), json!(now));
             r.clone()
         });
@@ -209,6 +232,8 @@ impl T3 {
         let n = self.threads[id].items.len();
         let request = format!("runtime-request:{n}");
         self.threads.get_mut(id).unwrap().request = json!({"id": request, "kind": if question { "user_input" } else { "command" }, "createdAt": at(self.clock)});
+        let live = self.requests(&self.threads[id]).remove(0);
+        self.event(id, "runtime-request.updated", &live);
         self.item(id, if question {
             json!({"type": "user_input_request", "requestId": request, "status": "waiting", "questions": [{"id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false, "options": [{"label": "Red", "description": "Like a rose"}, {"label": "Blue", "description": "Like the sea"}]}, {"id": "Which sizes?", "header": "Sizes", "question": "Which sizes?", "multiSelect": true, "options": [{"label": "Small"}, {"label": "Large"}, {"label": "Huge"}]}]})
         } else {
@@ -275,7 +300,7 @@ impl T3 {
         if let Some(r) = self.seen.get(&command) {
             return Ok(r.clone());
         }
-        let id = p["threadId"].as_str().unwrap().to_string();
+        let id = p["threadId"].as_str().unwrap_or("").to_string();
         let mut result = json!({"sequence": self.seen.len()});
         if !p["projectId"].is_null() {
             if p["workspaceStrategy"]["type"] == "worktree" && p["workspaceStrategy"]["baseRef"].is_null() {
@@ -288,11 +313,25 @@ impl T3 {
             self.messages.push((id.clone(), text.into()));
             self.done.push(p.clone());
             result = json!({"threadId": id, "resumed": false});
+        } else if p["type"] == "thread.fork" {
+            let (from, to) = (p["sourceThreadId"].as_str().unwrap(), p["targetThreadId"].as_str().unwrap());
+            let mut t = self.threads.get(from).ok_or("There's no such thread.")?.clone();
+            let run = t.runs.iter().position(|r| r["id"] == p["sourcePoint"]["runId"] && r["status"] != "running").ok_or("That turn isn't over.")?;
+            t.runs.truncate(run + 1);
+            t.items.retain(|i| t.runs.iter().any(|r| r["id"] == i["runId"]));
+            (t.id, t.title, t.status) = (to.into(), p["title"].as_str().unwrap().into(), "completed".into());
+            self.threads.insert(to.into(), t);
+            self.done.push(p.clone());
+            self.show(to);
         } else if !self.threads.contains_key(&id) {
             return Err("There's no such thread.");
         } else {
             match p["type"].as_str().unwrap() {
                 "message.dispatch" => {
+                    let stopped = self.threads[&id].runs.iter().rfind(|r| r["status"] != "queued").filter(|r| r["status"] == "interrupted");
+                    if !p["manualContinuationOfRunId"].is_null() && stopped.is_none_or(|r| r["id"] != p["manualContinuationOfRunId"]) {
+                        return Err("That run can't be continued.");
+                    }
                     let busy = self.threads[&id].status == "running";
                     let queued = busy && p["dispatchMode"]["type"] == "queue_after_active";
                     if queued || !busy {
@@ -315,6 +354,9 @@ impl T3 {
                 "runtime-request.respond" => {
                     let t = self.threads.get_mut(&id).unwrap();
                     let Some(i) = t.items.iter().find(|i| i["requestId"] == p["requestId"] && i["status"] == "waiting") else { return Err("That was answered already.") };
+                    if !p["feedback"].is_null() && (i["type"] != "approval_request" || p["decision"] != "decline") {
+                        return Err("Feedback requires a live approval that supports it and a decline decision.");
+                    }
                     let mut i = i.clone();
                     i["status"] = json!("completed");
                     i["questionAnswer"] = json!({"answers": p["answers"]});
@@ -332,11 +374,55 @@ impl T3 {
                     t.early.retain(|m| m["id"] != run["userMessageId"]);
                     self.event(&id, "run.updated", &run);
                 }
-                "run.interrupt" => self.end(&id, "interrupted"),
+                "queued-run.edit" => {
+                    let t = self.threads.get_mut(&id).unwrap();
+                    let Some(m) = t.early.iter_mut().find(|m| m["runId"] == p["runId"]) else { return Err("That doesn't wait any more.") };
+                    m["text"] = p["text"].clone();
+                    let m = m.clone();
+                    self.event(&id, "message.updated", &m);
+                }
+                "run.interrupt" => {
+                    let held: Vec<Value> = self.threads.get_mut(&id).unwrap().runs.iter_mut().filter(|r| r["status"] == "queued" && p["holdQueue"] == true).map(|r| {
+                        r["queueHeld"] = json!(true);
+                        r.clone()
+                    }).collect();
+                    held.iter().for_each(|r| self.event(&id, "run.updated", r));
+                    self.end(&id, "interrupted");
+                }
+                "queue.resume" => {
+                    self.threads.get_mut(&id).unwrap().runs.iter_mut().for_each(|r| r["queueHeld"] = json!(false));
+                    if self.threads[&id].status != "running" {
+                        self.next(&id);
+                    }
+                }
+                "checkpoint.rollback" => {
+                    let t = self.threads.get_mut(&id).unwrap();
+                    let Some(point) = t.points.iter().find(|c| c["id"] == p["checkpointId"] && c["scopeId"] == p["scopeId"] && c["scopeId"] == "scope:root") else { return Err("There's no such checkpoint.") };
+                    let turn = point["ordinalWithinScope"].as_u64();
+                    if t.status == "running" || p["restoreFiles"] == true && !t.copy {
+                        return Err("That can't be taken back.");
+                    }
+                    let over: Vec<Value> = t.runs.iter_mut().filter(|r| r["ordinal"].as_u64() > turn).map(|r| {
+                        r["status"] = json!("rolled_back");
+                        r.clone()
+                    }).collect();
+                    t.items.retain(|i| !over.iter().any(|r| r["id"] == i["runId"]));
+                    over.iter().for_each(|r| self.event(&id, "run.updated", r));
+                }
+                "thread.delete" => {
+                    self.threads.remove(&id);
+                    self.event(&id, "thread.deleted", &json!({"id": id}));
+                    if let Some(list) = self.list.clone() {
+                        self.chunk(&list, json!({"kind": "thread.removed", "sequence": 1, "threadId": id}));
+                    }
+                    self.done.push(p.clone());
+                    self.seen.insert(command, result.clone());
+                    return Ok(result);
+                }
                 "thread.settle" => self.threads.get_mut(&id).unwrap().settled = true,
                 "thread.unsettle" => self.threads.get_mut(&id).unwrap().settled = false,
                 "thread.visit" => self.threads.get_mut(&id).unwrap().visited = true,
-                "thread.metadata.update" => self.threads.get_mut(&id).unwrap().title = p["title"].as_str().unwrap().into(),
+                "thread.metadata.update" => self.threads.get_mut(&id).unwrap().title = p["title"].as_str().unwrap_or("A better title").into(),
                 _ => {}
             }
             self.done.push(p.clone());

@@ -4,7 +4,7 @@
 //! Pairing works as with a phone: a link that works once makes a sign-in, bound
 //! to a key that we make here, so the token alone is worth nothing.
 use crate::connect;
-use fos_t3::{Ask, Bridge};
+use fos_t3::{trust, Ask, Bridge};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::exit,
     sync::{
@@ -55,10 +55,6 @@ fn base64url(bytes: &[u8]) -> String {
     connect::base64(bytes).replace('+', "-").replace('/', "_").trim_end_matches('=').into()
 }
 
-fn tailscale(ip: Ipv4Addr) -> bool {
-    ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64
-}
-
 /// The parts of an address that we use, if it's one that nobody on the way can read.
 #[derive(Clone, Debug, PartialEq)]
 struct Site {
@@ -91,7 +87,7 @@ impl Site {
     /// This computer itself, or Tailscale, which encrypts everything.
     fn private(&self) -> bool {
         match self.host.parse::<Ipv4Addr>() {
-            Ok(ip) => ip.is_loopback() || tailscale(ip),
+            Ok(ip) => ip.is_loopback() || trust::tailscale(ip),
             Err(_) => self.host == "localhost" || self.host.ends_with(".ts.net"),
         }
     }
@@ -100,8 +96,7 @@ impl Site {
     /// were paired, and what isn't encrypted may only go to where nobody can read along.
     fn places(&self) -> Result<Vec<SocketAddr>, String> {
         let all = (self.host.as_str(), self.port).to_socket_addrs().map_err(|e| format!("{} can't be found: {e}", self.host))?;
-        let ours = |ip: IpAddr| ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip));
-        let places: Vec<SocketAddr> = all.filter(|a| self.secure || ours(a.ip())).collect();
+        let places: Vec<SocketAddr> = all.filter(|a| trust::may_reach(self.secure, a.ip())).collect();
         if places.is_empty() { Err(format!("{} leads somewhere that isn't private", self.host)) } else { Ok(places) }
     }
 
@@ -203,8 +198,8 @@ impl Account {
         let form = if kind == ACCESS { &form[..4] } else { &form[..] };
         let (status, text) = self.ask("POST", "/oauth/token", None, form).map_err(again)?;
         let v: Value = serde_json::from_str(&text).unwrap_or_default();
-        match (status, v["access_token"].as_str()) {
-            (200, Some(t)) if v["token_type"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("dpop")) => Ok(t.into()),
+        match (status, trust::bound(&v)) {
+            (200, Some(t)) => Ok(t.into()),
             (200, _) => Err(("this T3 Code is too old to bind the sign-in to a key. Update it first".into(), false)),
             (400..=403, _) => Err(("the sign-in is no longer valid, or the link was used already".into(), false)),
             _ => Err(again(format!("T3 Code answered {status}"))),

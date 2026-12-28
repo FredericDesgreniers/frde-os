@@ -2,7 +2,7 @@
 //! connections that break, power cuts, and servers that send nonsense.
 use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
 use fos_sim::{disk::SimDisk, t3::T3, Rng, EXTENSIONS};
-use fos_t3::{Ask, Bridge};
+use fos_t3::{trust, Ask, Bridge};
 use fos_ui::Node;
 use serde_json::{json, Value};
 
@@ -310,6 +310,7 @@ fn a_thread_from_start_to_end() {
     kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
     assert_eq!((&kept.items.last().unwrap()["text"], &kept.items.last().unwrap()["waits"]), (&json!("And tests"), &json!(true)));
     w.good(&put(&format!("{address}/stop"), json!({"id": "stop-1"})));
+    w.good(&put(&format!("{address}/release"), json!({"id": "release-1"})));
     kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
     assert!(kept.items.last().unwrap()["waits"].is_null() && kept.head["run"]["id"].as_str().unwrap().ends_with(":2"), "{kept:?}");
 
@@ -390,6 +391,26 @@ fn quiet_when_nothing_changes() {
 }
 
 #[test]
+fn what_is_not_encrypted_stays_private() {
+    for (ip, private) in [
+        ("127.0.0.1", true), ("::1", true), ("100.64.0.1", true), ("100.127.255.255", true), ("100.128.0.1", false), ("100.63.0.1", false),
+        ("192.168.1.5", false), ("10.0.0.1", false), ("8.8.8.8", false), ("2001:db8::1", false),
+    ] {
+        let ip = ip.parse().unwrap();
+        assert_eq!((trust::may_reach(false, ip), trust::may_reach(true, ip)), (private, true), "{ip}");
+    }
+}
+
+#[test]
+fn a_token_that_works_for_everyone_is_refused() {
+    let token = |kind: Value| json!({"access_token": "it", "token_type": kind});
+    assert_eq!([json!("DPoP"), json!("dpop")].map(|k| trust::bound(&token(k)).map(String::from)), [Some("it".to_string()), Some("it".to_string())]);
+    for bad in [token(json!("Bearer")), token(json!(null)), json!({"access_token": "it"}), json!({"token_type": "DPoP"}), json!(null)] {
+        assert_eq!(trust::bound(&bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn asks_that_make_no_sense() {
     let mut w = World::new();
     w.settle();
@@ -398,7 +419,7 @@ fn asks_that_make_no_sense() {
         (get("https://a.test"), 400), (get("t3://"), 404), (get("t3://threads/none"), 404), (get("t3://%zz"), 400), (get("t3://search?q=a"), 400),
         (get("t3://agents?on=other"), 404), (get("t3://branches?project=none"), 404), (get(&format!("t3://threads/{THREAD}/items/none")), 409),
         (put(&send, json!({"text": "no id"})), 400), (put(&send, json!({"id": "a b c d e f", "text": "x"})), 400), (put(&send, json!({"id": "send-1", "text": " "})), 400),
-        (put(&send, json!({"id": "send-1", "text": "x", "how": "now"})), 400), (put(&format!("t3://threads/{THREAD}/delete"), json!({"id": "delete-1"})), 404),
+        (put(&send, json!({"id": "send-1", "text": "x", "how": "now"})), 400), (put(&format!("t3://threads/{THREAD}/explode"), json!({"id": "explode-1"})), 404), (put(&format!("t3://threads/{THREAD}/resume"), json!({"id": "resume-1"})), 409), (put(&format!("t3://threads/{THREAD}/back"), json!({"id": "back-12", "item": "none"})), 409),
         (put("t3://threads", json!({"id": "new-1234", "text": "x", "project": "none"})), 404), (put(&format!("t3://threads/{THREAD}/access"), json!({"id": "access-1", "access": "root"})), 400),
         (Ask { method: "POST".into(), ..put(&send, json!({"id": "send-1", "text": "x"})) }, 404),
     ] {
@@ -943,6 +964,89 @@ fn messages_that_wait() {
     assert!(d.shows().contains("And the second") && !d.shows().contains("Waits for its turn"), "{}", d.shows());
 }
 
+/// Stop means quiet: what waits doesn't begin by itself. Then all of it can go on.
+#[test]
+fn after_a_stop() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.press("Send", json!({"text": "Begin"}));
+    d.press("Queue", json!({"text": "And then this"}));
+    d.pass(500);
+    d.press("Change it", json!({}));
+    assert!(d.shows().contains("Changing a message that waits") && d.shows().contains("\"value\":\"And then this\""), "{}", d.shows());
+    d.press("Send", json!({"text": "And then that"}));
+    d.pass(500);
+    assert!(d.shows().contains("And then that") && !d.shows().contains("And then this"), "{}", d.shows());
+    d.press("Stop", json!({}));
+    d.pass(500);
+    let runs = |d: &Desk| d.w.t3.threads[THREAD].runs.iter().map(|r| r["status"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(runs(&d), ["interrupted", "queued"]);
+    assert!(d.shows().contains("You stopped it after") && d.shows().contains("or let it go on"), "{}", d.shows());
+    d.press("Go on", json!({"text": ""}));
+    d.pass(1000);
+    assert_eq!(runs(&d), ["interrupted", "queued", "running"]);
+    d.w.t3.end(THREAD, "completed");
+    d.pass(500);
+    assert_eq!(runs(&d), ["interrupted", "running", "completed"], "what waited came after it");
+}
+
+/// A conversation can go back to before a message, go on in two ways from an answer, and be deleted.
+#[test]
+fn other_ways_on() {
+    let mut d = Desk::new();
+    d.w.t3.threads.get_mut(THREAD).unwrap().copy = true;
+    d.press("Fix the login page", json!({}));
+    for (say, answer) in [("Red please", "It's red"), ("Now blue", "It's blue")] {
+        d.press("Send", json!({"text": say}));
+        d.pass(200);
+        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": answer, "streaming": false}));
+        assert!(!d.shows().contains("Edit from here"), "not while it works");
+        d.w.t3.end(THREAD, "completed");
+        d.pass(500);
+    }
+    assert_eq!(d.shows().matches("Edit from here").count(), 2);
+    d.press("Reply to this answer", json!({"text": "Because"}));
+    assert!(d.shows().contains("> It's red\\n\\nBecause"), "{}", d.shows());
+    // The first one there is the first message.
+    d.press("Edit from here", json!({"text": ""}));
+    assert!(d.shows().contains("Go back to before this message?"));
+    d.press("Also take back all changes to files", json!({"text": ""}));
+    d.pass(500);
+    let back = d.w.t3.done.last().unwrap().clone();
+    assert_eq!((&back["checkpointId"], &back["restoreFiles"]), (&json!("checkpoint:root:0"), &json!(true)));
+    assert!(d.shows().contains("\"value\":\"Red please\"") && !d.shows().contains("It's red") && !d.shows().contains("It's blue"), "{}", d.shows());
+
+    d.press("Send", json!({"text": "Green please"}));
+    d.pass(200);
+    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "It's green", "streaming": false}));
+    d.w.t3.end(THREAD, "completed");
+    d.pass(500);
+    d.press("Fork from this answer", json!({}));
+    d.pass(1000);
+    assert!(d.shows().contains("Fix the login page fork") && d.shows().contains("It's green"), "{}", d.shows());
+    d.press("More", json!({}));
+    d.press("Delete", json!({}));
+    d.press("Delete it", json!({}));
+    d.pass(500);
+    assert_eq!(d.w.t3.threads.len(), 1);
+    assert!(!d.shows().contains("fork") && d.shows().contains("Fix the login page"), "{}", d.shows());
+}
+
+/// Whoever refuses can say what to do instead, in the same breath.
+#[test]
+fn a_refusal_with_advice() {
+    let mut d = Desk::new();
+    d.w.t3.begin(THREAD, "running");
+    d.press("Fix the login page", json!({}));
+    d.w.t3.asks(THREAD, false);
+    d.pass(500);
+    d.press("Refuse, and say this", json!({"instead": "Move it to old/"}));
+    d.pass(500);
+    let said = d.w.t3.answers.last().unwrap();
+    assert_eq!((&said["decision"], &said["feedback"]), (&json!("decline"), &json!("Move it to old/")));
+    assert!(d.shows().contains("Not allowed to"), "{}", d.shows());
+}
+
 /// The files that T3 Code compares are those of everyone in that folder, and an agent also
 /// writes in others. What it's said to have changed is only what it did change, here.
 #[test]
@@ -956,7 +1060,11 @@ fn only_its_own_changes() {
     // The server only says how many, and that counts the work of others.
     d.w.t3.item(THREAD, json!({"type": "checkpoint", "files": [], "filesTotal": {"count": 2, "additions": 90, "deletions": 7}}));
     d.press("Fix the login page", json!({}));
-    assert!(!d.shows().contains("Changed "), "{}", d.shows());
+    assert!(!d.shows().contains("Changed ") && !d.shows().contains("Files in the folder changed"), "{}", d.shows());
+    // A command could have changed any of them.
+    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "make"}));
+    d.pass(500);
+    assert!(!d.shows().contains("Changed ") && d.shows().contains("Files in the folder changed"), "{}", d.shows());
     d.w.t3.item(THREAD, edit("/home/sam/shop/a/b.ts"));
     d.w.t3.item(THREAD, edit("a/b.ts"));
     d.pass(500);
@@ -991,5 +1099,9 @@ fn search() {
     let shows = d.shows();
     assert!(shows.contains("You: ") && shows.contains("\"shop\"") && shows.contains("{\"text\":\"Basket\",\"bold\":true") && shows.contains(" is empty, and a "), "{shows}");
     d.press("Fix the login page", json!({}));
-    assert!(d.shows().contains("The Basket is empty"));
+    assert!(d.shows().contains("The Basket is empty") && d.shows().contains("\"begin\":true"), "{}", d.shows());
+    // Back goes to what was found.
+    d.press("All threads", json!({}));
+    d.pass(500);
+    assert!(d.shows().contains("\"Found\"") && d.shows().contains("You: "), "{}", d.shows());
 }

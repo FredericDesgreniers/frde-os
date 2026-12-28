@@ -942,6 +942,11 @@ impl Machine<'_> {
                         out.insert(k.to_string(), self.json_of(v, depth + 1, actions.as_deref_mut())?);
                     }
                 }
+                // Its number says nothing about what it does, and is another one's in the next view.
+                if out.get("action").is_some_and(|a| a["do"] == crate::CALL) && out.get("key").is_some_and(Json::is_string) {
+                    let key = out.shift_remove("key");
+                    out["action"]["key"] = key.unwrap_or_default();
+                }
                 Json::Object(out)
             }
             Value::Function(_) | Value::Native(_) => match actions {

@@ -345,6 +345,10 @@ pub struct Frame {
     /// writes in. Only for the last one in the box around everything.
     #[serde(skip_serializing_if = "is_default")]
     pub foot: bool,
+    /// When it comes, the page scrolls to where it begins, such as to what someone searched for. Only
+    /// for one in the box around everything.
+    #[serde(skip_serializing_if = "is_default")]
+    pub begin: bool,
     /// Width to height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
@@ -470,7 +474,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
 }
 
 impl Frame {
-    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, foot, action, label, children";
+    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, foot, begin, action, label, children";
     pub fn is_grid(&self) -> bool {
         self.flow == Flow::Grid || self.columns.is_some() || self.rows.is_some()
     }

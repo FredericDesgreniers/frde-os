@@ -203,6 +203,8 @@ pub struct Scene {
     pub height: i32,
     /// Where the part begins that stays in sight at the bottom, if there is one. It goes down to `height`.
     pub foot: Option<i32>,
+    /// Where the part is that someone should see first, if the page says so.
+    pub begins: Option<i32>,
 }
 
 /// How far the shadow of a card reaches. Cards are 16 apart, and shouldn't all darken what is between them.
@@ -621,7 +623,7 @@ pub fn layout_scrolled(
     let h = page.height();
     cx.settle(&mut page, h);
     cx.emit(&page, 0, 0, theme.bg, None);
-    (cx.scene.height, cx.scene.foot) = (h, page.foot());
+    (cx.scene.height, cx.scene.foot, cx.scene.begins) = (h, page.foot(), page.begins());
     // Clipping hides what sticks out, so every test that shows a page looks for it here.
     // Narrower than on a screen of 320 pixels, not everything can fit.
     debug_assert!(width < 272 || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));

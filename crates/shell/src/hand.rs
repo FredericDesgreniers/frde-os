@@ -183,6 +183,14 @@ impl Shell {
         true
     }
 
+    /// The page was drawn anew during a press. What lights up is still what is pressed, wherever that is now.
+    pub(crate) fn press_goes_along(&mut self) {
+        let Some((aim, (x, y))) = self.hand.holds.as_ref() else { return };
+        if let Some((_, lit)) = self.aim(*x, *y).filter(|(now, _)| now.still(aim)) {
+            self.pressed = Lit { much: self.pressed.much, ..lit };
+        }
+    }
+
     /// A finger is on the glass here, or no longer. A tap comes as a click after that.
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
         self.let_go();

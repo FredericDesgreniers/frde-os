@@ -4292,6 +4292,76 @@ fn the_end_of_a_conversation_is_one_press_away() {
     assert!(d.shell.ends().1);
 }
 
+/// An app can say what a button is, and then a press on it counts, whatever else changes meanwhile.
+/// It never counts for another one.
+#[test]
+fn a_press_counts_for_what_an_app_named() {
+    for named in [true, false] {
+        let code = "let state = {n: 3, on: 'a', got: []}; function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => ({type: 'text', text: 'Line ' + i, height: 30})),
+            {type: 'box', foot: true, height: 60, children: [{type: 'button', label: 'Stop', KEY action: () => { state.got = [...state.got, state.on] }}]}]} }".replace("KEY", if named { "key: `stop ${state.on}`," } else { "" });
+        let mut d = Desk::new("Talk", &code);
+        d.draw();
+        let set = |d: &mut Desk, what: serde_json::Value| {
+            let press = Command::AppSet { name: "Talk".into(), values: serde_json::from_value(what).unwrap() };
+            d.rt.submit(d.now, Actor::User, press).unwrap();
+            d.pass(20);
+            d.draw();
+            while d.shell.glide(100) { d.draw(); }
+        };
+        let stop = d.shell.read().into_iter().find(|r| r.text == "Stop").unwrap().rect;
+        let (x, y) = (stop.x + 9, stop.y + 9);
+        let bright = |px: &[u32]| (px[((stop.y + 4) * W + stop.x + stop.w / 2) as usize] >> 8) & 0xff;
+        let rests = bright(&d.draw());
+        for (what, counts) in [(serde_json::json!({"state.n": 60}), named), (serde_json::json!({"state.on": "b"}), !named)] {
+            let before = d.data("Talk")["got"].as_array().unwrap().len();
+            assert_eq!(d.shell.down(x, y, d.rt.state()), None);
+            set(&mut d, what.clone());
+            if counts && named {
+                assert!(bright(&d.draw()) > rests, "it stays lit where it is now");
+            }
+            let up = d.shell.up(x, y, d.rt.state());
+            d.carry_out(up);
+            d.pass(20);
+            assert_eq!(d.data("Talk")["got"].as_array().unwrap().len() > before, counts, "named: {named}, {what}");
+        }
+    }
+}
+
+/// A look at something else doesn't lose the place in a conversation, and a page can begin at what someone searched for.
+#[test]
+fn a_page_opens_where_someone_reads() {
+    let code = "let state = {page: 'one', find: -1}; function view() { return state.page === 'other' ? [{type: 'text', text: 'What changed'}] : {type: 'box', follow: state.page, children: [
+        ...Array.from({length: 60}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => {}, ...(i === state.find ? {begin: true} : {})})), {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
+    let mut d = Desk::new("Talk", code);
+    let set = |d: &mut Desk, what: serde_json::Value| {
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values: serde_json::from_value(what).unwrap() }).unwrap();
+        d.pass(20);
+        d.draw();
+        while d.shell.glide(100) { d.draw(); }
+    };
+    let first = |d: &Desk| d.shell.read().into_iter().filter(|r| r.text.starts_with("Row ")).min_by_key(|r| (r.rect.y - 80).abs()).map(|r| r.text);
+    d.draw();
+    d.shell.wheel(-700);
+    while d.shell.glide(100) { d.draw(); }
+    let there = first(&d);
+    set(&mut d, serde_json::json!({"state.page": "other"}));
+    set(&mut d, serde_json::json!({"state.page": "one"}));
+    assert_eq!(first(&d), there);
+    // Another one begins at its end, and so does this one if that's where someone was.
+    set(&mut d, serde_json::json!({"state.page": "two"}));
+    assert!(d.shell.ends().1);
+    set(&mut d, serde_json::json!({"state.page": "other"}));
+    set(&mut d, serde_json::json!({"state.page": "two"}));
+    assert!(d.shell.ends().1);
+    set(&mut d, serde_json::json!({"state.find": 20}));
+    let row = d.shell.read().into_iter().find(|r| r.text == "Row 20").unwrap().rect;
+    assert!((40..110).contains(&row.y), "{row:?}");
+    // From there on, it's a page like any other.
+    d.shell.wheel(300);
+    while d.shell.glide(100) { d.draw(); }
+    assert!(d.shell.read().into_iter().find(|r| r.text == "Row 20").is_none_or(|r| r.rect.y < 0 || r.rect.is_empty()));
+}
+
 /// Who presses "New" can type at once. Who is typing somewhere else isn't interrupted.
 #[test]
 fn an_input_can_ask_for_the_focus() {

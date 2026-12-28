@@ -186,6 +186,11 @@ impl Part<'_> {
         let down = matches!(&self.item.kind, Kind::Frame(f, _) if f.flow == Flow::Column && !f.is_grid());
         foot.filter(|_| down).map(|k| k.y)
     }
+
+    /// Where the part of the page is that someone should see first, if there is one.
+    pub fn begins(&self) -> Option<i32> {
+        self.kids.iter().find(|k| matches!(&k.item.kind, Kind::Frame(f, _) if f.begin)).map(|k| k.y)
+    }
 }
 
 impl<'a> Item<'a> {
