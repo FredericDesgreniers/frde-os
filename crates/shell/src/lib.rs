@@ -56,6 +56,8 @@ const TOUCH_MS: i64 = 500;
 /// How a page comes in, and from how far below. One to go back to comes from above.
 const ARRIVE_MS: i64 = 90;
 const ARRIVE: i32 = 18;
+/// What is said stays at least this long after someone was on it.
+pub(crate) const LINGER_MS: u64 = 2000;
 /// How long the bar shows how far a page is scrolled, and how a page that is pulled past its end comes back.
 const BAR_MS: u64 = 900;
 const BAR_W: i32 = 10;
@@ -188,6 +190,10 @@ pub struct Shell {
     slid: Option<(i32, i64)>,
     /// Nothing should fly around, because it makes some people sick.
     calm: bool,
+    /// For someone who wants no motion: the picture from before the conversation came or went, and
+    /// how much of the new one there is.
+    fades: Option<(Vec<u32>, Ease)>,
+    was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
     before: Vec<u32>,
     from: i32,
@@ -286,6 +292,8 @@ impl Shell {
             sliding: None,
             slid: None,
             calm: false,
+            fades: None,
+            was_open: false,
             before: Vec::new(),
             from: ARRIVE,
             back: Rect::default(),
@@ -551,8 +559,10 @@ impl Shell {
             Key::Down if self.move_line(1) => {}
             Key::Up => self.scroll_by(-60),
             Key::Down => self.scroll_by(60),
-            Key::PageUp => self.scroll_by(-400),
-            Key::PageDown => self.scroll_by(400),
+            Key::PageUp => self.scroll_by(-self.one_page()),
+            Key::PageDown => self.scroll_by(self.one_page()),
+            Key::Edit(Edit::Move(To::Start)) if self.nothing_to_edit() => self.scroll_by(i32::MIN / 2),
+            Key::Edit(Edit::Move(To::End)) if self.nothing_to_edit() => self.scroll_by(i32::MAX / 2),
             Key::F(1) => return self.go(Page::Home),
             Key::F(2) => return self.go(Page::Files),
             Key::F(3) => return self.go(Page::History),
@@ -607,6 +617,16 @@ impl Shell {
             None => !self.prompt.is_empty(),
         };
         self.page == Page::History && !self.agent.is_open() && !typing
+    }
+
+    /// As much as can be seen at once, less a little to go on from.
+    fn one_page(&self) -> i32 {
+        (self.content.h - self.covered.target() - FOOT - 40).max(100)
+    }
+
+    /// There is no text for a caret to go to the start or the end of.
+    fn nothing_to_edit(&self) -> bool {
+        self.on_button() || self.focus.is_none() && self.prompt.is_empty()
     }
 
     fn on_button(&self) -> bool {
@@ -1106,7 +1126,14 @@ impl Shell {
     /// did, so that `draw_moved` has something to do.
     pub fn glide(&mut self, ms: u64) -> bool {
         self.clicked_ms = self.clicked_ms.saturating_add(ms);
-        let agent = self.agent.step(ms, self.playing, self.calm);
+        let agent = self.agent.step(ms, self.playing, self.calm) | self.fades.as_mut().is_some_and(|(_, there)| there.step(ms, ARRIVE_MS));
+        // Whoever is on it may still be reading, or about to press.
+        if self.on_bubble() {
+            self.agent.linger(ms);
+            if self.notice.is_some() {
+                self.notice_ms = self.notice_ms.max(LINGER_MS).saturating_add(ms);
+            }
+        }
         let shown = self.caret_shown();
         self.caret_ms = self.caret_ms.saturating_add(ms);
         let blinked = self.typing() && shown != self.caret_shown();
@@ -1269,6 +1296,15 @@ impl Shell {
     /// Draw again what `glide` moved, when nothing else is new.
     pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> Rect {
         let t = Theme::named(&state.theme);
+        let open = self.agent.is_open();
+        if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
+            let mut there = Ease::rest(0);
+            there.aim(256);
+            self.fades = Some((c.read(c.size), there));
+        }
+        if self.fades.is_some() {
+            self.stale = c.size;
+        }
         let look = [self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was];
         if look[0] != self.look[0] {
             self.stale = self.stale.around(&light(c.size));
@@ -1317,7 +1353,15 @@ impl Shell {
             covered: (self.covered.get(), self.covered.target()),
             page: &self.page,
         };
-        self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t)
+        let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
+        let now = if self.fades.is_some() { c.read(c.size) } else { Vec::new() };
+        match self.fades.take_if(|(old, there)| there.get() == 256 || old.len() != now.len()) {
+            Some(_) => {}
+            None => if let Some((old, there)) = &self.fades {
+                c.fade(c.size, c.size, old, &now, there.get() as u32);
+            }
+        }
+        drawn
     }
 
     /// What to say to someone who is being shown around, and what they can press.

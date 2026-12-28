@@ -96,6 +96,8 @@ pub struct Agent {
     glass: Glass,
     /// The conversation, broken into lines this wide.
     told: Vec<Told>,
+    /// Where each of it is on the screen, as far as it can be seen.
+    placed: Vec<Rect>,
     told_w: i32,
     /// What was last drawn on the glass above the pill.
     above: Above,
@@ -324,6 +326,7 @@ impl Agent {
             far: Vec::new(),
             glass: Glass::default(),
             told: Vec::new(),
+            placed: Vec::new(),
             told_w: 0,
             above: Above::default(),
         }
@@ -438,6 +441,18 @@ impl Agent {
         at(false).or_else(|| at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y))).cloned()
     }
 
+    /// Whether this one of the buttons is in the bubble.
+    pub fn in_bubble(&self, i: usize) -> bool {
+        self.buttons().get(i).is_some_and(|(r, _)| self.bubble_has(r.x + r.w / 2, r.y + r.h / 2))
+    }
+
+    /// Someone is on what it says, so it stays for now, and a moment longer.
+    pub fn linger(&mut self, ms: u64) {
+        if self.said_ms > 0 {
+            self.said_ms = self.said_ms.max(crate::LINGER_MS).saturating_add(ms);
+        }
+    }
+
     /// The bubble, and what a press on it does, if this is in it.
     pub fn bubble(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
         self.bubble_has(x, y).then(|| (self.bubble_at, self.click(x, y)))
@@ -512,25 +527,34 @@ impl Agent {
     pub fn words(&self) -> Vec<(Role, String, Rect)> {
         let mut out = Vec::new();
         if self.open {
-            for told in &self.told {
+            let last = self.told.iter().rposition(|t| t.item.from != Chat::User);
+            for (i, told) in self.told.iter().enumerate() {
                 let who = match told.item.from {
                     Chat::User => "You: ",
                     Chat::Error => "Problem: ",
                     Chat::System => "System: ",
                     _ => "",
                 };
-                out.push((Role::Text, alloc::format!("{who}{}", told.item.text), self.panel));
+                let role = match last {
+                    Some(n) if n == i && self.saying.is_some() => Role::Saying,
+                    Some(n) if n == i => Role::Said,
+                    _ => Role::Text,
+                };
+                out.push((role, alloc::format!("{who}{}", told.item.text), self.placed.get(i).copied().unwrap_or_default()));
+            }
+            if self.told.is_empty() {
+                out.push((Role::Text, NOTHING_YET.into(), self.strip_at));
             }
         } else if self.bubble.target() > 0 {
             let words = self.words.said.iter().chain(&self.words.hint).cloned().collect::<Vec<_>>().join(" ");
-            out.push((Role::Said, words, self.bubble_at));
+            out.push((if self.saying.is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
         }
         out
     }
 
     /// How far above the bottom the page has to be gone, because something was said there.
     pub fn stands(&self) -> i32 {
-        if self.open { 0 } else { self.over }
+        self.over
     }
 
     /// The place in the prompt that is nearest to this one on screen.
@@ -584,7 +608,7 @@ impl Agent {
                 self.above = Above::default();
             }
             let mut undo = Vec::new();
-            let total = self.chat(None, (0, 0), fonts, t, &mut undo);
+            let total = self.chat(None, (0, 0), fonts, t, &mut undo, &mut Vec::new());
             chat_h = total.min(most);
             self.turns = undo.iter().rev().map(|u| u.1).collect();
             // Bring what gets the focus into sight.
@@ -639,6 +663,8 @@ impl Agent {
         };
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let shown = !self.open && (text.is_some() || hint.is_some());
+        // It waits until the words of the conversation are gone.
+        let shown = shown && self.opened.get() < 96;
         self.bubble.aim(if shown { 256 } else { 0 });
         // Undo sits beside what was said.
         let undo_w = undo_width(fonts);
@@ -832,11 +858,12 @@ impl Agent {
                 });
                 if talking {
                     let seen = Rect::new(left, top + head, open_w, chat_h);
+                    let mut placed = Vec::new();
                     // What scrolls out at the top fades into the glass.
                     let edge = Rect { h: 18.min(chat_h), ..seen }.intersect(&panel).intersect(&full);
                     let glass = if more { c.read(edge) } else { Vec::new() };
                     c.clipped(seen, |c| {
-                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut undo);
+                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut undo, &mut placed);
                         if let Some((r, _)) = undo.iter().find(|u| self.above.pick == Some(Pick::Undo(u.1))) {
                             draw_ring(*r, c, t);
                         }
@@ -846,6 +873,7 @@ impl Agent {
                     }
                     let line = Rect::new(left + 20, top + head + chat_h + RULE / 2, open_w - 40, 1);
                     c.fill(line, t.edge);
+                    self.placed = placed.iter().rev().map(|r| r.intersect(&seen)).collect();
                     // Only what can be seen can be pressed.
                     undo.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
                 }
@@ -917,7 +945,7 @@ impl Agent {
 
     /// The conversation, from its end at `end` upwards. Without a canvas it only
     /// measures. Returns the height, and in `undo` where a request can be undone.
-    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, undo: &mut Vec<(Rect, u64)>) -> i32 {
+    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, undo: &mut Vec<(Rect, u64)>, placed: &mut Vec<Rect>) -> i32 {
         let body = Style::BODY;
         let line_h = body.line_height();
         let mut y = end - 4;
@@ -951,6 +979,7 @@ impl Agent {
                 }
             }
             y -= h;
+            placed.push(Rect::new(left, y, *w, h));
             if let Some(c) = &mut c {
                 for (i, l) in lines.iter().enumerate() {
                     let at = y + i as i32 * line_h;
@@ -975,7 +1004,7 @@ impl Agent {
             y -= 14;
         }
         if self.told.is_empty() {
-            let lines = wrap_well(fonts, body, "Nothing yet. Ask for a screen, a game, or anything else.", self.told_w.max(100), false);
+            let lines = wrap_well(fonts, body, NOTHING_YET, self.told_w.max(100), false);
             y -= lines.len() as i32 * line_h + 14;
             if let Some(c) = &mut c {
                 for (i, l) in lines.iter().enumerate() {
@@ -1092,6 +1121,8 @@ fn draw_ring(r: Rect, c: &mut Canvas, t: &Theme) {
 fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
 }
+
+const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything else.";
 
 /// What was said. A problem often comes as the end of a sentence of ours, and here it's all of it.
 fn sentence(item: &ChatItem) -> Cow<'_, str> {

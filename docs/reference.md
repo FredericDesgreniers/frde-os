@@ -505,7 +505,7 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in
   to. Nothing can reach the system from outside, so apps have to look for news.
-- **Larger text.** In a browser it grows with the browser's own zoom, which a phone doesn't
-  offer. There is no setting of our own yet.
+- **Larger text.** In a browser, zoom the page, on a phone with two fingers. There is no setting
+  of our own yet.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks
   were joined, the moments between them can't be seen any more.

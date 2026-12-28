@@ -21,6 +21,8 @@ pub enum Role {
     Picture,
     /// What the agent just said, or asks.
     Said,
+    /// The same, while more of it is still coming.
+    Saying,
     /// The name of the whole page. It comes last.
     Page,
 }
@@ -120,10 +122,9 @@ impl Shell {
             for (i, hit) in hits.iter().enumerate() {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
-                    // An empty one shows what goes in there.
-                    Target::Input { name, value, .. } if value.is_empty() => if label.is_empty() { name.clone() } else { label },
+                    Target::Input { called, value, .. } if value.is_empty() => called.clone(),
                     Target::Canvas { action, .. } if action["see"] == "line" => self.history.place(),
-                    Target::Input { name, value, .. } => format!("{name}: {value}"),
+                    Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
                     Target::Button { .. } if label.is_empty() => self.scene.sign(hit.rect).map_or("Button".into(), signed),
                     _ => label,

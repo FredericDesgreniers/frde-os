@@ -111,8 +111,8 @@ impl Op {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    /// `value` is the text in it, and `lines` are those on screen.
-    Input { name: String, value: String, lines: Vec<InputLine> },
+    /// `called` is its name for people, `value` is the text in it, and `lines` are those on screen.
+    Input { name: String, called: String, value: String, lines: Vec<InputLine> },
     /// `main` is what the page is for, and looks like it.
     Button { action: Value, main: bool },
     /// `scale` is how many canvas pixels there are to a number of screen pixels, across and down.
@@ -665,7 +665,8 @@ impl Ctx<'_> {
             stops.iter_mut().for_each(|(_, x)| *x += 12);
             InputLine { y: FIELD_TOP + i * Style::BODY.line_height(), stops }
         }).collect();
-        let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
+        let called = [label, placeholder, name].into_iter().find(|s| !s.is_empty()).unwrap_or(name).clone();
+        let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), called, value: typed.clone(), lines: shown.clone() });
         // White in a white card is only seen by its edge.
         let border = if focused { t.accent } else if t.light { see_through(0x0c2a34, 74) } else { t.edge };
         if focused {

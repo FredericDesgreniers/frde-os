@@ -516,7 +516,7 @@ impl<'a> Ctx<'a> {
                 h += f.pad.0[0] + f.pad.0[2];
                 // As round as this can only be meant as a circle.
                 let missing = w - h;
-                if lone && place.width == Some(Size::Px(w)) && place.height.is_none() && f.ratio.is_none() && f.radius * 2 >= w && missing > 0 && missing * 4 <= w {
+                if lone && place.width == Some(Size::Px(w)) && place.height.is_none() && f.ratio.is_none() && f.radius >= w / 2 && missing > 0 && missing <= w / 4 {
                     f.to_mut().pad.0[0] += missing / 2;
                     h = w;
                 }

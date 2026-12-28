@@ -14,12 +14,13 @@
   button:hover { background: #25282f; }
   button[hidden] { display: none; }
   :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
-  #screen { position: relative; height: 100%; background: #000; touch-action: none; user-select: none; }
+  #screen { position: relative; height: 100%; background: #000; touch-action: pinch-zoom; user-select: none; }
   canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; transform: translateY(var(--lift, 0)); transition: transform 0.2s ease-out; }
   #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
   #off[hidden] { display: none; }
   #words { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); overflow: hidden; opacity: 0; pointer-events: none; }
   #words > * { position: absolute; margin: 0; padding: 0; border: 0; min-height: 0; overflow: hidden; font-size: 13px; }
+  .heard { position: absolute; margin: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
   #typed { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
@@ -31,10 +32,11 @@
 <body>
 <div id="screen">
   <div id="off"><p role="status">Starting…</p><button hidden>Turn on</button><button hidden>Start over</button></div>
-  <input id="typed" aria-label="Type to the machine" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+  <input id="typed" aria-label="Ask for anything" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
   <!-- What the picture shows, for who can't see it. -->
   <div id="words"></div>
-  <p id="said" aria-live="polite" style="position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none"></p>
+  <p id="here" class="heard" aria-live="polite"></p>
+  <p id="said" class="heard" aria-live="polite"></p>
 </div>
 <dialog id="warning" aria-labelledby="careful">
   <h2 id="careful">Before you connect Google</h2>
@@ -104,6 +106,8 @@ async function start() {
     if (data.ready) {
       send({ sharp: sharp() });
       send({ covered });
+      calm();
+      if (!PHONE && document.activeElement === document.body) typeAt();
       if (canConnect) send({ can_connect: null });
       signIn();
     } else if (data.shown) off.hidden = true;
@@ -114,7 +118,7 @@ async function start() {
       on.hidden = over.hidden = true;
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
-    else if (data.texts) texts = data.texts;
+    else if (data.texts) placeField(texts = data.texts);
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.open) open(data.open, "_blank", "noopener");
@@ -302,7 +306,7 @@ addEventListener("keydown", (e) => {
   else if (NAMED.test(e.key) || [...e.key].length === 1) send({ key: e.key });
   else return;
   // That was sent, and a phone's keyboard would only cover what comes of it.
-  if (e.key === "Enter") typed.blur();
+  if (e.key === "Enter" && PHONE) typed.blur();
   e.preventDefault();
 });
 addEventListener("keyup", (e) => {
@@ -311,7 +315,11 @@ addEventListener("keyup", (e) => {
 const type = (text) => {
   for (const c of text.replace(/\s+/g, " ")) send({ key: c });
 };
-addEventListener("paste", (e) => warning.open || type(e.clipboardData.getData("text")));
+addEventListener("paste", (e) => {
+  if (warning.open) return;
+  type(e.clipboardData.getData("text"));
+  e.preventDefault();
+});
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
 typed.value = " ";
 typed.addEventListener("input", (e) => {
@@ -329,8 +337,9 @@ addEventListener("blur", () => alone = false);
 
 // The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
 const words = $("#words"), said = $("#said");
-const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p" };
-let heard = "", titled;
+const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p", saying: "p" };
+const here = $("#here");
+let heard = "", told = "", titled;
 function describe(all) {
   const title = all.pop()[1], turned = titled !== undefined && titled !== title;
   titled = title;
@@ -351,18 +360,26 @@ function describe(all) {
     const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
     if (one.getAttribute("style") !== style) one.setAttribute("style", style);
   });
+  const lost = turned && words.contains(document.activeElement);
   while (words.children.length > all.length) words.lastChild.remove();
-  // Say what the agent says, and what Tab gets to.
-  const now = all.filter(([role, , , here]) => role === "said" || here).map(([, text]) => text).join(". ");
-  if (turned || now !== heard) said.textContent = [...(turned ? [title] : []), ...(now ? [now] : [])].join(". ");
+  // What had the focus is something else on this page, so begin at its top.
+  if (lost) words.querySelector("h2")?.focus({ preventScroll: true });
+  // Say where someone gets to, and apart from that what the agent says, once all of it is there.
+  const now = [...(turned ? [title] : []), ...all.filter(([, , , on]) => on).map(([, text]) => text)].join(". ");
+  if (now !== heard && (now || turned)) here.textContent = now;
   heard = now;
+  if (all.some(([role]) => role === "saying")) return;
+  const says = all.filter(([role]) => role === "said").map(([, text]) => text).join(". ");
+  if (says !== told) said.textContent = told = says;
 }
 words.addEventListener("click", (e) => {
   const n = [...words.children].indexOf(e.target.closest("#words > *"));
   if (n < 0) return;
   e.stopPropagation();
   send({ choose: [n, words.children[n].textContent] });
-  if (words.children[n].ariaRoleDescription) typed.focus({ preventScroll: true });
+  if (!words.children[n].ariaRoleDescription) return;
+  typed.ariaLabel = words.children[n].textContent;
+  typed.focus({ preventScroll: true });
 });
 
 // The browser's way back is also the machine's. For each step back there, there's an entry in the history here.
@@ -413,7 +430,10 @@ function fling({ at, across, trail }) {
 const NOWHERE = [-1, -1];
 for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
   const gone = end === "pointercancel";
-  if (e.pointerType !== "touch") return e.button <= 0 && send({ up: gone ? NOWHERE : place(e) });
+  if (e.pointerType !== "touch") {
+    if (e.button <= 0) send({ up: gone ? NOWHERE : place(e) });
+    return PHONE || typeAt();
+  }
   if (!e.isPrimary) return;
   send({ touch: NOWHERE });
   if (gone || !touch) return touch = undefined;
@@ -459,7 +479,19 @@ screen.addEventListener("pointermove", (e) => {
 screen.addEventListener("mousedown", (e) => off.hidden && e.preventDefault());
 // An iPhone only shows its keyboard for a click.
 screen.addEventListener("click", (e) => MAC && touch && !touch.moved && off.hidden && typeAt(place(e)));
-function typeAt([x, y]) {
+/** What a keyboard offers to choose from shows up next to the field, so that is where the prompt is. */
+function placeField([prompt]) {
+  if (PHONE || !prompt) return;
+  const [x, y, , high] = prompt;
+  const [w, h] = size();
+  typed.style.left = `${(x + 54) * screen.clientWidth / w}px`;
+  typed.style.top = `${(y + high / 2) * screen.clientHeight / h}px`;
+}
+function typeAt(at) {
+  typed.ariaLabel = "Ask for anything";
+  // With a real keyboard, the field always has the focus, because accents and other scripts are put together in it.
+  if (!at) return typed.focus({ preventScroll: true });
+  const [x, y] = at;
   // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
   // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
@@ -473,6 +505,8 @@ const calm = () => send({ calm: less.matches });
 less.addEventListener("change", calm);
 let turned = [0, 0];
 screen.addEventListener("wheel", (e) => {
+  // Two fingers that spread on a trackpad are for the browser.
+  if (e.ctrlKey) return;
   const step = [1, 20, 400][e.deltaMode];
   turned = [turned[0] + e.deltaX * step, turned[1] + e.deltaY * step];
   const whole = turned.map(Math.trunc);

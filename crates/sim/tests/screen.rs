@@ -394,7 +394,7 @@ fn scrolling_glides_to_its_place() {
     shell.key(Key::Enter, rt.state());
     let mut picture = |shell: &mut Shell| {
         // Whenever this is, the caret is in sight.
-        shell.key(Key::Edit(Edit::Move(To::End)), rt.state());
+        shell.key(Key::Edit(Edit::Select(To::End)), rt.state());
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
         px.clone()
     };
@@ -3031,4 +3031,97 @@ fn small_things_are_put_right() {
     assert!(round.iter().any(|r| (r.w, r.h) == (56, 56)), "{round:?}");
     let row = panels(serde_json::json!({"type": "box", "flow": "row", "children": [{"type": "input", "name": "card"}, {"type": "box", "pad": [8, 16], "radius": 12, "fill": "accent", "action": {"do": "undo"}, "children": [{"type": "text", "text": "Add"}]}]}));
     assert!(row.len() == 2 && (row[0].y, row[0].h) == (row[1].y, row[1].h), "{row:?}");
+}
+
+/// Without motion, the conversation is there without growing, and one picture fades into the other.
+#[test]
+fn calm_things_fade() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.shell.calm(true);
+    let settle = |d: &mut Desk| for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    };
+    settle(&mut d);
+    let closed = d.draw();
+    d.key(Key::Agent);
+    let mut on_the_way = vec![];
+    for _ in 0..6 {
+        on_the_way.push(d.draw());
+        d.shell.glide(16);
+    }
+    settle(&mut d);
+    let open = d.draw();
+    let green = |px: &[u32], i: usize| (px[i] >> 8 & 0xff) as i32;
+    // Nothing is anywhere on the way that isn't between where it was and where it will be.
+    for px in &on_the_way {
+        let far = (0..px.len()).filter(|&i| green(px, i) < green(&closed, i).min(green(&open, i)) - 3 || green(px, i) > green(&closed, i).max(green(&open, i)) + 3).count();
+        // Only the caret and the light in the round button.
+        assert!(far < 1500, "{far} pixels are elsewhere");
+    }
+    assert!(on_the_way[3] != closed && on_the_way[3] != open, "it only cuts");
+}
+
+/// What is said stays while someone points at it, and a moment longer.
+#[test]
+fn nothing_goes_while_you_point_at_it() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/nonsense");
+    let said = |d: &mut Desk| {
+        d.draw();
+        d.shell.read().into_iter().find(|r| r.role == Role::Said && r.text.contains("nonsense")).map(|r| (r.rect.x + 9, r.rect.y + 9))
+    };
+    said(&mut d);
+    d.shell.glide(300);
+    let at = said(&mut d);
+    d.shell.hover(at);
+    for _ in 0..600 {
+        d.shell.glide(100);
+    }
+    assert!(said(&mut d).is_some(), "it went away under the pointer");
+    d.shell.hover(None);
+    d.shell.glide(1500);
+    assert!(said(&mut d).is_some(), "it went away at once");
+    for _ in 0..80 {
+        d.shell.glide(100);
+    }
+    assert_eq!(said(&mut d), None);
+}
+
+/// With nothing to edit, the keys that lead to an end lead to that of the page.
+#[test]
+fn a_page_has_a_start_and_an_end() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'heading', text: 'Top'}, {type: 'box', height: 3000, fill: '#0000ff'}] }");
+    let at = |d: &mut Desk| {
+        d.draw();
+        while d.shell.glide(100) {}
+        d.shell.read().iter().find(|r| r.text == "Top").unwrap().rect.y
+    };
+    let top = at(&mut d);
+    d.key(Key::PageDown);
+    assert!((300..H - 48).contains(&(top - at(&mut d))));
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(top - at(&mut d) > 2300);
+    d.key(Key::Edit(Edit::Move(To::Start)));
+    assert_eq!(at(&mut d), top);
+    // While someone types, they are for the text.
+    d.key(Key::Char('x'));
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert_eq!(at(&mut d), top);
+}
+
+/// In the conversation, each thing that was said is heard where it is, and the prompt where that is.
+#[test]
+fn a_conversation_is_heard_where_it_is() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    ["one", "two", "three"].iter().for_each(|n| d.typed(&format!("/rm {n}")));
+    d.key(Key::Agent);
+    for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(100) {}
+    }
+    let all = d.shell.read();
+    let of = |text: &str| all.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).rect;
+    let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
+    assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
 }
