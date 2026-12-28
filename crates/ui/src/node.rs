@@ -499,7 +499,7 @@ impl Node {
                 items.iter().flat_map(|i| [&i.title, &i.detail, &i.badge]).for_each(add);
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
-                unknown("an input", rest, "name, label, placeholder, value, lines, send").map_err(TreeError)?;
+                unknown("an input", rest, "name, label, placeholder, value, lines, send, focus").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }

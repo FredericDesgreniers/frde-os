@@ -526,6 +526,73 @@ fn hostile_servers() {
     assert!(taken > 10_000);
 }
 
+/// Neither can what it answers to a question, of any kind that there is.
+#[test]
+fn hostile_answers() {
+    let mut rng = Rng::new(6);
+    let huge = "é".repeat(200_000);
+    let project = World::new().good(&get("t3://threads"))["about"]["projects"][0]["id"].as_str().unwrap().to_string();
+    let mut good = std::collections::BTreeMap::new();
+    for round in 0..3000 {
+        let mut w = World::new();
+        w.t3.begin(THREAD, "running");
+        for n in 0..6 {
+            w.t3.item(THREAD, json!({"type": "command_execution", "input": "ls", "output": format!("a file {n}"), "exitCode": 0}));
+        }
+        w.t3.end(THREAD, "completed");
+        w.t3.threads.get_mut(THREAD).unwrap().hidden = 3;
+        w.t3.messages.push((THREAD.into(), "the login".into()));
+        let t = w.good(&get(&format!("t3://threads/{THREAD}")));
+        let (first, last) = (t["items"][0]["id"].as_str().unwrap(), t["items"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap());
+        // Each way to read an answer, and a question that leads to it.
+        let all = [
+            ("Done", put(&format!("t3://threads/{THREAD}/send"), json!({"id": "send-1", "text": "x"}))),
+            ("Item", get(&format!("t3://threads/{THREAD}/items/{last}?from=3"))),
+            ("Changes", get(&format!("t3://threads/{THREAD}/changes"))),
+            ("Changes", get(&format!("t3://threads/{THREAD}/changes?file=login.ts"))),
+            ("Turn", get(&format!("t3://threads/{THREAD}/changes?item={last}"))),
+            ("Found", get("t3://search?q=login")),
+            ("Branches", get(&format!("t3://branches?project={project}"))),
+            ("History", get(&format!("t3://threads/{THREAD}/before/{first}"))),
+        ];
+        let asked: Vec<_> = all.iter().map(|(kind, ask)| (*kind, w.bridge.ask(w.now, ask))).collect();
+        w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
+        // The first round is friendly, so that it's known to reach all of them.
+        let mut spoiled = |text: &str| {
+            let mut v: Value = fos_json::from_str(text).unwrap();
+            for _ in 0..if round == 0 { 0 } else { rng.below(4) } {
+                // What it's an answer to stays, or nobody would read the rest.
+                match v.get_mut("exit").and_then(|e| e.get_mut("value")) {
+                    Some(value) => spoil(value, &mut rng, &huge),
+                    None => spoil(&mut v, &mut rng, &huge),
+                }
+            }
+            v.to_string()
+        };
+        for p in w.bridge.fetches(0) {
+            let page = spoiled(&w.t3.history(&p.path));
+            w.bridge.fetched(p.ticket, Ok(&page));
+        }
+        for f in w.t3.say() {
+            let _ = w.bridge.heard(0, &spoiled(&f));
+        }
+        for (kind, ticket) in asked {
+            let Some((status, text)) = w.bridge.answer(w.now, ticket) else { continue };
+            assert!(text.len() < 200_000, "round {round}, {kind}: {} bytes", text.len());
+            if status == 200 {
+                *good.entry(kind).or_insert(0) += 1;
+            }
+        }
+        if round == 0 {
+            // A new way to read an answer has to be attacked here too.
+            let source = include_str!("../../t3/src/lib.rs").split("enum Reading {").nth(1).unwrap().split("\n}").next().unwrap();
+            let kinds = source.lines().map(str::trim).filter(|l| l.starts_with(char::is_uppercase)).map(|l| l.split([' ', '(', ',']).next().unwrap());
+            assert_eq!(good.keys().copied().collect::<Vec<_>>(), kinds.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        }
+    }
+    assert!(good.values().all(|n| *n > 1000), "{good:?}");
+}
+
 /// Change one thing somewhere in a value.
 fn spoil(v: &mut Value, rng: &mut Rng, huge: &str) {
     match v {

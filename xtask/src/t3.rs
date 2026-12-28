@@ -1,5 +1,5 @@
 //! T3 Code on the person's computers. What proves who we are stays on this
-//! one: the machine asks for threads and never sees a key or an address.
+//! one: the machine asks for threads and never sees a key.
 //!
 //! Pairing works as with a phone: a link that works once makes a sign-in, bound
 //! to a key that we make here, so the token alone is worth nothing.
@@ -31,6 +31,8 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 const TURN: Duration = Duration::from_millis(20);
 /// How long a question that watches waits for someone to pair.
 const UNPAIRED: Duration = Duration::from_secs(25);
+/// How long one waits to hear again that the pairing is damaged.
+const DAMAGED: Duration = Duration::from_secs(5);
 /// Say something after this long, so that the other side has to answer.
 const PING: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(50);
@@ -158,7 +160,8 @@ impl Account {
     /// One request, and the status and text of its answer. The text may hold a secret.
     fn ask(&self, method: &str, path: &str, token: Option<&str>, form: &[(&str, &str)]) -> Result<(u16, String), String> {
         let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
-        let config = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).max_redirects(0).build();
+        // A proxy that is meant for the web would be told what isn't encrypted.
+        let config = ureq::Agent::config_builder().proxy(None).tls_config(tls).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).max_redirects(0).build();
         let agent = ureq::Agent::from(config);
         // Unencrypted, it goes to a place that was checked, and not to what the name means a moment later.
         let at = match self.site.secure {
@@ -469,7 +472,11 @@ impl T3 {
                 // Whoever watches hears of it as soon as someone pairs.
                 Ok(None) if ask.watch && since.elapsed() < UNPAIRED => thread::sleep(Duration::from_secs(1)),
                 Ok(None) => return ask.unpaired(),
-                Err(why) => return (500, why),
+                Err(why) => {
+                    // Whoever watches asks again at once.
+                    thread::sleep(if ask.watch { DAMAGED } else { Duration::ZERO });
+                    return (500, why);
+                }
             }
         }
     }
@@ -730,6 +737,30 @@ mod tests {
         let (status, text) = t.answer(&json!({"method": method, "url": url, "body": body.to_string(), "watch": watch}));
         assert!(!text.contains("secret") && !text.contains("eyJ"), "{text}");
         (status, fos_json::from_str(&text).unwrap_or(json!(text)))
+    }
+
+    /// Whoever set up a proxy for the web didn't mean this, and it could read along. The environment
+    /// is that of a whole program, so this one runs itself again with another.
+    #[test]
+    fn a_proxy_hears_nothing() {
+        const LINK: &str = "FOS_T3_TEST_LINK";
+        if let Ok(link) = std::env::var(LINK) {
+            let file = folder("proxy");
+            pair(&file, &link, None).unwrap();
+            fs::remove_dir_all(file.parent().unwrap()).unwrap();
+            return;
+        }
+        let (port, _) = server();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let at = format!("http://{}", proxy.local_addr().unwrap());
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "t3::tests::a_proxy_hears_nothing"]).env(LINK, format!("http://127.0.0.1:{port}/pair#token=CODE"));
+        ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"].iter().for_each(|name| { again.env(name, &at); });
+        let done = again.env_remove("no_proxy").env_remove("NO_PROXY").output().unwrap();
+        assert!(proxy.accept().is_err(), "the proxy was asked");
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
     }
 
     /// From a pairing link to a message that arrives, over a real socket, also after the connection broke.

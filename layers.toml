@@ -73,6 +73,7 @@ pure = true
 uses = ["fos-json"]
 attacks = [
     "crates/sim/tests/t3.rs hostile_servers",
+    "crates/sim/tests/t3.rs hostile_answers",
     "crates/sim/tests/t3.rs asks_that_make_no_sense",
     "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private",
     "crates/sim/tests/t3.rs a_token_that_works_for_everyone_is_refused",
@@ -110,4 +111,5 @@ uses = [
 attacks = [
     "xtask/src/main.rs web::junk_from_visitors_is_harmless",
     "xtask/src/main.rs t3::tests::servers_that_give_it_away",
+    "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
 ]
