@@ -2,10 +2,13 @@
 
 # frde_os
 
-An operating system built around an AI agent. You ask for something, and it
-answers with a screen or a small app that runs on your machine. Everything that
-happens to your files, timers, screens and apps goes through one durable log,
-and you and the agent can see and change the same things.
+An operating system built around a harness: a single path for every change to your
+files, timers, screens and apps. Whoever gives a command, it's checked, saved to
+one durable log, and carried out the same way.
+
+The harness can also be used by an LLM. You then ask for something, and it answers
+with a screen or a small app that runs on your machine. It sees and changes the
+same things as you, in the same way.
 
 ## How it works
 
