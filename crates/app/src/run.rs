@@ -221,8 +221,14 @@ impl<'h> Machine<'h> {
         self.touched = vec![false; self.cells.len()];
         self.old_scopes = self.cells.len() as u32;
         self.allocated = 0;
-        self.commands.clear();
+        self.unsay();
         self.printed.clear();
+    }
+
+    /// As if no command had been given.
+    pub fn unsay(&mut self) {
+        self.commands.clear();
+        self.given = 0;
     }
 
     /// `view()` is done, and what it left behind is only good for this input.

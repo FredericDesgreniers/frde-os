@@ -205,8 +205,9 @@ fn nothing_runs_away() {
             assert!(host.1.get() >= code.len() as u64);
             made
         };
-        let marks = format!("{}//# file b\n{}", "//# file a\n".repeat(10_000), "import'b'\n".repeat(14_000));
-        assert!(quick(&marks, vec![]).is_ok());
+        let marks = |n: usize, imports: usize| format!("//# file b\n{}{}", "import'b'\n".repeat(imports), format!("//# file {}\n", "a/".repeat(95)).repeat(n));
+        assert!(quick(&marks(60, 14_000), vec![]).is_ok());
+        assert!(quick(&marks(1000, 1000), vec![]).unwrap_err().contains("only for code that was put together"));
         let exports: String = (0..4000).map(|n| format!("export const a{n} = 1\n")).collect();
         let names = format!("import {{{}}} from 'l'", "a3999,".repeat(20_000));
         assert!(quick(&names, vec![("l.js", &exports)]).is_ok());
@@ -412,6 +413,12 @@ fn only_so_much_comes_out() {
     }
     // Many together may be as much as one.
     limited("function key() { for (let i = 0; i < 9; i++) os({do: k}) }", key(), "too many commands at once");
+    // What it gave when it started, or for the screen, isn't part of that.
+    let four = "for (let i = 0; i < 4; i++) os({do: 'x'.repeat(900000)})";
+    let (mut app, _) = App::start(&format!("{four}; function key() {{ {four} }} function view() {{ {four}; return [{{type: 'button', label: 'b', action: key}}] }}"), &Value::Null, &Nothing).unwrap();
+    for input in [key().unwrap(), Input::Press(Press { button: Some("b".into()), ..Default::default() })] {
+        assert_eq!(app.input(&Nothing, input).unwrap().commands.len(), 4);
+    }
     // Nor does an error say all of what is wrong.
     let (app, _) = App::start("function view() { return [{type: 'x'.repeat(1000000)}] }", &Value::Null, &Nothing).unwrap();
     assert!(app.view(&Nothing).unwrap_err().len() < 1000);
@@ -421,6 +428,17 @@ fn only_so_much_comes_out() {
     }
     limited("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
     limited("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
+}
+
+/// Files that import each other are all held at once, so they are counted before that.
+#[test]
+fn long_files_are_not_all_read() {
+    let names: String = (0..40_000).map(|i| format!("z{i},")).collect();
+    let file = |n: usize| (format!("f{n}.js"), format!("import './f{}.js'; export let {}y", n + 1, names.replace('z', &format!("z{n}_")).chars().take(250_000).collect::<String>()));
+    let all: Vec<_> = (1..40).map(file).collect();
+    let host = files(all.iter().map(|(path, code)| (&**path, &**code)).collect());
+    let most = used(|| assert!(fos_app::bundle("f0.js", &file(0).1, &host).unwrap_err().contains("at most 256 KiB")));
+    assert!(most < 40, "{most} MB");
 }
 
 /// How much memory code takes once it's read is never more than it says.

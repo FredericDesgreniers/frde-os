@@ -424,6 +424,20 @@ without = "{ self.0.push_str(&s[s.floor_char_boundary(room)..]); true }"
 test = "crates/sim/tests/tools.rs an_error_is_short"
 
 [[rule]]
+rule = "Code from files is counted before all of it is read"
+file = "crates/app/src/files.rs"
+code = "self.size > MAX_CODE"
+without = "self.out.len() > MAX_CODE"
+test = "crates/app/tests/language.rs long_files_are_not_all_read"
+
+[[rule]]
+rule = "Only so many names of files are gone through for each import"
+file = "crates/app/src/files.rs"
+code = "marks.len() > MAX_FILES || marks.iter().any(|(_, file)| file.len() > MAX_NAME)"
+without = "false"
+test = "crates/sim/tests/tools.rs no_step_takes_forever"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"

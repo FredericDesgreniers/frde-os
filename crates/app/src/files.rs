@@ -8,6 +8,8 @@ const MARK: &str = "//# file ";
 /// What code that isn't from a file is called there, before its folder if it has one.
 const LOOSE_IN: &str = "the code in ";
 const MAX_FILES: usize = 64;
+/// Longer than any path and what comes before it.
+const MAX_NAME: usize = 200;
 /// What reading a byte of code costs, in steps.
 pub const PARSING: u64 = 4;
 
@@ -19,7 +21,7 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
     if code.starts_with(MARK) {
         return again(code, host);
     }
-    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), out: String::new() };
+    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), size: 0, out: String::new() };
     b.add(path, code)?;
     if b.done.len() < 2 {
         return Ok(code.into());
@@ -42,6 +44,10 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
 fn again(code: &str, host: &dyn Host) -> Result<String, String> {
     host.spent(PARSING * code.len() as u64);
     let marks = marks(code);
+    // They are gone through for every import.
+    if marks.len() > MAX_FILES || marks.iter().any(|(_, file)| file.len() > MAX_NAME) {
+        return Err(format!("lines that start with {MARK:?} are only for code that was put together from files"));
+    }
     let there: BTreeSet<&str> = marks.iter().map(|(_, file)| &**file).collect();
     let known = |i: &Import| {
         let importer = marks.iter().rev().find(|(start, _)| *start < i.line).map_or("", |(_, file)| file);
@@ -61,7 +67,9 @@ struct Bundle<'a> {
     /// How many names each file declares at its top level, and which it exports.
     done: BTreeMap<String, (usize, BTreeSet<Rc<str>>)>,
     /// Which file has a name. They share one top level, so there can be only one.
-    taken: BTreeMap<Rc<str>, String>,
+    taken: BTreeMap<Rc<str>, Rc<str>>,
+    /// How long the whole will be with every file that was read so far.
+    size: usize,
     out: String,
 }
 
@@ -71,11 +79,16 @@ impl Bundle<'_> {
             return Err(format!("an app can have at most {MAX_FILES} files"));
         }
         let loose = path.is_empty() || path.ends_with('/');
-        let called = &match path {
+        let called: &Rc<str> = &match path {
             "" => "the code".into(),
-            folder if loose => format!("{LOOSE_IN}{folder}"),
-            file => file.to_string(),
+            folder if loose => format!("{LOOSE_IN}{folder}").into(),
+            file => file.into(),
         };
+        // Before it's read and what it imports is too, because all of that is held at once.
+        self.size += MARK.len() + called.len() + code.len() + 2;
+        if self.size > MAX_CODE {
+            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
+        }
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
         parse(code, &mut names).map_err(|(line, why)| match loose {
@@ -83,7 +96,7 @@ impl Bundle<'_> {
             false => format!("{path} line {line}: {why}"),
         })?;
         for (name, _) in &names.declares {
-            if let Some(other) = self.taken.insert(name.clone(), called.into()).filter(|o| o != called) {
+            if let Some(other) = self.taken.insert(name.clone(), called.clone()).filter(|o| o != called) {
                 return Err(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one"));
             }
         }
@@ -103,9 +116,6 @@ impl Bundle<'_> {
             }
         }
         self.out += &format!("{MARK}{called}\n{code}\n");
-        if self.out.len() > MAX_CODE {
-            return Err(format!("an app can have at most {} KiB of code", MAX_CODE >> 10));
-        }
         Ok(())
     }
 

@@ -386,6 +386,8 @@ fn no_step_takes_forever() {
         ("a button in a script", vec![json!({"do": "view.save", "name": "Slow", "code": "const t = '{{a}}'.repeat(2000); function view() { return [{type: 'button', label: 'b', action: {do: 'file.read', path: t}}] }"}), script("{do: 'app.press', name: 'Slow', button: 'b', form: {a: 'x'.repeat(100000)}}")]),
         ("large commands that wait", vec![json!({"do": "view.save", "name": "Slow", "code": "const k = 'x'.repeat(190000); const actions = {go: {about: 'g', run() { os({do: 'app.run', name: 'Slow', action: 'go'}); for (let i = 0; i < 19; i++) os({do: 'file.list', in: k}) }}}"}), json!({"do": "app.run", "name": "Slow", "action": "go"})]),
         ("much given on and on", vec![json!({"do": "view.save", "name": "Slow", "code": "const k = 'x'.repeat(990000); function view() { return [{type: 'button', label: 'b', action: () => os({do: 'app.press', name: 'Slow', button: 'b', form: {a: k, b: k}})}] }"}), json!({"do": "app.press", "name": "Slow", "button": "b"})]),
+        ("long names of files", vec![json!({"do": "app.try", "code": format!("//# file {}a\n{}{end}", "x/".repeat(60_000), "import\"./a\"\n".repeat(9_000))}); 32]),
+        ("many names of files", vec![json!({"do": "app.try", "code": format!("//# file a\n{}{}{end}", "import\"./a\"\n".repeat(9_000), "//# file a\n".repeat(12_000))}); 32]),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.

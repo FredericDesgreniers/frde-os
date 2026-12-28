@@ -431,7 +431,7 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>) -> Result<Node, String> {
     // It may quote whatever is there.
     let wrong = |e: &dyn core::fmt::Display| format!("view() returned a component that isn't right: {}", start(&e, 500));
     let tree = shown.map_err(|e| format!("in view(): {}", explain(m, e)))?;
-    m.commands.clear();
+    m.unsay();
     let tree = match tidy(tree, false) {
         Some(Json::Array(children)) => json!({"type": "column", "children": children}),
         Some(v) => v,
