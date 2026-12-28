@@ -1,6 +1,6 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e,
+    e2e, names,
     passed::{hash, turn, Passed},
     rules, site,
     vm::{root, TARGET},
@@ -318,6 +318,14 @@ pub fn run() {
     ];
     let (ok, programs) = thread::scope(|s| {
         let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
+        let page = s.spawn(|| {
+            let wrong = names::check();
+            match wrong.is_empty() {
+                true => println!("ok     names in the web page"),
+                false => println!("FAILED names in the web page: these don't exist\n{}", wrong.join("\n")),
+            }
+            wrong.is_empty()
+        });
         let programs = programs();
         let tests = match &programs {
             Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests"))),
@@ -326,7 +334,7 @@ pub fn run() {
                 false
             }
         };
-        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && tests, programs)
+        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() && tests, programs)
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
     stop_if("attacks", &missing(&layers(), &running(&programs)));
