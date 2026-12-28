@@ -84,6 +84,8 @@ impl Need {
     }
 }
 
+/// Something smaller than this is a mark on the page, and has no shadow.
+const FLOATS: i32 = 32;
 /// The highest that anything can be.
 const HIGHEST: i32 = 1_000_000;
 /// In less than this, a word that doesn't fit is cut. In more, it's an address or the like, and goes on below.
@@ -216,7 +218,7 @@ fn style_of(t: &Text) -> Style {
     };
     let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
     let bold = t.bold.unwrap_or(size >= 20);
-    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size }
+    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even: false }.about(&t.plain())
 }
 
 fn runs(t: &Text, style: Style) -> Runs {
@@ -229,7 +231,7 @@ fn runs(t: &Text, style: Style) -> Runs {
             Some(false) => Font::Regular,
             None => style.font,
         };
-        out.push((at, Style { font, size: style.size }, s.color.clone()));
+        out.push((at, Style { font, ..style }, s.color.clone()));
         at += s.text.len();
     }
     if out.is_empty() {
@@ -892,6 +894,11 @@ impl<'a> Ctx<'a> {
                 if p.item.card {
                     let seen = self.clip.map_or(r, |c| c.intersect(&r));
                     self.scene.card(seen);
+                    // Something see-through would show its own shadow, and what is in a card doesn't float.
+                    let solid = !fills.is_empty() && fills.iter().all(|c| c >> 24 < 40);
+                    if solid && seen == r && r.w.min(r.h) >= FLOATS {
+                        self.scene.lift_up(r, radius.min(r.w / 2).min(r.h / 2));
+                    }
                 }
                 let over = |under: u32, c: u32| crate::canvas::mix(under, c, 256 - (c >> 24));
                 let bg = match fills[..] {

@@ -184,7 +184,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                     shell.pan(x, y, 0, notches * WHEEL);
                     None
                 }
-                Input::Click => mouse.map(in_units).and_then(|(x, y)| shell.click(x, y, rt.state())),
+                Input::Down => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
+                Input::Up => mouse.map(in_units).and_then(|(x, y)| shell.up(x, y, rt.state())),
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),

@@ -32,7 +32,9 @@ pub enum Input {
     Key(Key),
     /// `held` is whether the button is down.
     Move { dx: i32, dy: i32, held: bool },
-    Click,
+    /// The button went down, and came up again.
+    Down,
+    Up,
     /// Notches, downwards.
     Wheel(i32),
 }
@@ -136,10 +138,8 @@ impl Decoder {
         self.filled = 0;
         let [flags, x, y, z] = self.packet;
         let down = flags & 1 != 0;
-        let clicked = down && !self.pressed;
-        self.pressed = down;
-        if clicked {
-            return Some(Input::Click);
+        if core::mem::replace(&mut self.pressed, down) != down {
+            return Some(if down { Input::Down } else { Input::Up });
         }
         // Four bits, with a sign.
         let turned = ((z << 4) as i8 >> 4) as i32;

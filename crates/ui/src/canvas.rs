@@ -52,13 +52,22 @@ pub enum Font {
 pub struct Style {
     pub font: Font,
     pub size: u8,
+    /// Whether all digits are equally wide, so that numbers line up and a clock stands still.
+    /// Between words, that would leave gaps.
+    pub even: bool,
 }
 impl Style {
-    pub const CAPTION: Style = Style { font: Font::Regular, size: 13 };
-    pub const BODY: Style = Style { font: Font::Regular, size: 15 };
-    pub const STRONG: Style = Style { font: Font::Semibold, size: 15 };
-    pub const TITLE: Style = Style { font: Font::Semibold, size: 34 };
-    pub const MONO: Style = Style { font: Font::Mono, size: 13 };
+    /// The same, for this text: a number or a time gets even digits.
+    pub fn about(self, text: &str) -> Style {
+        let number = text.contains(|c: char| c.is_ascii_digit()) && !text.contains(char::is_alphabetic);
+        Style { even: number && (self.size < 20 || text.contains(':')), ..self }
+    }
+
+    pub const CAPTION: Style = Style { font: Font::Regular, size: 13, even: false };
+    pub const BODY: Style = Style { font: Font::Regular, size: 15, even: false };
+    pub const STRONG: Style = Style { font: Font::Semibold, size: 15, even: false };
+    pub const TITLE: Style = Style { font: Font::Semibold, size: 34, even: false };
+    pub const MONO: Style = Style { font: Font::Mono, size: 13, even: false };
 
     /// Small text needs air between its lines, and large text looks torn apart by it.
     pub const fn line_height(self) -> i32 {
@@ -203,8 +212,7 @@ impl Fonts {
     pub fn step(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
         let face = &self.faces[style.font as usize];
         let size = style.size as f32;
-        // Digits of small text are equally wide, so that numbers line up and a clock stands still.
-        let digit = |c: char| c.is_ascii_digit() && style.size < 20;
+        let digit = |c: char| c.is_ascii_digit() && style.even;
         let kern = match before {
             Some(b) if !(digit(b) && digit(c)) => face.horizontal_kern(b, c, size).unwrap_or(0.0),
             _ => 0.0,
@@ -217,7 +225,7 @@ impl Fonts {
 
     /// Where a narrow digit stands in the space of a wide one, in 1/64 pixel.
     fn inset(&self, style: Style, c: char) -> i32 {
-        if !c.is_ascii_digit() || style.size >= 20 {
+        if !c.is_ascii_digit() || !style.even {
             return 0;
         }
         let wide = |c| self.faces[style.font as usize].metrics(c, style.size as f32).advance_width;
@@ -353,6 +361,19 @@ impl<'a> Canvas<'a> {
             let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
             if part > 0 {
                 self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part));
+            }
+        }
+    }
+
+    /// The same across: it's all there at `whole` and gone at `gone`, from the left.
+    pub fn melt_aside(&mut self, r: Rect, under: &[u32], (whole, gone): (i32, i32)) {
+        let n = self.scale;
+        let of = r.intersect(&self.size).times(n);
+        let seen = of.intersect(&self.clip);
+        for y in seen.y..seen.y + seen.h {
+            let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
+            for (x, (p, u)) in (seen.x..).zip(self.row(seen.x, y, seen.w).iter_mut().zip(from)) {
+                *p = mix(*p, *u, ((x - whole * n) * 256 / ((gone - whole) * n)).clamp(0, 256) as u32);
             }
         }
     }

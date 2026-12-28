@@ -2,7 +2,7 @@
 //! the machine is here or in another tab, because it only needs the state.
 use crate::{key, sites, Event};
 use fos_harness::State;
-use fos_shell::{Demo, Intent, Shell, Status};
+use fos_shell::{Demo, Intent, Read, Shell, Status};
 use fos_ui::{Canvas, Fonts, Rect};
 use serde::Deserialize;
 
@@ -11,6 +11,8 @@ const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
 /// The most pixels that are drawn sharper than the page needs, so that everything still moves evenly.
 const SHARPEST: i32 = 9_000_000;
+/// The page hears no more often what is on the screen, because putting that together takes time.
+const WORDS_MS: u64 = 250;
 
 /// The model that the website's server asks.
 #[derive(Deserialize)]
@@ -36,6 +38,12 @@ pub struct Surface {
     drawn_second: u64,
     /// Where the page knows that texts are.
     pub texts: Vec<Rect>,
+    /// What it last heard of the screen in words, when, and whether that may have changed since.
+    pub words: Vec<Read>,
+    worded: u64,
+    unread: bool,
+    /// How many steps back it knows of.
+    depth: usize,
     can_connect: bool,
 }
 
@@ -47,7 +55,7 @@ fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = shell(screen, state, false);
-        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, texts: vec![], words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -78,6 +86,18 @@ impl Surface {
         (texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
     }
 
+    /// The screen in words, and how many steps back there are, if those changed.
+    pub fn take_words(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
+        let depth = self.shell.depth();
+        let deeper = (core::mem::replace(&mut self.depth, depth) != depth).then_some(depth);
+        if !self.unread || up < self.worded.saturating_add(WORDS_MS) {
+            return (None, deeper);
+        }
+        (self.unread, self.worded) = (false, up);
+        let words = self.shell.read();
+        ((words != self.words).then(|| self.words.clone_from(&words)).map(|_| words), deeper)
+    }
+
     /// How many pixels to a unit we draw.
     fn scale(&self) -> i32 {
         let (w, h) = self.size;
@@ -100,6 +120,14 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 return self.shell.click(x, y, state);
             }
+            Event::Down(x, y) => {
+                let (x, y) = on_screen(x, y);
+                return self.shell.down(x, y, state);
+            }
+            Event::Up(x, y) => return self.shell.up(x, y, state),
+            Event::Touch(x, y) => self.shell.finger((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
+            Event::Back => return self.shell.back(),
+            Event::Choose(n, said) => return self.shell.choose(n, &said, state),
             Event::Drag(x, y) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.drag(x, y);
@@ -146,6 +174,7 @@ impl Surface {
         } else {
             Rect::default()
         };
+        self.unread |= !drawn.is_empty();
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
             self.fonts.warm(n);

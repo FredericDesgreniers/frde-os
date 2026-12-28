@@ -180,6 +180,7 @@ impl Follower {
             let status = Status { durable: self.durable, saying: self.saying.as_deref() };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
             step.texts = self.surface.take_texts();
+            (step.words, step.depth) = self.surface.take_words(up);
         }
         step
     }

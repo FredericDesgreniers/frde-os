@@ -104,6 +104,8 @@ const page = {
     shown = true;
   },
   texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
+  words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
+  depth: (depth) => postMessage({ depth }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
   power(reboot) {
     others.postMessage({ power: reboot === 1 });

@@ -18,6 +18,8 @@
   canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; transform: translateY(var(--lift, 0)); transition: transform 0.2s ease-out; }
   #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
   #off[hidden] { display: none; }
+  #words { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); overflow: hidden; opacity: 0; pointer-events: none; }
+  #words > * { position: absolute; margin: 0; padding: 0; border: 0; min-height: 0; overflow: hidden; font-size: 13px; }
   #typed { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
   dialog { max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
@@ -30,6 +32,9 @@
 <div id="screen">
   <div id="off"><p role="status">Starting…</p><button hidden>Turn on</button><button hidden>Start over</button></div>
   <input id="typed" aria-label="Type to the machine" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+  <!-- What the picture shows, for who can't see it. -->
+  <div id="words"></div>
+  <p id="said" aria-live="polite" style="position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none"></p>
 </div>
 <dialog id="warning" aria-labelledby="careful">
   <h2 id="careful">Before you connect Google</h2>
@@ -89,6 +94,7 @@ async function start() {
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
+  canvas.ariaHidden = "true";
   screen.prepend(canvas);
   const drawing = canvas.transferControlToOffscreen();
   worker = new Worker("/os/worker.js?v=VERSION");
@@ -109,6 +115,8 @@ async function start() {
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.texts) texts = data.texts;
+    else if (data.words) describe(data.words);
+    else if (data.depth !== undefined) deepen(data.depth);
     else if (data.open) open(data.open, "_blank", "noopener");
     else if (data.startOver) startOver();
     else if (data.connect) warn();
@@ -317,7 +325,56 @@ typed.addEventListener("compositionend", () => {
 
 addEventListener("blur", () => alone = false);
 
-// Pointer. The browser's own pointer is the pointer, so only clicks and drags count.
+// The screen in words, for a screen reader. Each has the place where the picture shows it, so that a finger finds it there.
+const words = $("#words"), said = $("#said");
+const TAGS = { heading: "h2", text: "p", button: "button", input: "button", picture: "button", said: "p" };
+let heard = "";
+function describe(all) {
+  const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
+  all.forEach(([role, text, [x, y, wide, high]], i) => {
+    let one = words.children[i];
+    if (one?.localName !== TAGS[role]) {
+      const other = document.createElement(TAGS[role]);
+      one ? one.replaceWith(other) : words.append(other);
+      one = other;
+      one.tabIndex = -1;
+    }
+    // Only what changed, or a screen reader would begin again.
+    if (one.textContent !== text) one.textContent = text;
+    if (role === "input") one.ariaRoleDescription = "text field";
+    else one.removeAttribute("aria-roledescription");
+    const style = `left:${x * stretch[0]}px;top:${y * stretch[1]}px;width:${wide * stretch[0]}px;height:${high * stretch[1]}px`;
+    if (one.getAttribute("style") !== style) one.setAttribute("style", style);
+  });
+  while (words.children.length > all.length) words.lastChild.remove();
+  // Say what the agent says, and what Tab gets to.
+  const now = all.filter(([role, , , here]) => role === "said" || here).map(([, text]) => text).join(". ");
+  if (now !== heard) said.textContent = heard = now;
+}
+words.addEventListener("click", (e) => {
+  const n = [...words.children].indexOf(e.target.closest("#words > *"));
+  if (n < 0) return;
+  e.stopPropagation();
+  send({ choose: [n, words.children[n].textContent] });
+  if (words.children[n].ariaRoleDescription) typed.focus({ preventScroll: true });
+});
+
+// The browser's way back is also the machine's. For each step back there, there's an entry in the history here.
+let entries = history.state?.entries ?? 0, steps = 0;
+function deepen(depth = steps) {
+  steps = depth;
+  while (entries < steps) history.pushState({ entries: ++entries }, "");
+  if (entries > steps) history.go(steps - entries), entries = steps;
+}
+addEventListener("popstate", (e) => {
+  const now = e.state?.entries ?? 0, back = entries - now;
+  entries = now;
+  // What we did ourselves changes nothing, and forward leads nowhere.
+  if (back > 0) for (let i = 0; i < back; i++) send({ back: null });
+  else if (back < 0) deepen();
+});
+
+// Pointer. The browser's own pointer is the pointer, so only presses and drags count.
 const place = (e) => {
   const r = canvas.getBoundingClientRect(), [w, h] = size();
   return [Math.round((e.clientX - r.left) * w / r.width), Math.round((e.clientY - r.top) * h / r.height)];
@@ -347,16 +404,24 @@ function fling({ at, across, trail }) {
   };
   if (Math.abs(speed) > 0.15) flung = requestAnimationFrame(step);
 }
-screen.addEventListener("pointerup", () => touch?.moved && fling(touch));
+const NOWHERE = [-1, -1];
+for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
+  const gone = end === "pointercancel";
+  if (e.pointerType !== "touch") return e.button <= 0 && send({ up: gone ? NOWHERE : place(e) });
+  send({ touch: NOWHERE });
+  if (touch?.moved && !gone) fling(touch);
+});
 screen.addEventListener("pointerdown", (e) => {
   alone = false;
   cancelAnimationFrame(flung);
   touch = undefined;
   if (!off.hidden) return;
-  if (e.pointerType === "touch") touch = { x: e.clientX, y: e.clientY, moved: false };
-  else if (e.button === 0) {
+  if (e.pointerType === "touch") {
+    touch = { x: e.clientX, y: e.clientY, moved: false };
+    send({ touch: place(e) });
+  } else if (e.button === 0) {
     screen.setPointerCapture(e.pointerId);
-    send({ click: place(e) });
+    send({ down: place(e) });
   }
 });
 screen.addEventListener("pointermove", (e) => {

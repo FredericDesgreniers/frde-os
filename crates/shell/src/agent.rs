@@ -1,6 +1,6 @@
 //! The agent's own layer, always on top: the pill you talk to, what it just
 //! said, and the conversation that the pill grows into. Only this is glass.
-use crate::{ease::Ease, Page};
+use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State};
@@ -47,6 +47,11 @@ pub struct Agent {
     bubble_h: Ease,
     /// How well its words can be seen, and what kind they are.
     swap: Ease,
+    /// How far the names of the pages are scrolled, and where they are.
+    strip: Ease,
+    strip_at: Rect,
+    /// How far the bubble is above the middle of the pill, as far as it has come in.
+    over: i32,
     kind: u32,
     /// What it's saying while its answer is still coming.
     saying: Option<ChatItem>,
@@ -116,6 +121,7 @@ struct Bubble {
     from: (i32, i32),
     shown: u32,
     pick: Option<Rect>,
+    lit: Vec<Glow>,
 }
 
 /// What it said, and below that what the tour says.
@@ -191,6 +197,7 @@ struct Above {
     chat_h: i32,
     chips: Vec<(Rect, Page, String)>,
     pick: Option<Pick>,
+    lit: Vec<Glow>,
 }
 
 /// What has the focus on the glass above the pill, or in it.
@@ -208,7 +215,7 @@ struct Line {
 }
 
 /// What a click on this layer means.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Touch {
     Elsewhere,
     /// The text of the pill.
@@ -228,6 +235,29 @@ pub enum Touch {
     Offer(Offer),
 }
 
+impl Touch {
+    /// What a light on this button fills, of the place to press it.
+    pub fn shape(&self, r: Rect) -> Rect {
+        // The round one is smaller than the end of the pill.
+        if r.w == PILL && r.h == PILL { r.inset(10) } else { r }
+    }
+
+    /// In words, for who can't see it.
+    pub fn name(&self, open: bool) -> String {
+        match self {
+            Touch::Switch if open => "Close the conversation".into(),
+            Touch::Switch => "Open the conversation".into(),
+            Touch::Send => "Send".into(),
+            Touch::Stop => "Stop".into(),
+            Touch::Close => "Dismiss".into(),
+            Touch::Undo(_) => UNDO.into(),
+            Touch::Page(page) => page.name().into(),
+            Touch::Offer(offer) => offer.label().into(),
+            Touch::Elsewhere | Touch::Prompt | Touch::Talk => String::new(),
+        }
+    }
+}
+
 /// What the pill shows.
 pub struct Talk<'a> {
     /// How much a phone's keyboard covers at the bottom, now and once it has moved.
@@ -238,6 +268,8 @@ pub struct Talk<'a> {
     pub active: bool,
     /// Which of `buttons` has the focus.
     pub pick: Option<usize>,
+    /// What the pointer lights up.
+    pub lit: [Glow; 2],
     /// Whether the blinking caret is there right now.
     pub caret: bool,
     pub playing: bool,
@@ -260,6 +292,9 @@ impl Agent {
             bubble_w: Ease::default(),
             bubble_h: Ease::default(),
             swap: Ease::rest(256),
+            strip: Ease::default(),
+            strip_at: Rect::default(),
+            over: 0,
             kind: 0,
             saying: None,
             asked: None,
@@ -349,7 +384,9 @@ impl Agent {
     pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
         let mut moved = go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
-        moved |= if calm { self.scroll.arrive() } else { self.scroll.step(ms, crate::GLIDE_MS) };
+        for scroll in [&mut self.scroll, &mut self.strip] {
+            moved |= if calm { scroll.arrive() } else { scroll.step(ms, crate::GLIDE_MS) };
+        }
         moved |= go(&mut self.opened, PACE) | self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
         moved |= self.orbit.spring(ms, ORBIT_MS) | self.sends.spring(ms, PACE);
         // The light keeps going round until the ring has closed.
@@ -370,7 +407,7 @@ impl Agent {
     pub fn buttons(&self) -> Vec<(Rect, Touch)> {
         let mut all = Vec::new();
         if self.open {
-            all.extend(self.above.chips.iter().map(|(r, page, _)| (*r, Touch::Page(page.clone()))));
+            all.extend(self.above.chips.iter().map(|(r, page, _)| (r.intersect(&self.strip_at), Touch::Page(page.clone()))));
         }
         // In the conversation, some can be out of sight.
         let place = |turn: u64| self.undo.iter().find(|u| u.1 == turn).map_or(Rect::default(), |u| u.0);
@@ -389,14 +426,22 @@ impl Agent {
         all
     }
 
-    pub fn click(&self, x: i32, y: i32) -> Touch {
+    /// The button here. Beside one still counts, unless it's on another.
+    pub fn button_at(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
         let buttons = self.buttons();
-        // Beside one still counts, unless it's on another.
-        let at = |large: bool| buttons.iter().find(|(r, _)| if large { crate::large(*r) } else { *r }.contains(x, y));
-        let bubble = self.bubble.target() > 0 && self.bubble_at.contains(x, y);
-        if let Some((_, touch)) = at(false).or_else(|| at(true).filter(|_| bubble || self.open && self.panel.contains(x, y))) {
-            return touch.clone();
+        let at = |large: bool| buttons.iter().find(|(r, _)| !r.is_empty() && if large { crate::large(*r) } else { *r }.contains(x, y));
+        at(false).or_else(|| at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y))).cloned()
+    }
+
+    fn bubble_has(&self, x: i32, y: i32) -> bool {
+        self.bubble.target() > 0 && self.bubble_at.contains(x, y)
+    }
+
+    pub fn click(&self, x: i32, y: i32) -> Touch {
+        if let Some((_, touch)) = self.button_at(x, y) {
+            return touch;
         }
+        let bubble = self.bubble_has(x, y);
         if bubble {
             // What only the bubble says isn't in the conversation.
             return if self.warns { Touch::Close } else { Touch::Switch };
@@ -434,6 +479,50 @@ impl Agent {
         self.panel.contains(x, y) || self.bubble.target() > 0 && self.bubble_at.contains(x, y)
     }
 
+    /// Scroll the names of the pages, if this is on them.
+    pub fn pan_pages(&mut self, x: i32, y: i32, dx: i32) -> bool {
+        let on = self.open && crate::large(self.strip_at).contains(x, y);
+        if on {
+            self.strip.push(dx.clamp(-self.strip.target(), i32::MAX));
+        }
+        on
+    }
+
+    /// Whether what the bubble says stays until someone does something about it.
+    pub fn stays(&self) -> bool {
+        self.bubble.target() > 0 && !self.open && (self.said_ms == u64::MAX || !self.words.hint.is_empty())
+    }
+
+    /// How far above the middle of the pill the bubble ends once it's there.
+    pub fn stood(&self) -> i32 {
+        (self.panel.y + self.panel.h - PILL / 2 - self.bubble_at.y).max(0)
+    }
+
+    /// What it says, in the bubble or in the conversation.
+    pub fn words(&self) -> Vec<(Role, String, Rect)> {
+        let mut out = Vec::new();
+        if self.open {
+            for told in &self.told {
+                let who = match told.item.from {
+                    Chat::User => "You: ",
+                    Chat::Error => "Problem: ",
+                    Chat::System => "System: ",
+                    _ => "",
+                };
+                out.push((Role::Text, alloc::format!("{who}{}", told.item.text), self.panel));
+            }
+        } else if self.bubble.target() > 0 {
+            let words = self.words.said.iter().chain(&self.words.hint).cloned().collect::<Vec<_>>().join(" ");
+            out.push((Role::Said, words, self.bubble_at));
+        }
+        out
+    }
+
+    /// How far above the bottom the page has to be gone, because something was said there.
+    pub fn stands(&self) -> i32 {
+        if self.open { 0 } else { self.over }
+    }
+
     /// The place in the prompt that is nearest to this one on screen.
     pub fn place(&self, x: i32, y: i32) -> usize {
         let line = self.lines.iter().rev().find(|l| y >= l.y).or(self.lines.first());
@@ -450,7 +539,7 @@ impl Agent {
         self.orbit.aim(if self.working { 256 } else { 0 });
         let nothing = talk.prompt.trim().is_empty();
         self.sends.aim(if nothing { 0 } else { 256 });
-        self.stops = nothing && !state.turns.is_empty() && !self.open;
+        self.stops = nothing && !state.turns.is_empty();
         self.warns = talk.notice.is_some();
 
         // How large everything should be.
@@ -467,8 +556,16 @@ impl Agent {
         lines.truncate(6);
         let foot = PILL + (lines.len() as i32 - 1) * body.line_height();
         let talking = self.opened.get() > 0 || self.open;
-        let mut chips = if talking { self.chips_for(state, talk.page, open_w - 32, fonts) } else { Vec::new() };
+        let mut chips = if talking { self.chips_for(state, talk.page, fonts) } else { Vec::new() };
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 24);
+        // Bring what gets the focus into sight, and let nothing go past its end.
+        let row = chips.last().map_or(0, |(r, _, _)| r.x + r.w);
+        let hidden = (row - (open_w - 32)).max(0);
+        if let Some((r, _, _)) = talk.pick.filter(|_| talk.pick != self.picked).and_then(|i| chips.get(i)) {
+            let (low, high) = (r.x + r.w + 24 - (open_w - 32), r.x - 24);
+            self.strip.aim(self.strip.target().max(low).min(high));
+        }
+        self.strip.clamp(0, hidden);
         let (mut chat_h, mut more) = (0, false);
         if talking {
             let most = (bottom_then - 2 * BOTTOM - 24 - head - foot - RULE).max(60);
@@ -603,8 +700,9 @@ impl Agent {
         // Everything keeps its distance to the bottom while the panel grows.
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head);
         for (r, _, _) in &mut chips {
-            (r.x, r.y) = (r.x + left + 16, r.y + top + 16);
+            (r.x, r.y) = (r.x + left + 16 - self.strip.get(), r.y + top + 16);
         }
+        self.strip_at = Rect::new(left + 16, top + 16, open_w - 32, CHIP).intersect(&full);
         self.picked = talk.pick;
         let chips_same = self.above.chips == chips;
         self.above.chips.clone_from(&chips);
@@ -612,9 +710,15 @@ impl Agent {
         let picked = talk.pick.and_then(|i| self.buttons().into_iter().nth(i));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
+        self.over = if visible > 0 { (bottom - PILL_MIDDLE - at.y) * visible as i32 / 256 } else { 0 };
+        let lit = |in_bubble: bool| -> Vec<Glow> {
+            let ours = talk.lit.iter().filter(|l| l.on == On::Agent && l.much > 0);
+            ours.filter(|l| in_bubble == (!self.open && b.contains(l.rect.x, l.rect.y))).copied().collect()
+        };
         let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
             at, visible, words, offers: self.offers.clone(), undo, from: (b.x, b.y), shown: self.swap.get() as u32,
             pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)),
+            lit: lit(true),
         });
 
         // Clipping hides what sticks out, so the tests look for it here, at any size.
@@ -625,7 +729,7 @@ impl Agent {
             debug_assert!(inside(&b.at, &full) && (!shown || inside(&self.bubble_at, &full)), "the bubble sticks out: {:?}", self.bubble_at);
             debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &self.bubble_at)), "a button sticks out of the bubble");
         }
-        debug_assert!(chips.iter().all(|(r, _, _)| inside(r, &full.inset(16))), "a page's name sticks out: {chips:?}");
+        debug_assert!(inside(&self.strip_at, &full.inset(16)), "the names of the pages stick out: {:?}", self.strip_at);
 
         let bubble_pick = bubble.as_ref().and_then(|b| b.pick);
         // Which part of the page behind this layer looks different.
@@ -667,7 +771,7 @@ impl Agent {
             _ if r.w == PILL => Pick::Round,
             _ => Pick::Chip(r),
         });
-        let above = Above { scroll: self.scroll.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, pick };
+        let above = Above { scroll: self.scroll.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, pick, lit: lit(false) };
         let pill = Rect { y: panel.y + panel.h - foot, h: foot, ..panel };
         // While the panel still grows, its lowest part can be taller than all of it.
         let on = if keep && chips_same && above == self.above { pill } else { panel }.intersect(&panel).intersect(&full);
@@ -678,13 +782,23 @@ impl Agent {
                 c.put(on, covers, &self.glass.px);
             }
             c.clipped(panel.inset(1), |c| {
-                for (r, page, name) in &self.above.chips {
-                    let on = page == talk.page;
-                    if on {
-                        c.rounded(*r, CHIP / 2, t.control);
+                // Names that go on past a side fade out there.
+                let strip = self.strip_at;
+                let ends = [(strip.x, 1, self.strip.get() > 0), (strip.x + strip.w, -1, self.strip.get() < hidden)];
+                let ends = ends.map(|(x, way, more)| (x, way, if more { Rect::new(x.min(x + way * NAMES_FADE), strip.y, NAMES_FADE, strip.h).intersect(&panel).intersect(&full) } else { Rect::default() }));
+                let under = ends.map(|(_, _, r)| c.read(r));
+                c.clipped(strip, |c| {
+                    for (r, page, name) in &self.above.chips {
+                        let on = page == talk.page;
+                        if on {
+                            c.rounded(*r, CHIP / 2, t.control);
+                        }
+                        c.text(fonts, if on { Style::STRONG } else { body }, r.x + CHIP_PAD, r.y + 5, if on { t.text } else { t.muted }, name);
                     }
-                    c.text(fonts, if on { Style::STRONG } else { body }, r.x + CHIP_PAD, r.y + 5, if on { t.text } else { t.muted }, name);
-                }
+                    for ((x, way, r), under) in ends.iter().zip(&under) {
+                        c.melt_aside(*r, under, (x + way * NAMES_FADE, *x));
+                    }
+                });
                 if talking {
                     let seen = Rect::new(left, top + head, open_w, chat_h);
                     // What scrolls out at the top fades into the glass.
@@ -706,6 +820,7 @@ impl Agent {
                 }
             });
             self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
+            self.above.lit.iter().for_each(|l| draw_light(l, c, t));
             match self.above.pick {
                 Some(Pick::Chip(r)) => draw_ring(r, c, t),
                 Some(Pick::Round) => draw_ring(Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10), c, t),
@@ -773,9 +888,9 @@ impl Agent {
                 let small = Style::CAPTION;
                 y -= (did.lines.len() as i32 * small.line_height()).max(UNDO_H);
                 if let Some(c) = &mut c {
-                    c.rounded(Rect::new(x, y + 9, 7, 7), 4, t.muted);
+                    c.rounded(Rect::new(x, y + 12, 7, 7), 4, t.muted);
                     for (i, l) in did.lines.iter().enumerate() {
-                        c.text(fonts, small, x + 16, y + 3 + i as i32 * small.line_height(), t.muted, l);
+                        c.text(fonts, small, x + 16, y + 6 + i as i32 * small.line_height(), t.muted, l);
                     }
                 }
                 if let Some(turn) = did.undo {
@@ -822,9 +937,12 @@ impl Agent {
             y -= 14;
         }
         if self.told.is_empty() {
-            y -= line_h + 14;
+            let lines = wrap(fonts, body, "Nothing yet. Ask for a screen, a game, or anything else.", self.told_w.max(100));
+            y -= lines.len() as i32 * line_h + 14;
             if let Some(c) = &mut c {
-                c.text(fonts, body, x, y + 7, t.muted, "Nothing yet. Ask for a screen, a game, or anything else.");
+                for (i, l) in lines.iter().enumerate() {
+                    c.text(fonts, body, x, y + 7 + i as i32 * line_h, t.muted, l);
+                }
             }
         }
         end - y
@@ -878,11 +996,11 @@ impl Agent {
 
     /// The pages to go to, in one row that starts at 0, 0: Home, this one, and then the
     /// screens that changed last. The rest is on Home.
-    fn chips_for(&self, state: &State, page: &Page, w: i32, fonts: &mut Fonts) -> Vec<(Rect, Page, String)> {
+    fn chips_for(&self, state: &State, page: &Page, fonts: &mut Fonts) -> Vec<(Rect, Page, String)> {
         let mut pages = Vec::from([Page::Home]);
         let mut views: Vec<_> = state.views.iter().collect();
         views.sort_by_key(|(_, v)| core::cmp::Reverse(v.touched));
-        let views = views.into_iter().map(|(name, _)| Page::View(name.clone()));
+        let views = views.into_iter().take(NAMED).map(|(name, _)| Page::View(name.clone()));
         for p in core::iter::once(page.clone()).chain(views).chain([Page::Files, Page::History, Page::Help]) {
             if !pages.contains(&p) {
                 pages.push(p);
@@ -890,20 +1008,10 @@ impl Agent {
         }
         let (mut x, mut chips) = (0, Vec::new());
         for p in pages {
-            let name: String = match &p {
-                Page::Home => "Home".into(),
-                Page::Files => "Files".into(),
-                Page::History => "History".into(),
-                Page::Help => "Help".into(),
-                Page::About => "About this demo".into(),
-                Page::Show(v) | Page::View(v) => v.chars().take(24).collect(),
-            };
+            let name: String = p.name().chars().take(24).collect();
             let wide = fonts.width(Style::STRONG, &name) + 2 * CHIP_PAD;
-            // One that doesn't fit makes room for a shorter one.
-            if x + wide <= w {
-                chips.push((Rect::new(x, 0, wide, CHIP), p, name));
-                x += wide + 2;
-            }
+            chips.push((Rect::new(x, 0, wide, CHIP), p, name));
+            x += wide + 2;
         }
         chips
     }
@@ -916,6 +1024,10 @@ impl Agent {
 
 /// Between the edge of a chip and its name.
 const CHIP_PAD: i32 = 13;
+/// How many screens have their name above the conversation. Home has all of them.
+const NAMED: usize = 12;
+/// Where names go on past the side, this much of them fades.
+const NAMES_FADE: i32 = 28;
 /// How large what puts a problem away is.
 const CLOSE: i32 = 28;
 const UNDO: &str = "Undo";
@@ -927,6 +1039,10 @@ fn undo_width(fonts: &mut Fonts) -> i32 {
 
 fn draw_undo(r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     c.text(fonts, Style::STRONG, r.x + 10, r.y + 3, t.text, UNDO);
+}
+
+fn draw_light(l: &Glow, c: &mut Canvas, t: &Theme) {
+    c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);
 }
 
 /// The ring around what has the focus.
@@ -1001,7 +1117,10 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let before = if b.visible < 256 { c.read(area) } else { Vec::new() };
     c.glass(b.at, 20, t);
     let empty = if b.shown < 256 { c.read(b.at) } else { Vec::new() };
-    c.clipped(b.at, |c| draw_words(b, c, fonts, t));
+    c.clipped(b.at, |c| {
+        draw_words(b, c, fonts, t);
+        b.lit.iter().for_each(|l| draw_light(l, c, t));
+    });
     if b.shown < 256 {
         let full = c.read(b.at);
         c.fade(b.at, b.at, &empty, &full, b.shown);

@@ -171,8 +171,8 @@ pub(crate) struct Halo {
 }
 
 impl Halo {
-    pub(crate) fn new(radius: i32, strength: u32, scale: i32) -> Halo {
-        let (radius, reach) = (radius * scale, REACH * scale);
+    pub(crate) fn new(radius: i32, reach: i32, strength: u32, scale: i32) -> Halo {
+        let (radius, reach) = (radius * scale, reach * scale);
         let side = radius + reach + 1;
         let at = |dx: i32, dy: i32| soft((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength);
         Halo { radius, side, fades: (0..side).flat_map(|dy| (0..side).map(move |dx| at(dx, dy))).collect() }
@@ -224,7 +224,7 @@ impl Canvas<'_> {
     /// Light or shade around a panel, up to `REACH` away from it.
     pub fn around(&mut self, r: Rect, radius: i32, down: i32, color: u32, strength: u32) {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
-        self.halo(r, &Halo::new(radius, strength, self.scale()), down, color);
+        self.halo(r, &Halo::new(radius, REACH, strength, self.scale()), down, color);
     }
 
     /// The same, for many panels with the same corners.

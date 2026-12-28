@@ -61,14 +61,14 @@ impl Theme {
         raised: 0x24363d,
         border: 0x3a4d55,
         text: 0xf3f6f6,
-        muted: 0xb8c5c8,
-        accent: 0xf2b84b,
+        muted: 0xbcc9cc,
+        accent: 0xf4bc52,
         on_accent: 0x1c1405,
         good: 0x86dfa8,
-        warn: 0xffb37c,
-        bad: 0xffaea5,
+        warn: 0xffbb8c,
+        bad: 0xffb6ae,
         fills: [0xf2b84b, 0x3fcf7f, 0xf07a2b, 0xff6b5f],
-        card: see_through(0x243740, 10),
+        card: see_through(0x283d47, 8),
         edge: see_through(0xffffff, 86),
         control: see_through(0xffffff, 88),
         well: see_through(0x000000, 74),
@@ -77,9 +77,9 @@ impl Theme {
         limit: 52,
         light: false,
         lamp: 0xf2b84b,
-        sky: [0x0a1218, 0x11262f, 0x1d3a42],
-        dawn: (0x3f6f6c, 66),
-        hills: [(0x1c3a43, 0x20414a), (0x0b181e, 0x081318)],
+        sky: [0x0a1218, 0x10232b, 0x142e38],
+        dawn: (0x2f6a70, 20),
+        hills: [(0x122a34, 0x152f39), (0x0a151b, 0x060f14)],
         lift: 0,
     };
     pub const LIGHT: Theme = Theme {
@@ -107,7 +107,7 @@ impl Theme {
         sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
         dawn: (0xffe2bd, 170),
         hills: [(0xd0e1ea, 0xdfeaee), (0xb0cdd9, 0xbfd8e0)],
-        lift: 19,
+        lift: 13,
     };
 
     /// A colour as an app writes it, for something that is filled in. Tones follow the theme.
@@ -286,13 +286,22 @@ mod tests {
             walls.extend([t.bg, t.surface, t.raised]);
             for wall in walls {
                 let card = on(wall, t.card);
-                for bg in [wall, card, on(card, t.control), on(card, t.well)] {
+                for bg in [wall, card, on(card, t.control), on(card, t.well), on(wall, t.well)] {
                     for fg in [t.text, t.muted, t.accent, t.good, t.warn, t.bad] {
                         assert!(contrast(fg, bg) >= 4.5, "{fg:06x} on {bg:06x}, wall {wall:06x}: {:.2}", contrast(fg, bg));
                     }
                 }
             }
             assert!(contrast(t.on_accent, t.fills[0]) >= 4.5);
+        }
+    }
+
+    /// A card in the dark has no shadow, so its own colour has to set it apart from the hills.
+    #[test]
+    fn a_card_stands_out_from_the_wallpaper() {
+        for wall in wallpaper(&Theme::DARK, 320, 200) {
+            let card = on(wall, Theme::DARK.card);
+            assert!(contrast(card, wall) >= 1.15, "{card:06x} on {wall:06x}: {:.2}", contrast(card, wall));
         }
     }
 

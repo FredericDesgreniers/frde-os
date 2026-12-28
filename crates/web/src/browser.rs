@@ -5,7 +5,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 use crate::{Event, Machine, Tab};
 use fos_harness::Fatal;
-use fos_shell::Outside;
+use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use std::cell::RefCell;
 
@@ -24,6 +24,10 @@ extern "C" {
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
     /// Where the texts are that can be typed in, as a list of [x, y, w, h] in JSON.
     fn texts(json: *const u8, len: usize);
+    /// The screen in words, for someone who can't see it, in JSON.
+    fn words(json: *const u8, len: usize);
+    /// How many steps back there are.
+    fn depth(n: i32);
     /// Text for the clipboard.
     fn copied(text: *const u8, len: usize);
     /// Open an address in a new tab.
@@ -243,6 +247,26 @@ extern "C" fn step(now: f64, up: f64) {
         let json = serde_json::json!(texts.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::texts(json.as_ptr(), json.len()) }
+    }
+    if let Some(words) = out.words {
+        let one = |w: &Read| {
+            let role = match w.role {
+                Role::Heading => "heading",
+                Role::Text => "text",
+                Role::Button => "button",
+                Role::Input => "input",
+                Role::Picture => "picture",
+                Role::Said => "said",
+            };
+            serde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here])
+        };
+        let json = serde_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { self::words(json.as_ptr(), json.len()) }
+    }
+    if let Some(n) = out.depth {
+        // SAFETY: it takes a number.
+        unsafe { depth(n as i32) }
     }
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.

@@ -209,10 +209,14 @@ The page fills the screen, and the agent is a layer on top of it.
   that lie on top, and never leaves a page. A page remembers how far it was scrolled.
 - A page comes in from a little below while the one before it fades, and going back comes from
   above. What the agent just made or changed glows. If you asked your system for less motion,
-  the page in a browser only fades.
+  the page in a browser only fades. Your browser's Back does the same as the way back.
+- In a browser, a screen reader hears what the picture shows, and can press all of it. What the
+  agent says is read out (`shell/src/words.rs`).
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
-- Tab goes along everything you can press, first on the page and then in the agent's layer.
+- What you press lights up at once, and it counts when you let go on the same thing. Let go
+  elsewhere to change your mind.
+- Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
@@ -500,5 +504,7 @@ that fails with every rule in place, that is gone, or that takes over a minute.
   separate processes. Apps are held in by their interpreter.
 - **Other services.** Any that speaks HTTPS works, but only Google can be signed in
   to. Nothing can reach the system from outside, so apps have to look for news.
+- **Larger text.** In a browser it grows with the browser's own zoom, which a phone doesn't
+  offer. There is no setting of our own yet.
 - **Endless history.** When the disk is full, the oldest moments go. After ticks
   were joined, the moments between them can't be seen any more.

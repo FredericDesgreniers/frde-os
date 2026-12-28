@@ -178,6 +178,26 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             if let Some(c) = shell.left(rt.state()) {
                 rt.submit(now, Actor::User, c).unwrap();
             }
+            // More hands than one, in no order that makes sense.
+            let (x, y) = (rng.below(W as u64) as i32, rng.below(H as u64) as i32);
+            let handled = match rng.below(12) {
+                0 => shell.down(x, y, rt.state()),
+                1 => shell.up(x, y, rt.state()),
+                2 => { shell.finger(Some((x, y))); None }
+                3 => { shell.finger(None); None }
+                4 => shell.back(),
+                5 => {
+                    let words = shell.read();
+                    let n = rng.below(words.len() as u64 + 1) as usize;
+                    words.get(n).and_then(|w| shell.choose(n, &w.text, rt.state()))
+                }
+                _ => None,
+            };
+            match handled {
+                Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                None => {}
+            }
             if rng.below(3) == 0 {
                 shell.drag(rng.below(W as u64) as i32, rng.below(H as u64) as i32);
             }
@@ -2735,4 +2755,132 @@ fn the_timeline_can_be_dragged() {
     d.draw();
     d.pass(20);
     assert_eq!(d.shell.moment(), None);
+}
+
+/// Someone who changes their mind lets go somewhere else. Until then, what is pressed is lit.
+#[test]
+fn a_press_counts_where_it_ends() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', width: 200, height: 60, fill: '#0000ff', label: 'More', action: () => state.n++}, {type: 'box', height: 100}] }";
+    let mut d = Desk::new("Press", code);
+    let first = d.draw().iter().position(|p| *p == 0x0000ff).unwrap() as i32;
+    let (x, y) = (first % W + 50, first / W + 9);
+    let blue = |d: &mut Desk| {
+        while d.shell.glide(100) {}
+        d.draw()[(y * W + x) as usize] == 0x0000ff
+    };
+    let press = |d: &mut Desk, from: (i32, i32), to: (i32, i32)| {
+        let down = d.shell.down(from.0, from.1, d.rt.state());
+        assert_eq!(down, None, "it didn't wait");
+        assert!(!blue(d), "nothing shows that it's held");
+        d.shell.drag(to.0, to.1);
+        assert_eq!(blue(d), from != to);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        d.carry_out(up);
+        assert!(blue(d));
+    };
+    press(&mut d, (x, y), (x + 600, y));
+    assert_eq!(d.data("Press")["n"], 0);
+    press(&mut d, (x, y), (x, y));
+    assert_eq!(d.data("Press")["n"], 1);
+    // The agent's own buttons and the way back wait too.
+    for at in [(W / 2 + 193, H - 47), (40, 24)] {
+        assert_eq!(d.shell.down(at.0, at.1, d.rt.state()), None);
+        d.shell.up(x + 600, y, d.rt.state());
+        assert_eq!(d.shell.depth(), 1, "{at:?} didn't wait");
+        d.shell.down(at.0, at.1, d.rt.state());
+        d.shell.up(at.0, at.1, d.rt.state());
+        assert_ne!(d.shell.depth(), 1, "{at:?} did nothing");
+        d.key(Key::Esc);
+    }
+}
+
+/// A page gives way past its end as long as a finger holds it there, and comes back once
+/// it lets go. What still arrives of a push after that doesn't keep it there.
+#[test]
+fn the_end_of_a_page_gives_way() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: '#0000ff'}] }");
+    while d.shell.glide(100) {}
+    let top = |d: &mut Desk| (d.draw().iter().skip((W / 2) as usize).step_by(W as usize).position(|p| *p == 0x0000ff).unwrap()) as i32;
+    let rests = top(&mut d);
+    d.shell.finger(Some((600, 300)));
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, -10));
+    while d.shell.glide(100) {}
+    let held = top(&mut d);
+    assert!((60..150).contains(&(held - rests)), "held {held}, at rest {rests}");
+    // Back by as much, and it's where it was.
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, 10));
+    assert_eq!(top(&mut d), rests);
+    (0..20).for_each(|_| d.shell.pan(600, 300, 0, -10));
+    d.shell.finger(None);
+    let mut most = 0;
+    for ms in (0..1500).step_by(16) {
+        // It was thrown, and that goes on for a while.
+        d.shell.pan(600, 300, 0, -12);
+        d.shell.glide(16);
+        most = most.max(top(&mut d) - rests);
+        assert!(ms < 700 || top(&mut d) == rests, "still {} past its end after {ms} ms", top(&mut d) - rests);
+    }
+    assert!(most > 20, "only {most}");
+}
+
+/// Everything that is on the screen can be heard, and pressed by who only hears it.
+#[test]
+fn the_screen_can_be_heard() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'Counter'}, {type: 'text', text: 'Pressed ' + state.n}, {type: 'button', label: 'Again', action: () => state.n++}, {type: 'input', name: 'note'}] }";
+    let mut d = Desk::new("Count", code);
+    let heard = |d: &mut Desk| {
+        d.draw();
+        d.shell.read()
+    };
+    let has = |all: &[Read], role: Role, text: &str| all.iter().position(|r| (r.role, r.text.as_str()) == (role, text)).unwrap_or_else(|| panic!("no {text} in {all:?}"));
+    let all = heard(&mut d);
+    let (back, title, says, button) = (has(&all, Role::Button, "Back to Home"), has(&all, Role::Heading, "Counter"), has(&all, Role::Text, "Pressed 0"), has(&all, Role::Button, "Again"));
+    assert!(back < title && title < says && says < button);
+    has(&all, Role::Input, "note");
+    has(&all, Role::Button, "Open the conversation");
+    let press = d.shell.choose(button, "Again", d.rt.state());
+    d.carry_out(press);
+    has(&heard(&mut d), Role::Text, "Pressed 1");
+    // What has changed since isn't what someone meant.
+    assert_eq!(d.shell.choose(button, "Delete", d.rt.state()), None);
+    // What Tab gets to is said too, also the way back.
+    let mut reached = vec![];
+    for _ in 0..5 {
+        d.key(Key::Tab);
+        reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
+    }
+    assert_eq!(reached, ["Again", "note", "Back to Home", "Open the conversation"]);
+    d.key(Key::Esc);
+    (0..3).for_each(|_| d.key(Key::Tab));
+    d.key(Key::Enter);
+    has(&heard(&mut d), Role::Heading, "Home");
+}
+
+/// What the tour says stays, so the end of the page has to come out from under it. And on a
+/// narrow screen, an empty conversation says all of what it says.
+#[test]
+fn nothing_stays_hidden_on_a_phone() {
+    let rt = runtime();
+    let (w, h) = (390, 640);
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (w * h) as usize]);
+    let mut shell = Shell::new(rt.state());
+    let mut settle = |shell: &mut Shell, px: &mut Vec<u32>| for _ in 0..3 {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
+        while shell.glide(50) {}
+    };
+    settle(&mut shell, &mut px);
+    shell.wheel(9000);
+    settle(&mut shell, &mut px);
+    let all = shell.read();
+    let said = all.iter().find(|r| r.role == Role::Said).expect("the tour says nothing").rect;
+    let last = all.iter().find(|r| r.text.starts_with("Help")).unwrap().rect;
+    assert!(last.y > 48 && last.y + last.h <= said.y, "{last:?} is behind {said:?}");
+    shell.key(Key::Agent, rt.state());
+    settle(&mut shell, &mut px);
+    // The words are 20 from the side of the panel, which is 16 from that of the screen.
+    let bright = |p: u32| p >> 8 & 0xff > 0x90;
+    let (right, words) = (w - 16 - 18, h - 190..h - 90);
+    let beyond = words.clone().flat_map(|y| (right..w - 17).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
+    let inside = words.flat_map(|y| (36..right).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
+    assert!(beyond == 0 && inside > 500, "{beyond} beyond, {inside} inside");
 }

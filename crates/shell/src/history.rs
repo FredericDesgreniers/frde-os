@@ -36,6 +36,8 @@ pub struct History {
     /// The moment on the page. `None` is now.
     past: Option<Then>,
     oldest: u64,
+    /// When that was.
+    since: u64,
     found: Option<Vec<Hit>>,
 }
 
@@ -60,19 +62,19 @@ impl History {
     /// Get what was asked for, as seen on a screen. True if the page has changed.
     pub fn recall(&mut self, all: &mut dyn Past, on: u64) -> bool {
         let Some(look) = self.want.clone() else { return false };
-        let oldest = all.oldest().map_or(0, |(n, _)| n);
+        let (oldest, since) = all.oldest().unwrap_or((0, 0));
         let here = self.state().map_or(all.present().events, |s| s.events);
         let when = match look {
             Look::Now => {
                 if !all.waiting() {
-                    (self.want, self.oldest, self.past, self.found) = (None, oldest, None, None);
+                    (self.want, self.oldest, self.since, self.past, self.found) = (None, oldest, since, None, None);
                 }
                 return self.want.is_none();
             }
             Look::Find(text) => {
                 let found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
                 if !all.waiting() {
-                    (self.want, self.oldest, self.found) = (None, oldest, found);
+                    (self.want, self.oldest, self.since, self.found) = (None, oldest, since, found);
                 }
                 return self.want.is_none();
             }
@@ -84,7 +86,7 @@ impl History {
         if all.waiting() {
             return false;
         }
-        (self.want, self.oldest) = (None, oldest);
+        (self.want, self.oldest, self.since) = (None, oldest, since);
         self.past = state.map(|state| {
             let view = state.open_on(state.place(on)).map(String::from);
             Then { screen: view.as_ref().and_then(|v| screen(&state, v)), view, state }
@@ -129,7 +131,11 @@ impl History {
         let mut children = vec![Node::Heading { text: "History".into() }];
         let place = match &self.past {
             None => "Drag to go back in time.".to_string(),
-            Some(p) => format!("How it was on {}.", date(p.state.now)),
+            Some(p) => {
+                // Many things can happen within a minute.
+                let last = p.state.recent.iter().rev().find_map(|l| told(l.split_once(' ')?.1.trim_start(), &p.state));
+                format!("How it was on {}{}.", date(p.state.now), last.map_or(String::new(), |l| format!(", just after: {l}")))
+            }
         };
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
@@ -139,29 +145,39 @@ impl History {
             Some(Look::At(Moment::Event(n))) => n.min(now.events),
             _ => shown.events,
         };
+        let pad = if width >= 560 { 20 } else { 16 };
+        let width = width - 2 * pad;
         let x = (at.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
         let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
-        children.push(Node::Canvas {
+        let line = Node::Canvas {
             width,
             height: BAR,
             background: "clear".into(),
             shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), knob(KNOB, "accent"), knob(KNOB - 2, "white")],
             wide: false, stretch: false,
             action: json!({"see": "line", "width": width}),
-        });
+        };
+        // What its two ends are.
+        let mut start = small(if self.since == 0 { "The start".into() } else { date(self.since) }, Tone::Muted);
+        if let Node::Text(t) = &mut start {
+            t.place.width = Some(Size::Fill(1));
+        }
+        let ends = boxed(Frame { flow: Flow::Row, children: vec![start, small("Now", Tone::Muted)], ..Default::default() });
         let mut steps = vec![button("Earlier", json!({"see": "earlier"}))];
         if self.past.is_some() {
             steps.push(button("Later", json!({"see": "later"})));
             steps.push(button("Back to now", json!({"see": "now"})));
         }
-        children.push(Node::Row { children: steps });
+        let time = vec![line, ends, boxed(Frame { pad: Pad([12, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })];
+        children.push(boxed(Frame { gap: Gap(0, 0), pad: Pad([8, pad, pad, pad]), radius: 16, fill: fos_ui::Fill(vec!["card".into()]), border: "edge".into(), children: time, ..Default::default() }));
 
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
         let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
-        let mut search = vec![boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() })];
+        children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
+        let mut search = vec![];
         for h in self.found.iter().flatten() {
             let (by, what) = h.line.split_once(' ').unwrap_or(("", &h.line));
             let what = told(what.trim_start(), now).unwrap_or_else(|| what.trim().into());
@@ -170,8 +186,10 @@ impl History {
         if self.found.as_ref().is_some_and(Vec::is_empty) {
             search.push(text("Nothing found.", Tone::Muted));
         }
-        children.push(card("", search));
-        children.push(Node::Heading { text: if self.past.is_some() { "What had just happened" } else { "What just happened" }.into() });
+        if !search.is_empty() {
+            children.push(card("", search));
+        }
+        children.push(Node::Heading { text: if self.past.is_some() { "Just before this" } else { "What just happened" }.into() });
         children.push(card("", happened(shown)));
         Node::Column { children }
     }

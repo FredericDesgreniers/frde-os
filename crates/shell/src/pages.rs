@@ -122,7 +122,7 @@ fn app(face: Node, name: &str, action: Value) -> Node {
 
 /// Something with a face to press, that opens what it's called.
 fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
-    boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 14, vec![face, named(title, about)]) })
+    boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 16, vec![face, named(title, about)]) })
 }
 
 /// As many beside each other as fit, and as wide as if there were enough to fill a line.
@@ -136,25 +136,26 @@ const APP: i32 = 150;
 fn timers(live: &Live, columns: i32) -> Node {
     let one = |t: fos_ui::TimerRow| {
         let left = Text { text: clock(t.secs_left), size: 28, lines: 1, ..Default::default() };
-        let mut label = small(t.label, Tone::Muted);
-        if let Node::Text(t) = &mut label {
-            t.place = wide();
-        }
-        boxed(Frame { align: Some(Align::Center), ..panel(Flow::Row, 16, vec![icon("timer", 20, "muted"), label, Node::Text(Box::new(left))]) })
+        let label = Text { text: t.label, lines: 1, place: wide(), ..Default::default() };
+        boxed(Frame { align: Some(Align::Center), ..panel(Flow::Row, 16, vec![icon("timer", 20, "muted"), Node::Text(Box::new(label)), Node::Text(Box::new(left))]) })
     };
     grid(columns, live.timers().into_iter().map(one).collect())
 }
+
+/// Rows go almost to the edge of their card, so that what lights up has air around its words.
+const ROW_EDGE: i32 = 8;
+const ROW_PAD: i32 = 12;
 
 /// Rows with a line between them, in one card.
 fn rows(all: Vec<Node>) -> Node {
     let mut children = vec![];
     for row in all {
         if !children.is_empty() {
-            children.push(line());
+            children.push(boxed(Frame { pad: Pad([0, ROW_PAD, 0, ROW_PAD]), children: vec![line()], ..Default::default() }));
         }
         children.push(row);
     }
-    boxed(Frame { pad: Pad([4, 20, 4, 20]), radius: 16, fill: Fill(vec!["card".into()]), border: "edge".into(), children, ..Default::default() })
+    boxed(Frame { pad: Pad([4, ROW_EDGE, 4, ROW_EDGE]), radius: 16, fill: Fill(vec!["card".into()]), border: "edge".into(), children, ..Default::default() })
 }
 
 fn heading(text: &str) -> Node {
@@ -183,7 +184,8 @@ fn files(s: &State) -> Vec<Node> {
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap(12, 12),
-            pad: Pad([11, 0, 11, 0]),
+            pad: Pad([11, ROW_PAD, 11, ROW_PAD]),
+            radius: 10,
             align: Some(Align::Center),
             action: json!({"show": path}),
             children: vec![icon("file-text", 18, "muted"), both, icon("chevron-right", 16, "muted")],
@@ -197,15 +199,15 @@ fn files(s: &State) -> Vec<Node> {
 }
 
 /// Two columns that read as one line: what to type or press, and what it does.
-fn keys(all: &[(&str, &str)]) -> Node {
+fn keys(all: &[(&str, &str)], roomy: bool) -> Node {
     let row = |(what, does): &(&str, &str)| {
         let key = Text { text: (*what).into(), size: 13, lines: 1, ..Default::default() };
         let key = boxed(Frame { fill: Fill(vec!["control".into()]), radius: 7, pad: Pad([3, 8, 3, 8]), place: Place { width: Some(Size::Fit), ..Default::default() }, children: vec![Node::Text(Box::new(key))], ..Default::default() });
         boxed(Frame {
             flow: Flow::Grid,
-            columns: Some(Tracks::Min(230)),
+            columns: Some(if roomy { Tracks::Each(vec![Size::Px(230), Size::Fill(1)]) } else { Tracks::Min(230) }),
             gap: Gap(6, 16),
-            pad: Pad([10, 0, 10, 0]),
+            pad: Pad([10, ROW_PAD, 10, ROW_PAD]),
             align: Some(Align::Center),
             children: vec![key, text(*does, Tone::Normal)],
             ..Default::default()
@@ -215,37 +217,39 @@ fn keys(all: &[(&str, &str)]) -> Node {
 }
 
 /// What someone who is stuck can ask for.
-const ASKS: [(&str, &str); 4] = [("Plan my day", "calendar"), ("Set a timer for 10 minutes", "timer"), ("Undo what you just did", "undo-2"), ("Use the light theme", "sun")];
+const ASKS: [(&str, &str); 3] = [("Plan my day", "calendar"), ("Set a timer for 10 minutes", "timer"), ("Undo what you just did", "undo-2")];
 
-fn asks() -> Node {
+fn asks(light: bool) -> Node {
+    let other = if light { ("Use the dark theme", "moon") } else { ("Use the light theme", "sun") };
     let row = |(ask, sign): (&str, &str)| {
         let mut words = Text { text: ask.into(), ..Default::default() };
         words.place = wide();
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap(12, 12),
-            pad: Pad([11, 0, 11, 0]),
+            pad: Pad([11, ROW_PAD, 11, ROW_PAD]),
+            radius: 10,
             align: Some(Align::Center),
             action: json!({"suggest": ask}),
             children: vec![icon(sign, 18, "muted"), Node::Text(Box::new(words)), icon("chevron-right", 16, "muted")],
             ..Default::default()
         })
     };
-    rows(ASKS.map(row).into())
+    rows(ASKS.into_iter().chain([other]).map(row).collect())
 }
 
-fn help() -> Vec<Node> {
+fn help(light: bool, roomy: bool) -> Vec<Node> {
     vec![
         heading("Help"),
         text("Ask for anything in your own words, such as one of these.", Tone::Muted),
-        asks(),
+        asks(light),
         heading("Getting around"),
         rows([
             ("Home", "All your screens. Go back there with the arrow at the top left."),
             ("The conversation", "Press the button at the right of the field at the bottom."),
             ("Undo", "Press it next to what the agent said, or in the conversation."),
             ("History", "See how everything was at any moment, and bring it back."),
-        ].map(|(title, about)| boxed(Frame { pad: Pad([10, 0, 10, 0]), children: vec![named(title, about)], ..Default::default() })).into()),
+        ].map(|(title, about)| boxed(Frame { pad: Pad([10, ROW_PAD, 10, ROW_PAD]), children: vec![named(title, about)], ..Default::default() })).into()),
         heading("Keyboard"),
         keys(&[
             ("Super", "Talk to the agent. Again shows the conversation"),
@@ -256,7 +260,7 @@ fn help() -> Vec<Node> {
             ("Left, Right", "In History, go through time"),
             ("Shift+Left, Shift+Right", "Select what you typed. With Ctrl, by word"),
             ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"),
-        ]),
+        ], roomy),
         heading("Commands"),
         text("For when you'd rather type exactly what to do. These also work without a model.", Tone::Muted),
         keys(&[
@@ -276,7 +280,7 @@ fn help() -> Vec<Node> {
             ("/theme dark, /theme light", "Change the theme"),
             ("/tour", "Be shown around again"),
             ("/reboot, /off", "Restart or shut down"),
-        ]),
+        ], roomy),
     ]
 }
 
@@ -294,7 +298,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
             }
             children.extend(files(s));
         }
-        Page::Help => children.extend(help()),
+        Page::Help => children.extend(help(s.theme == "light", width >= 560)),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));

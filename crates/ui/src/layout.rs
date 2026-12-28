@@ -165,6 +165,8 @@ pub struct Scene {
     pub hits: Vec<Hit>,
     /// Where the cards are, in the order of `Node::walk`.
     cards: Vec<Rect>,
+    /// What stands above the page and drops a shadow on it, and how round its corners are.
+    lifted: Vec<(Rect, i32)>,
     /// The boxes that scroll, in the same order.
     pub scrolls: Vec<Scroll>,
     /// Around what has the focus, and how round that is.
@@ -174,10 +176,36 @@ pub struct Scene {
     pub height: i32,
 }
 
+/// How far the shadow of a card reaches. Cards are 16 apart, and shouldn't all darken what is between them.
+const CARD_REACH: i32 = 20;
+
 impl Scene {
     /// Where the cards are, in the order of `Node::walk`. One that can't be seen is empty.
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
         self.cards.iter().copied()
+    }
+
+    /// What is written here, in the order it was drawn, and whether that is a title.
+    pub fn words(&self) -> Vec<(Rect, bool, String)> {
+        fn all(ops: &[Op], (x, y): (i32, i32), out: &mut Vec<(Rect, bool, String)>) {
+            for op in ops {
+                match op {
+                    Op::Text { rect, style, text, .. } => out.push((Rect { x: rect.x + x, y: rect.y + y, ..*rect }, style.size >= 18 && style.font == Font::Semibold, text.clone())),
+                    Op::Group { rect, ops, .. } => all(ops, (rect.x + x, rect.y + y), out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        all(&self.ops, (0, 0), &mut out);
+        out
+    }
+
+    /// Unless it's in one that already does. What is in a box comes right after it.
+    pub(crate) fn lift_up(&mut self, r: Rect, radius: i32) {
+        if self.lifted.last().is_none_or(|(l, _)| l.intersect(&r) != r) {
+            self.lifted.push((r, radius));
+        }
     }
 
     pub(crate) fn card(&mut self, r: Rect) {
@@ -208,6 +236,12 @@ impl Scene {
             let (a, b) = (self.cards.get(i), old.cards.get(i));
             if a != b {
                 out = [a, b].into_iter().flatten().filter(|r| !r.is_empty()).fold(out, |out, r| out.around(&r.inset(-REACH)));
+            }
+        }
+        for i in 0..self.lifted.len().max(old.lifted.len()) {
+            let (a, b) = (self.lifted.get(i), old.lifted.get(i));
+            if a != b {
+                out = [a, b].into_iter().flatten().fold(out, |out, (r, _)| out.around(&r.inset(-REACH)));
             }
         }
         for i in 0..self.ops.len().max(old.ops.len()) {
@@ -251,12 +285,20 @@ impl Scene {
         if t.lift == 0 {
             return;
         }
-        let halo = Halo::new(RADIUS, t.lift, c.scale());
-        for r in self.cards().filter(|r| r.w > 2 * RADIUS && r.h > 2 * RADIUS) {
-            let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
-            if c.shows(&r.inset(-REACH)) {
-                c.halo(r, &halo, 5, 0x0c2a34);
+        // One close by, where it touches the page, and a wider one from the light above.
+        let mut halos: Vec<(i32, [Halo; 2])> = Vec::new();
+        for (r, radius) in &self.lifted {
+            let r = Rect { x: r.x + by.0, y: r.y + by.1, ..*r };
+            if !c.shows(&r.inset(-CARD_REACH - 4)) {
+                continue;
             }
+            let known = halos.iter().position(|h| h.0 == *radius).unwrap_or_else(|| {
+                halos.push((*radius, [(CARD_REACH, t.lift), (4, t.lift)].map(|(reach, strength)| Halo::new(*radius, reach, strength, c.scale()))));
+                halos.len() - 1
+            });
+            let [wide, close] = &halos[known].1;
+            c.halo(r, wide, 4, 0x0c2a34);
+            c.halo(r, close, 1, 0x0c2a34);
         }
     }
 
@@ -690,7 +732,7 @@ impl Ctx<'_> {
                 let wanted = if shape.size > 0 { if *stretch || *wide { shape.size.min(999) } else { s(shape.size) } } else { 15 };
                 let size = SIZES.into_iter().min_by_key(|z| (*z as i32 - wanted).abs()).unwrap_or(15);
                 let font = if size >= 20 { Font::Semibold } else { Font::Regular };
-                let style = Style { font, size };
+                let style = Style { font, size, even: false }.about(text);
                 let (w, h) = (self.fonts.width(style, text), style.line_height());
                 let (mut x, mut y) = (s(shape.at[0]), sy(shape.at[1]));
                 if shape.center {

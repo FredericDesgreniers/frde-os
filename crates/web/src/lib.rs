@@ -16,7 +16,7 @@ use fos_effects::Carrier;
 use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Outcome, Runtime, State};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
-use fos_shell::{Edit, Key, Outside, Status, To};
+use fos_shell::{Edit, Key, Outside, Read, Status, To};
 use fos_ui::Rect;
 use serde::Deserialize;
 use sites::Fetches;
@@ -37,6 +37,16 @@ pub enum Event {
     /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
     Key(String),
     Click(i32, i32),
+    /// The mouse's button went down here, and came up again there. A press counts if both are on
+    /// the same thing.
+    Down(i32, i32),
+    Up(i32, i32),
+    /// A finger is on the glass here. Outside the page, it's on nothing anymore.
+    Touch(i32, i32),
+    /// One step back, by the browser's button or a phone's gesture for that.
+    Back,
+    /// Someone who hears the screen presses the one with this number, which said this.
+    Choose(usize, String),
     /// The pointer moved with its button down.
     Drag(i32, i32),
     /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
@@ -126,6 +136,10 @@ pub struct Step {
     pub drawn: Option<Rect>,
     /// Where the texts are that can be typed in, if that changed.
     pub texts: Option<Vec<Rect>>,
+    /// The screen in words, if that changed.
+    pub words: Option<Vec<Read>>,
+    /// How many steps back there are now, if that changed.
+    pub depth: Option<usize>,
     /// Text for the browser's clipboard.
     pub copied: Option<String>,
     /// What only the page can do for someone who asks for it.
@@ -202,6 +216,10 @@ impl<D: BlockDevice> Machine<D> {
     /// Where the texts are that can be typed in.
     pub fn texts(&self) -> &[Rect] {
         &self.surface.texts
+    }
+    /// The screen in words, as the page last heard it.
+    pub fn words(&self) -> &[Read] {
+        &self.surface.words
     }
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
@@ -402,6 +420,7 @@ impl<D: BlockDevice> Machine<D> {
             self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
         };
         out.texts = self.surface.take_texts();
+        (out.words, out.depth) = self.surface.take_words(up);
         Ok(out)
     }
 }
