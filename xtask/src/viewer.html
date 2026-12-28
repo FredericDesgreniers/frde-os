@@ -114,6 +114,11 @@ addEventListener("keydown", e => {
     send({ keys: ["ctrl", ...(e.shiftKey ? ["shift"] : []), named[e.key] ?? e.key] });
     return e.preventDefault();
   }
+  // Cmd too, as on the web page.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    if (!e.repeat) send({ keys: ["ctrl", "k"] });
+    return e.preventDefault();
+  }
   if (e.ctrlKey || e.metaKey) return;
   if (e.key === "Tab") send({ keys: e.shiftKey ? ["shift", "tab"] : ["tab"] });
   else if (named[e.key]) send({ keys: e.shiftKey ? ["shift", named[e.key]] : [named[e.key]] });
