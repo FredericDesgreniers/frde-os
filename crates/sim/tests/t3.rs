@@ -643,13 +643,30 @@ fn a_day_of_work() {
     // It asks something.
     d.w.t3.asks(&id, true);
     d.pass(500);
+    // One question at a time, and there is nothing else to write in. Nothing is sent that isn't all answered.
+    assert!(!d.shows().contains("Which sizes?") && !d.shows().contains("\"name\":\"text\""), "{}", d.shows());
+    d.press("Next", json!({"own": " "}));
+    assert!(d.shows().contains("Choose or write an answer first."));
+    d.press("Red", json!({}));
     d.press("Blue", json!({}));
-    d.press("Answer", json!({}));
-    assert_eq!(d.w.t3.answers.len(), 1);
+    d.press("Next", json!({}));
+    d.press("Small", json!({}));
+    d.press("Huge", json!({"own": "Tiny"}));
+    d.press("Back", json!({}));
+    d.press("Next", json!({}));
+    assert!(d.shows().contains("Tiny") && d.w.t3.answers.is_empty(), "{}", d.shows());
+    d.press("Answer", json!({"own": "Tiny"}));
+    assert_eq!(d.w.t3.answers[0]["answers"], json!({"Which color?": "Blue", "Which sizes?": ["Small", "Huge", "Tiny"]}));
+    // And whether it may do something.
+    d.w.t3.asks(&id, false);
+    d.pass(500);
+    assert!(d.shows().contains("It wants to run a command") && d.shows().contains("rm -rf build"), "{}", d.shows());
+    d.press("Allow for this session", json!({}));
+    assert_eq!(d.w.t3.answers[1]["decision"], "acceptForSession");
     // More work, and changes to look at.
     d.press("Send", json!({"text": "Also the logout"}));
     assert!(d.w.t3.messages.iter().any(|(_, m)| m == "Also the logout") && d.state()["drafts"] == json!({}), "{}", d.state());
-    d.press("Changes", json!({}));
+    d.press("What changed", json!({}));
     assert!(d.shows().contains("login.ts") && d.shows().contains("+new"), "{}", d.shows());
     d.press("Back", json!({}));
     // Elsewhere, it's said when it's done. Here it isn't, because it shows.
@@ -657,6 +674,12 @@ fn a_day_of_work() {
     d.w.t3.end(&id, "completed");
     d.pass(500);
     assert_eq!(d.chat().len(), before);
+    // Of what is over, only what was asked and the last that was said show, until someone wants the rest.
+    let (says, asked) = (|d: &Desk, s: &str| d.shows().contains(s), "and test it");
+    assert!(says(&d, "Worked for") && says(&d, asked) && says(&d, "Done with **that**.") && !says(&d, "part 0") && !says(&d, "Ran 1"), "{}", d.shows());
+    d.press("Worked for", json!({}));
+    assert!(says(&d, "part 0") && says(&d, "Ran 1 command") && says(&d, "You answered: Blue"), "{}", d.shows());
+    d.press("Worked for", json!({}));
     d.press("Send", json!({"text": "One more thing"}));
     d.tell(json!({"do": "view.close"}));
     d.pass(60_000);
@@ -856,12 +879,14 @@ fn a_thread_in_a_copy_of_its_own() {
     let mut d = Desk::new();
     let strategy = |d: &Desk| d.w.t3.done.last().unwrap()["workspaceStrategy"].clone();
     d.press("New thread", json!({}));
+    d.press("Project's folder", json!({"text": "One"}));
     d.press("In a copy of its own", json!({"text": "One"}));
     d.press("Start", json!({"text": "One"}));
     assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "main"}));
     // That is usual from now on, and another branch can be chosen.
-    d.press("Threads", json!({}));
+    d.press("All threads", json!({}));
     d.press("New thread", json!({}));
+    d.press("Own copy of main", json!({"text": "Two"}));
     d.press("next", json!({"text": "Two"}));
     d.press("Start", json!({"text": "Two"}));
     assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "next"}));
@@ -901,6 +926,40 @@ fn what_the_agent_can_do() {
     assert!(d.w.t3.threads[THREAD].settled);
     // Nobody pressed a thing, so nothing of it is on the way or left over.
     assert_eq!(d.state()["sent"], json!({}));
+}
+
+/// What waits for its turn can be seen, and can go first or not at all.
+#[test]
+fn messages_that_wait() {
+    let mut d = Desk::new();
+    d.w.t3.begin(THREAD, "running");
+    d.press("Fix the login page", json!({}));
+    d.press("Queue", json!({"text": "And the first"}));
+    d.press("Queue", json!({"text": "And the second"}));
+    d.pass(500);
+    assert_eq!(d.shows().matches("Waits for its turn").count(), 2, "{}", d.shows());
+    assert!(!d.shows().contains("Sending") && d.state()["sent"] == json!({}), "{}", d.state());
+    d.press("Don't send", json!({}));
+    assert!(!d.shows().contains("And the first") && d.shows().contains("And the second"), "{}", d.shows());
+    d.w.t3.end(THREAD, "completed");
+    d.pass(500);
+    assert!(d.shows().contains("And the second") && !d.shows().contains("Waits for its turn"), "{}", d.shows());
+}
+
+/// The files that T3 Code compares are those of everyone in that folder.
+#[test]
+fn only_its_own_changes() {
+    let mut d = Desk::new();
+    let changed = json!({"type": "checkpoint", "files": [{"path": "a/b.ts", "additions": 3, "deletions": 1}]});
+    d.w.t3.begin(THREAD, "running");
+    d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "Why?"}));
+    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "cat a/b.ts", "exitCode": 0}));
+    d.w.t3.item(THREAD, changed.clone());
+    d.press("Fix the login page", json!({}));
+    assert!(!d.shows().contains("Changed 1 file"), "{}", d.shows());
+    d.w.t3.item(THREAD, json!({"type": "file_change", "operation": "edit", "fileName": "/home/sam/shop/a/b.ts", "additions": 3, "deletions": 1}));
+    d.pass(500);
+    assert!(d.shows().contains("Changed 1 file"), "{}", d.shows());
 }
 
 /// Pictures of it, to judge how it looks: PICTURES=folder cargo test -p fos-sim --test t3 pictures -- --ignored
@@ -946,7 +1005,7 @@ fn pictures() {
     d.press("More", json!({}));
     save(&d, "more");
     d.press("More", json!({}));
-    d.press("Ran 2", json!({}));
+    d.press("Ran 2 commands", json!({}));
     d.w.t3.asks(THREAD, false);
     d.pass(500);
     save(&d, "approval");
@@ -954,12 +1013,26 @@ fn pictures() {
     d.w.t3.asks(THREAD, true);
     d.pass(500);
     save(&d, "question");
-    d.press("Changes", json!({}));
+    for b in ["Red", "Next", "Large", "Answer"] {
+        d.press(b, json!({}));
+    }
+    d.press("Queue", json!({"text": "Then write down in `docs/login.md` how long someone stays signed in."}));
+    d.pass(500);
+    save(&d, "queue");
+    d.press("Don't send", json!({}));
+    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "The login page remembers you now. The cookie was set without a path, so the browser only sent it back to `/login`.\n\n- `src/session.ts` gives it `path: \"/\"`\n- `src/session.test.ts` reloads the page, once right away and once after an hour\n\n| # | Step | Outcome |\n|---|---|---|\n| 1 | Ran `npm test` before the change | The new test failed, as it should |\n| 2 | Gave the cookie a path | Done |\n| 3 | Ran `npm test` again | All 48 pass |\n"}));
+    d.w.t3.item(THREAD, json!({"type": "checkpoint", "files": [{"path": "src/session.ts", "additions": 4, "deletions": 1}, {"path": "src/session.test.ts", "additions": 21, "deletions": 0}]}));
+    d.w.t3.end(THREAD, "completed");
+    d.pass(500);
+    save(&d, "finished");
+    d.press("What changed", json!({}));
     save(&d, "changes");
     d.press("Back", json!({}));
     d.press("All threads", json!({}));
     d.press("New thread", json!({}));
     save(&d, "new");
+    d.press("Claude Test", json!({}));
+    save(&d, "model");
 }
 
 /// How long a long conversation takes while words come in, and what that costs on the disk:

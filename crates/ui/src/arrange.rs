@@ -1074,7 +1074,7 @@ impl<'a> Ctx<'a> {
             // A name of something in code, between other words.
             if style.font == Font::Mono && !t.mono {
                 let x = from + (pen >> 6);
-                let (left, right) = ((x - 3).max(r.x), (x + self.fonts.width(*style, &text[at..end]) + 3).min(r.x + r.w));
+                let (left, right) = ((x - 2).max(r.x), (x + self.fonts.width(*style, &text[at..end]) + 2).min(r.x + r.w));
                 let fill = self.theme.control;
                 self.scene.ops.push(Op::Panel { rect: Rect::new(left, r.y + 1, right - left, r.h - 2), radius: 4, border: fill, fill });
             }

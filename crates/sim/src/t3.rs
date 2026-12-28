@@ -127,8 +127,8 @@ impl T3 {
     pub fn item(&mut self, id: &str, mut item: Value) -> String {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
-        let run = t.runs.iter().rfind(|r| r["status"] != "queued").map(|r| r["id"].clone());
-        let ordinal = run.as_ref().map_or(0, |_| t.runs.iter().rposition(|r| r["status"] != "queued").map_or(1, |n| n + 1)) * 1_000_000 + t.items.len() + 1;
+        let run = t.runs.iter().rfind(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map(|r| r["id"].clone());
+        let ordinal = run.as_ref().map_or(0, |_| t.runs.iter().rposition(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map_or(1, |n| n + 1)) * 1_000_000 + t.items.len() + 1;
         if item["id"].is_null() {
             item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.items.len()));
         }
@@ -210,9 +210,9 @@ impl T3 {
         let request = format!("runtime-request:{n}");
         self.threads.get_mut(id).unwrap().request = json!({"id": request, "kind": if question { "user_input" } else { "command" }, "createdAt": at(self.clock)});
         self.item(id, if question {
-            json!({"type": "user_input_request", "requestId": request, "status": "waiting", "questions": [{"id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false, "options": [{"label": "Red", "description": "Like a rose"}, {"label": "Blue", "description": "Like the sea"}]}]})
+            json!({"type": "user_input_request", "requestId": request, "status": "waiting", "questions": [{"id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false, "options": [{"label": "Red", "description": "Like a rose"}, {"label": "Blue", "description": "Like the sea"}]}, {"id": "Which sizes?", "header": "Sizes", "question": "Which sizes?", "multiSelect": true, "options": [{"label": "Small"}, {"label": "Large"}, {"label": "Huge"}]}]})
         } else {
-            json!({"type": "approval_request", "requestId": request, "requestKind": "command", "status": "waiting", "prompt": "rm -rf build", "options": [{"decision": "accept", "label": "Allow once"}, {"decision": "decline", "label": "Deny"}]})
+            json!({"type": "approval_request", "requestId": request, "requestKind": "command", "status": "waiting", "prompt": "rm -rf build"})
         });
         self.show(id);
     }
@@ -255,7 +255,7 @@ impl T3 {
                 Ok(json!({"item": item}))
             }
             "orchestration.getTurnDiff" => Ok(json!({"diff": "diff --git a/login.ts b/login.ts\n--- a/login.ts\n+++ b/login.ts\n@@ -1 +1 @@\n-old\n+new\n"})),
-            "review.getDiffPreview" => Ok(json!({"cwd": p["cwd"], "sources": [{"kind": "working-tree", "diff": "diff --git a/login.ts b/login.ts\n--- a/login.ts\n+++ b/login.ts\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n", "truncated": false}, {"kind": "branch-range", "diff": ""}]})),
+            "review.getDiffPreview" => Ok(json!({"cwd": p["cwd"], "sources": [{"kind": "working-tree", "diff": "diff --git a/login.ts b/login.ts\n--- a/login.ts\n+++ b/login.ts\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n@@ -40,2 +40,3 @@ export function login\n   return true;\n+  // stays\n", "truncated": false}, {"kind": "branch-range", "diff": ""}]})),
             "orchestration.searchThreads" => {
                 let found: Vec<Value> = self.messages.iter().filter(|(_, m)| m.contains(p["query"].as_str().unwrap())).map(|(t, m)| json!({"threadId": t, "projectId": PROJECT, "snippet": m, "messageCreatedAt": at(self.clock)})).collect();
                 Ok(json!({"matches": found}))
@@ -317,6 +317,7 @@ impl T3 {
                     let Some(i) = t.items.iter().find(|i| i["requestId"] == p["requestId"] && i["status"] == "waiting") else { return Err("That was answered already.") };
                     let mut i = i.clone();
                     i["status"] = json!("completed");
+                    i["questionAnswer"] = json!({"answers": p["answers"]});
                     t.request = Value::Null;
                     self.answers.push(p.clone());
                     self.item(&id, i);

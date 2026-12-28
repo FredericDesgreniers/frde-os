@@ -116,10 +116,17 @@ pub struct Fonts {
     cache: BTreeMap<(Font, u16, u8, char), Glyph>,
     /// How far each character moves the pen, in 1/64 pixel.
     advances: BTreeMap<(Style, char), i32>,
+    /// The same for each two characters of plain English after each other, by style. A page asks
+    /// for tens of thousands, so these are only looked up.
+    pairs: Vec<(Style, Vec<i16>)>,
     icons: BTreeMap<(&'static str, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
 }
+
+/// From a space to `~`, and none at all.
+const PLAIN: usize = 96;
+const UNKNOWN: i16 = i16::MIN;
 
 /// What stands for a character that the font lacks, and for one that is never seen.
 const LACKING: char = '\u{0}';
@@ -152,7 +159,7 @@ impl Fonts {
                 load(include_bytes!("../../../assets/fonts/mono.ttf")),
             ],
             cache: BTreeMap::new(),
-            advances: BTreeMap::new(),
+            advances: BTreeMap::new(), pairs: Vec::new(),
             icons: BTreeMap::new(),
             warmed: 0,
         }
@@ -232,6 +239,24 @@ impl Fonts {
 
     /// How far `c` moves the pen when it stands after another character, in 1/64 pixel.
     pub fn step(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
+        let place = |c: char| (' '..='~').contains(&c).then(|| c as usize - ' ' as usize);
+        let (Some(b), Some(n)) = (before.map_or(Some(PLAIN - 1), place), place(c)) else { return self.measured(style, before, c) };
+        let table = self.pairs.iter().position(|(s, _)| *s == style).unwrap_or_else(|| {
+            self.pairs.push((style, vec![UNKNOWN; PLAIN * PLAIN]));
+            self.pairs.len() - 1
+        });
+        let at = b * PLAIN + n;
+        match self.pairs[table].1[at] {
+            UNKNOWN => {
+                let step = self.measured(style, before, c);
+                self.pairs[table].1[at] = i16::try_from(step).unwrap_or(UNKNOWN);
+                step
+            }
+            step => step.into(),
+        }
+    }
+
+    fn measured(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
         let face = &self.faces[style.font as usize];
         let size = style.size as f32;
         let digit = |c: char| c.is_ascii_digit() && style.even;

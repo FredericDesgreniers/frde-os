@@ -79,6 +79,7 @@ Any screen, such as a calendar, a website, a board or a player, is made of these
 {"type": "box", "flow": "row", "gap": 12, "pad": [8, 14], "align": "center", "fill": "card", "border": "edge", "radius": 12, "children": []}
 {"type": "text", "text": "Hello", "size": 28, "bold": true, "color": "muted", "align": "center", "lines": 1}
 {"type": "text", "text": "Save", "bold": true, "pad": [8, 14], "radius": 11, "fill": "accent", "action": {"do": "view.close"}}
+{"type": "markdown", "text": "What a model or a web service wrote, with **marks**, lists, tables and code"}
 {"type": "text", "spans": ["Read ", {"text": "this", "bold": true, "color": "accent"}, " first"]}
 {"type": "icon", "name": "calendar", "size": 20, "color": "accent"}
 {"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": "", "lines": 1, "width": "fill"}
@@ -99,6 +100,7 @@ A box also has:
 - `fill`: a colour, or two for a gradient, such as `["#1b2a4a", "purple"]`. `border`: the colour of a thin line. `radius`: 8 for small things, 16 for cards, 999 for pills and circles. `color`: for all text and icons in it.
 - `ratio`, such as `[16, 9]`, for a height that follows its width.
 - `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and map with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `follow` and `foot`, for a page that grows at its end, such as a chat. The box around everything gets a `follow` with a name for what it shows, and then stays at its end. Its last child gets `"foot": true` and holds what someone writes in, which then stays in sight at the bottom. Give that input `"send": true` and `"lines": 8`: it grows, and Enter presses the button after it.
 - `action`: makes it something to press: a button, a tab, a day, a whole card. If it holds no text, say what it does in `label`.
 
 Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `"width": "fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `{"type": "box", "height": 1, "fill": "edge"}` is a line, and one that is `"height": "60%"` in a box of fixed height is a bar.

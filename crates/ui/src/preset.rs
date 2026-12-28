@@ -156,7 +156,7 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
                     below.place.col = Some(Cell(1, count as i32));
                     cells.push(below);
                 }
-                frame(Frame { columns: Some(Tracks::Each(columns)), gap: Gap(8, 20), ..Default::default() }, cells)
+                frame(Frame { columns: Some(Tracks::Each(columns)), gap: Gap(8, 20), pad: Pad([4, 0, 4, 0]), ..Default::default() }, cells)
             }
             Block::Line => line(),
         });
@@ -168,7 +168,11 @@ fn written<'a>(all: Vec<Block>) -> Item<'a> {
 }
 
 /// What was added and removed: each line with its number, on a little of the colour that says which.
-fn changes<'a>(lines: Vec<Change>) -> Item<'a> {
+fn changes<'a>(mut lines: Vec<Change>) -> Item<'a> {
+    // Above the first there is nothing left out that anyone should know of.
+    if lines.first().is_some_and(|l| l.mark == '@' && l.text.is_empty()) {
+        lines.remove(0);
+    }
     let numbered = lines.iter().any(|l| l.line.is_some());
     let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
     let kids = lines.into_iter().map(|l| {
@@ -179,7 +183,7 @@ fn changes<'a>(lines: Vec<Change>) -> Item<'a> {
         };
         let mut parts = vec![];
         if l.mark == '@' {
-            parts.push(wide(code(if l.text.is_empty() { "⋯".into() } else { format!("⋯ {}", l.text) }, "muted")));
+            parts.push(wide(code(if l.text.is_empty() { "…".into() } else { format!("… {}", l.text) }, "muted")));
         } else {
             if numbered {
                 let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.line.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
