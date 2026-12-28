@@ -671,3 +671,40 @@ fn pictures() {
     d.press("New thread", json!({}));
     save(&d, "new");
 }
+
+/// How long a long conversation takes while words come in, and what that costs on the disk:
+/// cargo test --release -p fos-sim --test t3 how_fast -- --ignored --nocapture
+#[test]
+#[ignore = "only measures"]
+fn how_fast() {
+    let mut d = Desk::new();
+    for n in 0..70 {
+        d.w.t3.add(&format!("c3f00000-0000-4000-8000-0000000000{n:02}"), &format!("Something to do about the shop, number {n}"));
+    }
+    d.w.t3.begin(THREAD, "running");
+    for n in 0..60 {
+        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("## Part {n}\n\n{}\n\n- `one` thing\n- **another** thing\n\n```rs\nlet a = {n};\n```\n", "Some words about what was done here. ".repeat(12))}));
+        d.w.t3.item(THREAD, json!({"type": "command_execution", "input": format!("cargo test {n}"), "exitCode": 0}));
+    }
+    d.press("Fix the login page", json!({}));
+    d.pass(500);
+    let mut fonts = Fonts::new();
+    let mut shell = Shell::new(d.rt.state());
+    let mut px = vec![0; 1280 * 800];
+    let item = d.w.t3.says(THREAD, None, "Now ");
+    let (mut ran, mut drawn, mut most) = (0.0, 0.0, 0.0f64);
+    let before = d.rt.state().events;
+    let vars = |d: &Desk| d.rt.state().views["Threads"].vars.to_string().len();
+    for n in 0..60 {
+        d.w.t3.says(THREAD, Some(&item), &format!("and word number {n} of this answer, "));
+        let t = std::time::Instant::now();
+        d.pass(300);
+        let r = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let mut c = fos_ui::Canvas::new(&mut px, 1280, 800, 1280);
+        shell.draw(d.rt.state(), d.w.now, fos_shell::Status { durable: true, saying: None }, &mut c, &mut fonts);
+        let p = t.elapsed().as_secs_f64() * 1000.0;
+        (ran, drawn, most) = (ran + r / 60.0, drawn + p / 60.0, most.max(r + p));
+    }
+    println!("an update takes {ran:.1} ms and the picture of it {drawn:.1} ms, at worst {most:.1} together, with {} KB kept and {} events for 60", vars(&d) / 1024, d.rt.state().events - before);
+}
