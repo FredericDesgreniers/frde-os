@@ -464,6 +464,27 @@ without = "vec![]"
 test = "crates/sim/tests/tools.rs what_an_app_was_told_leaves_with_the_file"
 
 [[rule]]
+rule = "What a request hears of counts as seen, however it hears of it"
+file = "crates/harness/src/state.rs"
+code = "new.of.iter().for_each(|p| remember(&mut t.seen, p));"
+without = ""
+test = "crates/sim/tests/tools.rs long_words_leave_with_the_answer_that_they_repeat"
+
+[[rule]]
+rule = "Who hears of a long answer from the web has seen its file"
+file = "crates/harness/src/state.rs"
+code = "of.push(path.clone());"
+without = "_ = path;"
+test = "crates/sim/tests/tools.rs long_words_leave_with_the_answer_that_they_repeat"
+
+[[rule]]
+rule = "Who hears of a long answer of an app has seen its file"
+file = "crates/harness/src/runtime.rs"
+code = "self.quoted.file(&self.state, &path);"
+without = ""
+test = "crates/sim/tests/tools.rs long_words_leave_with_the_answer_that_they_repeat"
+
+[[rule]]
 rule = "Nor is one of an app that erased the file itself"
 file = "crates/harness/src/runtime.rs"
 code = "self.state.erasing.keys().any(|p| about(&of, p))"

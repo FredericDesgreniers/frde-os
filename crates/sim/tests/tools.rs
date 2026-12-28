@@ -987,6 +987,36 @@ fn long_words_of_an_app_leave_with_the_file() {
     }
 }
 
+/// A long answer is in a file of its own, which can be erased too.
+#[test]
+fn long_words_leave_with_the_answer_that_they_repeat() {
+    for from in ["web", "app"] {
+        let mut d = Desk::with(&[], 131_072);
+        let long = "xyzzy here. ".repeat(5000);
+        if from == "web" {
+            d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "web.request", "url": "https://a.b/"}]}).to_string())).unwrap();
+            let asked = d.rt.pump(1000).unwrap().pop().unwrap();
+            d.rt.effect_done(1000, asked.id, EffectResult::Answer { status: 200, body: long, truncated: false }).unwrap();
+        } else {
+            let app = "const actions = {tell: {about: 'tells', run() { return 'xyzzy here. '.repeat(5000) }}}; function view() { return ['x'] }";
+            d.step(json!([{"do": "view.save", "name": "R", "code": app}]));
+            d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "app.run", "name": "R", "action": "tell"}]}).to_string())).unwrap();
+        }
+        let path = d.rt.state().files.keys().find(|p| p.starts_with("web/")).unwrap().clone();
+        // Many others are newer, so it isn't shown among the files too.
+        for n in 0..20 {
+            d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("{n}"), content: "new".into() }).unwrap();
+        }
+        d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+        let text = format!("{} xyzzy", "well ".repeat(3000));
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": text, "commands": [{"do": "plan", "text": "go on"}]}).to_string())).unwrap();
+        let said = |d: &Desk| d.rt.state().files.keys().any(|p| p.starts_with("said/"));
+        assert!(said(&d));
+        d.rt.submit(1000, Actor::User, Command::FileErase { path }).unwrap();
+        assert!(!said(&d), "{from}");
+    }
+}
+
 /// An app can also end the request that told it the words.
 #[test]
 fn what_an_app_was_told_leaves_with_the_file() {

@@ -952,9 +952,6 @@ impl State {
             }
             Body::AgentSaid { turn, text } => self.put_in_chat(Some(*turn), Chat::Agent, text.clone()),
             Body::TurnFeedback { turn, text, did, of } => {
-                if let Some(t) = self.turns.get_mut(turn) {
-                    of.iter().for_each(|p| remember(&mut t.seen, p));
-                }
                 self.feed(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
             }
             Body::TurnPlanned { turn, text } => {
@@ -1433,11 +1430,13 @@ impl State {
         self.did(turn).is_some_and(|d| d.changed.iter().any(|c| self.as_left(c)))
     }
 
-    /// Tell a turn how something it did turned out.
+    /// Tell a turn how something it did turned out. All that it hears comes through here, so
+    /// this also notes what it has seen with that.
     fn feed(&mut self, turn: u64, mut new: Feedback) {
         const MADE_WAY: &str = " (The rest made way for later results. Ask again if you need it.)";
         if let Some(t) = self.turns.get_mut(&turn) {
             new.text = whole_or_start(new.text);
+            new.of.iter().for_each(|p| remember(&mut t.seen, p));
             let last = t.feedback.len();
             t.feedback.push(new);
             let size = |f: &Feedback| f.did.len() + f.text.len();
