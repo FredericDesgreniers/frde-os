@@ -450,7 +450,8 @@ does the same without it. Both only read: Google itself refuses anything else.
 When the log is compacted, old events move to history, and
 any moment in it can be looked at and brought back:
 
-- The **History** page (F3) has a line to drag, arrow keys to step through time,
+- The **History** page (F3) has a line to drag, whose knob stays under the hand and goes to the nearest
+  moment when it lets go, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
   file, an app or everything. It says who did what: you, the agent, an app or the system,
   and never takes an app's own name for who it was.

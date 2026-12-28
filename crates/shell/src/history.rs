@@ -15,6 +15,8 @@ pub const SEARCH: &str = "history search";
 /// Buttons for files that were different then.
 const OFFERED: usize = 6;
 const BAR: i32 = 44;
+/// Later than anything that happens, and a number that a browser can hold.
+const END: u64 = 1 << 53;
 /// How large the knob on the timeline is.
 const KNOB: i32 = 9;
 
@@ -39,6 +41,10 @@ pub struct History {
     since: u64,
     /// How much has happened by now, as it was last drawn.
     pub now: u64,
+    /// Where the hand holds the knob, from the left of the line, and how wide that is. There are
+    /// fewer moments than pixels, or more, so only this follows the hand exactly. It goes on beyond
+    /// the ends, so that the knob waits there until the hand is back.
+    held: Option<(i32, i32)>,
     found: Option<Vec<Hit>>,
     /// What was looked for.
     sought: String,
@@ -98,19 +104,15 @@ impl History {
         true
     }
 
-    /// `at` is where on the timeline someone pressed.
-    pub fn action(&mut self, action: &Value, at: Option<(i32, i32)>, now: u64, field: impl Fn(&str) -> String) -> bool {
+    pub fn action(&mut self, action: &Value, field: impl Fn(&str) -> String) -> bool {
         let look = match &action["see"] {
             Value::Number(n) => Look::At(Moment::Event(n.as_u64().unwrap_or(0))),
-            Value::String(s) => match (s.as_str(), at) {
-                ("earlier", _) => Look::Earlier,
-                ("later", _) => Look::Later,
-                ("find", _) => Look::Find(field(SEARCH)),
-                ("line", Some((x, _))) => {
-                    let width = action["width"].as_i64().unwrap_or(1).max(1);
-                    let part = (x as i64).clamp(0, width) as u64;
-                    Look::At(Moment::Event(self.oldest.saturating_add(now.saturating_sub(self.oldest).saturating_mul(part) / width as u64)))
-                }
+            Value::String(s) => match s.as_str() {
+                "earlier" => Look::Earlier,
+                "later" => Look::Later,
+                "find" => Look::Find(field(SEARCH)),
+                // `grab` has seen to it.
+                "line" => return true,
                 _ => Look::Now,
             },
             _ => return false,
@@ -119,15 +121,45 @@ impl History {
         true
     }
 
-    /// A hand moved the knob by this many pixels, on a line this wide.
-    pub fn slide(&mut self, by: i32, width: i64, now: &State) {
-        let at = match self.want {
-            Some(Look::At(Moment::Event(n))) => n,
-            _ => self.state().unwrap_or(now).events,
-        };
-        let all = now.events.saturating_sub(self.oldest) as i128;
-        let to = (at as i128 + by as i128 * all / width.max(1) as i128).clamp(self.oldest as i128, now.events as i128);
-        self.see(Look::At(Moment::Event(to as u64)));
+    /// A hand comes down on the line, which is this wide. On the knob it takes hold of that, and
+    /// elsewhere the knob comes to it.
+    pub fn grab(&mut self, x: i32, width: i32) {
+        let knob = self.knob(self.at(self.now), width);
+        if (x - knob).abs() <= KNOB + 1 {
+            self.held = Some((knob, width));
+        } else {
+            self.held = Some((x, width));
+            self.pull(0);
+        }
+    }
+
+    /// The hand that holds the knob moved by this many pixels.
+    pub fn pull(&mut self, by: i32) {
+        let Some((x, width)) = &mut self.held else { return };
+        *x = x.saturating_add(by);
+        let run = (*width - 2 * KNOB).max(1);
+        let along = x.saturating_sub(KNOB).clamp(0, run) as u128;
+        let whole = self.now.saturating_sub(self.oldest) as u128;
+        // The nearest one, so that both ends can be reached.
+        let to = self.oldest + ((along * whole + run as u128 / 2) / run as u128) as u64;
+        // The end is now, also if more has happened since it was drawn.
+        let to = if to >= self.now { END } else { to };
+        if self.want.is_some() || to.min(self.now) != self.at(self.now) {
+            self.see(Look::At(Moment::Event(to)));
+        }
+    }
+
+    /// The hand lets go, and the knob goes to the moment that it chose.
+    pub fn let_go(&mut self) {
+        self.held = None;
+    }
+
+    /// Where the middle of the knob is for this event.
+    fn knob(&self, at: u64, width: i32) -> i32 {
+        let run = (width - 2 * KNOB).max(1) as u128;
+        let whole = self.now.saturating_sub(self.oldest).max(1) as u128;
+        let along = at.saturating_sub(self.oldest) as u128;
+        KNOB + ((along * run + whole / 2) / whole).min(run) as i32
     }
 
     /// Where the timeline stands, for someone who can't see it.
@@ -169,14 +201,10 @@ impl History {
             None => "Drag to go back in time.".to_string(),
             Some(p) => how_it_was(&p.state),
         };
-        children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
-
-        let whole = now.events.saturating_sub(self.oldest).max(1);
-        let at = self.at(now.events);
         let look = fos_ui::card(fos_ui::roomy(width));
         let pad = look.pad.0[1];
         let width = width - 2 * pad;
-        let x = (at.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
+        let x = self.held.map_or_else(|| self.knob(self.at(self.now), width), |(x, _)| x.clamp(KNOB, (width - KNOB).max(KNOB)));
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
         let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
         let line = Node::Canvas {
@@ -185,7 +213,7 @@ impl History {
             background: "clear".into(),
             shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), Shape { circle: Some([x, BAR / 2 + 1, KNOB + 1]), color: "black/10".into(), ..Default::default() }, knob(KNOB, "accent"), knob(KNOB - 2, "white")],
             wide: false, stretch: false,
-            action: json!({"see": "line", "width": width}),
+            action: json!({"see": "line"}),
         };
         // What its two ends are.
         let mut start = small(if self.since == 0 { "The start".into() } else { date(self.since) }, Tone::Muted);
@@ -207,6 +235,8 @@ impl History {
             vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([6, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
         };
         children.push(boxed(Frame { gap: Gap(6, 0), pad: Pad([8, pad, pad, pad]), children: time, ..look }));
+        // Below the line, because it can take more lines or fewer, and what a hand holds has to stay there.
+        children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
