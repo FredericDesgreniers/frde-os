@@ -13,7 +13,7 @@ Only GET works, and only with the services below, through these APIs. Headers of
 - GitHub. Public projects: https://api.github.com/repos/OWNER/NAME, https://api.github.com/search/repositories?q=WORDS&per_page=5. Only 60 requests an hour, so use few.
 - Photon. Places and addresses: install the Maps app and use its `find`. In an app of your own: https://photon.komoot.io/api/?q=WORDS&limit=5&lang=en gives GeoJSON, with the longitude first. Ask once for what the person wants, never for each letter they type. Wherever you show its data, add the text "Places by Photon, data from OpenStreetMap".
 - OSRM. Routes: the `route` of the Maps app. In an app of your own: https://routing.openstreetmap.de/routed-foot/route/v1/driving/LON,LAT;LON,LAT?overview=simplified&geometries=geojson, or routed-bike or routed-car. Wherever you show its data, add the text "Routes by OSRM at FOSSGIS. Fix the map".
-- The visitor's own Google Calendar and Gmail, but only after they connect it. Install the Calendar or Mail app as usual. If it says that nobody signed in, tell them what it says to do.
+- The visitor's own Google Calendar and Gmail. Use the Calendar or Mail app as usual, and don't ask first or explain how to connect: when it needs their account, the system itself asks them to connect it, and your request waits for that. If an app that you have says that Google isn't connected, run its `refresh`, which asks them. If they said not now, go on without it. `{"do": "account.skip", "account": "google"}` gives that answer for them, for all that waits.
 
 Messages aren't delivered in this demo.
 

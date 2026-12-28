@@ -224,6 +224,9 @@ pub enum Command {
     /// Settle an effect whose outcome was lost in a crash.
     #[json(rename = "effect.resolve")]
     Resolve { id: u64, again: bool },
+    /// Go on without this account, for all that waits until someone connects it.
+    #[json(rename = "account.skip")]
+    AccountSkip { account: String },
 }
 
 /// Which characters of a text to show.
@@ -307,6 +310,7 @@ impl Command {
             Web(w) => w.describe(),
             Power { reboot: true } => "Restart the computer".into(),
             Power { reboot: false } => "Shut the computer down".into(),
+            AccountSkip { account } => format!("Go on without {account}"),
             Resolve { id, again } => format!("{} effect {id}", if *again { "Repeat" } else { "Drop" }),
         }
     }
@@ -495,7 +499,12 @@ pub enum Body {
         turn: Option<u64>,
     },
     /// Someone else asked for the same as this effect of a turn, so it's no longer only the turn's.
-    EffectShared { id: u64 },
+    EffectShared {
+        id: u64,
+        /// A turn that waits for it from now on.
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
     /// A request can't be undone for these, because what was there before isn't kept.
     UndoLost { turn: u64, gone: Vec<Back> },
     /// This file is to disappear from history too.

@@ -43,6 +43,7 @@
 <dialog id="warning" aria-labelledby="careful">
   <h2 id="careful">Before you connect Google</h2>
   <p>This is an experimental OS, only connect if you're okay with the data on this account being potentially leaked. Using an account dedicated to this operating system is encouraged.</p>
+  <p>For now, Google only lets in people that the owner of this site has added.</p>
   <form method="dialog">
     <p><label for="agreed">Type "I understand" to go on.</label></p>
     <p><input id="agreed" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></p>
@@ -111,7 +112,6 @@ async function start() {
       send({ covered });
       calm();
       if (!PHONE && document.activeElement === document.body) typeAt();
-      if (canConnect) send({ can_connect: null });
       signIn();
     } else if (data.shown) off.hidden = true;
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
@@ -142,7 +142,7 @@ async function start() {
   worker.onerror = crashed;
   // It has things to do before the program is here.
   // A page that is loaded again goes on with the screen it had.
-  worker.postMessage({ canvas: drawing, name: NAME, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
+  worker.postMessage({ canvas: drawing, name: NAME, connects: !!CLIENT, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled;
   try {
     compiled = await code;
@@ -228,10 +228,8 @@ tabs.onmessage = ({ data }) => {
 // Google may have been connected in a tab from before this one.
 tabs.postMessage({ who: true });
 
-// Google only lets the owner of this page sign in, so the machine doesn't offer it to others.
 const CLIENT = "GOOGLE_CLIENT";
 const SCOPES = ["calendar", "gmail"].map((s) => `https://www.googleapis.com/auth/${s}.readonly`);
-const canConnect = CLIENT && location.hash === "#google";
 function warn() {
   agreed.value = "";
   $("#connect").disabled = true;

@@ -239,7 +239,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             logged = events;
         }
         // `net` only hands over whole answers.
-        let status = Status { durable, saying: None };
+        let status = Status { durable, saying: None, asks: false };
         let up = cpu::uptime();
         let maps = fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {

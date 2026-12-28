@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true, saying: None };
+const STATUS: Status = Status { durable: true, saying: None, asks: false };
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
@@ -693,6 +693,10 @@ fn instructions_match_the_system() {
     for app in apps {
         fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
     }
+    // Only a page has an account to ask for, so this one is only in its part.
+    let skip = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
+    fos_json::from_str::<Command>(skip).expect("a valid command");
+    commands.push("account.skip");
     // Serde lists every name it knows when it meets one it doesn't.
     let known = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
     let all = known(fos_json::from_value::<Command>(fos_json::json!({"do": "?"})).unwrap_err().to_string());
@@ -2395,7 +2399,7 @@ fn the_status_line_keeps_what_matters() {
     }
     let line = |durable: bool, now: u64| {
         let mut px = vec![0u32; (PHONE * H) as usize];
-        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None, asks: false }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
         px.truncate((PHONE * 40) as usize);
         px
     };

@@ -107,12 +107,16 @@ publishes `main`, and needs the right to push to the website.
   for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
-- At `/os#google`, Home has a button that connects your own Google Calendar and Gmail,
-  only to read. The browser asks Google itself, and keeps the proof in the memory of the
-  open tabs: it's gone after an hour or when the last one closes, and the website never
-  gets it. What the agent looks up does go to the model, through the website. Google must know the website: make
-  a client of the type "Web application" with the redirect address
-  `https://<site>/os/signed-in.html`, and put its ID in `src/os/google-client-id` of the website.
+- When something you ask for needs your Google Calendar or Gmail, the agent asks to
+  connect them, only to read. What needed them waits for your answer, also when you
+  reload the page, and then goes on. "Not now" is for everything that waits. An app that looks for news by itself never asks:
+  press Refresh in it. The browser asks Google itself, and keeps the proof in the memory
+  of the open tabs: it's gone after an hour or when the last one closes, and the website never
+  gets it. What the agent looks up does go to the model, through the website.
+- For that, Google must know the website: make a client of the type "Web application"
+  with the redirect address `https://<site>/os/signed-in.html`, and put its ID in
+  `src/os/google-client-id` of the website. While Google hasn't checked it, only the
+  people on its list of test users can connect. Without an ID, nobody is asked.
 - A phone shows its keyboard when you tap a text: the prompt, an input in an app, or a
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.

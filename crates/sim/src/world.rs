@@ -57,7 +57,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 32;
+pub const COMMANDS: usize = 34;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -95,6 +95,7 @@ fn number(c: &Command) -> usize {
         Command::Tour { .. } => 30,
         Command::FileEdit { .. } => 31,
         Command::MapMove { .. } => 32,
+        Command::AccountSkip { .. } => 33,
     }
 }
 

@@ -20,7 +20,7 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
         pixels = vec![0; (width * height) as usize];
         let mut c = Canvas::new(&mut pixels, width, height, width as usize);
         shell.forget();
-        shell.draw(state, state.now, Status { durable: true, saying: None }, &mut c, fonts);
+        shell.draw(state, state.now, Status { durable: true, saying: None, asks: false }, &mut c, fonts);
         while shell.glide(100) {}
         height = shell.full_height().clamp(height, 4000);
     }
@@ -35,7 +35,7 @@ pub fn snap(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32,
     for _ in 0..6 {
         let mut c = Canvas::sharp(&mut pixels, width, height, wide as usize, scale);
         shell.forget();
-        shell.draw(state, state.now, Status { durable: true, saying }, &mut c, fonts);
+        shell.draw(state, state.now, Status { durable: true, saying, asks: false }, &mut c, fonts);
         // The ring never stops while the agent works.
         (0..40).take_while(|_| shell.glide(40)).count();
     }

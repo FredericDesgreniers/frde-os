@@ -63,6 +63,14 @@ impl Page {
         }
         Ok(())
     }
+    /// Whether this is on the screen, for someone who only hears it.
+    fn shows(&mut self, text: &str) -> bool {
+        self.m().words().iter().any(|w| w.text == text)
+    }
+    fn press(&mut self, text: &str) {
+        let r = self.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        self.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
+    }
     fn run(&mut self, steps: u32) {
         for _ in 0..steps {
             self.step().unwrap();
@@ -190,31 +198,15 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     assert_eq!(words.iter().filter(|w| w.text == "Ask for anything").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
-/// Home only offers to connect Google where the page can, and then only asks the page, which warns first.
+/// Without a page that can connect Google, nobody is asked to. Connecting only counts with proof.
 #[test]
-fn google_is_offered_only_where_the_page_can() {
+fn only_proof_connects_google() {
     let mut p = Page::new(6);
     p.run(2);
-    // The last buttons there are: those of the agent, and before them that of the page.
-    let press = |p: &mut Page| {
-        // Twice, as some of them put others away.
-        for n in (1..=6).chain(1..=6) {
-            p.event(Event::Key("Escape".into()), b"").unwrap();
-            (0..n).for_each(|_| p.event(Event::Key("BackTab".into()), b"").unwrap());
-            p.event(Event::Key("Enter".into()), b"").unwrap();
-            p.run(2);
-            p.event(Event::Key("F1".into()), b"").unwrap();
-            p.run(2);
-        }
-        let mut asked = std::mem::take(&mut p.outside);
-        asked.retain(|o| !matches!(o, Outside::Open(_)));
-        asked.dedup();
-        asked
-    };
-    assert_eq!(press(&mut p), []);
-    p.event(fos_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
-    p.run(2);
-    assert_eq!(press(&mut p), [Outside::Connect]);
+    p.ask("/install Calendar");
+    p.run(30);
+    assert!(!p.shows("Connect Google"));
+    assert!(calendar_error(&mut p).contains("isn't connected"));
     // Without proof, the page's word that it worked shows the same as that it didn't.
     let [no, unproven, proven] = [(false, false), (true, false), (true, true)].map(|(says, proof)| {
         if proof {
@@ -391,6 +383,12 @@ fn a_hostile_page_changes_nothing() {
     }
 }
 
+/// A small part of that by itself, for the rule that it guards: that has to be quick on a busy computer.
+#[test]
+fn a_tab_only_joins_a_machine_that_it_asked() {
+    (20..24).for_each(hostile_notes_to_a_follower);
+}
+
 /// Returns how often each event was sent, and a box scrolled.
 fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 26], u32) {
     let (mut sent, mut moved) = ([0; 26], 0);
@@ -483,6 +481,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 26], u32) {
                         r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
                         r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
+                        r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
                     ];
                     let note = rng.pick(&notes).as_bytes();
                     let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
@@ -666,17 +665,22 @@ fn hostile_notes_to_a_follower(seed: u64) {
     assert!(p.agree(), "seed {seed}: it stayed wrong");
 }
 
-/// Once the visitor signs in, the calendar comes straight from Google, for as
-/// long as that lasts. What proves who they are goes nowhere else.
+fn calendar_error(p: &mut Page) -> String {
+    p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().into()
+}
+
+/// Whoever wants the calendar is asked for the account, and once it's connected, the same request
+/// goes on. What proves who they are goes nowhere else.
 #[test]
 fn a_visitor_connects_their_calendar() {
     const TOKEN: &str = "ya29.very-secret";
+    const CONNECT: &str = "Connect Google";
     let mut google = Google::default();
     google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
     let mut p = Page::new(4);
     let run = |p: &mut Page| {
         let mut sent = vec![];
-        for _ in 0..20 {
+        for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
                 let body = google.answer(&r.url).1;
@@ -686,15 +690,26 @@ fn a_visitor_connects_their_calendar() {
         }
         sent
     };
+    p.event(Event::CanConnect, b"").unwrap();
     p.ask("/install Calendar");
     assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
-    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
+    assert!(p.shows(CONNECT));
+    // It asks again after a restart, because the request is still there.
+    p.restart();
+    p.event(Event::CanConnect, b"").unwrap();
+    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    p.press(CONNECT);
+    p.step().unwrap();
+    assert_eq!(std::mem::take(&mut p.outside), [Outside::Connect]);
+    // Someone who closes that window can still do it, however long they think about it.
+    for _ in 0..20 {
+        p.up += 130_000;
+        assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    }
 
     p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
-    // The app looks again every 10 minutes.
-    p.up += 600_000;
     let sent = run(&mut p);
-    assert!(sent.len() >= 2);
+    assert!(sent.len() >= 2 && !p.shows(CONNECT));
     for r in &sent {
         assert!(r.url.starts_with("https://www.googleapis.com/calendar/v3/"), "{}", r.url);
         assert_eq!(r.headers, [("Authorization".to_string(), format!("Bearer {TOKEN}"))]);
@@ -702,10 +717,402 @@ fn a_visitor_connects_their_calendar() {
     assert!(p.m().state().files["calendar.txt"].content.contains("Dentist"));
     assert!(!fos_json::to_string(p.m().state()).contains(TOKEN));
 
-    // An hour later, it asks to sign in again.
+    p.ask("/open Calendar");
+    run(&mut p);
+    // An hour later the app looks again by itself, and bothers nobody.
     p.up += 3_600_000;
     assert!(run(&mut p).is_empty());
-    assert!(p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().contains("Connect Google"));
+    assert!(!p.shows(CONNECT) && calendar_error(&mut p).contains("Refresh"));
+    // Someone who presses that is asked, and can say no.
+    p.press("Refresh");
+    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    // Also when they do it again, and load the page again.
+    p.press("Refresh");
+    p.restart();
+    p.event(Event::CanConnect, b"").unwrap();
+    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    p.press("Not now");
+    assert!(run(&mut p).is_empty() && !p.shows(CONNECT));
+    assert!(p.outside.is_empty() && p.m().state().effects.is_empty());
+    assert!(calendar_error(&mut p).contains("not now"));
+}
+
+/// Someone who stops the agent instead isn't asked any longer.
+#[test]
+fn stopping_the_agent_ends_the_question() {
+    let mut p = Page::new(4);
+    p.event(Event::CanConnect, b"").unwrap();
+    p.ask("what is on tomorrow?");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, _) = p.waiting.remove(0);
+    let reply = json!({"say": "", "done": false, "commands": [{"do": "app.install", "name": "Calendar"}]}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    (0..60).for_each(|_| p.step().unwrap());
+    assert!(p.shows("Connect Google"));
+    p.press("Stop");
+    (0..60).for_each(|_| p.step().unwrap());
+    assert!(!p.shows("Connect Google") && p.waiting.is_empty());
+    assert!(p.m().state().effects.is_empty() && p.m().state().turns.is_empty());
+}
+
+/// When the agent needs the account, its turn waits for the answer, and goes on with it. While
+/// it waits for a person it isn't at work, and the question is in sight.
+#[test]
+fn the_agent_waits_for_the_account() {
+    for yes in [true, false] {
+        let mut p = Page::new(4);
+        p.event(Event::CanConnect, b"").unwrap();
+        p.ask("what is on tomorrow?");
+        while p.waiting.is_empty() {
+            p.step().unwrap();
+        }
+        p.event(Event::Key("Escape".into()), b"").unwrap();
+        p.event(Event::Key("Meta".into()), b"").unwrap();
+        let (id, _) = p.waiting.remove(0);
+        let reply = json!({"say": "Let me look.", "done": false, "commands": [{"do": "app.install", "name": "Calendar"}]}).to_string();
+        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        for _ in 0..60 {
+            p.step().unwrap();
+        }
+        assert!(p.waiting.is_empty(), "it went on without an answer: {:?}", p.waiting);
+        assert!(p.shows("Connect Google") && !p.shows("Working…"));
+        if yes {
+            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+        } else {
+            p.press("Not now");
+        }
+        // Then the model hears what came of it.
+        let mut google = Google::default();
+        google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+        let heard = (0..100).find_map(|_| {
+            p.step().unwrap();
+            for (id, r) in std::mem::take(&mut p.waiting) {
+                if r.url == format!("{SERVICES}/model") {
+                    return Some(String::from_utf8(r.body).unwrap());
+                }
+                let body = google.answer(&r.url).1;
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+            }
+            None
+        });
+        let heard = heard.expect("the turn goes on");
+        (0..30).for_each(|_| p.step().unwrap());
+        assert!(heard.contains(if yes { "Dentist" } else { "the answer was: not now" }), "{heard}");
+        assert!(!p.shows("Connect Google"));
+    }
+}
+
+/// An app may use another for the person who pressed something in it, but not to bother them by itself.
+#[test]
+fn only_a_person_makes_an_app_ask_for_the_account() {
+    let app = |by_itself: bool| {
+        let ask = r#"os({do: "app.run", name: "Calendar", action: "refresh"})"#;
+        let prompt = r#"os({do: "prompt", text: "look at my calendar"})"#;
+        let tick = if by_itself { format!("let every = 1000; let n = 0; function tick() {{ if (n++ === 0) {{ {ask}; {prompt} }} }}") } else { String::new() };
+        format!(r#"{tick} function view() {{ return {{type: "button", label: "Look", action: () => {{ {ask} }}}} }}"#)
+    };
+    // A turn that the app starts can go on, or be done with the commands that need the account.
+    for (by_itself, done) in [(false, false), (true, false), (true, true)] {
+        let mut p = Page::new(4);
+        // Installed without a way to connect, so that is over with.
+        p.ask("/install Calendar");
+        p.run(30);
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+        for c in [json!({"do": "view.save", "name": "Other", "code": app(by_itself)}), json!({"do": "view.open", "name": "Other"})] {
+            let done = rt.submit(NOW + p.up, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+            assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        }
+        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+        p.event(Event::CanConnect, b"").unwrap();
+        for _ in 0..200 {
+            p.step().unwrap();
+            for (id, _) in std::mem::take(&mut p.waiting) {
+                // One that is done doesn't wait for what it only saves.
+                let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
+                let command = if done { save } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
+                let reply = json!({"say": "", "done": done, "commands": [command]}).to_string();
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            }
+        }
+        assert!(!p.shows("Connect Google"), "it asked by itself, {done}");
+        if by_itself {
+            assert!(p.m().state().chat.iter().any(|c| c.text == "look at my calendar"), "the app never did anything");
+        } else {
+            p.press("Look");
+            p.run(60);
+            assert!(p.shows("Connect Google"));
+        }
+    }
+}
+
+/// The agent waits too when an app of theirs already asked, instead of trying again and again.
+/// Whoever wants what an app only looked for by itself is asked too. And an app that is gone wants nothing.
+#[test]
+fn whoever_wants_the_same_waits_for_it() {
+    let mut p = Page::new(4);
+    p.event(Event::CanConnect, b"").unwrap();
+    let mut calls = 0;
+    let run = |p: &mut Page, calls: &mut u32| for _ in 0..200 {
+        p.step().unwrap();
+        for (id, _) in std::mem::take(&mut p.waiting) {
+            *calls += 1;
+            let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+            p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        }
+    };
+    p.ask("/install Calendar");
+    run(&mut p, &mut calls);
+    p.ask("look at my calendar");
+    run(&mut p, &mut calls);
+    assert_eq!(calls, 1, "it kept trying");
+    assert!(p.shows("Connect Google"));
+    // So does another turn.
+    p.ask("look at my calendar again");
+    run(&mut p, &mut calls);
+    assert_eq!(calls, 2, "it kept trying");
+    // Stopping them leaves what the person asked for themselves.
+    for _ in 0..2 {
+        p.press("Stop");
+        run(&mut p, &mut calls);
+    }
+    assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"));
+    assert_eq!(p.m().state().effects.len(), 1);
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+    let delete = Command::ViewDelete { name: "Calendar".into() };
+    assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
+    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+    p.event(Event::CanConnect, b"").unwrap();
+    run(&mut p, &mut calls);
+    assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
+
+    // The app looks by itself while there is no network, and then someone presses Refresh.
+    let mut p = Page::new(4);
+    p.ask("/install Calendar");
+    p.run(30);
+    p.ask("/open Calendar");
+    p.run(30);
+    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::Online(false), b"").unwrap();
+    p.up += 600_000;
+    p.run(30);
+    assert_eq!(p.m().state().effects.len(), 1);
+    p.press("Refresh");
+    p.run(30);
+    assert!(!p.shows("Connect Google"), "without a network they can't");
+    p.event(Event::Online(true), b"").unwrap();
+    p.run(60);
+    assert!(p.shows("Connect Google"));
+}
+
+/// An app that tries again when it hears "not now" doesn't make the question come back: not when the
+/// person pressed something in it, not when the agent waits for it, and not when the agent answers.
+#[test]
+fn not_now_is_the_end_of_it() {
+    let code = r#"let tries = 0;
+        function look() { tries++; os({do: "web.request", url: "https://www.googleapis.com/x", sign_in: "google", tag: "t"}) }
+        function event(e) { if (e.type === "web" && tries < 3) look() }
+        const actions = {look: {about: "look", run() { look() }}};
+        function view() { return {type: "button", label: "Look", action: look} }"#;
+    for (presses, skips) in [(true, false), (false, false), (true, true)] {
+        let mut p = Page::new(4);
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
+            assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+        }
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.event(Event::CanConnect, b"").unwrap();
+        p.run(30);
+        // The model gives these commands once, and then it's done.
+        let agent = |p: &mut Page, mut commands: Value| for _ in 0..60 {
+            p.step().unwrap();
+            for (id, _) in std::mem::take(&mut p.waiting) {
+                let reply = json!({"say": "", "done": commands == json!([]), "commands": commands}).to_string();
+                commands = json!([]);
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            }
+        };
+        if skips {
+            // It's at work already when they press the button, so that is the last thing they did.
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.ask("never mind Google");
+            while p.waiting.is_empty() {
+                p.step().unwrap();
+            }
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            (0..60).for_each(|_| p.step().unwrap());
+        }
+        if presses {
+            p.press("Look");
+        } else {
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.ask("look");
+        }
+        if skips {
+            (0..60).for_each(|_| p.step().unwrap());
+            assert!(p.shows("Connect Google"));
+            agent(&mut p, json!([{"do": "account.skip", "account": "google"}]));
+        } else {
+            agent(&mut p, json!([{"do": "app.run", "name": "Other", "action": "look"}]));
+            assert!(p.shows("Connect Google"));
+            p.press("Not now");
+            agent(&mut p, json!([]));
+        }
+        assert!(!p.shows("Connect Google"), "{presses} {skips}");
+        assert_eq!(p.m().state().views["Other"].vars["tries"], 3, "it never tried again");
+        assert!(p.m().state().turns.is_empty() && p.m().state().effects.is_empty());
+    }
+}
+
+/// The agent often says that it's done with the same commands that need the account. The question
+/// still comes, and either answer still counts.
+#[test]
+fn what_a_finished_turn_wanted_still_waits() {
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
+    let ways = [("install", json!({"do": "app.install", "name": "Calendar"})), ("refresh", json!({"do": "app.run", "name": "Calendar", "action": "refresh"})), ("save", save)];
+    for ((way, command), yes) in ways.iter().flat_map(|w| [(w, true), (w, false)]) {
+        let mut p = Page::new(4);
+        if *way == "refresh" {
+            // It's there from before there was a way to connect.
+            p.ask("/install Calendar");
+            p.run(30);
+        }
+        p.event(Event::CanConnect, b"").unwrap();
+        p.ask("get my calendar");
+        while p.waiting.is_empty() {
+            p.step().unwrap();
+        }
+        let (id, _) = p.waiting.remove(0);
+        let reply = json!({"say": "", "done": true, "commands": [command]}).to_string();
+        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        (0..60).for_each(|_| p.step().unwrap());
+        // It stays to see what an app makes of the answer, and is over if it only asked for a file.
+        assert_eq!(p.m().state().turns.is_empty(), *way == "save");
+        assert!(p.waiting.is_empty() && p.shows("Connect Google"), "{way} {yes}");
+        if yes {
+            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+        } else {
+            p.press("Not now");
+        }
+        for _ in 0..60 {
+            p.step().unwrap();
+            for (id, r) in std::mem::take(&mut p.waiting) {
+                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer(&r.url).1 };
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+            }
+        }
+        assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty() && p.m().state().turns.is_empty());
+        let (file, text) = if *way == "save" { ("mine.txt", "Birthdays") } else { ("calendar.txt", "Dentist") };
+        assert_eq!(p.m().state().files.get(file).is_some_and(|f| f.content.contains(text)), yes, "{way}");
+        if *way != "save" {
+            assert_eq!(calendar_error(&mut p).contains("not now"), !yes);
+        }
+    }
+}
+
+/// When an app shares the agent's request by looking again by itself, stopping the agent still ends the question.
+#[test]
+fn what_only_the_agent_wanted_ends_with_it() {
+    let mut p = Page::new(4);
+    p.ask("/install Calendar");
+    p.run(30);
+    p.event(Event::CanConnect, b"").unwrap();
+    p.ask("look at my calendar");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, _) = p.waiting.remove(0);
+    let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    (0..60).for_each(|_| p.step().unwrap());
+    p.up += 660_000;
+    (0..60).for_each(|_| p.step().unwrap());
+    assert!(p.shows("Connect Google"));
+    p.press("Stop");
+    (0..60).for_each(|_| p.step().unwrap());
+    assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty());
+}
+
+/// While something waits for the account, the plug is pulled at any write and time goes by. Once
+/// it's connected, what was wanted is there.
+#[test]
+fn chaos_while_the_account_is_asked_for() {
+    let (mut cuts, mut late) = (0, 0);
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut p = Page::new(seed);
+        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::CanConnect, b"").unwrap();
+        p.ask("/install Calendar");
+        let connects = rng.below(120);
+        let mut since = None;
+        for n in 0..300 {
+            if n < 200 && rng.below(12) == 0 {
+                let mut disk = p.m.take().unwrap().into_device().into_device();
+                disk.power_cycle();
+                disk.crash_in = Some(1 + rng.below(12));
+                p.waiting.clear();
+                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true) else {
+                    // Cut while starting, which `log_chaos` is for.
+                    break;
+                };
+                cuts += 1;
+                p.m = Some(m);
+                p.event(Event::CanConnect, b"").unwrap();
+                if let Some(at) = since {
+                    let left = 3600 - (p.up - at) / 1000;
+                    p.event(Event::Google { token: "x".into(), seconds: left }, b"").unwrap();
+                }
+            }
+            if n < connects && rng.below(10) == 0 {
+                p.up += rng.below(400_000);
+                late += 1;
+            }
+            if n == connects {
+                p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+                since = Some(p.up);
+            }
+            let went = p.step().and_then(|()| {
+                assert!(since.is_some() || p.waiting.is_empty(), "seed {seed}: it went out without a sign-in");
+                for (id, r) in std::mem::take(&mut p.waiting) {
+                    let body = google.answer(&r.url).1;
+                    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
+                }
+                Ok(())
+            });
+            if went.is_err() {
+                p.restart();
+                cuts += 1;
+                p.event(Event::CanConnect, b"").unwrap();
+                if since.is_some() {
+                    p.event(Event::Google { token: "x".into(), seconds: 3000 }, b"").unwrap();
+                }
+            }
+            if n >= 200 {
+                p.up += 1000;
+            }
+            // It waits, so nothing ever fails for want of the account.
+            if let Some(v) = p.m().state().views.get("Calendar") {
+                assert_eq!(v.vars["state"]["error"], "", "seed {seed}");
+            }
+        }
+        if p.m.is_none() {
+            continue;
+        }
+        let s = p.m().state();
+        // Cut before it was saved, the wish itself is gone.
+        if s.views.contains_key("Calendar") {
+            assert!(s.files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), "seed {seed}: {}", s.views["Calendar"].vars["state"]);
+        }
+    }
+    assert!(cuts > 100 && late > 100, "only {cuts} power cuts and {late} waits");
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the

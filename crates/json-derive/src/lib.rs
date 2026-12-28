@@ -252,6 +252,7 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
         let ident = ident.to_string();
         t.next(); // the colon
         let plain = ident.trim_start_matches("r#");
+        let named = a.0.contains_key("rename");
         let f = Field {
             name: match (a.one("rename"), how) {
                 (Some(name), _) => name,
@@ -270,6 +271,9 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
             ident,
         };
         a.done(&format!("the field {}", f.ident))?;
+        if f.flat && (named || !f.aliases.is_empty() || f.default.is_some() || f.with.is_some() || f.write_with.is_some()) {
+            return Err(format!("the field {} is flat, so only its own fields have names and values", f.ident));
+        }
         out.push(f);
     }
 }
@@ -340,6 +344,9 @@ fn parse(s: TokenStream) -> Res<Type> {
         ("enum", Some(body), _) => Kind::Enum(variants(body, how.as_deref())?),
         _ => return Err(format!("{ident} has to be a struct or an enum")),
     };
+    if how.is_some() && matches!(kind, Kind::Tuple(..) | Kind::Unit) {
+        return Err(format!("{ident} has no names to change"));
+    }
     let mut out = Type {
         ident, generics, kind,
         tag: None, content: None, untagged: false, default: false, strict: false,
@@ -464,8 +471,12 @@ fn reading(all: &[Field], base: bool, strict: bool) -> Reading {
         };
         write!(done, "{ident}: match p.{n} {{ {SOME}(v) => v, {NONE} => {missing} }},").unwrap();
     }
-    for Field { ident, .. } in all.iter().filter(|f| f.skip) {
-        let value = if base { format!("base.{ident}") } else { "::core::default::Default::default()".into() };
+    for Field { ident, default, .. } in all.iter().filter(|f| f.skip) {
+        let value = match default {
+            Some(default) => format!("{default}()"),
+            None if base => format!("base.{ident}"),
+            None => "::core::default::Default::default()".into(),
+        };
         write!(done, "{ident}: {value},").unwrap();
     }
     let other = if strict { format!("return {ERR}({J}::unknown_field(key, &{names:?}))") } else { format!("{flat}false") };
@@ -652,7 +663,7 @@ fn from_json(t: &Type) -> Res<String> {
         (Kind::Unit, ..) => (String::new(), format!("<() as {J}::FromJson>::read(from)?; {OK}(Self)")),
         (Kind::Enum(all), Some(tag), None) => (from_tagged(t, tag, all)?, of_fields),
         (Kind::Enum(all), Some(tag), Some(content)) => {
-            (String::new(), format!("let from = {J}::beside(from, {tag:?}, {content:?})?; {}", from_named(t, all)))
+            (String::new(), format!("let from = {J}::beside(from, {tag:?}, {content:?}, {})?; {}", t.strict, from_named(t, all)))
         }
         (Kind::Enum(all), ..) if t.untagged => (String::new(), from_untagged(t, all)),
         (Kind::Enum(all), ..) => (String::new(), from_named(t, all)),
