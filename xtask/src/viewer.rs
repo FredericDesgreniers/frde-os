@@ -1,10 +1,14 @@
-//! The machine's screen in a browser, for when this computer has no display,
-//! as over SSH. The address holds a random key, since anyone who has it can type.
+//! The machine in a browser, for when this computer has no display, as over SSH.
+//! The address holds a random key, since anyone who has it can use the machine.
 //!
-//! Frames are read straight from the machine's memory, and only what changed is
+//! The browser draws the screen itself, from what the machine tells it through `relay`.
+//! At `/screen` it gets pictures of the machine's own screen instead, which also shows
+//! what is wrong when the machine doesn't start. Those frames are read straight from the machine's memory, and only what changed is
 //! sent, over one WebSocket that also carries the input.
 use crate::{
     picture::Encoder,
+    relay::Relay,
+    site::Page,
     vm::{Machine, Picture, Qmp},
     web,
 };
@@ -24,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-const PAGE: &str = include_str!("viewer.html");
+const SCREEN: &str = include_str!("viewer.html");
 const PORT: u16 = 8008;
 /// Frames on their way at once, and bytes. Distant browsers need several frames
 /// to stay smooth, while more bytes would only add delay on a slow connection.
@@ -36,6 +40,8 @@ const BURST: usize = 24;
 struct Viewer {
     qmp: Qmp,
     key: String,
+    page: Page,
+    relay: Arc<Relay>,
     memory: Arc<fs::File>,
     picture: Arc<Mutex<Option<Picture>>>,
     /// Where we last put the pointer.
@@ -45,7 +51,7 @@ struct Viewer {
 /// Start serving, and return the address to open. With a `port`, that address
 /// stays the same, and only this computer can reach it: what passes it on to
 /// others decides who they are.
-pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
+pub fn start(m: &Machine, page: Page, port: Option<u16>) -> std::io::Result<String> {
     let (listener, host, key) = match port {
         Some(port) => (TcpListener::bind(("127.0.0.1", port))?, "localhost".into(), kept_key(&m.dir.join("viewer-key"))?),
         None => (TcpListener::bind(("0.0.0.0", PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0"))?, host(), new_key()?),
@@ -54,6 +60,8 @@ pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
     let v = Arc::new(Viewer {
         qmp: m.qmp.clone().expect("machine is on"),
         key,
+        page,
+        relay: Relay::start(m.wire.as_ref().expect("machine is on").try_clone()?)?,
         memory: m.memory.clone().expect("memory is shared"),
         picture: m.picture.clone(),
         mouse: Mutex::new(None),
@@ -108,8 +116,25 @@ impl Viewer {
         let Some(rest) = r.path.strip_prefix('/').and_then(|p| p.strip_prefix(self.key.as_str())) else {
             return web::answer(&s, "404 Not Found", "text/plain", b"Use the whole address, including its last part.");
         };
+        let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
         match (rest, &r.websocket) {
-            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
+            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", self.page.html.as_bytes()),
+            ("/worker.js", _) => web::answer(&s, "200 OK", "text/javascript", self.page.worker.as_bytes()),
+            // Its address changes with it, so browsers can keep it.
+            ("/os.bin", _) => web::answer_with(&s, "200 OK", "application/wasm", "Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable", &self.page.program),
+            ("/link", Some(key)) => {
+                let _ = s.set_read_timeout(None);
+                if web::accept_socket(&s, key).is_err() {
+                    return;
+                }
+                if version == self.page.version {
+                    self.relay.serve(&s);
+                } else {
+                    // A page from another version could take what the machine says for something else.
+                    let _ = (&s).write_all(&web::text("old"));
+                }
+            }
+            ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", SCREEN.as_bytes()),
             ("/live", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 if web::accept_socket(&s, key).is_ok() {
@@ -131,7 +156,7 @@ impl Viewer {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
-            while let Some(m) = web::read_message(&mut from) {
+            while let Some(m) = web::read_message(&mut from, 1 << 16) {
                 // An empty message says that a frame has been drawn.
                 if m.is_empty() {
                     waiting.lock().unwrap().pop_front();

@@ -5,11 +5,13 @@
 //!
 //! The browser gives the disk to the next tab when the one with the machine is
 //! gone. To the machine, that is a power cut.
-use crate::{distant::{About, Answer, Distant}, sites, surface::Surface, Event, Machine, Step};
-use fos_harness::{Command, Event as Happened, Fatal, State};
+//!
+//! A tab can also show a machine on another computer. It then follows that one, and never has the disk.
+use crate::{sites, surface::Surface, Event, Machine, Step};
+use fos_harness::{Command, Fatal, State};
+use fos_link::{Distant, Note, Wanted};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
-use fos_json::{FromJson, ToJson, Value};
 use std::collections::BTreeMap;
 
 /// How long a tab waits before it asks again.
@@ -17,53 +19,20 @@ const ASK_MS: u64 = 1000;
 /// After this long without an answer, the person should know.
 const STUCK_MS: u64 = 3000;
 
-/// What tabs tell each other. All of them hear everything.
-#[derive(Debug, ToJson, FromJson)]
-#[json(rename_all = "lowercase")]
-pub enum Note {
-    /// The machine is somewhere else than before, so ask to join. For one tab, or for all.
-    Here { tab: Option<String> },
-    /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
-    Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
-    /// There are too many already.
-    Full { tab: String },
-    /// What happened after the state had `after` events.
-    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String> },
-    Seen { tab: String, seen: bool },
-    Do { tab: String, n: u64, wanted: Wanted },
-    /// The machine took what `Do` asked, or says why not.
-    Did { tab: String, n: u64, refused: Option<String> },
-    /// The past is only on the disk, so the other tabs ask about it.
-    Ask { tab: String, about: About },
-    Told { tab: String, about: About, answer: Answer },
-}
-
-/// What a person wants from the machine, as in `Intent`.
-#[derive(Clone, Debug, ToJson, FromJson)]
-#[json(rename_all = "lowercase")]
-pub enum Wanted {
-    User(Command),
-    View { name: String, action: Value },
-}
-
-impl From<Intent> for Wanted {
-    fn from(i: Intent) -> Self {
-        match i {
-            Intent::User(c) => Wanted::User(c),
-            Intent::View { name, action } => Wanted::View { name, action },
-        }
+/// What the shell wants, as the machine hears it.
+pub fn wanted(i: Intent) -> Wanted {
+    match i {
+        Intent::User(c) => Wanted::User(c),
+        Intent::View { name, action } => Wanted::View { name, action },
     }
 }
 
-impl Wanted {
-    /// In words, if anyone would miss it.
-    fn describe(&self) -> Option<String> {
-        match self {
-            Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) => None,
-            Wanted::User(c) => Some(c.describe()),
-            Wanted::View { name, .. } => Some(format!("The button in {name}")),
-        }
+/// In words, if anyone would miss it.
+fn describe(wanted: &Wanted) -> Option<String> {
+    match wanted {
+        Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) => None,
+        Wanted::User(c) => Some(c.describe()),
+        Wanted::View { name, .. } => Some(format!("The button in {name}")),
     }
 }
 
@@ -82,6 +51,8 @@ struct Follower {
     /// Since when we wait for the machine to answer.
     waiting: Option<u64>,
     full: bool,
+    /// The machine is on another computer. The way there loses nothing while it's open, and says so when it isn't.
+    linked: bool,
     /// What the machine hasn't confirmed, by number, in words.
     sent: BTreeMap<u64, Option<String>>,
     /// What the person did while there was no machine to tell.
@@ -90,9 +61,9 @@ struct Follower {
 }
 
 impl Follower {
-    fn new(screen: Option<u64>) -> Self {
+    fn new(screen: Option<u64>, linked: bool) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
+            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
             asked: None, waiting: None, full: false, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -102,7 +73,8 @@ impl Follower {
         (self.joined, self.asked) = (false, None);
         let lost: Vec<String> = std::mem::take(&mut self.sent).into_values().flatten().collect();
         if !lost.is_empty() {
-            self.surface.notify(format!("The machine stopped before it answered, so check whether this happened: {}", lost.join(", ")));
+            let what = if self.linked { "The connection broke" } else { "The machine stopped" };
+            self.surface.notify(format!("{what} before it answered, so check whether this happened: {}", lost.join(", ")));
         }
     }
 
@@ -111,7 +83,7 @@ impl Follower {
             return self.queue.push(wanted);
         }
         self.count += 1;
-        self.sent.insert(self.count, wanted.describe());
+        self.sent.insert(self.count, describe(&wanted));
         out.push(Note::Do { tab: me.into(), n: self.count, wanted });
     }
 
@@ -155,7 +127,9 @@ impl Follower {
 
     fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
-        if !self.joined && self.asked.is_none_or(|at| up >= at + ASK_MS) {
+        // On a slow connection, asking again would only get the whole state twice.
+        let once = self.linked && !self.full;
+        if !self.joined && self.asked.is_none_or(|at| !once && up >= at + ASK_MS) {
             self.asked = Some(up);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
         }
@@ -164,6 +138,8 @@ impl Follower {
         } else if up >= *self.waiting.get_or_insert(up) + STUCK_MS {
             step.trouble = Some(if self.full {
                 "This machine is open in too many places. Close another tab to use it here."
+            } else if self.linked {
+                "The computer doesn't answer. It may be off or restarting, or there is no connection to it."
             } else {
                 "The machine runs in another tab, and that one doesn't answer. Your browser may have put it to sleep. Open it or close it to go on here."
             });
@@ -208,7 +184,11 @@ pub struct Tab<D> {
 impl<D: BlockDevice> Tab<D> {
     /// A tab with a name that no other has, which had this screen before.
     pub fn new(name: String, screen: Option<u64>) -> Self {
-        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen))), out: vec![] }
+        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen, false))), out: vec![] }
+    }
+    /// The same, for a machine on another computer.
+    pub fn linked(name: String, screen: Option<u64>) -> Self {
+        Tab { role: Role::Follower(Box::new(Follower::new(screen, true))), ..Tab::new(name, screen) }
     }
 
     /// The machine, if it's in this tab.
@@ -246,7 +226,7 @@ impl<D: BlockDevice> Tab<D> {
         (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
         m.sit(now, f.screen)?;
         // What was half typed here stays.
-        let mut mine = std::mem::replace(&mut f.surface, Surface::new(0, &State::default()));
+        let mut mine = std::mem::replace(&mut f.surface, Surface::new(0, &State::default(), true));
         if f.state.is_some() {
             mine.move_to(m.screen);
         } else {
@@ -259,19 +239,19 @@ impl<D: BlockDevice> Tab<D> {
         for wanted in std::mem::take(&mut f.queue) {
             m.want(now, wanted)?;
         }
-        m.out.push(Note::Here { tab: None });
+        m.host.say(Note::Here { tab: None });
         self.role = Role::Machine(Box::new(m));
         Ok(())
     }
 
     /// Give up the disk, and go on as a follower of whoever has it next.
     pub fn give(&mut self) -> Option<D> {
-        let follower = Role::Follower(Box::new(Follower::new(None)));
+        let follower = Role::Follower(Box::new(Follower::new(None, false)));
         match std::mem::replace(&mut self.role, follower) {
-            Role::Machine(m) => {
+            Role::Machine(mut m) => {
                 let Role::Follower(f) = &mut self.role else { return None };
                 (f.screen, f.state, f.durable) = (Some(m.screen), Some(m.state().clone()), m.durable);
-                self.out.extend(m.out);
+                self.out.extend(m.host.notes());
                 // What the others want from now on has to wait for the next machine.
                 self.out.push(Note::Here { tab: None });
                 f.surface = m.surface;
@@ -310,7 +290,7 @@ impl<D: BlockDevice> Tab<D> {
                 if let Event::Size(..) | Event::Sharp(_) | Event::Calm(_) | Event::Covered(_) | Event::CanConnect = event {
                     f.surface.input(event, &nothing);
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
-                    f.want(intent.into(), &self.name, &mut self.out);
+                    f.want(wanted(intent), &self.name, &mut self.out);
                 }
             }
         }
@@ -332,12 +312,12 @@ impl<D: BlockDevice> Tab<D> {
     pub fn notes(&mut self) -> Vec<Note> {
         let mut out = std::mem::take(&mut self.out);
         if let Role::Machine(m) = &mut self.role {
-            out.append(&mut m.out);
+            out.append(&mut m.host.notes());
         }
         out
     }
     /// Tabs that joined, so say `Event::Gone` when they are closed.
     pub fn joined(&mut self) -> Vec<String> {
-        self.machine().map(|m| std::mem::take(&mut m.joined)).unwrap_or_default()
+        self.machine().map(|m| m.host.joined()).unwrap_or_default()
     }
 }

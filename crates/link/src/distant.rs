@@ -1,5 +1,6 @@
-//! The past, for a tab without the disk. It asks the machine, and the page is
+//! The past, for a screen without the disk. It asks the machine, and the page is
 //! drawn once the answers are here.
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use fos_harness::{Hit, Moment, Past, State};
 use fos_json::{FromJson, ToJson};
 
@@ -60,7 +61,7 @@ impl Distant {
     }
     /// What the machine should be asked now.
     pub fn questions(&mut self) -> Vec<About> {
-        std::mem::take(&mut self.new)
+        core::mem::take(&mut self.new)
     }
     pub fn hear(&mut self, about: About, answer: Answer) {
         if let Some((_, a)) = self.asked.iter_mut().find(|(q, _)| *q == about) {

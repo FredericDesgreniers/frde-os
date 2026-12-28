@@ -174,12 +174,14 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
 }
 
 /// Turn on, without the machine. The inbox has the name of this tab, and
-/// `screen` is the one it had before, or less than 0.
+/// `screen` is the one it had before, or less than 0. `linked` is 1 if the machine
+/// is on another computer.
 #[no_mangle]
-extern "C" fn start(name: usize, screen: f64) {
+extern "C" fn start(name: usize, screen: f64, linked: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());
-    TAB.set(Some(Tab::new(name, (screen >= 0.0).then_some(screen as u64))));
+    let screen = (screen >= 0.0).then_some(screen as u64);
+    TAB.set(Some(if linked == 1 { Tab::linked(name, screen) } else { Tab::new(name, screen) }));
 }
 
 /// The machine is for this tab now, so start it. Without a disk (`bytes` is 0),

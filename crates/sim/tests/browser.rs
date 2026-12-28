@@ -5,7 +5,8 @@ use fos_net::Request;
 use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
-use fos_web::{Event, Machine, Note, Tab, SERVICES};
+use fos_link::Note;
+use fos_web::{Event, Machine, Tab, SERVICES};
 use fos_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000_000;

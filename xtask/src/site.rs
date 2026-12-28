@@ -2,7 +2,7 @@
 //! and puts what is on main on that website.
 use crate::{land::{git, Res}, vm::root};
 use sha1::{Digest, Sha1};
-use std::{fs, path::Path, process::Command, thread, time::Duration};
+use std::{fs, path::{Path, PathBuf}, process::Command, thread, time::Duration};
 
 /// What a browser runs.
 pub const TARGET: &str = "wasm32-unknown-unknown";
@@ -16,16 +16,39 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
     if ok { Ok(()) } else { Err(format!("{c:?} failed")) }
 }
 
-pub fn build(site: &Path) -> Res<()> {
-    let site = site.canonicalize().map_err(|e| format!("{}: {e}", site.display()))?;
-    let (public, server) = (site.join("public/os"), site.join("src/os"));
-    let page = |name: &str| fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
-    // The machine tells people which model gets their words, so that has to be true.
-    let model: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
-    let asked = fs::read_to_string(server.join("model.ts")).unwrap_or_default();
-    if !asked.contains(&format!("const MODEL = {};", model["id"])) {
-        return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
-    }
+/// What a browser gets to show a machine on this computer.
+pub struct Page {
+    pub html: String,
+    pub worker: String,
+    /// Compressed, because phones get it too.
+    pub program: Vec<u8>,
+    pub version: String,
+}
+
+/// The line in the page that says where it comes from, and what it is here.
+const HOME: [&str; 2] = ["const HOME = \"/os/\", LINKED = false;", "const HOME = \"./\", LINKED = true;"];
+
+fn page(name: &str) -> String {
+    fs::read_to_string(root().join("crates/web/page").join(name)).unwrap()
+}
+
+/// The same machine as this one has to be behind it, or they don't understand each other.
+pub fn linked() -> Res<Page> {
+    let program = Command::new("gzip").arg("-9nc").arg(program()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
+    let (html, worker) = (page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", ""), page("worker.js"));
+    let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
+    Ok(Page { html: html.replace("VERSION", &version), worker: worker.replace("VERSION", &version), program, version })
+}
+
+/// Browsers keep files for good, so every change needs new addresses.
+fn version(files: &[&[u8]]) -> String {
+    let mut hash = Sha1::new();
+    files.iter().for_each(|f| hash.update(f));
+    hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Build what runs in the page, and say where it is.
+fn program() -> Res<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     // Everyone can download this, so it leaves out the names of folders here.
     // Drawing handles four pixels at once, which every browser since 2023 can.
@@ -35,22 +58,33 @@ pub fn build(site: &Path) -> Res<()> {
         .args(["build", "--quiet", "--release", "-p", "fos-web", "--target", TARGET])
         .args(small)
         .arg(flags))?;
+    Ok(root().join("target").join(TARGET).join("release/fos_web.wasm"))
+}
+
+pub fn build(site: &Path) -> Res<()> {
+    let site = site.canonicalize().map_err(|e| format!("{}: {e}", site.display()))?;
+    let (public, server) = (site.join("public/os"), site.join("src/os"));
+    // The machine tells people which model gets their words, so that has to be true.
+    let model: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
+    let asked = fs::read_to_string(server.join("model.ts")).unwrap_or_default();
+    if !asked.contains(&format!("const MODEL = {};", model["id"])) {
+        return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
+    }
+    let program = program()?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
     // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
     let machine = public.join("os.bin");
     // From the package `binaryen`.
-    run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(root().join("target").join(TARGET).join("release/fos_web.wasm")))?;
+    run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(program))?;
 
     // The public name of the website at Google. Without it, nobody can sign in there.
     let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
     let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
-    // Browsers keep files for good, so every change needs new addresses.
-    let mut hash = Sha1::new();
-    hash.update(fs::read(&machine).unwrap());
-    files.iter().for_each(|(_, text)| hash.update(text));
-    hash.update(&google);
-    let version: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let mut all = vec![fs::read(&machine).unwrap()];
+    all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
+    all.push(google.clone().into_bytes());
+    let version = version(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {
         fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", google.trim())).unwrap();
     }
@@ -127,6 +161,12 @@ fn any_version_fits_the_page() {
         let after: Vec<&str> = text.split("VERSION").skip(1).collect();
         assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_page_knows_where_it_comes_from() {
+    assert_eq!(page("index.html").matches(HOME[0]).count(), 1);
 }
 
 /// Everyone can download the machine, so only extensions from this repo are in it.

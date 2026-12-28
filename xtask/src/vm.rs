@@ -136,6 +136,8 @@ pub struct Machine {
     /// Console output since the last start.
     pub seen: Vec<String>,
     pub qmp: Option<Qmp>,
+    /// Leads to screens elsewhere, as `link` describes.
+    pub wire: Option<UnixStream>,
 }
 
 impl Machine {
@@ -176,6 +178,7 @@ impl Machine {
             lines: None,
             seen: vec![],
             qmp: None,
+            wire: None,
         }
     }
 
@@ -230,6 +233,10 @@ impl Machine {
         }
         let cable = if self.tapped { "port" } else { "net" };
         c.args(["-device", &format!("virtio-net-pci,netdev={cable},id=nic")]);
+        // A wire of its own, apart from the network, for screens elsewhere.
+        let _ = fs::remove_file(d("link"));
+        c.args(["-chardev", &format!("socket,id=link,path={},server=on,wait=off", d("link"))]);
+        c.args(["-device", "virtio-serial-pci,disable-legacy=on,max_ports=1", "-device", "virtconsole,chardev=link"]);
         c.args(["-qmp", &format!("unix:{},server=on,wait=off", d("qmp"))]);
         let log = fs::File::create(d("qemu.log")).unwrap();
         let mut child = c
@@ -267,6 +274,7 @@ impl Machine {
         qmp.read_line(&mut String::new()).expect("talk to qemu");
         self.qmp = Some(Qmp(Arc::new(Mutex::new(qmp))));
         self.qmp("qmp_capabilities", json!({}));
+        self.wire = Some(UnixStream::connect(d("link")).expect("reach the machine's wire"));
         // It answers once it has everything open. Without a name, the shared
         // memory can't be left behind, however either of us ends.
         let _ = fs::remove_file(&shared);
@@ -403,6 +411,7 @@ impl Machine {
         c.kill().unwrap();
         c.wait().unwrap();
         self.qmp = None;
+        self.wire = None;
         // Everything it printed before dying.
         while let Ok(l) = self.lines.as_ref().unwrap().recv_timeout(Duration::from_secs(2)) {
             self.seen.push(l);

@@ -35,9 +35,14 @@ pub fn read(from: impl Read) -> Option<Request> {
     Some(Request { path, body, websocket })
 }
 
-pub fn answer(mut to: impl Write, status: &str, kind: &str, body: &[u8]) {
+pub fn answer(to: impl Write, status: &str, kind: &str, body: &[u8]) {
+    answer_with(to, status, kind, "Cache-Control: no-store", body);
+}
+
+/// The same, with other headers than that nobody may keep it.
+pub fn answer_with(mut to: impl Write, status: &str, kind: &str, more: &str, body: &[u8]) {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{more}\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = to.write_all(head.as_bytes()).and_then(|_| to.write_all(body)).and_then(|_| to.flush());
@@ -92,8 +97,10 @@ fn wrap(kind: u8, body: &[u8]) -> Vec<u8> {
     m
 }
 
-/// The browser's next message, or `None` when it is gone.
-pub fn read_message(from: &mut impl Read) -> Option<Vec<u8>> {
+/// The browser's next message, or `None` when it is gone or says more than `most` bytes.
+pub fn read_message(from: &mut impl Read, most: usize) -> Option<Vec<u8>> {
+    // Browsers send a long one in parts.
+    let mut all = vec![];
     loop {
         let mut head = [0; 2];
         from.read_exact(&mut head).ok()?;
@@ -103,16 +110,27 @@ pub fn read_message(from: &mut impl Read) -> Option<Vec<u8>> {
                 from.read_exact(&mut b).ok()?;
                 u16::from_be_bytes(b) as usize
             }
-            127 => return None, // Far more than any input.
+            127 => {
+                let mut b = [0; 8];
+                from.read_exact(&mut b).ok()?;
+                usize::try_from(u64::from_be_bytes(b)).ok()?
+            }
             n => n as usize,
         };
+        if len > most - all.len() {
+            return None;
+        }
         let mut mask = [0; 4];
         from.read_exact(&mut mask).ok()?;
         let mut body = vec![0; len];
         from.read_exact(&mut body).ok()?;
         body.iter_mut().enumerate().for_each(|(i, b)| *b ^= mask[i % 4]);
         match head[0] {
-            0x81 | 0x82 => return Some(body),
+            0x80..=0x82 => {
+                all.extend(body);
+                return Some(all);
+            }
+            0..=2 => all.extend(body),
             0x89 | 0x8a => {} // Keep-alives.
             _ => return None,
         }
@@ -149,6 +167,16 @@ fn junk_from_visitors_is_harmless() {
             assert!(crate::connect::code(&r.path, "the question").is_err());
         }
         let mut m = &b[rng.below(b.len() as u64 + 1) as usize..];
-        while read_message(&mut m).is_some() {}
+        while read_message(&mut m, 1 << 16).is_some() {}
     }
+}
+
+#[cfg(test)]
+#[test]
+fn long_messages_come_in_parts() {
+    let part = |kind: u8, len: usize| [&[kind, 0xff][..], &(len as u64).to_be_bytes(), &[0; 4], &vec![b'a'; len]].concat();
+    let all = [part(0x01, 70_000), part(0x89, 3), part(0x00, 5), part(0x80, 7)].concat();
+    assert_eq!(read_message(&mut &all[..], 70_012).unwrap().len(), 70_012);
+    assert!(read_message(&mut &all[..], 70_011).is_none());
+    assert!(read_message(&mut &[0x82, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..], 1 << 20).is_none());
 }

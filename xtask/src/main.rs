@@ -6,7 +6,7 @@
 //!   cargo xtask eval [model...]              score real models on everyday requests
 //!   cargo xtask gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
 //!   cargo xtask e2e [name...]                boot real VMs and break them
-//!   cargo xtask build [--edition=file]       just build the EFI file
+//!   cargo xtask build [--edition=file]       just build it: the EFI file, and the page for browsers
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
 //!   cargo xtask check                        layers, clippy and simulated tests
 //!   cargo xtask rules                        take out each rule in rules.toml, to see that a test notices
@@ -33,6 +33,7 @@ mod model;
 mod names;
 mod passed;
 mod picture;
+mod relay;
 mod site;
 mod t3;
 mod viewer;
@@ -55,7 +56,11 @@ fn main() {
     // Which extensions to offer: a file like `extensions/computer.rs`, also from outside this repo.
     let edition = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
-        Some("build") => println!("{}", vm::build(edition).display()),
+        Some("build") => {
+            println!("{}", vm::build(edition).display());
+            // `run` needs this too, and then has it at once.
+            land::or_stop(site::linked());
+        }
         Some("run") => {
             // Each name is a separate computer with its own disk.
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
@@ -136,10 +141,12 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, scre
     }
     m.outside.t3.paired_in(t3::file());
     m.share_memory = port.is_some();
+    // Before the machine is on, because building can take a while.
+    let page = port.map(|_| land::or_stop(site::linked()));
     m.start();
-    if let Some(port) = port {
+    if let (Some(port), Some(page)) = (port, page) {
         m.expect("READY");
-        let address = viewer::start(&m, port).unwrap_or_else(|e| {
+        let address = viewer::start(&m, page, port).unwrap_or_else(|e| {
             eprintln!("The screen can't be shown in a browser: {e}");
             m.kill();
             std::process::exit(1);

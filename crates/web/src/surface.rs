@@ -26,6 +26,7 @@ struct Model {
 
 pub struct Surface {
     pub shell: Shell,
+    demo: bool,
     fonts: Fonts,
     pub size: (i32, i32),
     /// How many pixels to a unit the display has.
@@ -59,20 +60,24 @@ pub struct Surface {
     maps: Vec<Rect>,
 }
 
-fn shell(screen: u64, state: &State) -> Shell {
+fn shell(screen: u64, state: &State, demo: bool) -> Shell {
+    if !demo {
+        return Shell::on(screen, state);
+    }
     let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
     Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits() })
 }
 
 impl Surface {
-    pub fn new(screen: u64, state: &State) -> Self {
-        let shell = shell(screen, state);
-        Surface { shell, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(sites::SERVICES), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+    /// `demo` is whether it's the machine on the website, which says so.
+    pub fn new(screen: u64, state: &State, demo: bool) -> Self {
+        let shell = shell(screen, state, demo);
+        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(sites::SERVICES), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
     pub fn restart(&mut self, screen: u64, state: &State) {
-        self.shell = shell(screen, state).instead_of(&self.shell);
+        self.shell = shell(screen, state, self.demo).instead_of(&self.shell);
         self.dirty = true;
     }
 

@@ -6,7 +6,8 @@ use fos_net::Request;
 use fos_shell::{Outside, Read};
 use fos_ui::Rect;
 use fos_sim::{disk::SimDisk, model::scripted, Rng};
-use fos_web::{Event, Machine, Note, Tab, Wanted};
+use fos_link::{Note, Wanted};
+use fos_web::{Event, Machine, Tab};
 use std::collections::{BTreeMap, VecDeque};
 
 const NOW: u64 = 1_800_000_000_000;
