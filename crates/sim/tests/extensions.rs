@@ -451,3 +451,408 @@ fn the_first_line_of_an_extension_says_what_it_is() {
         assert!(std::panic::catch_unwind(|| Extension::new(bad)).is_err(), "{bad:?}");
     }
 }
+
+/// One step of an agent that thinks it's done, and what it was shown for it.
+fn step(rt: &mut Runtime<SimDisk>, now: u64, commands: Value) -> Value {
+    let start = rt.pump(now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).expect("the turn goes on");
+    let done = commands.as_array().is_some_and(|c| !c.is_empty());
+    rt.effect_done(now, start.id, EffectResult::Ok(json!({"say": "", "commands": commands, "done": done}).to_string())).unwrap();
+    start.request
+}
+/// Answer the only request that is on its way.
+fn answer(rt: &mut Runtime<SimDisk>, now: u64, body: String) {
+    let start = rt.pump(now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Web(_))).expect("a request");
+    rt.effect_done(now, start.id, EffectResult::Answer { status: 200, body, truncated: false }).unwrap();
+}
+/// A disk as large as the one in a browser.
+fn big() -> Runtime<SimDisk> {
+    let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    rt
+}
+const ARTICLE: &str = "let state = {text: '', error: ''};
+os({do: 'web.request', url: 'https://wiki.test/Canada', tag: 'a'});
+function event(e) {
+  if (e.type !== 'web') return;
+  try { state.text = JSON.parse(e.body).text; state.error = '' } catch (x) { state.error = 'Could not parse the article.' }
+}
+function view() { return [{type: 'heading', text: 'Canada'}, {type: 'text', text: state.error || state.text.length + ' letters'}, {type: 'text', text: state.text}] }";
+
+/// An agent that says it's done still gets to see what its app made of the answer, also
+/// when the app hides that something went wrong. If all is well, it has nothing to add.
+#[test]
+fn an_agent_sees_what_its_app_shows() {
+    let long = json!({"text": "Canada \"is\" large. ".repeat(20_000)}).to_string();
+    for (body, shows) in [("{\"text\": \"cut o", "Canada | Could not parse the article."), (&*long, "Canada | 380000 letters")] {
+        let mut rt = big();
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "canada"}));
+        step(&mut rt, NOW, json!([{"do": "view.save", "name": "Canada", "code": ARTICLE}, {"do": "view.open", "name": "Canada"}]));
+        assert_eq!(rt.state().turns.len(), 1, "it isn't over while the app waits");
+        answer(&mut rt, NOW, body.into());
+        let seen = step(&mut rt, NOW, json!([]));
+        assert!(seen["open_app"]["shows"].as_str().unwrap().starts_with(shows), "{}", seen["open_app"]);
+        assert!(screen(&rt, "Canada", NOW).len() > rt.state().views["Canada"].vars["state"]["text"].as_str().unwrap().len(), "all of it is on the page");
+        let results = seen["results"].to_string();
+        assert!(results.contains(&format!("GET https://wiki.test/Canada answered 200 with {} characters", body.chars().count())), "{results}");
+        assert_eq!(results.contains("Could not parse"), shows.contains("Could not"));
+        assert!(rt.state().turns.is_empty());
+    }
+    // Without a request there is nothing to wait for.
+    let mut rt = big();
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "light"}));
+    step(&mut rt, NOW, json!([{"do": "theme.set", "name": "light"}]));
+    assert!(rt.state().turns.is_empty());
+}
+
+/// A long answer is kept whole, and an agent reads, searches and changes any part of it.
+#[test]
+fn a_long_answer_is_kept_whole() {
+    let mut rt = big();
+    let body: String = (0..40_000).map(|n| format!("é{n}\n")).collect();
+    let ask = json!([{"do": "web.request", "url": "https://wiki.test/all"}]);
+    let last = |v: &Value| v["results"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+    let next = |rt: &mut Runtime<SimDisk>, commands: Value| {
+        user(rt, NOW, json!({"do": "prompt", "text": "go"}));
+        let start = rt.pump(NOW).unwrap().remove(0);
+        rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": commands}).to_string())).unwrap();
+        if commands[0]["do"] == "web.request" {
+            answer(rt, NOW, body.clone());
+        }
+        last(&step(rt, NOW, json!([])))
+    };
+    let told = next(&mut rt, ask.clone());
+    let path = rt.state().files.keys().next().unwrap().clone();
+    // A page shows what a page can hold, and says how much more there is.
+    let mut shown = |many: usize| {
+        user(&mut rt, NOW, json!({"do": "file.write", "path": "long", "content": "é".repeat(many)}));
+        let shown = fos_ui::Data::file(&Live(rt.state(), NOW), "long").unwrap();
+        user(&mut rt, NOW, json!({"do": "file.delete", "path": "long"}));
+        shown
+    };
+    assert!(shown(256 << 10) == "é".repeat(256 << 10));
+    let shown = shown(300 << 10);
+    assert!(shown.starts_with(&"é".repeat(256 << 10)) && shown.ends_with("…\n\nThis is only the start: 512 KB of 600 KB."));
+    assert!(path.starts_with("web/wiki.test ") && *rt.state().files[&path].content == *body);
+    assert!(told.contains(&format!("in {path}, which starts with:\né0\n")) && told.contains("from 32768") && told.len() < 50_000, "{told}");
+    assert!(!rt.state().finished.iter().any(|f| rt.state().undoable(f.turn)), "reading isn't something to undo");
+
+    let found = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "É39999"}]));
+    let at: usize = found.lines().nth(1).unwrap().split(':').next().unwrap().parse().unwrap();
+    assert_eq!(body.chars().skip(at).take(6).collect::<String>(), "é39999");
+    let many = next(&mut rt, json!([{"do": "file.find", "path": path, "text": "é399"}]));
+    assert!(many.contains("in 111 places") && many.lines().count() == 21, "{many}");
+    let rest: usize = many.split("the rest is from ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(next(&mut rt, json!([{"do": "file.find", "path": path, "text": "é399", "from": rest}])).contains("in 91 places"));
+    let read = next(&mut rt, json!([{"do": "file.read", "path": path, "from": at, "length": 6}]));
+    let all = body.chars().count();
+    assert_eq!(read, format!("{path} contains characters {at} to {} of {all}:\né39999", at + 6));
+    let edit = |old: &str| json!([{"do": "file.edit", "path": path, "old": old, "new": "the end"}]);
+    assert!(next(&mut rt, edit("é3999")).contains("11 times"));
+    assert!(next(&mut rt, edit("nowhere")).contains("doesn't have that text"));
+    next(&mut rt, edit("é39999\n"));
+    assert!(rt.state().files[&path].content.ends_with("é39998\nthe end"));
+
+    // It was changed, so now it's kept, and the others make way when something needs the room.
+    for _ in 0..30 {
+        next(&mut rt, ask.clone());
+    }
+    let left = rt.state().files.len();
+    assert!(left > 2 && left < 20 && rt.state().files.contains_key(&path), "{left}");
+    let note = "x".repeat(1_200_000);
+    assert!(matches!(user(&mut rt, NOW, json!({"do": "file.write", "path": "mine", "content": note})), Outcome::Done(_)));
+    assert!(rt.state().files.contains_key(&path) && rt.state().files["mine"].content.len() == note.len());
+    assert!(rt.state().stored_bytes() <= 2 << 20 && rt.state().files.len() < left);
+    let mut disk = rt.into_device();
+    disk.power_cycle();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    assert_eq!(rt.state().files["mine"].content.len(), note.len());
+    // Nothing is cut in silence, even if it can't all be kept.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": ask}).to_string())).unwrap();
+    answer(&mut rt, NOW, "y".repeat(3 << 20));
+    assert!(last(&step(&mut rt, NOW, json!([]))).contains("as far as there was room"));
+}
+
+/// An app hears when its answer couldn't be kept whole, and an agent of what was left out for it.
+#[test]
+fn nothing_is_left_out_in_silence() {
+    let mut rt = big();
+    let code = "let state = {}; function event(e) { if (e.type === 'web') state = {error: e.error, cut: e.truncated, status: e.status} }
+const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}, all: {about: 'all', run() { return 'z'.repeat(200000) }}};";
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": code}));
+    user(&mut rt, NOW, json!({"do": "app.run", "name": "A", "action": "go"}));
+    answer(&mut rt, NOW, "y".repeat(3 << 20));
+    let state = &rt.state().views["A"].vars["state"];
+    assert!(state["cut"] == true && state["status"] == 200 && state["error"].as_str().unwrap().contains("larger than there is room for"), "{state}");
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let run = json!({"do": "app.run", "name": "A", "action": "all"});
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": [run, run, run, run, run]}).to_string())).unwrap();
+    let path = rt.state().files.keys().last().unwrap().clone();
+    let read = json!([{"do": "file.read", "path": path, "from": 199_990}, {"do": "view.read", "name": "A", "from": 3, "length": 4}, {"do": "history.read", "ago": 0, "view": "A", "from": 3, "length": 4}]);
+    let start = rt.pump(NOW).unwrap().remove(0);
+    let seen = start.request;
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": read}).to_string())).unwrap();
+    let seen: Vec<&str> = seen["results"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    assert_eq!(seen.len(), 5);
+    assert!(seen[0].len() < 500 && seen[0].contains("made way"), "{}", seen[0]);
+    assert!(seen[4].starts_with(&format!("A answered to all with 200000 characters. They are in {path}, which starts with:\nzzz")), "{}", &seen[4][..200]);
+    let seen = step(&mut rt, NOW, json!([]))["results"].clone();
+    let last = |n: usize| seen.as_array().unwrap().iter().rev().nth(n).unwrap().as_str().unwrap().to_string();
+    assert!(last(2).ends_with("199990 to 200000 of 200000:\nzzzzzzzzzz"), "{}", last(2));
+    assert!(last(1).starts_with("A is characters 3 to 7 of ") && last(1).ends_with(":\node\""), "{}", last(1));
+    assert!(last(0).contains(" was characters 3 to 7 of ") && last(0).ends_with(":\node\""), "{}", last(0));
+
+    // Every command runs, however many there are, and it's said how many results are not shown.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let many: Vec<Value> = (0..4000).map(|n| json!({"do": "file.write", "path": "a file with quite a long name, to have more to say", "content": n.to_string()})).chain([json!({"do": "file.read", "path": "nothing at all"})]).collect();
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": many}).to_string())).unwrap();
+    assert_eq!(&*rt.state().files["a file with quite a long name, to have more to say"].content, "3999");
+    let results = step(&mut rt, NOW, json!([]))["results"].clone();
+    let results = results.as_array().unwrap();
+    let gone = 4001 + 1 - results.len();
+    assert!(gone > 100 && results[0] == format!("({gone} earlier results made way for later ones.)"), "{}", results[0]);
+    assert!(results.iter().map(|r| r.as_str().unwrap().len()).sum::<usize>() < 140_000);
+
+    // A reply that would take more memory than there is isn't read.
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(format!("{{\"commands\": [{}0]}}", "0,".repeat(3 << 20)))).unwrap();
+    assert!(step(&mut rt, NOW, json!([]))["results"].to_string().contains("too much in it at once"));
+
+    // Long code and long requests that were interrupted are shown in part too.
+    let code = format!("// {}\nfunction view() {{ return [] }}", "c".repeat(100_000));
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "Long", "code": code}));
+    user(&mut rt, NOW, json!({"do": "view.open", "name": "Long"}));
+    user(&mut rt, NOW, json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": "b".repeat(100_000)}));
+    let post = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, post.id, EffectResult::Unknown).unwrap();
+    let seen = model_request(rt.state(), EXTENSIONS, 0);
+    assert!(seen["open_app"]["code_cut"].as_str().unwrap().contains(&format!("{} bytes", code.len())) && seen["unsettled"][0]["id"] == post.id);
+    assert!(seen["open_app"].to_string().len() + seen["unsettled"].to_string().len() < 40_000);
+}
+
+/// All that is kept goes into every snapshot, so whatever makes it grow is refused once it wouldn't fit.
+#[test]
+fn nothing_grows_past_the_storage() {
+    let mut rt = big();
+    let full = |out: Outcome| matches!(&out, Outcome::Rejected(why) if why.contains("storage is full"));
+    let write = |path: &str, size: usize| json!({"do": "file.write", "path": path, "content": "x".repeat(size)});
+    // A quarter of one of the two areas.
+    let budget = fos_log::Log::open(big().into_device()).ok().unwrap().log.capacity_bytes() as usize / 4;
+    let room = |rt: &Runtime<SimDisk>| budget - rt.state().stored_bytes();
+    let app = "let a = 'small'; const actions = {grow: {about: 'g', run() { a = 'x'.repeat(50000) }}};";
+    assert!(matches!(user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": app})), Outcome::Done(_)));
+    let starts_large = "let a = 'x'.repeat(5000); function view() { return [] }";
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "C", "code": starts_large}));
+    user(&mut rt, NOW, json!({"do": "app.set", "name": "C", "values": {"a": ""}}));
+    user(&mut rt, NOW, json!({"do": "file.write", "path": "small", "content": "one"}));
+    // A name and what is kept about a file count too.
+    let before = room(&rt);
+    user(&mut rt, NOW, write("empty", 0));
+    let around = before - room(&rt) - "empty".len();
+    let most = room(&rt) - "large".len() - around - 1000;
+    assert!(full(user(&mut rt, NOW, write("large", most + 1001))));
+    assert!(matches!(user(&mut rt, NOW, write("large", most)), Outcome::Done(_)));
+    let long = "y".repeat(2000);
+    for more in [
+        write("small", 2000),
+        json!({"do": "file.edit", "path": "small", "old": "one", "new": long}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": long.repeat(4)}),
+        json!({"do": "app.set", "name": "A", "values": {"a": long}}),
+        json!({"do": "view.save", "name": "B", "code": format!("// {long}")}),
+        // Its code is short, and what it starts with is not.
+        json!({"do": "view.save", "name": "B", "code": starts_large}),
+        json!({"do": "app.restart", "name": "C", "fresh": true}),
+        json!({"do": "view.save", "name": "B", "tree": {"type": "text", "text": long}}),
+    ] {
+        assert!(full(user(&mut rt, NOW, more.clone())), "{}", more.to_string().chars().take(80).collect::<String>());
+    }
+    // What is on its way counts, until it has gone, apart from what is always possible.
+    let post = json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "body": "y".repeat(4700)});
+    assert!(matches!(user(&mut rt, NOW, post.clone()), Outcome::Done(_)));
+    assert!(full(user(&mut rt, NOW, post)));
+    answer(&mut rt, NOW, String::new());
+    // Something short that is only read is still read whole.
+    let rest = room(&rt) - "rest".len() - around;
+    user(&mut rt, NOW, write("rest", rest));
+    assert_eq!(room(&rt), 0);
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    let start = rt.pump(NOW).unwrap().remove(0);
+    rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": [{"do": "web.request", "url": "https://a.test/"}]}).to_string())).unwrap();
+    answer(&mut rt, NOW, "s".repeat(20_000));
+    let seen = step(&mut rt, NOW, json!([]))["results"].to_string();
+    assert!(seen.contains(&"s".repeat(20_000)) && !seen.contains("only the start"));
+    assert!(full(user(&mut rt, NOW, json!({"do": "file.move", "path": "small", "to": "a longer name"}))));
+    // An app that wants more stops.
+    let out = user(&mut rt, NOW, json!({"do": "app.run", "name": "A", "action": "grow"}));
+    assert!(full(out));
+    let rt = Runtime::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    assert_eq!(room(&rt), 0);
+}
+
+/// However greedy someone is, all that was accepted fits in a snapshot, or nothing could be saved after it.
+#[test]
+fn whatever_is_accepted_can_be_saved() {
+    let zeros = |n: usize| "\u{1}".repeat(n);
+    let app = "const many = n => String.fromCharCode(1).repeat(n); let kept = '';
+const actions = {
+  code: {about: 'c', run() { os({do: 'view.save', name: 'x', code: 'function view() { return [] } //' + many(1900000)}) }},
+  keep: {about: 'k', run() { kept += many(100000) }},
+  fail: {about: 'f', run() { throw new Error(many(3000000)) }},
+  post: {about: 'p', run() { os({do: 'web.request', method: 'POST', url: 'https://a.test/', body: many(300000)}) }},
+};";
+    let run = |action: &str| json!({"do": "app.run", "name": "Greedy", "action": action});
+    let headers: fos_json::Map = (0..50).map(|n| (format!("x-{n}"), "\"".repeat(7000).into())).collect();
+    let mut rt = big();
+    let area = fos_log::Log::open(big().into_device()).ok().unwrap().log.capacity_bytes() as usize;
+    for (n, greedy) in [
+        run("code"), run("keep"), run("fail"), run("post"),
+        json!({"do": "view.save", "name": "#", "code": format!("function view() {{ return [] }} //{}", zeros(100_000))}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/", "headers": headers}),
+        json!({"do": "web.request", "method": "POST", "url": "https://a.test/#", "body": zeros(50_000)}),
+        json!({"do": "message.send", "to": "sam", "body": "\n".repeat(8000) + "."}),
+        json!({"do": "file.erase", "path": format!("#{}", "\"".repeat(100))}),
+        json!({"do": "file.write", "path": "#", "content": "\n".repeat(200_000)}),
+    ].into_iter().enumerate() {
+        user(&mut rt, NOW, json!({"do": "view.save", "name": "Greedy", "code": app}));
+        let times = if n == 8 { 20_000 } else { 100 };
+        for i in 0..times {
+            let one = greedy.to_string().replace('#', &format!("n{i}"));
+            user(&mut rt, NOW, fos_json::from_str(&one).unwrap());
+        }
+        let size = fos_json::to_vec(rt.state()).len();
+        assert!(size < area * 3 / 4, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
+        // On to the next with what it left, and with all of it again after a power cut.
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        if n % 3 == 2 {
+            rt = big();
+        }
+    }
+    // Very many small apps, which all stopped for a reason that is long.
+    let mut rt = big();
+    let code = "let bad = false; function view() { return [] } function key() { if (bad) throw new Error(String.fromCharCode(1, 34).repeat(3000)) }";
+    for n in 0..3000 {
+        let name = format!("{n}{}", "\"".repeat(100));
+        user(&mut rt, NOW, json!({"do": "view.save", "name": name, "code": code}));
+        // It works when it's tried out.
+        user(&mut rt, NOW, json!({"do": "app.set", "name": name, "values": {"bad": true}}));
+        user(&mut rt, NOW, json!({"do": "app.key", "name": name, "key": "a"}));
+    }
+    let stopped = rt.state().views.values().filter(|v| v.error.is_some()).count();
+    let size = fos_json::to_vec(rt.state()).len();
+    assert!((1000..2500).contains(&stopped) && size < area * 3 / 4, "{stopped} take {size}");
+    // What a request hears is counted too, whatever is in it.
+    for _ in 0..8 {
+        user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    }
+    let bad: Vec<Value> = (0..200).map(|_| json!({"do": zeros(20_000)})).collect();
+    for start in rt.pump(NOW).unwrap() {
+        rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": bad}).to_string())).unwrap();
+    }
+    let size = fos_json::to_vec(rt.state()).len();
+    assert!(rt.state().turns.len() == 8 && size < area * 3 / 4, "{size}");
+    // Who has too much can always make it less.
+    let mut rt = big();
+    user(&mut rt, NOW, json!({"do": "file.write", "path": "a", "content": "x".repeat(1_000_000)}));
+    assert!(matches!(user(&mut rt, NOW, json!({"do": "file.edit", "path": "a", "old": "x".repeat(1_000_000), "new": "y"})), Outcome::Done(_)));
+}
+
+/// Very many tiny things are too much at some point too, and before that all of them are saved.
+#[test]
+fn many_tiny_things_fit_in_a_snapshot() {
+    let mut rt = big();
+    let fill = |rt: &mut Runtime<SimDisk>, command: &dyn Fn(usize) -> Value| {
+        for round in 0..20 {
+            user(rt, NOW, json!({"do": "prompt", "text": "go"}));
+            let start = rt.pump(NOW).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).unwrap();
+            let commands: Vec<Value> = (0..2000).map(|n| command(round * 2000 + n)).collect();
+            rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": commands, "done": true}).to_string())).unwrap();
+            // It hears that some didn't fit.
+            if let Some(turn) = rt.state().turns.keys().next().copied() {
+                user(rt, NOW, json!({"do": "turn.cancel", "turn": turn}));
+                return;
+            }
+        }
+        panic!("there is no end to it");
+    };
+    fill(&mut rt, &|n| json!({"do": "view.save", "name": format!("v{n}"), "tree": {"type": "divider"}}));
+    assert!(rt.state().views.len() > 1000);
+    for n in 0..1500 {
+        user(&mut rt, NOW, json!({"do": "view.delete", "name": format!("v{n}")}));
+    }
+    fill(&mut rt, &|n| json!({"do": "file.write", "path": format!("f{n}"), "content": ""}));
+    let there = (rt.state().files.len(), rt.state().views.len());
+    assert!(there.0 > 5000, "{there:?}");
+    for n in 0..400 {
+        rt.pump(NOW + n).unwrap();
+    }
+    let opened = fos_log::Log::open(rt.into_device()).ok().unwrap();
+    let area = opened.log.capacity_bytes() as usize;
+    assert!(opened.snapshot.len() < area / 2, "{} of {area}", opened.snapshot.len());
+    let rt = Runtime::open(opened.log.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    assert_eq!((rt.state().files.len(), rt.state().views.len()), there);
+}
+
+/// An app that always asks for more, of a site that takes its time, doesn't keep a request going forever.
+#[test]
+fn a_request_doesnt_wait_forever() {
+    let mut rt = big();
+    let code = "let state = {n: 0}; function event(e) { if (e.type === 'web') ask() }
+function ask() { state.n++; os({do: 'web.request', url: 'https://a.test/' + state.n, tag: 'x'}) }
+const actions = {go: {about: 'go', run() { ask() }}};";
+    user(&mut rt, NOW, json!({"do": "view.save", "name": "E", "code": code}));
+    user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
+    step(&mut rt, NOW, json!([{"do": "app.run", "name": "E", "action": "go"}]));
+    let n = |rt: &Runtime<SimDisk>| rt.state().views["E"].vars["state"]["n"].as_u64().unwrap();
+    let mut now = NOW;
+    let seen = loop {
+        now += 20_000;
+        assert!(n(&rt) < 200, "it still waits");
+        let starts = rt.pump(now).unwrap();
+        if let Some(s) = starts.iter().find(|s| matches!(s.kind, EffectKind::Model { .. })) {
+            rt.effect_done(now, s.id, EffectResult::Ok("{\"say\": \"Going\", \"commands\": []}".into())).unwrap();
+            break s.request["results"].to_string();
+        }
+        for s in starts {
+            rt.effect_done(now, s.id, EffectResult::Answer { status: 200, body: "more".into(), truncated: false }).unwrap();
+        }
+    };
+    assert!(seen.contains("goes on without you") && rt.state().turns.is_empty(), "{seen}");
+    // The app goes on.
+    let before = n(&rt);
+    assert!(before > 40);
+    for _ in 0..50 {
+        now += 20_000;
+        for s in rt.pump(now).unwrap() {
+            rt.effect_done(now, s.id, EffectResult::Answer { status: 200, body: "more".into(), truncated: false }).unwrap();
+        }
+    }
+    assert!(n(&rt) > before + 40 && rt.state().views["E"].error.is_none());
+}
+
+/// What is too much for the log at once is still saved, even if history has to miss it.
+#[test]
+fn a_flood_from_an_app_is_saved() {
+    let mut rt = big();
+    let code = "function view() { return {type: 'button', label: 'Go', action: () => { for (const c of ['a', 'b', 'c', 'd', 'e', 'f', 'z']) os({do: 'file.write', path: 'f', content: c.repeat(1500000)}) }} }";
+    let saved = user(&mut rt, NOW, json!({"do": "view.save", "name": "Flood", "code": code}));
+    assert!(matches!(saved, Outcome::Done(_)), "{saved:?}");
+    for _ in 0..3 {
+        let out = user(&mut rt, NOW, json!({"do": "app.press", "name": "Flood", "button": "Go"}));
+        assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+        let mut disk = rt.into_device();
+        disk.power_cycle();
+        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        assert_eq!(*rt.state().files["f"].content, *"z".repeat(1_500_000));
+        for n in 0..200 {
+            rt.pump(NOW + n).unwrap();
+        }
+    }
+}

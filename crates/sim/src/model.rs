@@ -262,8 +262,11 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(50) {
-        49 => json!({"do": "notice", "text": format!("Look at {path}")}),
+    match rng.below(53) {
+        49 => json!({"do": "file.edit", "path": secret(rng), "old": " ", "new": format!(" {} ", rng.below(9))}),
+        50 => json!({"do": "file.find", "path": secret(rng), "text": "s"}),
+        51 => json!({"do": "file.read", "path": secret(rng), "from": rng.below(9), "length": 900}),
+        52 => json!({"do": "notice", "text": format!("Look at {path}")}),
         48 => json!({"do": "tour", "on": rng.below(3) > 0}),
         36 => {
             let what = *rng.pick(&["file", "view", "nothing"]);
@@ -281,7 +284,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
         27 => json!({"do": "file.find", "text": "s"}),
         28 => json!({"do": "history.find", "text": "wrote"}),
-        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"])}),
+        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"]), "from": rng.below(2) * 40}),
         30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
         31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
         32 => json!({"do": "view.delete", "name": "v"}),
