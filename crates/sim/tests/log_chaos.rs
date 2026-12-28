@@ -853,7 +853,7 @@ fn mending_survives_anything() {
                 };
                 let mut disk = log.into_device();
                 disk.power_cycle();
-                let is = Log::open(disk).unwrap();
+                let is = Log::open(disk).map_err(|(e, _)| e).unwrap();
                 assert!(is.events == (0..5).map(event).collect::<Vec<_>>(), "mirror {m}, seed {seed}, cut {at}");
                 if done {
                     mended += 1;
