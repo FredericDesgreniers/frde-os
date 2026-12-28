@@ -103,7 +103,7 @@ pub struct Machine<'h> {
     pub line: u32,
     pub random: u64,
     /// Commands the app gave during this call.
-    pub commands: Vec<serde_json::Value>,
+    pub commands: Vec<fos_json::Value>,
     /// And how much memory they may take.
     pub most_commands: (usize, usize),
     pub given: usize,

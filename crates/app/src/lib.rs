@@ -49,8 +49,7 @@ pub use size::{length, start, Start};
 use core::cell::Cell;
 pub use lib_calls::built_in;
 use run::{Error, Machine, Res, Value};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value as Json};
+use fos_json::{json, FromJson, Map, ToJson, Value as Json};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
@@ -88,8 +87,8 @@ const SCRIPT_STEPS: u64 = 5_000_000;
 const SCRIPT_COMMANDS: usize = 200;
 
 /// The one way anything reaches an app.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Input {
     Tick,
     Key(String),
@@ -100,17 +99,17 @@ pub enum Input {
 }
 
 /// A button by its label, its number, or both. A canvas by the place on it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 pub struct Press {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
     /// What was typed into the inputs.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub form: Map<String, Json>,
+    #[json(default, skip_serializing_if = "Map::is_empty")]
+    pub form: Map,
 }
 
 impl Input {
@@ -155,7 +154,7 @@ pub struct Program {
     names: Rc<parse::Names>,
     room: usize,
     code: Vec<parse::Stmt>,
-    constants: Map<String, Json>,
+    constants: Map,
     /// The code runs from the top around every input. Giving it the same
     /// random numbers and time makes that come out the same.
     born: u64,
@@ -443,7 +442,7 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node,
         None => return Err("view() returned nothing".into()),
     };
     let read = |tree: &Json| {
-        let node = Node::deserialize(tree).map_err(|e| start(&e, 500))?;
+        let node = fos_json::from_value::<Node>(tree.clone()).map_err(|e| start(&e, 500))?;
         node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
         Ok(node)
     };
@@ -464,7 +463,7 @@ fn without_a_screen(m: &mut Machine) -> Node {
     }
     let text = json!({"type": "text", "text": "This works in the background and has no screen of its own.", "tone": "muted"});
     let tree = json!({"type": "column", "children": [text, {"type": "list", "items": items}]});
-    serde_json::from_value(tree).unwrap_or(Node::Divider)
+    fos_json::from_value(tree).unwrap_or(Node::Divider)
 }
 
 /// The labels of everything that can be pressed, with a number for each function.
@@ -647,7 +646,7 @@ fn shapes(v: Json, out: &mut Vec<Json>) {
     }
 }
 
-fn whole(n: &serde_json::Number) -> Json {
+fn whole(n: &fos_json::Number) -> Json {
     let n = n.as_f64().unwrap_or(0.0);
     Json::from(libm::round(n.clamp(-1e15, 1e15)) as i64)
 }

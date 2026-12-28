@@ -191,6 +191,27 @@ What it doesn't do yet:
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
 - Nothing checks that the system itself wasn't changed before it starts.
 
+## JSON
+
+Everything on the disk, and everything that agents, apps and services say, is JSON. `crates/json`
+reads and writes it, and `json-derive` writes that code for a type:
+
+```rust
+#[derive(FromJson, ToJson)]
+#[json(tag = "event", rename_all = "snake_case")]
+enum Event { AppSet { name: String, #[json(default)] values: Map } }
+```
+
+- `#[json(...)]` can be `rename`, `rename_all` (`lowercase` or `snake_case`), `alias`, `default`, `skip`,
+  `skip_serializing`, `skip_serializing_if`, `deserialize_with`, `flatten`, `tag` and `deny_unknown_fields`, which
+  mean what they do in serde, and `first`, a function that gets the value before it's read. It's for structs
+  with named fields and for enums, without generics. Anything else is an error when it's compiled.
+- What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
+  of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.rs` holds that.
+- It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
+- Other than with serde, a struct is always an object, and never a list of its fields.
+- A key that is there twice is an error in a type. In a `Value` the last one counts.
+
 ## Network stack
 
 It is ours except for encryption, which comes from rustls and RustCrypto. The
@@ -540,6 +561,8 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - Downloads arrive exact or not at all, however bad the connection.
 - Traffic to a site that can do it is safe from a later quantum computer.
 - A site with an expired, mismatched or untrusted certificate is never sent anything.
+- JSON is written as it always was, and every number reads back as exactly itself.
+- Broken, deeply nested or huge JSON is refused or read in good time, also with keys chosen to be slow.
 - Any component tree from a model is either rejected or drawn inside its area.
 - Nothing sticks out at the sides of the screen, from 320 pixels up: no part of a page, of the pill or of what
   shows above it. The drawing code itself checks this in every test, because clipping would hide it.

@@ -333,8 +333,8 @@ test = "crates/sim/tests/history.rs erasing_takes_what_an_agent_read"
 [[rule]]
 rule = "A reply that can't be read isn't quoted"
 file = "crates/harness/src/model.rs"
-code = "serde_json::from_str(body).map_err(wrong)"
-without = "serde_json::from_str(body).map_err(|e| { let _ = wrong; alloc::format!(\"the reply {e}\") })"
+code = "fos_json::from_str(body).map_err(wrong)"
+without = "fos_json::from_str(body).map_err(|e| { let _ = wrong; alloc::format!(\"the reply {e}\") })"
 test = "crates/sim/tests/tools.rs a_wrong_reply_is_not_quoted"
 
 [[rule]]
@@ -1232,3 +1232,33 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# JSON
+
+[[rule]]
+rule = "Text that is nested too deeply is refused, instead of using up the stack"
+file = "crates/json/src/read.rs"
+code = "self.deep > MAX_DEPTH"
+without = "false && self.deep > MAX_DEPTH"
+test = "crates/json/tests/hostile.rs nothing_gets_too_deep"
+
+[[rule]]
+rule = "Keys that were made to have the same hash don't make an object slow"
+file = "crates/json/src/map.rs"
+code = "from + FAR"
+without = "from + len"
+test = "crates/json/tests/hostile.rs keys_made_to_collide_are_not_slow"
+
+[[rule]]
+rule = "A number is only written with few decimals if that is exactly what it is"
+file = "crates/json/src/float.rs"
+code = "d as f64 / 1e3 == n"
+without = "(d as f64 / 1e3 == n || true)"
+test = "crates/json/tests/form.rs every_number_reads_back_as_itself_and_is_the_shortest"
+
+[[rule]]
+rule = "Half of a character is an error, instead of something else"
+file = "crates/json/src/read.rs"
+code = "(0xdc00..0xe000).contains(&low)"
+without = "((0xdc00..0xe000).contains(&low) || true)"
+test = "crates/json/tests/hostile.rs broken_text_is_an_error"

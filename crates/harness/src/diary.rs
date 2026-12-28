@@ -8,11 +8,11 @@ use alloc::{
     string::String,
 };
 use fos_app::Input;
-use serde::{Deserialize, Serialize};
+use fos_json::{FromJson, ToJson};
 
 /// Who did something. It's never the name that an app gave itself, or one called "You" could pass for the person.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Who {
     You,
     Agent,
@@ -32,7 +32,7 @@ impl Who {
 }
 
 /// Something that happened: who did it, and what.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Told {
     /// Nobody knows it of what is from before the diary was kept.
     pub who: Option<Who>,
@@ -114,15 +114,15 @@ fn upper(s: &str) -> String {
 mod tests {
     use super::*;
     use alloc::string::ToString;
-    use serde_json::json;
+    use fos_json::json;
 
     /// Whatever something is called, it can't say that something else happened.
     #[test]
     fn a_name_is_never_a_line_of_its_own() {
-        let told = |by: serde_json::Value, body: serde_json::Value| {
+        let told = |by: fos_json::Value, body: fos_json::Value| {
             let mut ev = body;
             (ev["at"], ev["by"]) = (json!(1), by);
-            told(&serde_json::from_value(ev).unwrap()).map(|t| (t.who.unwrap(), t.what))
+            told(&fos_json::from_value(ev).unwrap()).map(|t| (t.who.unwrap(), t.what))
         };
         let says = |who: Who, what: &str| Some((who, what.to_string()));
         let press = json!({"press": {"view": "Kyoto trip wrote a.md"}});

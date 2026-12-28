@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{buttons, Host, Program};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
 /// Variables beyond `most` bytes in total are left out by size.
@@ -109,7 +109,7 @@ fn compare<'a>(old: &'a Value, new: &'a Value, at: &mut Vec<Step<'a>>, said: &mu
                 }
                 at.pop();
             }
-            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(*k)) {
+            for (k, v) in b.iter().filter(|(k, _)| !a.contains_key(k)) {
                 at.push(Step::Key(k));
                 said.say(at, || format!("= {}", short(v)));
                 at.pop();

@@ -5,7 +5,7 @@ use crate::{
     rules, site,
     vm::{root, TARGET},
 };
-use serde_json::Value;
+use fos_json::{json, FromJson, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -14,14 +14,14 @@ use std::{
     thread,
 };
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(FromJson)]
+#[json(deny_unknown_fields)]
 struct Layer {
-    #[serde(default)]
+    #[json(default)]
     pure: bool,
     uses: BTreeSet<String>,
     /// Tests that attack it: a file and a test, or "e2e" and a case.
-    #[serde(default)]
+    #[json(default)]
     attacks: Vec<String>,
 }
 type Layers = BTreeMap<String, Layer>;
@@ -67,7 +67,7 @@ fn cargo() -> Command {
 pub fn crates() -> Vec<Crate> {
     let out = cargo().args(["metadata", "--no-deps", "--format-version=1"]).output().expect("run cargo");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let all: Value = fos_json::from_slice(&out.stdout).unwrap();
     read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
 }
 
@@ -95,7 +95,7 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
                     }
                 }
             }
-            let main = |t: &&Value| ["lib", "bin"].iter().any(|k| t["kind"][0] == *k);
+            let main = |t: &&Value| ["lib", "bin", "proc-macro"].iter().any(|k| t["kind"][0] == *k);
             let file = local(&list(&p["targets"]).iter().find(main).expect("a library or a program")["src_path"]);
             Crate {
                 name: p["name"].as_str().unwrap().into(),
@@ -138,7 +138,7 @@ fn programs() -> Result<Vec<Program>, String> {
     let local = |path: &str| path.strip_prefix(root().to_str().unwrap()).unwrap_or(path).trim_start_matches('/').to_string();
     let text = String::from_utf8_lossy(&out.stdout);
     let all = text.lines().filter_map(|line| {
-        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        let v: Value = fos_json::from_str(line).unwrap_or_default();
         let path = v["executable"].as_str().filter(|_| v["profile"]["test"] == true)?;
         Some(Program {
             file: local(v["target"]["src_path"].as_str()?),
@@ -281,8 +281,25 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
     out
 }
 
+/// What a TOML file says, read as if it was JSON.
+pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
+    fn value(v: toml::de::DeValue) -> Value {
+        use toml::de::DeValue::*;
+        match v {
+            String(s) => json!(s),
+            Boolean(b) => json!(b),
+            Array(a) => a.into_iter().map(|v| value(v.into_inner())).collect(),
+            Table(t) => Value::Object(t.into_iter().map(|(k, v)| (k.into_inner().into(), value(v.into_inner()))).collect()),
+            // We have no use for the others, and so an error says that it's the wrong kind.
+            Integer(_) | Float(_) | Datetime(_) => Value::Null,
+        }
+    }
+    let table = toml::de::DeTable::parse(text).map_err(|e| e.to_string())?;
+    fos_json::from_value(value(toml::de::DeValue::Table(table.into_inner()))).map_err(|e| e.to_string())
+}
+
 fn layers() -> Layers {
-    toml::from_str(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
+    from_toml(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
 }
 
 pub fn run() {
@@ -362,18 +379,18 @@ mod tests {
     #[test]
     fn features_are_found() {
         let uses = |dependency: Value, features: Value| {
-            let target = serde_json::json!({"kind": ["lib"], "src_path": "/r/a/lib.rs"});
-            let p = serde_json::json!({"name": "a", "manifest_path": "/r/a/Cargo.toml", "targets": [target],
+            let target = fos_json::json!({"kind": ["lib"], "src_path": "/r/a/lib.rs"});
+            let p = fos_json::json!({"name": "a", "manifest_path": "/r/a/Cargo.toml", "targets": [target],
                 "dependencies": [dependency], "features": features});
-            let all = read(&serde_json::json!({"packages": [p]}), "/r", |_| String::new());
+            let all = read(&fos_json::json!({"packages": [p]}), "/r", |_| String::new());
             all[0].uses.iter().cloned().collect::<Vec<_>>().join(" ")
         };
-        let b = |features: Value| serde_json::json!({"name": "b", "path": "/r/b", "features": features});
-        let none = serde_json::json!([]);
-        assert_eq!(uses(b(none.clone()), serde_json::json!({"x": []})), "b");
-        assert_eq!(uses(b(serde_json::json!(["x"])), serde_json::json!({})), "b b/x");
-        assert_eq!(uses(b(none.clone()), serde_json::json!({"y": ["b?/x"]})), "b b/x");
-        assert_eq!(uses(b(none), serde_json::json!({"default": ["y"], "y": []})), "a/y b");
+        let b = |features: Value| fos_json::json!({"name": "b", "path": "/r/b", "features": features});
+        let none = fos_json::json!([]);
+        assert_eq!(uses(b(none.clone()), fos_json::json!({"x": []})), "b");
+        assert_eq!(uses(b(fos_json::json!(["x"])), fos_json::json!({})), "b b/x");
+        assert_eq!(uses(b(none.clone()), fos_json::json!({"y": ["b?/x"]})), "b b/x");
+        assert_eq!(uses(b(none), fos_json::json!({"default": ["y"], "y": []})), "a/y b");
     }
 
     #[test]
@@ -439,7 +456,7 @@ mod tests {
     #[test]
     fn every_mistake_is_found() {
         let good = "//! A layer.\n//!\n//! Owns: a\n//! Never: b\n//! Instead: c\n//! Distrusts: d\n#![no_std]\n#![forbid(unsafe_code)]\n";
-        let layers: Layers = toml::from_str("[a]\npure = true\nuses = [\"b\"]\nattacks = [\"t.rs x\"]").unwrap();
+        let layers: Layers = from_toml("[a]\npure = true\nuses = [\"b\"]\nattacks = [\"t.rs x\"]").unwrap();
         let look = |layers: &Layers, name: &str, uses: &[&str], text: &str| {
             let uses = uses.iter().map(|u| u.to_string()).collect();
             let c = Crate { name: name.into(), folder: "a/".into(), uses, file: "a.rs".into(), text: text.into() };
@@ -464,7 +481,7 @@ mod tests {
         assert_eq!(found("z", &[], good).len(), 2, "one is new and one is gone");
         assert!(missing(&layers, &["t.rs x".to_string()].into()).is_empty());
         assert!(missing(&layers, &["t.rs xy".to_string()].into())[0].contains("no such test runs"));
-        let safe: Layers = toml::from_str("[a]\npure = true\nuses = [\"b\"]").unwrap();
+        let safe: Layers = from_toml("[a]\npure = true\nuses = [\"b\"]").unwrap();
         assert!(look(&safe, "a", &["b"], good)[0].contains("Nothing attacks a"));
         assert_eq!(look(&safe, "a", &["b"], &good.replace("Distrusts: d", "Distrusts: nothing")), [""; 0]);
     }

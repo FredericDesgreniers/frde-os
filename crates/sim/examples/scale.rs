@@ -119,7 +119,7 @@ fn main() {
     idle.show("one turn of the loop");
     commit.show("a key press, saved");
 
-    let state = serde_json::to_string(rt.state()).unwrap();
+    let state = fos_json::to_string(rt.state());
     let mut disk = rt.into_device();
     disk.reads = 0;
     let ((mut rt, report), d) = timed(|| Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap());

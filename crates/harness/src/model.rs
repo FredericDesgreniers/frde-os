@@ -4,8 +4,7 @@ use crate::{
 };
 use crate::library::Extension;
 use alloc::{format, string::{String, ToString}, vec::Vec};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use fos_json::{json, FromJson, Value};
 
 const PREVIEW: usize = 400;
 /// Files to show the model. Of more, those that changed last.
@@ -27,13 +26,13 @@ pub const IN_A_PAGE: &str = include_str!("in_a_page.md");
 
 /// What a model answers with: something to say, and commands to run. A turn
 /// ends when it sends no commands, or sets `done` and none is rejected.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, FromJson)]
 pub struct Reply {
-    #[serde(default)]
+    #[json(default)]
     pub say: String,
-    #[serde(default)]
+    #[json(default)]
     pub commands: Vec<Value>,
-    #[serde(default)]
+    #[json(default)]
     pub done: bool,
 }
 
@@ -83,7 +82,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
     let here = state.place(turn.map_or(0, |t| t.screen));
     let open_view = state.open_on(here);
     let open = open_view.and_then(|v| state.views.get(v));
-    let tree = open.filter(|v| !v.is_app()).and_then(|v| serde_json::to_value(&v.tree).ok());
+    let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
     let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
@@ -142,11 +141,11 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         return Err("the reply has too many parts. Large data belongs in a file, or let a script make it".into());
     }
     // Only where, because the error itself quotes the reply, and that may quote a file.
-    let wrong = |e: serde_json::Error| {
-        let what = if e.is_data() { "doesn't fit: `say` is a text, `commands` a list and `done` true or false, each at most once" } else { "isn't valid JSON" };
-        alloc::format!("the reply {what}. It went wrong at line {}, column {}", e.line(), e.column())
+    let wrong = |e: fos_json::Error| {
+        let (line, column) = e.place().unwrap_or((1, 1));
+        alloc::format!("the reply isn't JSON of the right form: `say` is a text, `commands` a list and `done` true or false, each at most once. It went wrong at line {line}, column {column}")
     };
-    serde_json::from_str(body).map_err(wrong)
+    fos_json::from_str(body).map_err(wrong)
 }
 
 /// What an answer says, as far as it has come. Only if that is the first thing
@@ -162,10 +161,10 @@ pub(crate) fn said_so_far(text: &str) -> Option<String> {
     });
     let said = &said[..end.unwrap_or(said.len())];
     // It may break off inside an escape. The longest is a pair of `\u1234`.
-    (0..12).find_map(|cut| serde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
+    (0..12).find_map(|cut| fos_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut)?)?)).ok())
 }
 
 /// Check a command from an untrusted source. What's wrong may quote any of it.
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
-    serde_json::from_value(v.clone()).map_err(|e| fos_app::start(&e, 2000))
+    fos_json::from_value(v.clone()).map_err(|e| fos_app::start(&e, 2000))
 }

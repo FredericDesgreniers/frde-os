@@ -21,7 +21,7 @@ use fos_log::{
     history::{mark, Entry, Fits, Kind, Note, Rewrite, Wipe, MARKS, TIERS},
     AppendError, BlockDevice, Cursor, Log, Packed, Packer, Piece,
 };
-use serde::{Deserialize, Serialize};
+use fos_json::{FromJson, ToJson};
 
 /// Most bytes in one record of history, before packing.
 const RECORD: usize = 256 << 10;
@@ -38,7 +38,7 @@ pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 // Snapshots.
 
 /// A part of a snapshot after the first line, which is the state without these.
-#[derive(Serialize, Deserialize)]
+#[derive(ToJson, FromJson)]
 #[allow(clippy::large_enum_variant)] // There is only ever one.
 enum Part {
     F(String, File),
@@ -62,24 +62,23 @@ impl Dump {
     /// About `most` more bytes. `None` at the end.
     pub fn next(&mut self, most: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        // Turning these into JSON can't fail.
-        let mut line = |json: serde_json::Result<Vec<u8>>| {
-            out.extend_from_slice(&json.unwrap_or_default());
+        let mut line = |json: Vec<u8>| {
+            out.extend_from_slice(&json);
             out.push(b'\n');
             out.len() < most
         };
         if let Some(base) = self.base.take() {
-            line(serde_json::to_vec(&base));
+            line(fos_json::to_vec(&base));
         }
         for (path, file) in self.files.by_ref() {
             let part = Part::F(path, file);
-            if !line(serde_json::to_vec(&part)) {
+            if !line(fos_json::to_vec(&part)) {
                 return Some(out);
             }
         }
         for (name, view) in self.views.by_ref() {
             let part = Part::V(name, Rc::unwrap_or_clone(view));
-            if !line(serde_json::to_vec(&part)) {
+            if !line(fos_json::to_vec(&part)) {
                 return Some(out);
             }
         }
@@ -99,9 +98,9 @@ pub(crate) fn write_state(state: &State) -> Vec<u8> {
 /// The state in a snapshot. Older ones have everything in the first line.
 pub(crate) fn read_state(bytes: &[u8]) -> Option<State> {
     let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
-    let mut state: State = serde_json::from_slice(lines.next()?).ok()?;
+    let mut state: State = fos_json::from_slice(lines.next()?).ok()?;
     for l in lines {
-        match serde_json::from_slice(l).ok()? {
+        match fos_json::from_slice(l).ok()? {
             Part::F(path, file) => drop(state.files.insert(path, file)),
             Part::V(name, view) => drop(state.views.insert(name, Rc::new(view))),
         }
@@ -112,12 +111,12 @@ pub(crate) fn read_state(bytes: &[u8]) -> Option<State> {
 
 /// When a snapshot was made.
 fn time_of(snapshot: &[u8]) -> u64 {
-    #[derive(Deserialize)]
+    #[derive(FromJson)]
     struct When {
         now: u64,
     }
     let line = snapshot.split(|b| *b == b'\n').next().unwrap_or_default();
-    serde_json::from_slice::<When>(line).map_or(0, |w| w.now)
+    fos_json::from_slice::<When>(line).map_or(0, |w| w.now)
 }
 
 // Writing records.
@@ -251,7 +250,7 @@ impl Archive {
                 Some(Piece::Events { first, events }) => {
                     let through = log.history().through();
                     for (n, raw) in (first..).zip(events).filter(|(n, _)| *n > through) {
-                        let Ok(ev) = serde_json::from_slice::<Event>(&raw) else { continue };
+                        let Ok(ev) = fos_json::from_slice::<Event>(&raw) else { continue };
                         size += raw.len();
                         self.pack.add(n, &ev, &raw, None);
                     }
@@ -268,10 +267,6 @@ impl Archive {
         }
         Ok(Step::More)
     }
-}
-
-fn to_json(ev: &Event) -> Vec<u8> {
-    serde_json::to_vec(ev).unwrap_or_default()
 }
 
 /// Ticks in a row that will be one event.
@@ -382,7 +377,7 @@ impl Thin {
             let rest = &self.lines[self.done..];
             let line = &rest[..rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())];
             self.done += line.len() + 1;
-            let (Ok(ev), Some(state)) = (serde_json::from_slice::<Event>(line), &mut self.state) else {
+            let (Ok(ev), Some(state)) = (fos_json::from_slice::<Event>(line), &mut self.state) else {
                 self.broken = true;
                 return Ok(());
             };
@@ -407,7 +402,7 @@ impl Thin {
                 self.run = Some(run);
             } else {
                 self.end_run();
-                self.pack.add(first, &ev, &to_json(&ev), self.state.as_ref());
+                self.pack.add(first, &ev, &fos_json::to_vec(&ev), self.state.as_ref());
             }
             if let Some(s) = &mut self.state {
                 s.apply(&ev);
@@ -430,7 +425,7 @@ impl Thin {
         };
         let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave: 0, times: r.times };
         let ev = Event { at: r.at, by: r.by, cause: None, asker: None, screen: r.screen, body };
-        self.pack.add(r.first, &ev, &to_json(&ev), None);
+        self.pack.add(r.first, &ev, &fos_json::to_vec(&ev), None);
     }
 }
 
@@ -571,12 +566,12 @@ impl Erase {
             let mut n = e.first;
             let mut found = false;
             for line in raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-                let ev = serde_json::from_slice::<Event>(line).ok().map(|mut ev| (self.what.redact(n, &mut ev), ev));
+                let ev = fos_json::from_slice::<Event>(line).ok().map(|mut ev| (self.what.redact(n, &mut ev), ev));
                 n += ev.as_ref().map_or(1, |(_, ev)| ev.count());
                 match ev {
                     Some((true, ev)) => {
                         found = true;
-                        p.add(&to_json(&ev));
+                        p.add(&fos_json::to_vec(&ev));
                     }
                     _ => p.add(line),
                 }

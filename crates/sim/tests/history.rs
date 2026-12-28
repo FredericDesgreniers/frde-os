@@ -44,7 +44,7 @@ function view() { return {type: 'text', text: `${x}`} }";
 type Seen = BTreeMap<u64, String>;
 
 fn text(s: &State) -> String {
-    serde_json::to_string(s).unwrap()
+    fos_json::to_string(s)
 }
 
 fn open(disk: Mem, now: u64) -> Runtime<Mem> {
@@ -167,7 +167,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             }
             rt = open(disk, now);
             let is = rt.state().clone();
-            assert_eq!(is.files, serde_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
+            assert_eq!(is.files, fos_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
             let mut shown = false;
             for (n, right) in asked.iter().zip(right) {
                 // Where something is lost, the closest moment before it is shown.
@@ -229,7 +229,7 @@ fn undo_never_guesses_from_a_damaged_past() {
             rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             let turn = *rt.state().turns.keys().last().unwrap();
             let step = rt.pump(now).unwrap().into_iter().find(|s| s.kind == EffectKind::Model { turn }).unwrap();
-            let reply = serde_json::json!({"done": true, "commands": [
+            let reply = fos_json::json!({"done": true, "commands": [
                 {"do": "file.write", "path": path, "content": "the agent's"},
                 {"do": "app.set", "name": clock, "values": {"state.by": "the agent"}},
             ]});
@@ -414,8 +414,8 @@ fn old_event(n: u64) -> Event {
 fn old_disk() -> (State, SimDisk, Vec<u64>) {
     let mut state = State::default();
     (1..=300).for_each(|n| state.apply(&old_event(n)));
-    let snapshot = serde_json::to_vec(&state).unwrap();
-    let raw: Vec<_> = (301..=900).map(|n| serde_json::to_vec(&old_event(n)).unwrap()).collect();
+    let snapshot = fos_json::to_vec(&state);
+    let raw: Vec<_> = (301..=900).map(|n| fos_json::to_vec(&old_event(n))).collect();
     (301..=900).for_each(|n| state.apply(&old_event(n)));
     let (mut old, mut used) = (SimDisk::new(4096, 1), vec![]);
     for (at, block) in old::write(4096, &snapshot, 301, &raw) {
@@ -896,7 +896,7 @@ fn erasing_notes_what_is_written_meanwhile() {
     while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
         rt.pump(1000).unwrap();
     }
-    // Old records with the file are where the next ones go, as if the ring had gone round.
+    // An old record with the file is where a new one goes, as if the ring had gone round.
     let mut disk = rt.into_device();
     let mut log = Log::open(disk.clone()).ok().unwrap().log;
     let next = history::blocks(BLOCKS).unwrap().start + log.history_end(0).map_or(0, |e| e.end());
@@ -904,10 +904,11 @@ fn erasing_notes_what_is_written_meanwhile() {
     let mut all = vec![0; BLOCKS as usize * BLOCK];
     disk.read(0, &mut all).unwrap();
     let old = (0..all.len()).step_by(BLOCK).find(|at| has(&all[*at..])).unwrap();
-    let places: Vec<u64> = (0..12).map(|n| next + n * 20).collect();
-    for at in &places {
-        (0..2).for_each(|m| disk.write(at + m * BLOCKS / 2, &all[old..old + 20 * BLOCK]).unwrap());
-    }
+    let whole = (1..100).map(|n| &all[old..old + n * BLOCK]).find(|b| has(b)).unwrap();
+    let len = (whole.len() / BLOCK) as u64;
+    // After what is moved there once more at the start, and all of it inside the new one.
+    let place = next + len + 3;
+    (0..2).for_each(|m| disk.write(place + m * BLOCKS / 2, whole).unwrap());
     disk.flush().unwrap();
     let mut late = 0;
     for (steps, m) in (0..40).flat_map(|n| [(n, 0), (n, 1)]) {
@@ -916,7 +917,7 @@ fn erasing_notes_what_is_written_meanwhile() {
         if rt.state().erasing.is_empty() {
             break;
         }
-        rt.device().stuck = places.iter().map(|at| at + m * BLOCKS / 2).collect();
+        rt.device().stuck = vec![place + m * BLOCKS / 2];
         // Enough for a checkpoint, which moves what was live to history. One write fails.
         (0..25).for_each(|_| _ = write(&mut rt, "other", 30_000));
         for n in 0..3000 {
@@ -926,7 +927,8 @@ fn erasing_notes_what_is_written_meanwhile() {
             rt.pump(1100 + n).unwrap();
         }
         rt.device().stuck.clear();
-        let done = erase(&mut rt);
+        // Nobody looks at the past meanwhile, because that repairs what it reads.
+        let done = (0..300).any(|n| rt.pump(4100 + n).is_ok() && rt.state().erasing.is_empty());
         assert!(!done || !rt.device().holds(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
         late += !done as u32;
         let mut rt = Runtime::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
@@ -950,7 +952,7 @@ fn erasing_takes_what_an_agent_read() {
         user(&mut rt, write("other", "keep me"));
         user(&mut rt, Command::Prompt { text: "look".into() });
         let s = rt.pump(3000).unwrap().remove(0);
-        let reply = serde_json::json!({"done": !still_working, "commands": [
+        let reply = fos_json::json!({"done": !still_working, "commands": [
             {"do": "file.read", "path": "diary"}, {"do": "history.read", "ago": 0, "file": "diary"},
             {"do": "file.find", "text": "it"}, {"do": "file.read", "path": "other"}]});
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();

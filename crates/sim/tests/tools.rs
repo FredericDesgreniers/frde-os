@@ -4,7 +4,7 @@ mod cost;
 use cost::{used, worked};
 use fos_harness::*;
 use fos_sim::disk::SimDisk;
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 struct Desk {
     rt: Runtime<SimDisk>,
@@ -119,7 +119,7 @@ fn a_long_file_is_read_in_parts() {
             got += text;
             let Some((_, more)) = head.split_once("go on with ") else { break };
             assert!(cut == (path == "wide"), "{head}");
-            next = serde_json::from_str(&format!("{{{}}}", more.strip_suffix(") contains:").unwrap())).unwrap();
+            next = fos_json::from_str(&format!("{{{}}}", more.strip_suffix(") contains:").unwrap())).unwrap();
         }
         assert!(got == *whole, "{path}: {} of {}", got.len(), whole.len());
     }
@@ -367,7 +367,7 @@ fn the_web_keeps_no_words_of_a_file() {
         if known {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
         }
-        for mut left in [d.call.request.clone(), serde_json::to_value(d.rt.state()).unwrap()] {
+        for mut left in [d.call.request.clone(), fos_json::to_value(d.rt.state())] {
             // The chat keeps whom a message was for.
             left["chat"] = json!(null);
             assert!(!left.to_string().contains("xyzzy"), "{code}: {left}");
@@ -386,7 +386,7 @@ fn a_wrong_reply_is_not_quoted() {
         let told = d.call.request["results"].to_string();
         assert!(told.contains("the reply ") && told.len() < 300 && !told.contains("xyzzy"), "{told:.300}");
         d.step(json!([{"do": "file.erase", "path": "diary"}]));
-        assert!(!serde_json::to_string(d.rt.state()).unwrap().contains("xyzzy"), "{reply:.60}");
+        assert!(!fos_json::to_string(d.rt.state()).contains("xyzzy"), "{reply:.60}");
     }
 }
 
@@ -463,7 +463,7 @@ fn erasing_a_file_takes_every_quote_along() {
         }
         d.step(json!([{"do": "file.erase", "path": "part"}, {"do": "file.erase", "path": "apps/Hi.js"}]));
         assert!(!d.call.request.to_string().contains("xyzzy"), "{way}");
-        let left = serde_json::to_string(d.rt.state()).unwrap();
+        let left = fos_json::to_string(d.rt.state());
         assert!(!left.contains("xyzzy"), "{way}: {left}");
         for n in 0..4000 {
             d.rt.pump(1000 + n * 100).unwrap();
@@ -534,11 +534,11 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     ways.push((save.clone(), Some(page(200))));
     // These make commands of the answer, which are refused or ask again.
     for makes in ["os({do: 'file.delete', path: e.body})", "os({do: e.body})", "if (e.tag == 't') os({do: 'web.request', tag: 'u', url: 'https://a.b/?q=' + e.body.slice(0, 7)})"] {
-        let app = serde_json::from_str(&app.to_string().replace("state.n++", makes)).unwrap();
+        let app = fos_json::from_str(&app.to_string().replace("state.n++", makes)).unwrap();
         ways.push((app, Some(page(404))));
     }
     // This one keeps the answer, so what came before the erase stays in it.
-    let keeps = serde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
+    let keeps = fos_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
     // Names that look different where they're used, in code between single quotes too.
     let names = ["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js", "apps/mum's.js", "apps/mum's/diary.js"];
@@ -617,7 +617,7 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
                         erase(&mut d, &mut asked, true);
                         // The chat is kept, with why a message didn't get there.
                         let chat = matches!((answer, commands == send), (Some(EffectResult::Failed(_)), true));
-                        let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), serde_json::to_value(d.rt.state()).unwrap()];
+                        let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), fos_json::to_value(d.rt.state())];
                         left[0][0]["chat"].take();
                         left[1]["chat"].take();
                         assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
@@ -664,7 +664,7 @@ fn code_may_have_words_of_deleted_files() {
                 d.step(json!([{"do": "app.try", "code": code}, {"do": "run", "code": code}]));
                 user(&mut d, Command::FileErase { path: name.into() });
                 d.step(json!([{"do": "file.list"}]));
-                let left = [d.call.request.to_string(), serde_json::to_string(d.rt.state()).unwrap()];
+                let left = [d.call.request.to_string(), fos_json::to_string(d.rt.state())];
                 assert!(!left.iter().any(|l| l.contains("xyzzy")), "{code}, {deleted}: {left:?}");
             }
         }
@@ -687,7 +687,7 @@ fn code_may_have_words_of_files_that_were_shown() {
         d.step(json!([{"do": "view.save", "name": "A", "code": app}]));
         assert!(d.give(command.clone()).contains("xyzzy") || command["do"] != "run", "{command}");
         d.step(json!([{"do": "file.erase", "path": "diary"}]));
-        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        let mut state = fos_json::to_value(d.rt.state());
         // An app keeps what it stopped with.
         state["views"].take();
         for l in [d.call.request["results"].to_string(), state["turns"].to_string()] {
@@ -712,7 +712,7 @@ fn code_may_have_words_that_apps_showed() {
         assert!(d.call.request.to_string().contains("xyzzy"), "{shows}");
         assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
         d.step(json!([{"do": "file.erase", "path": "diary"}]));
-        let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+        let turns = fos_json::to_string(&d.rt.state().turns);
         assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{shows}: {turns}");
     }
 }
@@ -736,7 +736,7 @@ fn code_may_have_words_of_requests_in_doubt() {
     assert!(d.call.request["unsettled"].to_string().contains("xyzzy"), "{}", d.call.request);
     assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
     d.step(json!([{"do": "file.erase", "path": "diary"}]));
-    let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+    let turns = fos_json::to_string(&d.rt.state().turns);
     assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{turns}");
 }
 
@@ -750,7 +750,7 @@ fn what_apps_say_may_have_words_of_files() {
         d.step(json!([command]));
         assert!(d.call.request["results"].to_string().contains("xyzzy"), "{command}: {}", d.call.request["results"]);
         d.step(json!([{"do": "file.erase", "path": "diary"}]));
-        let turns = serde_json::to_string(&d.rt.state().turns).unwrap();
+        let turns = fos_json::to_string(&d.rt.state().turns);
         assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{command}: {turns}");
     }
 }
@@ -777,7 +777,7 @@ fn errors_of_the_service_leave_with_the_file() {
                 break;
             }
         }
-        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        let mut state = fos_json::to_value(d.rt.state());
         assert_eq!(state["chat"].take().to_string().contains("xyzzy"), !before && gives_up);
         assert!(!gives_up || state["signals"].to_string().contains("A request to the agent failed."), "{state}");
         if !before {
@@ -790,7 +790,7 @@ fn errors_of_the_service_leave_with_the_file() {
                 assert!(!s.request.to_string().contains("xyzzy"));
             }
         }
-        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        let mut state = fos_json::to_value(d.rt.state());
         // The chat is kept.
         state["chat"].take();
         assert!(!state.to_string().contains("xyzzy"), "{before}: {state}");
@@ -870,7 +870,7 @@ fn no_step_takes_forever() {
         ("a nested command in an app", vec![json!({"do": "app.try", "code": "var o = Array(60000).fill(0); for (let i = 0; i < 38; i++) o = {code: 'x'.repeat(241), a: o}; const p = {do: 'x', l: o}; function tick() { os(p) } function view() { return ['x'] }", "inputs": vec![json!({"ticks": 20}); 60]}); 32]),
         ("texts in lists", vec![json!({"do": "app.try", "code": "const c = ['İ'.repeat(500000)]; function tick() { for (let i = 0; i < 40; i++) 'a'.localeCompare(c) } function view() { return ['x'] }", "inputs": [{"ticks": 2000}]}); 32]),
         ("long paths", vec![json!({"do": "run", "code": "const k = '.'.repeat(1000000); const c = {do: 'app.set', name: 'Slow', values: {[k]: 1}}; for (let i = 0; i < 20; i++) os(c)"}); 32]),
-        ("a very long path", vec![json!({"do": "app.set", "name": "Slow", "values": {".".repeat(1_900_000): 1}})]),
+        ("a very long path", vec![json!({"do": "app.set", "name": "Slow", "values": {(".".repeat(1_900_000)): 1}})]),
         ("many paths", vec![json!({"do": "run", "code": "const p = '.'.repeat(990), v = {}; for (let i = 0; i < 900; i++) v[i + p] = 1; const c = {do: 'app.set', name: 'Slow', values: v}; for (let i = 0; i < 18; i++) os(c)"}); 32]),
         ("many small lists", vec![json!({"do": "file.list", "l": vec![json!([0]); 450_000]})]),
         ("many inputs", vec![json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 600_000]})]),
@@ -903,7 +903,7 @@ fn an_error_is_short() {
     let said = d.give(json!({"do": long}));
     assert!(said.contains("unknown variant") && said.len() < 3000, "{} bytes", said.len());
     let gives = "const k = 'x'.repeat(190000); function key() { for (let i = 0; i < 20; i++) os({do: k}) } function view() { return ['x'] }";
-    let trial = |n: usize| serde_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
+    let trial = |n: usize| fos_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
     let most = used(|| {
         let Outcome::Rejected(why) = d.rt.submit(2000, Actor::User, trial(60)).unwrap() else { panic!("it told all of it") };
         assert!(why.contains("give fewer inputs") && why.len() < 400_000, "{} bytes", why.len());
@@ -925,7 +925,7 @@ fn crowded_answers_are_small() {
     for (command, says) in [
         (json!({"do": "file.list", "l": vec![json!({"": 0}); 200_000]}), "too many parts"),
         (json!({"do": "file.list", "l": vec![json!([0]); 200_000]}), "too many parts"),
-        (json!({"do": "app.set", "name": "S", "values": {".".repeat(1_900_000): 1}}), "too long for a place"),
+        (json!({"do": "app.set", "name": "S", "values": {(".".repeat(1_900_000)): 1}}), "too long for a place"),
         (empty, "at most 60 inputs"),
         (json!({"do": "theme.set", "name": "dark", "l": nested}), "dark"),
     ] {
@@ -1033,7 +1033,7 @@ fn busy_apps_hold_nobody_up() {
     let (mut waits, mut busy, mut asked) = (vec![], 0, None);
     // Nobody answers this one, so it has to be given up, and tried again.
     let web = json!({"do": "web.request", "url": "https://x.test/"});
-    d.rt.submit(now, Actor::User, serde_json::from_value(web).unwrap()).unwrap();
+    d.rt.submit(now, Actor::User, fos_json::from_value(web).unwrap()).unwrap();
     let (mut started, mut ended_after) = (None, None);
     for n in 0..30 {
         now += 12_000;
@@ -1232,7 +1232,7 @@ fn apps_that_come_back_hold_nobody_up() {
         for n in 0..9 {
             now += 2000;
             for event in [without, with] {
-                let done = d.timed(|rt| rt.submit(now, Actor::User, serde_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());
+                let done = d.timed(|rt| rt.submit(now, Actor::User, fos_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
             }
             assert!(d.rt.state().views.len() > 28);
@@ -1419,10 +1419,10 @@ fn a_draft_imports_the_same_files() {
 #[test]
 fn old_results_are_still_read() {
     let old = json!({"prompt": "p", "steps": 1, "feedback": ["a contains:\nx"]});
-    let t: Turn = serde_json::from_value(old).unwrap();
+    let t: Turn = fos_json::from_value(old).unwrap();
     assert_eq!((t.feedback[0].text.as_str(), t.feedback[0].did.as_str(), t.gone), ("a contains:\nx", "", 0));
-    let now: Turn = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    let now: Turn = fos_json::from_value(fos_json::to_value(&t)).unwrap();
     assert_eq!(now, t);
     let event = r#"{"at": 1, "by": {"agent": {"turn": 1}}, "event": "turn_feedback", "turn": 1, "text": "x"}"#;
-    assert!(serde_json::from_str::<Event>(event).is_ok());
+    assert!(fos_json::from_str::<Event>(event).is_ok());
 }

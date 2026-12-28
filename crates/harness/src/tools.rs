@@ -19,7 +19,7 @@ use alloc::{
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write;
 use fos_app::{App, Did, Host, Input, Start};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// Bytes of a text to give at once.
 pub const PAGE: usize = 16 << 10;

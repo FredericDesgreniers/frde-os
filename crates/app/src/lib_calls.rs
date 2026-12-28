@@ -2,7 +2,7 @@
 use crate::keep::Fields;
 use crate::run::{number, Cell, Machine, Res, Text, Value, MAX_LIST, MAX_STR};
 use alloc::{format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
-use serde_json::Value as Json;
+use fos_json::Value as Json;
 
 /// Full names. The part before the dot is the group.
 const NATIVES: &[&str] = &[
@@ -334,7 +334,7 @@ impl Machine<'_> {
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len())?;
-                match serde_json::from_str::<Json>(&s) {
+                match fos_json::from_str::<Json>(&s) {
                     Ok(j) => self.value_of(&j)?,
                     Err(e) => return self.throw(&format!("that isn't JSON: {e}")),
                 }

@@ -1,0 +1,7 @@
+[package]
+name = "fos-json"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fos-json-derive.workspace = true
