@@ -40,7 +40,7 @@ fn tasks() -> Vec<Task> {
         task("delete old.txt", vec![file("old.txt", "junk"), file("keep.txt", "important")], |a| {
             a.state.files.keys().eq(["keep.txt"])
         }),
-        task("it's too dark, use the light theme", vec![], |a| a.state.theme == "light"),
+        task("it's too bright, use the dark theme", vec![], |a| a.state.theme == "dark"),
         task("tell Sam I'll be 10 minutes late", vec![], |a| {
             matches!(&a.sent[..], [(to, body)] if to.contains("Sam") && (body.contains("10") || body.contains("ten")))
         }),

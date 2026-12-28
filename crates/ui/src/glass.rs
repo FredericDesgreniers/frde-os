@@ -304,6 +304,56 @@ impl Canvas<'_> {
 
 type Spot = (i32, i32);
 
+impl Canvas<'_> {
+    /// A sun that turns into a moon: its rays draw in while it grows, and then a shadow comes
+    /// over it. `night` goes up to 256.
+    pub fn sky(&mut self, (x, y): (i32, i32), night: i32, color: u32) {
+        // In sixteenths of a pixel. At both ends it looks like our icons.
+        const HALF: i32 = 13;
+        const BITE: i32 = 85;
+        let part = |from: i32, to: i32, of: i32| from + (to - from) * of / 256;
+        let radius = part(53, 118, night);
+        // Where the shadow is, up and to the right.
+        let off = part(180, 60, night);
+        let shade = (off, -off);
+        // The two places where its edge cuts that of the moon, if it's there yet.
+        let far = length(off, off);
+        let along = (far * far + radius * radius - BITE * BITE) / (2 * far);
+        let aside = radius * radius - along * along;
+        let tips = (aside > 0).then(|| {
+            let (a, b) = (along * 181 / 256, (aside as u32).isqrt() as i32 * 181 / 256);
+            [(a + b, b - a), (a - b, -a - b)]
+        });
+        // They are gone before it has grown to where they were.
+        let left = (256 - 2 * night).max(0);
+        let rays: Vec<(Spot, Spot)> = (0..if left > 0 { 8 } else { 0 }).map(|i| {
+            let angle = i * 0x2000 + night * 64;
+            let at = |r: i32| (wave(angle + 0x4000) * r / 256, wave(angle) * r / 256);
+            (at(107), at(part(107, 133, left)))
+        }).collect();
+        let n = self.scale();
+        let (x, y) = (x * n, y * n);
+        for py in -11 * n..11 * n {
+            for px in -11 * n..11 * n {
+                let p = ((px * 16 + 8) / n, (py * 16 + 8) / n);
+                // Each edge counts only where the other one leaves it, and between them there are the tips.
+                let on = |(x, y): Spot, from: Spot, r: i32| {
+                    let far = length(x - from.0, y - from.1).max(1);
+                    (from.0 + (x - from.0) * r / far, from.1 + (y - from.1) * r / far, (far - r).abs())
+                };
+                let (rim, edge) = (on(p, (0, 0), radius), on(p, shade, BITE));
+                let rim = (length(rim.0 - shade.0, rim.1 - shade.1) >= BITE).then_some(rim.2);
+                let edge = (length(edge.0, edge.1) <= radius).then_some(edge.2);
+                let tips = tips.iter().flatten().map(|t| length(p.0 - t.0, p.1 - t.1));
+                let near = tips.chain(rim).chain(edge).min().unwrap_or(1 << 12);
+                let covered = |near: i32, half: i32| ((half - near) * 16 * n + 128).clamp(0, 256);
+                let ray = rays.iter().map(|(a, b)| from_line(p, *a, *b)).min().map_or(0, |near| covered(near, HALF * left / 256));
+                self.blend(x + px, y + py, color, covered(near, HALF).max(ray) as u32);
+            }
+        }
+    }
+}
+
 /// The f of the mark, from its foot to where it meets the ring.
 const F: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
 
