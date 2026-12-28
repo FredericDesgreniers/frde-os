@@ -126,8 +126,8 @@ fn any_window_and_any_key_works() {
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
     p.run(80);
-    // Where the link is in a window of 1280 by 800.
-    p.event(Event::Click(535, 685), b"").unwrap();
+    let link = p.m().words().iter().find(|w| w.text == "openrouter.ai").map(|w| w.rect).expect("the link is on the screen");
+    p.event(Event::Click(link.x + link.w / 2, link.y + link.h / 2), b"").unwrap();
     p.run(1);
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
