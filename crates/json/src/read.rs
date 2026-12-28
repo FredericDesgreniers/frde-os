@@ -1,6 +1,6 @@
 use crate::{number::N, write::special, Error, Map, Number, Result, Value};
 use alloc::{
-    borrow::Cow,
+    borrow::{Cow, ToOwned},
     boxed::Box,
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -95,6 +95,24 @@ pub fn set<T: FromJson, S: Source>(field: &mut Option<T>, name: &str, from: S) -
     once(field.is_none(), name)?;
     *field = Some(T::read(from)?);
     Ok(true)
+}
+
+/// `{"name": content}` of an enum that has those two next to each other.
+pub fn beside(from: impl Source, tag: &str, content: &str) -> Result<Value> {
+    let mut all = from.object("a map")?;
+    let (mut name, mut inside) = (None, None);
+    while let Some(key) = all.key()? {
+        match key.as_ref() {
+            key if key == tag => set(&mut name, tag, all.value())?,
+            key if key == content => set(&mut inside, content, all.value())?,
+            _ => all.value().skip().map(|()| true)?,
+        };
+    }
+    match (name.ok_or_else(|| Error::new(format!("missing field `{tag}`")))?, inside) {
+        (Value::String(name), Some(v)) => Ok(Value::Object(Map::from_pairs([(name, v)].into()))),
+        (Value::String(name), None) => Ok(Value::String(name)),
+        (other, _) => wrong(&other, "a string"),
+    }
 }
 
 /// Names for an error.
@@ -724,15 +742,35 @@ fn one<T: FromJson, L: List>(l: &mut L, i: usize, n: usize) -> Result<T> {
 fn end<L: List>(l: &mut L, n: usize) -> Result<()> {
     if l.next()?.is_some() { Err(Error::new(format!("invalid length, expected {n}"))) } else { Ok(()) }
 }
-impl<T: FromJson + Copy + Default, const N: usize> FromJson for [T; N] {
+impl<T: FromJson, const N: usize> FromJson for [T; N] {
     fn read<S: Source>(from: S) -> Result<[T; N]> {
         let mut l = from.list("an array")?;
-        let mut all = [T::default(); N];
-        for (i, v) in all.iter_mut().enumerate() {
-            *v = one(&mut l, i, N)?;
+        let mut all = Vec::with_capacity(N);
+        while all.len() < N {
+            all.push(one(&mut l, all.len(), N)?);
         }
         end(&mut l, N)?;
-        Ok(all)
+        all.try_into().map_err(|_| Error::new("not an array"))
+    }
+}
+impl FromJson for () {
+    fn read<S: Source>(from: S) -> Result<()> {
+        from.or_null()?.map_or(Ok(()), |v| wrong(&v.value()?, "unit"))
+    }
+}
+impl FromJson for char {
+    fn read<S: Source>(from: S) -> Result<char> {
+        let text = from.text("a character")?;
+        let mut all = text.as_ref().chars();
+        match (all.next(), all.next()) {
+            (Some(c), None) => Ok(c),
+            _ => Err(Error::new(format!("invalid value: string {:?}, expected a character", text.as_ref()))),
+        }
+    }
+}
+impl<T: ToOwned<Owned: FromJson> + ?Sized> FromJson for Cow<'_, T> {
+    fn read<S: Source>(from: S) -> Result<Self> {
+        T::Owned::read(from).map(Cow::Owned)
     }
 }
 macro_rules! tuple {
@@ -747,9 +785,14 @@ macro_rules! tuple {
         }
     };
 }
+tuple!(1 A 0);
 tuple!(2 A 0 B 1);
 tuple!(3 A 0 B 1 C 2);
 tuple!(4 A 0 B 1 C 2 D 3);
+tuple!(5 A 0 B 1 C 2 D 3 E 4);
+tuple!(6 A 0 B 1 C 2 D 3 E 4 F 5);
+tuple!(7 A 0 B 1 C 2 D 3 E 4 F 5 G 6);
+tuple!(8 A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 
 /// Something that the key of an object can stand for.
 pub trait FromKey: Sized {
@@ -761,6 +804,19 @@ impl FromKey for String {
     }
 }
 
+impl FromFields for Map {
+    type Partial = Map;
+    fn start<S: Source>(_: &S) -> Result<Map> {
+        Ok(Map::new())
+    }
+    fn take<O: Object>(p: &mut Map, key: &str, from: &mut O) -> Result<bool> {
+        p.insert(key.into(), from.value().value()?);
+        Ok(true)
+    }
+    fn done(p: Map) -> Result<Map> {
+        Ok(p)
+    }
+}
 impl FromJson for Map {
     fn read<S: Source>(from: S) -> Result<Map> {
         let wanted = "a map";
