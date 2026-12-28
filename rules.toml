@@ -442,6 +442,6 @@ test = "crates/sim/tests/screen.rs random_input_a"
 [[rule]]
 rule = "A number in a chart is cut before it runs off the side"
 file = "crates/ui/src/arrange.rs"
-code = "width > r.w << 6"
+code = "width + dots > r.w << 6 && text.pop().is_some()"
 without = "false"
-test = "crates/sim/tests/screen.rs fuzz_trees_c"
+test = "crates/sim/tests/screen.rs a_long_number_in_a_chart_is_cut"

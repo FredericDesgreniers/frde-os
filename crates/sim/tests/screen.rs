@@ -31,6 +31,13 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus);
+        let mut points = 0;
+        for op in &scene.ops {
+            if let Op::Group { ops, .. } = op {
+                points += ops.iter().map(|o| if let Op::Shape { outlines, .. } = o { outlines.iter().map(Vec::len).sum() } else { 0 }).sum::<usize>();
+            }
+        }
+        assert!(points <= 45 * MAX_POINTS, "seed {seed}: {points} points to draw");
         for h in &scene.hits {
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
             assert!(area.w < 60 || h.rect.x + h.rect.w <= area.w, "seed {seed}: control off the side");
@@ -56,6 +63,32 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
 #[test] fn fuzz_trees_a() { fuzz_trees(0..2500) }
 #[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
 #[test] fn fuzz_trees_c() { fuzz_trees(5000..7500) }
+
+/// The start of a number still says something, unlike one that is gone or off the side.
+#[test]
+fn a_long_number_in_a_chart_is_cut() {
+    let state = State::default();
+    let chart = serde_json::json!({"type": "chart", "label": "Sum", "points": [{"label": "A", "value": 1234567890123456789i64}]});
+    let node: Node = serde_json::from_value(chart).unwrap();
+    let scene = layout(&node, 130, &mut Fonts::new(), &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+    let number = scene.ops.iter().find_map(|o| match o {
+        Op::Text { rect, text, .. } if text.starts_with("12") => Some((rect, text)),
+        _ => None,
+    });
+    let (rect, text) = number.expect("it shows");
+    assert!(text.ends_with('…') && rect.x + rect.w <= 130, "{text} in {rect:?}");
+}
+
+/// A few letters could otherwise ask for more memory than there is.
+#[test]
+fn arcs_are_counted() {
+    let arcs = |n: usize| serde_json::json!({"type": "canvas", "width": 800, "height": 800, "shapes": vec![serde_json::json!({"arc": [400, 400, 4000, 0, 360], "width": 400}); n]});
+    let check = |v: serde_json::Value| serde_json::from_value::<Node>(v).unwrap().validate(&mut |_| Ok(()));
+    assert_eq!(check(arcs(100)), Ok(()));
+    assert!(check(arcs(4000)).unwrap_err().0.contains("points together"));
+    // Also not a few in each of many.
+    assert!(check(serde_json::json!({"type": "box", "children": vec![arcs(50); 10]})).is_err());
+}
 
 /// Raw junk from a model must be rejected or handled, never crash.
 #[test]
