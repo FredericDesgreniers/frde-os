@@ -145,9 +145,9 @@ fn fuzz_replies() {
     assert!(installed > 10, "only {installed} extensions were installed");
 }
 
-/// In three parts at once, because it takes long.
+/// In six parts at once, because it takes long.
 fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
-    let part = (seeds.end - seeds.start).div_ceil(3);
+    let part = (seeds.end - seeds.start).div_ceil(6);
     let (mut partial, mut past, mut moved) = (0, 0, 0);
     std::thread::scope(|s| {
         let from = seeds.clone().step_by(part as usize);
