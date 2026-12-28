@@ -450,6 +450,16 @@ impl State {
 
     /// `first` is the number of the event, or of the first tick in it.
     fn note(&mut self, ev: &Event, first: u64) {
+        // What an app watches can change several times a second, and would leave room for nothing else.
+        let watches = |id: &u64| self.effects.get(id).is_some_and(|e| e.kind.watches());
+        if match &ev.body {
+            Body::EffectRequested { effect, .. } => effect.watches(),
+            Body::EffectStarted { id } | Body::EffectRetry { id, .. } | Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => watches(id),
+            Body::AppRan { input: Input::Event(e), .. } => e["watch"] == true,
+            _ => false,
+        } {
+            return;
+        }
         self.diary.extend(diary::told(ev));
         while self.diary.len() > DIARY_KEPT {
             self.diary.pop_front();
@@ -746,6 +756,10 @@ impl State {
                 self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
                 self.signal(json!({"type": "open", "name": name}));
             }
+            Body::Noticed { text } => self.say(Chat::System, match &ev.by {
+                Actor::View { name } | Actor::Press { view: name } => format!("{name}: {text}"),
+                _ => text.clone(),
+            }),
             Body::ViewClosed => {
                 self.screens.insert(ev.screen, Screen { open: None, opened_at: self.events });
             }
@@ -1190,6 +1204,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::AppChanged { name, changes } => format!("{name} was set{}", changed(changes)),
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),
         Body::AppRestarted { name, .. } => format!("{name} started again"),
+        Body::Noticed { text } => format!("said: {}", clip(text)),
         Body::ViewClosed => "view closed".to_string(),
         Body::ScreenOpened => "screen opened".to_string(),
         Body::ScreenClosed => "screen closed".to_string(),

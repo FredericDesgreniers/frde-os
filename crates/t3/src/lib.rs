@@ -41,10 +41,11 @@ const CALL_MS: u64 = 40_000;
 const UNWATCHED_MS: u64 = 90_000;
 /// Conversations to follow at once.
 const MAX_OPEN: usize = 4;
-/// Most of a conversation that one answer holds, in bytes. An app can keep twice this.
-const MAX_WINDOW: usize = 44 << 10;
+/// Most of a conversation that one answer holds, in bytes. An app can keep
+/// 128 KiB: this and what it grows by, the list, one page more, and what someone types.
+const MAX_WINDOW: usize = 36 << 10;
 /// Threads in the list. The rest can be searched for.
-const MAX_ROWS: usize = 120;
+const MAX_ROWS: usize = 80;
 /// Settled threads in the list.
 const MAX_SETTLED: usize = 30;
 
@@ -105,8 +106,9 @@ struct Call {
 enum Reading {
     Done(Value),
     Item { from: usize },
-    Changes,
-    Turn,
+    /// What isn't committed, or what one turn did: of all files, or of one.
+    Changes { file: Option<String> },
+    Turn { file: Option<String> },
     Found,
     Branches,
     /// Not a call, but a page that has to be fetched: what came before this item.

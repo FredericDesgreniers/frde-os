@@ -362,6 +362,9 @@ fn why(exit: &Value) -> String {
     clip(detail.filter(|s| !s.trim().is_empty()).unwrap_or("T3 Code said no, without a reason"), 500)
 }
 
+/// All models together, in bytes.
+const MAX_MODELS: usize = 24 << 10;
+
 /// The models that can be chosen, from everything that a server says about itself.
 fn models(config: &Value) -> Value {
     let option = |o: &Value| {
@@ -381,6 +384,14 @@ fn models(config: &Value) -> Value {
         }).collect();
         json!({"instance": word(&p["instanceId"]), "name": clip(p["displayName"].as_str().unwrap_or(text(&p["instanceId"])), 60), "models": models})
     }).collect();
+    // Some have hundreds of models. The list of who there is matters more than all of those.
+    let mut instances: Vec<Value> = instances;
+    for most in [20, 10, 4, 0] {
+        if instances.iter().map(|i| i.to_string().len()).sum::<usize>() <= MAX_MODELS {
+            break;
+        }
+        instances.iter_mut().filter_map(|i| i["models"].as_array_mut()).for_each(|m| m.truncate(most));
+    }
     let usual = &config["settings"]["defaultModelSelection"];
     json!({"access": word(&config["settings"]["defaultRuntimeMode"]), "model": if usual.is_null() { Value::Null } else { rows::model(usual) }, "agents": instances})
 }

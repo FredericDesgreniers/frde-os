@@ -70,6 +70,8 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::ViewSaved { name, .. } => format!("Saved the screen {name}"),
         Body::ViewDeleted { name } => format!("Deleted the screen {name}"),
         Body::AppRan { input: Input::Tick, .. } => return None,
+        Body::AppRan { input: Input::Event(e), .. } if e["watch"] == true => return None,
+        Body::Noticed { text } => format!("Said: {}", clip(text)),
         Body::AppRan { input, changes, .. } => format!("{}{}", upper(&clip(&input.describe())), changed(changes)),
         Body::AppChanged { name, changes } => format!("Set {name}{}", changed(changes)),
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),

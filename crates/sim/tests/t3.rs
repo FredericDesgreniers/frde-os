@@ -1,7 +1,10 @@
 //! Threads of T3 Code, from its server to whoever looks at them: with
 //! connections that break, power cuts, and servers that send nonsense.
-use fos_sim::{t3::T3, Rng};
+use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
+use fos_sim::{disk::SimDisk, photo::snap, t3::T3, Rng, EXTENSIONS};
 use fos_t3::{Ask, Bridge};
+use fos_shell::Shell;
+use fos_ui::{Fonts, Node};
 use serde_json::{json, Value};
 
 const THREAD: &str = "a1f00000-0000-4000-8000-000000000001";
@@ -312,7 +315,10 @@ fn a_thread_from_start_to_end() {
     assert!(kept.items.last().unwrap()["waits"].is_null() && kept.head["run"]["id"].as_str().unwrap().ends_with(":2"), "{kept:?}");
 
     let changes = w.good(&get(&format!("{address}/changes")));
-    assert!(changes["changes"].as_array().unwrap().len() == 1 && changes["changes"][0]["diff"].as_str().unwrap().contains("+new"));
+    assert!(changes["changes"].as_array().unwrap().len() == 1 && changes["changes"][0]["files"][0]["diff"].as_str().unwrap().contains("+new"));
+    assert_eq!(changes["changes"][0]["files"][0]["path"], "login.ts");
+    let one = w.good(&get(&format!("{address}/changes?file=other.ts")));
+    assert_eq!(one["changes"][0]["files"], json!([]));
     let found = w.good(&get("t3://search?q=cart"));
     assert_eq!((&found["found"][0]["id"], &found["found"][0]["title"]), (&json!(id), &json!("Make a cart")));
     let tool = w.t3.item(&id, json!({"type": "command_execution", "input": "cargo test", "output": "ok ".repeat(40_000), "exitCode": 0}));
@@ -479,4 +485,189 @@ fn spoil(v: &mut Value, rng: &mut Rng, huge: &str) {
             _ => json!(""),
         },
     }
+}
+
+/// The system with Threads on it, whose questions go to the bridge as the host's do.
+struct Desk {
+    w: World,
+    rt: Runtime<SimDisk>,
+    /// What it asked and has no answer to yet.
+    waits: Vec<(u64, Ask, u64)>,
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let disk = Runtime::format(SimDisk::new(8192, 1), 1).unwrap();
+        let mut d = Desk { w: World::new(), rt: Runtime::open(disk, 0, EXTENSIONS).ok().unwrap().0, waits: vec![] };
+        d.w.now = 1_798_380_000_000;
+        d.rt.network(d.w.now, Some("10.0.0.7".into())).unwrap();
+        d.tell(json!({"do": "app.install", "name": "Threads"}));
+        d.tell(json!({"do": "view.open", "name": "Threads"}));
+        d.pass(1000);
+        d
+    }
+    fn tell(&mut self, c: Value) {
+        let done = self.rt.submit(self.w.now, Actor::User, serde_json::from_value(c.clone()).unwrap()).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{c}: {done:?}");
+    }
+    fn pass(&mut self, ms: u64) {
+        let end = self.w.now + ms;
+        while self.w.now < end {
+            self.w.settle();
+            for s in self.rt.pump(self.w.now).unwrap() {
+                let EffectKind::Web(web) = &s.kind else { panic!("{:?}", s.kind) };
+                let ask = Ask { method: web.method.clone(), url: web.url.clone(), body: web.body.clone(), watch: web.watch };
+                let ticket = self.w.bridge.ask(self.w.now, &ask);
+                self.waits.push((s.id, ask, ticket));
+            }
+            self.w.settle();
+            for (id, ask, ticket) in core::mem::take(&mut self.waits) {
+                match self.w.bridge.answer(self.w.now, ticket) {
+                    Some((204, _)) if ask.watch => {
+                        let ticket = self.w.bridge.ask(self.w.now, &ask);
+                        self.waits.push((id, ask, ticket));
+                    }
+                    Some((status, body)) => self.rt.effect_done(self.w.now, id, EffectResult::Answer { status, body, truncated: false }).unwrap(),
+                    None => self.waits.push((id, ask, ticket)),
+                }
+            }
+            self.w.now += 50;
+        }
+        assert_eq!(self.rt.state().views["Threads"].error, None);
+    }
+    fn tree(&self) -> Node {
+        let v = &self.rt.state().views["Threads"];
+        let live = Live(self.rt.state(), self.w.now);
+        let tree = fos_app::Program::new(&v.code, v.born, &live).unwrap().view(&v.vars, &live).unwrap();
+        tree.validate(&mut |_| Ok(())).unwrap();
+        tree
+    }
+    fn shows(&self) -> String {
+        serde_json::to_string(&self.tree()).unwrap()
+    }
+    /// Press the first button that says this, with what is typed.
+    fn press(&mut self, label: &str, form: Value) {
+        let all = fos_app::buttons(&self.tree());
+        let (name, action) = all.iter().find(|(l, _)| l.contains(label)).unwrap_or_else(|| panic!("no {label} in {all:?}"));
+        let n = action["n"].clone();
+        self.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": n, "form": form}));
+        self.pass(500);
+    }
+    fn chat(&self) -> Vec<&str> {
+        self.rt.state().chat.iter().map(|c| c.text.as_str()).collect()
+    }
+    fn state(&self) -> &Value {
+        &self.rt.state().views["Threads"].vars["state"]
+    }
+}
+
+/// All that someone does in a day, from the screen to T3 Code and back.
+#[test]
+fn a_day_of_work() {
+    let mut d = Desk::new();
+    assert!(d.shows().contains("New thread"), "{}", d.shows());
+    // A new thread, with what is usual.
+    d.press("New thread", json!({}));
+    d.press("Start", json!({"text": "Fix the login\nand test it"}));
+    d.pass(1000);
+    let id = d.state()["on"]["id"].as_str().expect("it opened").to_string();
+    assert!(d.shows().contains("and test it") && d.w.t3.threads.contains_key(&id), "{}", d.shows());
+    // Words arrive as they are said, and only the new ones are kept in the log.
+    let item = d.w.t3.item(&id, json!({"type": "assistant_message", "text": "", "streaming": true}));
+    for n in 0..20 {
+        d.w.t3.says(&id, Some(&item), &format!("part {n} "));
+        d.pass(300);
+    }
+    assert!(d.shows().contains("part 0 part 1") && d.shows().contains("part 19"), "{}", d.shows());
+    // Work is one line, and more when someone asks.
+    d.w.t3.item(&id, json!({"type": "command_execution", "input": "cargo test", "output": "all ```fine", "exitCode": 0}));
+    d.w.t3.item(&id, json!({"type": "assistant_message", "text": "Done with **that**."}));
+    d.pass(500);
+    assert!(d.shows().contains("Ran 1 command") && !d.shows().contains("cargo test"));
+    d.press("Ran 1 command", json!({"text": "half a "}));
+    d.press("Ran cargo test", json!({"text": "half a thought"}));
+    assert!(d.shows().contains("all '''fine") && d.shows().contains("half a thought"), "{}", d.shows());
+    // It asks something.
+    d.w.t3.asks(&id, true);
+    d.pass(500);
+    d.press("Blue", json!({}));
+    d.press("Answer", json!({}));
+    assert_eq!(d.w.t3.answers.len(), 1);
+    // More work, and changes to look at.
+    d.press("Send", json!({"text": "Also the logout"}));
+    assert!(d.w.t3.messages.iter().any(|(_, m)| m == "Also the logout") && d.state()["drafts"] == json!({}), "{}", d.state());
+    d.press("Changes", json!({}));
+    assert!(d.shows().contains("login.ts") && d.shows().contains("+new"), "{}", d.shows());
+    d.press("Back", json!({}));
+    // Elsewhere, it's said when it's done. Here it isn't, because it shows.
+    let before = d.chat().len();
+    d.w.t3.end(&id, "completed");
+    d.pass(500);
+    assert_eq!(d.chat().len(), before);
+    d.press("Send", json!({"text": "One more thing"}));
+    d.tell(json!({"do": "view.close"}));
+    d.pass(60_000);
+    d.w.t3.end(&id, "completed");
+    d.pass(500);
+    assert!(d.chat().last().unwrap().ends_with("is done."), "{:?}", d.chat());
+    assert!(d.waits.iter().all(|w| w.1.url.starts_with("t3://threads?")), "nobody looks at the conversation: {:?}", d.waits);
+}
+
+/// Pictures of it, to judge how it looks: PICTURES=folder cargo test -p fos-sim --test t3 pictures -- --ignored
+#[test]
+#[ignore = "only makes pictures"]
+fn pictures() {
+    let folder = std::env::var("PICTURES").expect("PICTURES says where to");
+    let mut fonts = Fonts::new();
+    let mut d = Desk::new();
+    let mut save = |d: &Desk, name: &str| {
+        for (end, size) in [("", (1280, 800, 1)), ("-phone", (390, 844, 2))] {
+            let mut shell = Shell::new(d.rt.state());
+            let photo = snap(&mut shell, d.rt.state(), size, None, &mut fonts);
+            std::fs::write(format!("{folder}/{name}{end}.png"), photo.png()).unwrap();
+        }
+    };
+    for (n, (title, how)) in [("Speed up the checkout page", "completed"), ("Why do the nightly tests fail?", "failed"), ("Move the shop to the new API", "running"), ("Write release notes", "idle"), ("Dark theme for the basket", "idle")].iter().enumerate() {
+        let id = format!("b2f00000-0000-4000-8000-00000000000{n}");
+        d.w.t3.add(&id, title);
+        if *how != "idle" {
+            d.w.t3.begin(&id, "running");
+            d.w.t3.item(&id, json!({"type": "assistant_message", "text": "The images were 4 MB each, and now they are 90 KB."}));
+        }
+        if !["idle", "running"].contains(how) {
+            d.w.t3.end(&id, how);
+        }
+    }
+    d.w.t3.begin(THREAD, "running");
+    d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "The login page forgets who I am after a reload. Find out why and fix it, with a test."}));
+    d.w.t3.item(THREAD, json!({"type": "reasoning", "text": "The session cookie may be missing its path."}));
+    for (what, input) in [("command_execution", "rg cookie src"), ("command_execution", "sed -n 1,80p src/session.ts"), ("file_search", "setCookie")] {
+        d.w.t3.item(THREAD, json!({"type": what, "input": input, "pattern": input, "output": "src/session.ts:12: res.cookie('s', id)", "exitCode": 0}));
+    }
+    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "I found it. The cookie is set **without a path**, so the browser only sends it back to `/login`.\n\n## What I'll change\n\n1. Give the cookie `path: \"/\"` in `src/session.ts`\n2. Add a test that reloads the page\n   - once right away\n   - once after an hour\n\n```ts\nres.cookie(\"session\", id, {\n  path: \"/\",\n  httpOnly: true,\n});\n```\n\n| Browser | Before | After |\n|---|---|---|\n| Firefox | signed out | signed in |\n| Safari | signed out | signed in |\n\n> The old cookie stays until it ends by itself.\n"}));
+    d.w.t3.item(THREAD, json!({"type": "todo_list", "steps": [{"text": "Give the cookie a path", "status": "completed"}, {"text": "Write the test", "status": "running"}, {"text": "Run all tests", "status": "pending"}]}));
+    d.w.t3.item(THREAD, json!({"type": "file_change", "operation": "edit", "fileName": "src/session.ts", "additions": 4, "deletions": 1}));
+    d.w.t3.item(THREAD, json!({"type": "command_execution", "input": "npm test", "status": "running"}));
+    d.pass(500);
+    save(&d, "list");
+    d.press("Fix the login page", json!({}));
+    d.pass(500);
+    save(&d, "thread");
+    d.press("More", json!({}));
+    save(&d, "more");
+    d.press("More", json!({}));
+    d.press("Ran 2", json!({}));
+    d.w.t3.asks(THREAD, false);
+    d.pass(500);
+    save(&d, "approval");
+    d.press("Allow once", json!({}));
+    d.w.t3.asks(THREAD, true);
+    d.pass(500);
+    save(&d, "question");
+    d.press("Changes", json!({}));
+    save(&d, "changes");
+    d.press("Back", json!({}));
+    d.press("All threads", json!({}));
+    d.press("New thread", json!({}));
+    save(&d, "new");
 }

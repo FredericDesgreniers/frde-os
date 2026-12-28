@@ -69,7 +69,7 @@ const SIGNS: &[(&str, &str)] = &[
     ("health sleep", "heart-pulse"),
     ("chart metric dashboard stat", "chart-column"),
     ("map route metro", "map"),
-    ("code program", "code"),
+    ("code program thread", "code"),
     ("calcul math", "hash"),
     ("news paper", "file-text"),
     ("chat message", "message-circle"),

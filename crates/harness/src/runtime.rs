@@ -597,8 +597,12 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
-    fn tell(&mut self, name: &str, tag: &str, result: EffectResult, turn: Option<u64>) {
+    fn tell(&mut self, name: &str, tag: &str, result: EffectResult, to: &Effect) {
+        let turn = to.turn;
         let mut event = serde_json::json!({"type": "web", "tag": tag, "status": 0, "body": ""});
+        if to.kind.watches() {
+            event["watch"] = true.into();
+        }
         match result {
             EffectResult::Answer { status, body, truncated } => {
                 (event["status"], event["body"], event["truncated"]) = (status.into(), body.into(), truncated.into());
@@ -867,6 +871,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ThemeSet { name } => {
                 need(Theme::NAMES.contains(&name.as_str()), "themes are dark and light")
             }
+            Command::Notice { text } => need(!text.trim().is_empty() && text.len() <= MAX_NOTICE, "a notice is one or two short sentences"),
             Command::MessageSend { to, body } => {
                 need(!to.trim().is_empty() && to.len() <= 200 && clean(to), "who is it to?")?;
                 need(!to.contains('\n'), "who is it to?")?;
@@ -1011,6 +1016,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
             Command::Tour { on } => self.emit(by, Body::Tour { on }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
+            Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
             Command::Web(w) => {
@@ -1079,9 +1085,15 @@ impl<D: BlockDevice> Runtime<D> {
     fn take_result(&mut self, id: u64, effect: Effect, result: EffectResult) {
         let retry = match (&effect.kind, &result) {
             (EffectKind::Model { .. }, EffectResult::Failed(why)) => Some(clip(why)),
-            (k, EffectResult::Unknown) if k.repeatable() => Some("no answer".to_string()),
+            (k, EffectResult::Unknown) if k.repeatable() && !k.watches() => Some("no answer".to_string()),
             _ => None,
         };
+        // Whoever watches has no use for hearing that it takes longer.
+        if let (true, EffectResult::Failed(_) | EffectResult::Unknown) = (effect.kind.watches(), &result) {
+            let not_before = self.now + (2000 << effect.attempts.min(5));
+            self.emit(&Actor::System, Body::EffectRetry { id, not_before, reason: "no answer".to_string() });
+            return;
+        }
         let mut result = result;
         if let Some(reason) = retry {
             if effect.attempts < MAX_ATTEMPTS {
@@ -1115,7 +1127,7 @@ impl<D: BlockDevice> Runtime<D> {
                     // The answer lives on in what the app is given, so don't store it twice.
                     self.emit(&Actor::System, Body::EffectFinished { id, result: EffectResult::Ok(format!("answered {status}")) });
                     let result = EffectResult::Answer { status, body, truncated };
-                    self.answer(&effect, |rt| rt.tell(app, tag, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(app, tag, result, &effect));
                 } else if let (Some(path), 200..=299) = (w.save, status) {
                     let cut = if truncated { ", only the start of it" } else { "" };
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
@@ -1136,7 +1148,7 @@ impl<D: BlockDevice> Runtime<D> {
             (kind, result) => {
                 self.emit(&Actor::System, Body::EffectFinished { id, result: result.clone() });
                 if let (EffectKind::Web(Web { tag: Some(tag), .. }), Some(app), false) = (kind, listener, known) {
-                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, effect.turn));
+                    self.answer(&effect, |rt| rt.tell(&app, &tag, result, &effect));
                 }
             }
         }

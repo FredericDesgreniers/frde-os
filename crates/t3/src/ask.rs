@@ -11,7 +11,9 @@ use alloc::{
 use serde_json::{json, Value};
 
 /// Most of one long text in an answer.
-const PAGE: usize = 44 << 10;
+const PAGE: usize = 24 << 10;
+/// Files in one list of changes.
+const MAX_FILES: usize = 100;
 /// How long the first answer waits until there is something to show.
 const FIRST_MS: u64 = 15_000;
 const MAX_TEXT: usize = 60 << 10;
@@ -81,15 +83,15 @@ impl Bridge {
                 Ok(self.wait(now, machine, "orchestration.getTurnItem", json!({"threadId": id, "itemId": real}), Reading::Item { from }))
             }
             ("GET", ["threads", id, "changes"]) => {
-                let machine = self.place(id)?;
+                let (machine, file) = (self.place(id)?, given("file"));
                 if let Some(item) = given("item") {
                     let turn = self.item(id, &item)?.run.as_ref().and_then(|r| self.open.get(*id)?.runs.get(r)?["ordinal"].as_u64()).filter(|t| *t > 0);
                     let turn = turn.ok_or((404, "T3 Code didn't keep what that turn changed".to_string()))?;
                     let payload = json!({"threadId": id, "fromTurnCount": turn - 1, "toTurnCount": turn});
-                    return Ok(self.wait(now, machine, "orchestration.getTurnDiff", payload, Reading::Turn));
+                    return Ok(self.wait(now, machine, "orchestration.getTurnDiff", payload, Reading::Turn { file }));
                 }
                 let folder = self.folder(machine, id).ok_or((404, "its folder isn't known".to_string()))?;
-                Ok(self.wait(now, machine, "review.getDiffPreview", json!({"cwd": folder}), Reading::Changes))
+                Ok(self.wait(now, machine, "review.getDiffPreview", json!({"cwd": folder}), Reading::Changes { file }))
             }
             ("GET", ["search"]) => {
                 let words = given("q").unwrap_or_default();
@@ -300,6 +302,39 @@ fn access(v: &Value) -> Result<&str, No> {
     v.as_str().filter(|s| known.contains(s)).ok_or((400, format!("`access` is one of {}", known.join(", "))))
 }
 
+/// A diff by file. All are listed, and those that there is room for have what changed in them.
+fn changes(title: &str, diff: &str, only: &Option<String>, room: &mut usize) -> Value {
+    let starts: Vec<usize> = diff.match_indices("diff --git ").map(|(i, _)| i).filter(|i| *i == 0 || diff[..*i].ends_with('\n')).collect();
+    let ends = starts.iter().skip(1).copied().chain([diff.len()]);
+    let mut files = Vec::new();
+    for part in starts.iter().zip(ends).map(|(from, to)| &diff[*from..to]) {
+        // Up to the first `@@` it's about the file, and from there it's what is in it.
+        let about = part.find("\n@@").map_or(part.len(), |i| i + 1);
+        let (head, body) = part.split_at(about);
+        let named = |mark: &str| head.lines().find_map(|l| l.strip_prefix(mark)).map(|p| p.trim_matches('"')).filter(|p| *p != "/dev/null");
+        let path = named("+++ b/").or(named("--- a/")).or_else(|| head.lines().next()?.rsplit(" b/").next()).unwrap_or("?");
+        if only.as_ref().is_some_and(|f| f != path) {
+            continue;
+        }
+        let count = |sign: char| body.lines().filter(|l| l.starts_with(sign)).count();
+        let how = if head.contains("\nnew file") { "new" } else if head.contains("\ndeleted file") { "deleted" } else if head.contains("\nrename from") { "renamed" } else { "" };
+        let mut v = json!({"path": clip(path, 300), "plus": count('+'), "minus": count('-'), "how": how});
+        // Part of a file only helps whoever asked for nothing else.
+        if body.len() <= *room || only.is_some() {
+            let part = &body[..body.floor_char_boundary(*room)];
+            v["diff"] = json!(part.trim_end());
+            if part.len() < body.len() {
+                v["cut"] = json!(true);
+            }
+            *room -= part.len();
+        }
+        files.push(v);
+    }
+    let all = files.len();
+    files.truncate(MAX_FILES);
+    json!({"title": title, "files": files, "more": all - files.len()})
+}
+
 /// Turn what a T3 server answered into what an app can use.
 pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Option<String>) -> (u16, String) {
     let cut = |s: &str| s[..s.floor_char_boundary(PAGE)].to_string();
@@ -319,14 +354,15 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
             }
             v
         }
-        Reading::Turn => json!({"changes": [{"title": "This turn", "diff": cut(text(&value["diff"])), "cut": text(&value["diff"]).len() > PAGE}]}),
-        Reading::Changes => {
+        Reading::Turn { file } => json!({"changes": [changes("This turn", text(&value["diff"]), file, &mut PAGE.clone())]}),
+        Reading::Changes { file } => {
             let mut room = PAGE;
             let sources: Vec<Value> = value["sources"].as_array().into_iter().flatten().filter(|s| !text(&s["diff"]).is_empty()).take(2).map(|s| {
-                let diff = text(&s["diff"]);
-                let part = &diff[..diff.floor_char_boundary(room)];
-                room -= part.len();
-                json!({"title": if s["kind"] == "working-tree" { "Not committed" } else { "On this branch" }, "diff": part, "cut": part.len() < diff.len() || s["truncated"] == true})
+                let mut v = changes(if s["kind"] == "working-tree" { "Not committed" } else { "On this branch" }, text(&s["diff"]), file, &mut room);
+                if s["truncated"] == true {
+                    v["cut"] = json!(true);
+                }
+                v
             }).collect();
             json!({"changes": sources})
         }

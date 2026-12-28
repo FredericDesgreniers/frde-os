@@ -29,6 +29,8 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 
 /// How soon something to send leaves, at the latest.
 const TURN: Duration = Duration::from_millis(20);
+/// How long a question that watches waits for someone to pair.
+const UNPAIRED: Duration = Duration::from_secs(25);
 /// Say something after this long, so that the other side has to answer.
 const PING: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(50);
@@ -423,7 +425,8 @@ impl Shared {
             }
             if self.over.load(SeqCst) {
                 b.forget(ticket);
-                return (503, "the sign-in to T3 Code just changed".into());
+                // Whoever watches asks again, and then gets everything from the new one.
+                return if ask.watch { (204, String::new()) } else { (503, "the sign-in to T3 Code just changed".into()) };
             }
             b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -460,16 +463,16 @@ impl T3 {
     pub fn answer(&self, v: &Value) -> (u16, String) {
         let text = |name: &str| v[name].as_str().unwrap_or("").to_string();
         let ask = Ask { method: text("method"), url: text("url"), body: text("body"), watch: v["watch"] == true };
-        match self.shared() {
-            Ok(Some(s)) => s.answer(&ask),
-            // Nothing will change here until someone pairs, so there is no hurry to say it again.
-            Ok(None) => {
-                if ask.watch {
-                    thread::sleep(Duration::from_secs(3));
-                }
-                (424, "this computer isn't paired with T3 Code yet".into())
+        let since = Instant::now();
+        loop {
+            match self.shared() {
+                Ok(Some(s)) => return s.answer(&ask),
+                // Whoever watches hears of it as soon as someone pairs.
+                Ok(None) if ask.watch && since.elapsed() < UNPAIRED => thread::sleep(Duration::from_secs(1)),
+                Ok(None) if ask.watch => return (204, String::new()),
+                Ok(None) => return (424, "this computer isn't paired with T3 Code yet".into()),
+                Err(why) => return (500, why),
             }
-            Err(why) => (500, why),
         }
     }
 }

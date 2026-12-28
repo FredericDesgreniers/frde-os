@@ -4,7 +4,7 @@ use fos_ui::Selection;
 
 /// The most bytes that fit in one line of text, and in an input that has more lines.
 pub const LINE: usize = 2000;
-pub const LINES: usize = 32 * 1024;
+pub const LINES: usize = 16 * 1024;
 
 /// A place in the text, seen from the caret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

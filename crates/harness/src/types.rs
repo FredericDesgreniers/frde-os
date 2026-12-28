@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const MAX_PATH: usize = 120;
+pub const MAX_NOTICE: usize = 300;
 pub const MAX_FILE: usize = 64 * 1024;
 pub const MAX_FILES: usize = 10_000;
 pub const MAX_VIEWS: usize = 32;
@@ -194,6 +195,9 @@ pub enum Command {
     /// Hand a message to the outside world. Can't be undone or safely repeated.
     #[serde(rename = "message.send")]
     MessageSend { to: String, body: String },
+    /// Tell the person about something, wherever they are.
+    #[serde(rename = "notice")]
+    Notice { text: String },
     #[serde(rename = "web.request")]
     Web(Web),
     #[serde(rename = "power")]
@@ -269,6 +273,7 @@ impl Command {
             Tour { on: true } => "Start the tour".into(),
             Tour { on: false } => "End the tour".into(),
             MessageSend { to, body } => format!("Send a message to {to}: {body}"),
+            Notice { text } => format!("Say: {text}"),
             Web(w) => w.describe(),
             Power { reboot: true } => "Restart the computer".into(),
             Power { reboot: false } => "Shut the computer down".into(),
@@ -435,6 +440,8 @@ pub enum Body {
     EffectRetry { id: u64, not_before: u64, reason: String },
     EffectFinished { id: u64, result: EffectResult },
     EffectResolved { id: u64, again: bool },
+    /// Something that the person should know, from whoever did this.
+    Noticed { text: String },
     /// Everything, or what is named, went back to how it was after event `to`, at
     /// that time. The events before this one, in the same batch, did it.
     /// For what came back, `back` has the event that had made it what it is again.
