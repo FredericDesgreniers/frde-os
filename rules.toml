@@ -852,6 +852,27 @@ without = 'w.method == "GET"'
 test = "crates/sim/tests/t3.rs watching"
 
 [[rule]]
+rule = "Whoever watches makes way when others wait for a place, or some would never hear anything"
+file = "crates/harness/src/runtime.rs"
+code = "long.take(news.len().saturating_sub(places))"
+without = "long.take(0)"
+test = "crates/sim/tests/t3.rs many_watch_at_once"
+
+[[rule]]
+rule = "Whoever has waited longest gets the next place to watch from, or some would never get one"
+file = "crates/harness/src/runtime.rs"
+code = "news.sort_unstable()"
+without = "news.sort_unstable_by_key(|(_, id)| *id)"
+test = "crates/sim/tests/t3.rs everyone_gets_a_turn_to_watch"
+
+[[rule]]
+rule = "A page isn't drawn again when an app only goes on watching"
+file = "crates/web/src/surface.rs"
+code = "(state.showed, beat) != self.seen"
+without = "(state.events, beat) != self.seen"
+test = "crates/sim/tests/browser.rs watching_costs_no_drawing"
+
+[[rule]]
 rule = "A program that never stops printing doesn't push everything else out of history"
 file = "crates/t3/src/lib.rs"
 code = "news && self.told > now + NEWS_BURST_MS"

@@ -677,7 +677,7 @@ shown at once is limited, and then it's told how much there is and how to see th
   line after the answer: `cost 0.0012`. A step that nobody knows the price of, or that failed, counts for a cent, and none for less than a twentieth of one.
   What a request starts by asking the agent again is paid from the same budget.
 - However many requests there are, the agent works on 8 at once, and 64 messages and web requests are on their way at once. The rest wait,
-  and a person is told so. All apps together can watch for news of 32 things at once.
+  and a person is told so. Apps can watch for news of any number of things. Of more than 32, they take turns of 10 seconds, so some news comes later.
 - There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
 - What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
   asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room. Of a timer's label, apps hear the first 2000 bytes.
