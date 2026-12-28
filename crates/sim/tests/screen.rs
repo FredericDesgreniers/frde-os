@@ -2697,11 +2697,11 @@ fn enter_never_presses_another_one() {
     let mut kept = 0;
     for seed in 0..400 {
         let mut rng = Rng::new(seed);
-        let look = *rng.pick(&["row", "card", "column", "status", "items", "shared"]);
+        let look = *rng.pick(&["row", "card", "column", "status", "loose", "items", "shared"]);
         let next = 4;
-        let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(3))).collect();
+        let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
         let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
-        let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
+        let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'];
             const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
             function view() {{
                 const row = ([id, s]) => {{
@@ -2709,7 +2709,7 @@ fn enter_never_presses_another_one() {
                     const t = (text) => ({{type: 'text', text}});
                     if (state.look === 'items') return press;
                     if (state.look === 'row' || state.look === 'shared') return {{type: 'row', children: [t(names[id]), t(words[s]), press]}};
-                    if (state.look === 'status') return {{type: 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
+                    if (state.look === 'status' || state.look === 'loose') return {{type: state.look === 'loose' ? 'column' : 'card', children: [t(names[id]), {{type: 'row', children: [t(words[s]), press]}}]}};
                     return {{type: state.look, children: [t(names[id]), t(words[s]), press]}};
                 }};
                 const all = state.rows.map(row);
@@ -2722,11 +2722,11 @@ fn enter_never_presses_another_one() {
         let (was, before) = (rows[on].0, rows.clone());
         let at = rng.below(rows.len() as u64) as usize;
         match rng.below(6) {
-            0 => rows.insert(at, (next, rng.below(3))),
+            0 => rows.insert(at, (next, rng.below(6))),
             1 => drop(rows.remove(at)),
             2 => rows.reverse(),
             3 => rows.rotate_left(1),
-            4 => rows.iter_mut().for_each(|r| r.1 = rng.below(3)),
+            4 => { let first = rows[0].1; (0..3).for_each(|i| rows[i].1 = rows[i + 1].1); rows[3].1 = first }
             // One came and another went, as in a list that shows only a few. Of buttons that are
             // the items, that can't be told from a switch if it's the same place.
             _ => {

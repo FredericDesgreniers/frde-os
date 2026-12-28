@@ -512,15 +512,15 @@ test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
 [[rule]]
 rule = "The focus never goes to another of several buttons with the same name"
 file = "crates/shell/src/thing.rs"
-code = "there.filter(|t| t.name() != was.name())?"
-without = "{ let t = there.filter(|t| t.name() != was.name() || true)?; return Some(t).map(|_| i) }"
+code = "there.filter(|t| then.iter().all(|o| o.named() != t.named()))?"
+without = "{ if there.is_some() { return Some(i) } there? }"
 test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 
 [[rule]]
 rule = "Words that moved to another row don't take the focus with them"
 file = "crates/shell/src/thing.rs"
-code = "filter(|_| by_line)"
-without = "filter(|_| by_line || true)"
+code = "(goes_into(&self.page, &new.page) || goes_into(&new.page, &self.page))"
+without = "(goes_into(&self.page, &new.page) || goes_into(&new.page, &self.page) || true)"
 test = "crates/sim/tests/screen.rs enter_never_presses_another_one"
 
 [[rule]]

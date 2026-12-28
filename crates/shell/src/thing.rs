@@ -130,7 +130,7 @@ impl<'a> Things<'a> {
         let by_line = shares && (goes_into(&self.page, &new.page) || goes_into(&new.page, &self.page));
         // Or by its name alone. Everything around it can change while it's still the one, such as
         // "Next" under a question.
-        let found = only(&|t| t.named() == was.named() && t.says == was.says)
+        let found = only(&|t| t.named() == was.named() && t.says == was.says).filter(|_| by_line || !was.card().is_empty())
             .or_else(|| only(&|t| t.named() == was.named() && t.line() == was.line()).filter(|_| by_line))
             .or_else(|| only(&|t| t.named() == was.named()));
         if found.is_some() {
