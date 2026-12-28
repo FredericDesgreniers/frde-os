@@ -137,10 +137,19 @@ pub struct Text<'a> {
     deep: u32,
 }
 
-/// Read all of a text as one thing.
-pub(crate) fn whole<T: FromJson>(all: &str) -> Result<T> {
+/// What a value in a text is: something with more in it, or all of it.
+pub enum Opened<'s, 'a> {
+    List(Inside<'s, 'a>),
+    Object(Inside<'s, 'a>),
+    /// Neither of those.
+    Other(Value),
+}
+
+/// Read all of a text with `read`, for who has to count what there is before the
+/// rest is read. Few bytes can take many times as many as a [`Value`].
+pub fn read_str<T>(all: &str, read: impl FnOnce(&mut Text) -> Result<T>) -> Result<T> {
     let mut text = Text { all, at: 0, deep: 0 };
-    let out = T::read(&mut text).and_then(|v| match text.peek() {
+    let out = read(&mut text).and_then(|v| match text.peek() {
         None => Ok(v),
         Some(_) => Err(Error::new("trailing characters")),
     });
@@ -192,6 +201,18 @@ impl<'a> Text<'a> {
             Some(_) => return fail("expected value"),
             None => return fail("EOF while parsing a value"),
         })
+    }
+
+    /// Go into the value that is next.
+    pub fn open(&mut self) -> Result<Opened<'_, 'a>> {
+        let list = match self.peek() {
+            Some(b'[') => true,
+            Some(b'{') => false,
+            _ => return self.simple().map(Opened::Other),
+        };
+        self.deeper()?;
+        let inside = Inside { text: self, first: true };
+        Ok(if list { Opened::List(inside) } else { Opened::Object(inside) })
     }
 
     /// It isn't what was wanted. Say what it is.

@@ -458,6 +458,9 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     }
     let r = if path.starts_with("/hang") {
         return None;
+    } else if path == "/large/sign-in" {
+        // What it says is right, with more around it than anything should read.
+        plain("200 OK", &format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"], "more": [{}0]}}"#, "0,".repeat(100_000)))
     } else if path == "/sign-in" {
         // Our own service, which knows one account.
         let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);

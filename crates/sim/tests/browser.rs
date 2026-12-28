@@ -821,7 +821,10 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         for _ in 0..200 {
             p.step().unwrap();
             for (id, _) in std::mem::take(&mut p.waiting) {
-                let reply = json!({"say": "", "done": done, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+                // One that is done doesn't wait for what it only saves.
+                let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
+                let command = if done { save } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
+                let reply = json!({"say": "", "done": done, "commands": [command]}).to_string();
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         }
@@ -962,9 +965,11 @@ fn not_now_is_the_end_of_it() {
 fn what_a_finished_turn_wanted_still_waits() {
     let mut google = Google::default();
     google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
-    for (installs, yes) in [(true, true), (true, false), (false, true), (false, false)] {
+    let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
+    let ways = [("install", json!({"do": "app.install", "name": "Calendar"})), ("refresh", json!({"do": "app.run", "name": "Calendar", "action": "refresh"})), ("save", save)];
+    for ((way, command), yes) in ways.iter().flat_map(|w| [(w, true), (w, false)]) {
         let mut p = Page::new(4);
-        if !installs {
+        if *way == "refresh" {
             // It's there from before there was a way to connect.
             p.ask("/install Calendar");
             p.run(30);
@@ -975,11 +980,12 @@ fn what_a_finished_turn_wanted_still_waits() {
             p.step().unwrap();
         }
         let (id, _) = p.waiting.remove(0);
-        let command = if installs { json!({"do": "app.install", "name": "Calendar"}) } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
         let reply = json!({"say": "", "done": true, "commands": [command]}).to_string();
         p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         (0..60).for_each(|_| p.step().unwrap());
-        assert!(p.m().state().turns.is_empty() && p.waiting.is_empty() && p.shows("Connect Google"), "{installs} {yes}");
+        // It stays to see what an app makes of the answer, and is over if it only asked for a file.
+        assert_eq!(p.m().state().turns.is_empty(), *way == "save");
+        assert!(p.waiting.is_empty() && p.shows("Connect Google"), "{way} {yes}");
         if yes {
             p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
         } else {
@@ -988,13 +994,16 @@ fn what_a_finished_turn_wanted_still_waits() {
         for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
-                let body = google.answer(&r.url).1;
+                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer(&r.url).1 };
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
         }
-        assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty());
-        assert_eq!(p.m().state().files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), yes);
-        assert_eq!(calendar_error(&mut p).contains("not now"), !yes);
+        assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty() && p.m().state().turns.is_empty());
+        let (file, text) = if *way == "save" { ("mine.txt", "Birthdays") } else { ("calendar.txt", "Dentist") };
+        assert_eq!(p.m().state().files.get(file).is_some_and(|f| f.content.contains(text)), yes, "{way}");
+        if *way != "save" {
+            assert_eq!(calendar_error(&mut p).contains("not now"), !yes);
+        }
     }
 }
 

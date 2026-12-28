@@ -26,6 +26,9 @@ pub struct Stats {
     /// How often a request was undone, and how many files of the user were there then.
     pub undone: u64,
     pub spared: u64,
+    /// Answers too long to show at once, and those that made way for something else.
+    pub filed: u64,
+    pub evicted: u64,
     pub compactions: u64,
     /// How often a batch didn't fit while the other area still had to go to history.
     pub squeezed: u64,
@@ -54,7 +57,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 32;
+pub const COMMANDS: usize = 33;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -90,7 +93,8 @@ fn number(c: &Command) -> usize {
         Command::AppRun { .. } => 28,
         Command::AppInstall { .. } => 29,
         Command::Tour { .. } => 30,
-        Command::AccountSkip { .. } => 31,
+        Command::FileEdit { .. } => 31,
+        Command::AccountSkip { .. } => 32,
     }
 }
 
@@ -280,6 +284,9 @@ impl World {
                 // Until ticks are written, a power cut may take them back.
                 if self.rt().settled() {
                     let state = self.rt().state().clone();
+                    let long = |s: &State| s.files.values().filter(|f| f.fetched).count();
+                    self.stats.filed += (long(&state) > long(&self.acked)) as u64;
+                    self.stats.evicted += (long(&state) < long(&self.acked)) as u64;
                     self.acknowledge(state);
                 } else {
                     self.stats.unwritten += 1;
@@ -367,7 +374,7 @@ impl World {
                     if all {
                         // What is being erased doesn't come back.
                         let files = |s: &State| -> Vec<_> {
-                            let kept = s.files.iter().filter(|(p, _)| !p.starts_with("secret"));
+                            let kept = s.files.iter().filter(|(p, f)| !p.starts_with("secret") && !f.fetched);
                             kept.map(|(p, f)| (p.clone(), f.content.clone())).collect()
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
@@ -483,7 +490,7 @@ impl World {
             self.stats.commands.insert(number(&c));
             let state = self.rt().state();
             match &c {
-                Command::FileRead { path } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
+                Command::FileRead { path, .. } if state.files.contains_key(path) && path.starts_with("secret") => self.stats.quoted += 1,
                 Command::FileWrite { path, content } if path.starts_with("secret") => {
                     let word = content.split(' ').next().unwrap_or_default();
                     self.hidden.push((path.clone(), word.into()));
@@ -553,7 +560,9 @@ impl World {
                     } else {
                         self.deliver(&w.start);
                     }
-                    let body = "p".repeat(self.rng.below(9000) as usize);
+                    // Now and then too long to show at once.
+                    let most = *self.rng.pick(&[9000, 9000, 90_000]);
+                    let body = "p".repeat(self.rng.below(most) as usize);
                     EffectResult::Answer { status: *self.rng.pick(&[200, 404]), body, truncated: false }
                 }
                 _ => {
@@ -562,7 +571,7 @@ impl World {
                 }
             };
             // Now and then the user pastes so much first that the reply may not fit.
-            let flood = !erases.is_empty() && self.rng.below(2) == 0;
+            let flood = !erases.is_empty() && self.rng.below(4) > 0;
             while flood && self.rt().log().used_percent() < 90 {
                 let content = self.rng.next().to_string().repeat(180);
                 if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {

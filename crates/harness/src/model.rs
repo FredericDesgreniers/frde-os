@@ -1,5 +1,5 @@
 use crate::{
-    state::{EffectState, State},
+    state::{cut, EffectState, State},
     types::*,
 };
 use crate::library::Extension;
@@ -7,6 +7,8 @@ use alloc::{string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
 const PREVIEW: usize = 400;
+/// Memory that reading a reply may take. Far more than a model can write in one.
+const MAX_REPLY: usize = 64 << 20;
 /// Files to show the model. Of more, those that changed last.
 const MAX_LISTED: usize = 60;
 /// Largest view tree to show the model in full.
@@ -46,11 +48,14 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
     let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
     let app = open_view.filter(|_| open.is_some_and(|v| v.is_app()));
     let app = app.map(|name| crate::apps::describe(state, name, state.now, MAX_TREE));
+    let gone = turn.map_or(0, |t| t.gone);
+    let gone = (gone > 0).then(|| alloc::format!("({gone} earlier results made way for later ones.)"));
+    let results: Vec<&String> = gone.iter().chain(turn.into_iter().flat_map(|t| &t.feedback)).collect();
     let mut shown = json!({
         "turn": turn_id,
         "step": turn.map_or(0, |t| t.steps),
         "prompt": turn.map_or("", |t| &t.prompt),
-        "results": turn.map_or(&[][..], |t| &t.feedback),
+        "results": results,
         "chat": state.chat.iter().rev().take(12).rev()
             .map(|c| json!({"from": c.from, "text": preview(&c.text), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
@@ -68,13 +73,22 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64) -> Valu
             .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
         "open_view": open_view,
         "open_app": app,
-        "open_view_tree": tree.filter(|t| t.to_string().len() <= MAX_TREE),
+        "open_view_tree": tree.map(|t| match t.to_string().len() {
+            0..=MAX_TREE => t,
+            n => alloc::format!("({n} bytes, view.read shows them)").into(),
+        }),
         "theme": state.theme,
         "tour": state.tour.map(|t| t.says(state, open_view).0),
         "online": state.network.is_some(),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
-            .map(|(id, e)| json!({"id": id, "effect": e.kind})).collect::<Vec<_>>(),
+            .map(|(id, e)| {
+                let mut kind = e.kind.clone();
+                if let EffectKind::Web(w) = &mut kind {
+                    w.body = cut(&w.body, 1000);
+                }
+                json!({"id": id, "effect": kind})
+            }).collect::<Vec<_>>(),
         "now": state.now,
     });
     if state.screens.len() > 1 {
@@ -90,6 +104,11 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         (Some(a), Some(b)) if a < b => &text[a..=b],
         _ => return Err("the reply wasn't a JSON object".into()),
     };
+    // A few bytes can take a hundred times as many once they're read.
+    let memory: usize = body.bytes().map(|b| match b { b'{' => 700, b':' => 120, b',' | b'[' => 80, _ => 1 }).sum();
+    if memory > MAX_REPLY {
+        return Err("the reply had too much in it at once: give the rest in a next one".into());
+    }
     fos_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
 }
 

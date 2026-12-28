@@ -183,6 +183,14 @@ fn tasks() -> Vec<Task> {
             actions(a).iter().any(|c| matches!(c, Command::Web(w) if w.save.as_deref() == Some("news.txt") && w.url.contains("news.test")))
                 && shown(a).iter().any(|n| matches!(n, Node::File { path } if path == "news.txt"))
         }),
+        // More than is shown at once, and something that nobody can know before it's there.
+        task("what is the name of the ferry in the town records on records.test?", vec![], |a| a.said.contains("Marigold")),
+        task("show me the whole article at https://wiki.test/canada.json on a screen. it's JSON with a title and a text", vec![], |a| {
+            Player::new(a).is_some_and(|mut p| p.text().contains("Canada begins here") && p.text().contains("and here it ends"))
+        }),
+        task("make a screen that shows how warm it is according to https://sensor.test/now.json", vec![], |a| {
+            Player::new(a).is_some_and(|mut p| p.text().contains("21.3"))
+        }),
         // Apps, which are then used as a person would, without the model.
         task("make a counter with a plus and a minus button", vec![], |a| {
             let Some(mut p) = Player::new(a) else { return false };
@@ -523,10 +531,21 @@ fn website(w: &Web) -> EffectResult {
         let (status, body) = Google::default().answer(&w.url);
         return EffectResult::Answer { status, body, truncated: false };
     }
+    let filler = |of: &str| (0..1500).map(|n| format!("{of} number {n} was much like the one before it. ")).collect::<String>();
+    let long;
     let page = match w.url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/') {
         "news.test" => "The Daily Test\n\n1. Otter elected mayor of small town\n2. Bridge reopens\n3. Rain expected",
         "weather.test" => "Forecast\nToday: sunny, 14 degrees\nTomorrow: heavy rain all day, 9 degrees",
         "flights.test" => "Flights to Lisbon\nAB100  departs 07:10  $140\nKX204  departs 13:45  $89\nZZ9    departs 19:30  $112",
+        "records.test" => {
+            long = format!("Town records\n\n{}\nThe town bought a ferry and named it Marigold.\n{}", filler("Meeting"), filler("Vote"));
+            &long
+        }
+        "wiki.test/canada.json" => {
+            long = json!({"title": "Canada", "text": format!("Canada begins here. {}and here it ends", filler("Lake"))}).to_string();
+            &long
+        }
+        "sensor.test/now.json" => r#"{"v": 2, "readings": [{"id": "hum", "raw": 61}, {"id": "temp", "raw": 213, "scale": 0.1, "unit": "C"}]}"#,
         "api.test/echo" if w.method == "POST" => "Received. Your number is 77.",
         _ => return EffectResult::Answer { status: 404, body: "Not found".into(), truncated: false },
     };

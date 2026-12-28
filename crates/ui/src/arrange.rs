@@ -1224,7 +1224,7 @@ mod tests {
     /// What passes the checks can still add up to more than a number holds.
     #[test]
     fn the_largest_numbers_fit() {
-        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); 1100], "size": 64});
+        let long = json!({"type": "text", "spans": vec!["W".repeat(4000); crate::MAX_TEXT / 4000], "size": 64});
         let line = json!({"type": "canvas", "width": 1, "height": 9, "stretch": true, "shapes": [{"line": [-10000, -10000, 10000, 10000], "color": "red"}]});
         let shares = json!(["1fr", {"count": 399, "size": "100fr"}]);
         for v in [
@@ -1235,6 +1235,33 @@ mod tests {
         ] {
             let mut px = vec![0; 2000 * 300];
             show(v, 2000).draw(&mut Canvas::new(&mut px, 2000, 300, 2000), &mut Fonts::new(), Rect::new(0, 0, 2000, 300), 0);
+        }
+    }
+
+    /// How much a page can show counts all text together, and says what to do.
+    #[test]
+    fn a_page_has_room_for_so_much_text() {
+        let page = |more: usize| json!({"type": "column", "children": [{"type": "text", "text": "a".repeat(crate::MAX_TEXT / 2)}, {"type": "text", "text": "b".repeat(crate::MAX_TEXT / 2 + more)}]});
+        node(page(0));
+        assert!(wrong(page(1)).contains("512 KB of text at once: show a part"));
+    }
+
+    /// A small view can't make the page larger than the memory by showing the same again and again.
+    #[test]
+    fn live_data_shares_the_room_of_a_page() {
+        struct Large;
+        impl Data for Large {
+            fn files(&self) -> Vec<FileRow> { (0..200).map(|n| FileRow { path: format!("file {n}"), bytes: n }).collect() }
+            fn timers(&self) -> Vec<TimerRow> { (0..64).map(|id| TimerRow { id, label: "tea".into(), secs_left: 9 }).collect() }
+            fn file(&self, _: &str) -> Option<String> { Some("word ".repeat(crate::MAX_TEXT / 20)) }
+        }
+        for (what, times) in [(json!({"type": "file", "path": "a"}), 5), (json!({"type": "files"}), 13), (json!({"type": "timers"}), 41)] {
+            let v = json!({"type": "column", "children": vec![what; 5000]});
+            let s = layout(&node(v), 700, &mut Fonts::new(), &Theme::DARK, &Large, &BTreeMap::new(), None);
+            let said = texts(&s);
+            let left_out = said.iter().filter(|t| t.starts_with("There's too much on this page")).count();
+            assert_eq!(left_out, 5000 - times);
+            assert!(said.iter().map(String::len).sum::<usize>() < 2 * crate::MAX_TEXT);
         }
     }
 

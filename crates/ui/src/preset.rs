@@ -121,7 +121,21 @@ fn named(tone: Tone) -> &'static str {
     }
 }
 
+/// What a row takes, apart from its words.
+const ROW: usize = 200;
+
 impl<'a> Ctx<'a> {
+    /// Show live data if there is room left on the page, and take that room. What
+    /// comes first is always shown, so this is about showing much of it again and again.
+    fn live<T>(&self, get: impl FnOnce() -> T, size: impl FnOnce(&T) -> usize, show: impl FnOnce(T) -> Item<'a>) -> Item<'a> {
+        if self.live.get() == 0 {
+            return words("There's too much on this page to show this as well.", 0, Tone::Muted);
+        }
+        let data = get();
+        self.live.set(self.live.get().saturating_sub(size(&data)));
+        show(data)
+    }
+
     /// A whole page. What it starts with is its title.
     pub(crate) fn page(&self, n: &'a Node) -> Item<'a> {
         let Node::Column { children } = n else { return self.item(n) };
@@ -226,18 +240,24 @@ impl<'a> Ctx<'a> {
                 let text = Text { text: label.clone(), bold: Some(true), lines: 1, align: Some(Align::Center), ..Default::default() };
                 frame(look, vec![Item::new(Kind::Text(Cow::Owned(text)), Place::default())])
             }
-            Node::Files => {
-                let files = self.data.files().into_iter();
-                rows(files.map(|f| (f.path, String::new(), amount(f.bytes), Tone::Normal)).collect(), "No files yet.")
-            }
-            Node::Timers => {
-                let timers = self.data.timers().into_iter();
-                rows(timers.map(|t| (t.label, String::new(), clock(t.secs_left), Tone::Normal)).collect(), "No timers running.")
-            }
-            Node::File { path } => match self.data.file(path) {
-                Some(text) => words(text, 0, Tone::Normal),
-                None => words(format!("{path} doesn't exist yet."), 0, Tone::Muted),
-            },
+            Node::Files => self.live(
+                || self.data.files(),
+                |files| files.iter().map(|f| ROW + f.path.len()).sum(),
+                |files| rows(files.into_iter().map(|f| (f.path, String::new(), amount(f.bytes), Tone::Normal)).collect(), "No files yet."),
+            ),
+            Node::Timers => self.live(
+                || self.data.timers(),
+                |timers| timers.iter().map(|t| ROW + t.label.len()).sum(),
+                |timers| rows(timers.into_iter().map(|t| (t.label, String::new(), clock(t.secs_left), Tone::Normal)).collect(), "No timers running."),
+            ),
+            Node::File { path } => self.live(
+                || self.data.file(path),
+                |text| text.as_ref().map_or(0, String::len),
+                |text| match text {
+                    Some(text) => words(text, 0, Tone::Normal),
+                    None => words(format!("{path} doesn't exist yet."), 0, Tone::Muted),
+                },
+            ),
         }
     }
 }

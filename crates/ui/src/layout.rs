@@ -568,6 +568,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
     /// Whether the page has room to spare, as it hasn't on a phone.
     pub(crate) roomy: bool,
+    /// Bytes of live data that still fit on the page. A small view can ask for a large file many times.
+    pub(crate) live: core::cell::Cell<usize>,
 }
 
 /// Lay a view out at the given width. `focus` is an index into [`Scene::hits`],
@@ -596,7 +598,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, scrolled, roomy: crate::roomy(width) };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, scrolled, roomy: crate::roomy(width), live: crate::MAX_TEXT.into() };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();
