@@ -494,7 +494,8 @@ shown at once is limited, and then it's told how much there is and how to see th
 - An answer from the web that is longer than that is kept whole in a file under `web/`, and the agent sees its start.
   When something else needs the room, the oldest of these go first. One that is renamed or changed stays.
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
-  Keeping more of it than there is room for stops the app with "storage is full".
+  Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
+  million values from it in one run takes too long.
 - `view.read` and `history.read` read on with `from` in the same way. A long answer of an app to `app.run` goes to a file too.
 - Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
 - When the results of a request are more than 128 KiB together, the oldest are shortened, and then left out. Both are said.

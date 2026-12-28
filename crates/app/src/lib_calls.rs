@@ -288,7 +288,7 @@ impl Machine<'_> {
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
                 // Much quicker for each letter than a step of an app.
-                self.work(s.len() / 8)?;
+                self.work(s.len() / 32)?;
                 let mut over = None;
                 let mut json = serde_json::Deserializer::from_str(&s);
                 let read = Read { to: self, over: &mut over }.deserialize(&mut json).and_then(|v| json.end().map(|_| v));
@@ -1070,6 +1070,7 @@ impl<'h> Read<'_, 'h> {
 impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
     type Value = Value;
     fn deserialize<D: Deserializer<'de>>(mut self, from: D) -> Result<Value, D::Error> {
+        // A step for each, so there are never more than a run may take.
         let counted = self.to.work(1);
         self.within(counted)?;
         from.deserialize_any(self)
@@ -1103,8 +1104,6 @@ impl<'de> Visitor<'de> for Read<'_, '_> {
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut from: A) -> Result<Value, A::Error> {
         let mut out = Vec::new();
         while let Some(v) = from.next_element_seed(self.next())? {
-            let counted = self.to.charge(32);
-            self.within(counted)?;
             out.push(v);
         }
         let list = self.to.array(out);

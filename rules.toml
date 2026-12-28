@@ -610,7 +610,7 @@ test = "crates/sim/tests/screen.rs live_data_shares_the_room_of_a_page"
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
 file = "crates/app/src/lib_calls.rs"
-code = "self.to.charge(32)"
+code = "self.to.work(1)"
 without = "self.to.work(0)"
 test = "crates/app/tests/language.rs nothing_fills_the_memory"
 

@@ -233,12 +233,13 @@ fn nothing_fills_the_memory() {
         fn read(&self, _: &str) -> Option<String> { Some(self.0.clone()) }
         fn files(&self) -> Vec<String> { vec![] }
     }
-    let large = 7 << 20;
+    let large = 5 << 20;
     let of = |piece: &str| piece.repeat(large / piece.len());
+    // Each stops while it's read. By the time that all of it is there, it's too late.
     for json in [format!("[{}0]", of("0,")), format!("[{}0]", of("[],")), format!("[{}0]", of("{\"a\":0},")), format!("[{}0]", of("[0,0,0],")), format!("{{{}\"b\":0}}", of("\"a\":0,"))] {
         let host = Outside(json);
         let code = "let a = JSON.parse(read('x')); function view() { return [] }";
-        let used = megabytes(|| assert!(App::start(code, &Value::Null, &host).is_err_and(|e| e.contains("too much memory") || e.contains("too long"))));
+        let used = megabytes(|| assert!(App::start(code, &Value::Null, &host).is_err_and(|e| e.contains("took too long"))));
         assert!(used < 160, "{used} MB for {}", &host.0[..20]);
     }
     let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));

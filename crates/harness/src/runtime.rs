@@ -198,6 +198,9 @@ impl<D: BlockDevice> Runtime<D> {
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.rhythm.remove(name);
         }
+        if let Body::ViewDeleted { name } = &ev.body {
+            self.programs.remove(name);
+        }
         if self.batch.is_empty() {
             self.since = self.now;
         }
