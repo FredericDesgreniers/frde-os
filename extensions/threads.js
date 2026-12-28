@@ -457,7 +457,8 @@ function did(i) {
   return col([
     row([
       icon(i.state === "failed" ? "circle-alert" : sign, color, 14),
-      text(`${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(about ? {} : {width: "fill"})}),
+      // Some agents say what a command is for.
+      text(i.what === "ran" && i.detail && !i.detail.startsWith(i.name) ? name : `${runs ? going : past} ${name}`, {size: 13, lines: 1, ...(about ? {} : {width: "fill"})}),
       about && muted(about, {lines: 1, width: "fill"}),
       i.plus !== undefined && text(`+${i.plus}`, {size: 13, color: "good"}), i.minus !== undefined && text(`-${i.minus}`, {size: 13, color: "bad"}),
       i.state === "waits" && muted("waiting", {color: "warn"}), i.state === "stopped" && muted("stopped"),
@@ -648,7 +649,9 @@ function pastPage() {
 
 function changes(item) { page = "changes"; more("changes", `threads/${encodeURIComponent(state.on.id)}/changes${item ? `?item=${item}` : ""}`, {item}) }
 function changesPage() {
-  const x = extra || {}, all = (x.got && x.got.changes) || [], id = state.on.id;
+  const x = extra || {}, id = state.on.id, same = c => c.files.map(f => `${f.path} ${f.plus} ${f.minus}`).join();
+  // Before anything is committed, the branch has nothing else.
+  const all = ((x.got && x.got.changes) || []).filter((c, n, all) => n === 0 || same(c) !== same(all[0]));
   const files = x.got && x.got.changes.length ? x.got.changes[0].files : [], sum = name => files.reduce((n, f) => n + f[name], 0);
   // Of many, first which ones.
   const few = all.reduce((n, c) => n + c.files.length, 0) < 2;
