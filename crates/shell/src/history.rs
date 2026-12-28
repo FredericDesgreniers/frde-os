@@ -63,12 +63,12 @@ impl History {
         self.want = Some(look);
     }
 
-    /// The state that the page is about, if it's in the past.
     /// The view that is on the page as it was, which knows where its maps were.
     pub fn view(&self) -> Option<&fos_harness::View> {
         let then = self.past.as_ref()?;
         then.state.views.get(then.view.as_ref()?).map(|v| &**v)
     }
+    /// The state that the page is about, if it's in the past.
     pub fn state(&self) -> Option<&State> {
         self.past.as_ref().map(|p| &p.state)
     }

@@ -125,7 +125,7 @@ A `map` is a real map of the world, with streets and names, that people can pull
 - Keep its `height` under 400, because a finger on it moves the map and not the page.
 - It shows everything on it by itself. For another part, give `center`, and `zoom`: 0 is the world, 5 a country, 10 a city, 13 a town, 16 a few streets, 18 a house.
 - A marker can have an `action`. A shape is a `path` through places, which is a line with a `width` in pixels and an area without, or a `circle` with its third number in metres. The path of a route comes from a service that knows the roads: a straight line isn't one.
-- Someone who moved it stays there until its `center`, `zoom` or what is on it changes. `map.move` shows another part of a map on any view without changing the view, and `open_view_maps` is where those on screen are now. A view with several needs a `name` for each, and `map.move` then says which in `map`.
+- Someone who moved it stays there until its `center`, `zoom` or what is on it changes. `map.move` shows another part of a map on any view without changing the view, and `open_view_maps`, or `maps` in `open_app`, is where those on screen are now. A view with several needs a `name` for each, and `map.move` then says which in `map`.
 
 These show something that stays current by itself, so use them instead of copying what they show. `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks.
 

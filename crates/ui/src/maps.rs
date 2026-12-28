@@ -8,6 +8,8 @@ use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
 /// Names that were drawn, so that they needn't be again. A full map has about a hundred.
 const SPRITES: usize = 700;
+/// How many bytes they take together. All on a large screen take less.
+const SPRITE_ROOM: usize = 16 << 20;
 /// No map needs more names, and no more are looked at to find them.
 const NAMES: usize = 160;
 const TRIED: usize = 3000;
@@ -28,6 +30,7 @@ pub struct Maps {
     atlas: Atlas,
     sheets: BTreeMap<String, Sheet>,
     sprites: BTreeMap<(Box<str>, Style, i32, i32), Sprite>,
+    sprite_room: usize,
     /// The maps of the page that was laid out last.
     shown: Vec<View>,
     /// Goes up when a map would look different.
@@ -108,11 +111,20 @@ impl Maps {
         let known = self.sheets.get_mut(name).filter(|s| s.named == key).map(|s| core::mem::take(&mut s.names));
         let names = known.unwrap_or_else(|| self.find_names(view, fonts));
         for n in &names {
-            let n_scale = c.scale();
-            if self.sprites.len() > SPRITES {
-                self.sprites.clear();
+            // Most of a very large map is out of sight.
+            if !c.shows(&Rect { x: r.x + n.around.x, y: r.y + n.around.y, ..n.around }.inset(-8)) {
+                continue;
             }
-            let sprite = self.sprites.entry((n.text.clone(), n.style, n_scale, n.slant)).or_insert_with(|| Sprite::new(&n.text, n.style, n.slant, n_scale, fonts));
+            let n_scale = c.scale();
+            if self.sprites.len() > SPRITES || self.sprite_room > SPRITE_ROOM {
+                self.sprites.clear();
+                self.sprite_room = 0;
+            }
+            let sprite = self.sprites.entry((n.text.clone(), n.style, n_scale, n.slant)).or_insert_with(|| {
+                let new = Sprite::new(&n.text, n.style, n.slant, n_scale, fonts);
+                self.sprite_room += new.ink.len() + new.halo.len();
+                new
+            });
             let at = r.times(n_scale);
             let place = Rect::new(at.x + n.at.0 * n_scale - sprite.w / 2, at.y + n.at.1 * n_scale - sprite.h / 2, sprite.w, sprite.h);
             if n.dot {
@@ -152,7 +164,7 @@ impl Maps {
                     let at = (at.0 as i32, at.1 as i32);
                     let dot = matches!(l.mark, Mark::City | Mark::Town) && zoom < 9.0 || matches!(l.mark, Mark::Place | Mark::Peak);
                     let below = if dot { style.line_height() / 2 + 3 } else { 0 };
-                    wanted.push(((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX }));
+                    wanted.push(((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() }));
                 }
             }
             for s in tile.streets.iter().filter(|s| zoom >= named_from(s.kind)) {
@@ -173,14 +185,14 @@ impl Maps {
                     let at = (from.0 + dx * part, from.1 + dy * part);
                     if on(at) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.push(((40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8), Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32 }));
+                        wanted.push(((40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8), Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() }));
                     }
                 }
             }
         }
         wanted.sort_by_key(|w| w.0);
         let mut out: Vec<(Rect, Name)> = vec![];
-        for (_, n) in wanted.into_iter().take(TRIED) {
+        for (_, mut n) in wanted.into_iter().take(TRIED) {
             // A tile can have thousands of names, so only those that come this far are measured.
             let (w, h) = (fonts.width(n.style, &n.text), n.style.line_height() - 3);
             if w > n.room || !fonts.can_write(n.style.font, &n.text) {
@@ -201,6 +213,7 @@ impl Maps {
             if out.iter().any(|(_, o)| near(o)) {
                 continue;
             }
+            n.around = r;
             out.push((r, n));
             if out.len() >= NAMES {
                 break;
@@ -256,8 +269,9 @@ struct Name {
     at: (i32, i32),
     slant: i32,
     dot: bool,
-    /// How long it can be.
+    /// How long it can be, and all of where it is on the map.
     room: i32,
+    around: Rect,
 }
 
 /// A name as it's drawn, and what is around it, so that it can be read on anything.
@@ -662,6 +676,24 @@ mod tests {
         let small = drawn(&mut fonts, SCREEN, &View::new(spot, 300, 200));
         let large = drawn(&mut fonts, Rect::new(-1850, -1900, 4000, 4000), &View::new(spot, 4000, 4000));
         assert!(small == large && small.iter().any(|p| *p != small[0]));
+    }
+
+    /// A street with a long name at a slant takes a large picture, and a tile can have thousands.
+    #[test]
+    fn pictures_of_names_only_take_so_much() {
+        let mut fonts = Fonts::new();
+        let view = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 2.0 }, 300, 200);
+        let style = Style { font: Font::Regular, size: 13, even: false };
+        let around = Rect::new(0, 0, 100, 100);
+        let names = (0..60).map(|i| Name { text: alloc::format!("{i} {}", "Long ".repeat(15)).into(), style, color: 0, on: (50, 50), at: (50, 50), slant: 45, dot: false, room: 0, around }).collect();
+        fonts.maps().sheets.insert("map".into(), Sheet { names, named: Some((view, 0, 2)), ..Default::default() });
+        let mut px = vec![0; (4 * SCREEN.w * SCREEN.h) as usize];
+        draw_names(&mut Canvas::sharp(&mut px, SCREEN.w, SCREEN.h, 2 * SCREEN.w as usize, 2), &mut fonts, SCREEN, "map", &view, true);
+        assert!(px.iter().any(|p| *p != 0));
+        let m = fonts.maps();
+        let size = |s: &Sprite| s.ink.len() + s.halo.len();
+        let (kept, one) = (m.sprites.values().map(size).sum::<usize>(), m.sprites.values().map(size).max().unwrap());
+        assert!(one * 60 > 2 * SPRITE_ROOM && kept <= SPRITE_ROOM + one, "{kept} and {one}");
     }
 
     /// Many large maps on one page take no more than two screens together.

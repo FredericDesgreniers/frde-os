@@ -240,7 +240,7 @@ fn edition(body: &[u8]) -> Option<String> {
     let about: Value = serde_json::from_slice(body).ok()?;
     let start = about["tiles"][0].as_str()?.strip_suffix("/{z}/{x}/{y}.pbf")?;
     let name = start.strip_prefix(PLANET)?.strip_prefix('/')?;
-    let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let plain = (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     plain.then(|| start.into())
 }
 

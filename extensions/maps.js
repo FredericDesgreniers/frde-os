@@ -3,6 +3,7 @@
 // asks for little: only when someone presses a button, and never a list of things.
 const PHOTON = "https://photon.komoot.io/api/", OSRM = "https://routing.openstreetmap.de/";
 const WAYS = {foot: "Walk", bike: "Cycle", car: "Drive"};
+const MOST = 8;
 const ZOOMS = {house: 17, street: 16, locality: 14, district: 13, city: 11, county: 9, state: 7, country: 5};
 
 let state = {words: "", places: [], chosen: null, from: "", to: "", by: "foot", route: null, error: ""};
@@ -33,7 +34,7 @@ function find(words) {
   words = String(words || "").trim().slice(0, 200);
   if (!words) return {error: "say what to look for"};
   state.words = words;
-  look(words, `find ${begin({})}`, 8);
+  look(words, `find ${begin({})}`, MOST);
 }
 function route(from, to, by) {
   const ends = [from, to].map(w => String(w || "").trim().slice(0, 200));
@@ -101,7 +102,7 @@ function event(e) {
     const step = Math.ceil(path.length / 60);
     return {from: job.ends[0], to: job.ends[1], by: job.by, km: Math.round(r.distance / 100) / 10, minutes: state.route.minutes, path: path.filter((_, i) => i % step === 0 || i === path.length - 1)};
   }
-  const places = (Array.isArray(data.features) ? data.features : []).map(place).filter(Boolean);
+  const places = (Array.isArray(data.features) ? data.features : []).slice(0, MOST).map(place).filter(Boolean);
   if (what === "end") {
     if (places.length === 0) return fail(id, `I can't find ${n === "0" ? state.from : state.to}.`);
     job.ends[Number(n)] = places[0];

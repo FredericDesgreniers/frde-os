@@ -342,6 +342,12 @@ fn a_map_can_not_lead_elsewhere() {
         c.finished(&mut net, 0);
         assert_eq!((net.asked.len(), c.parts()), (0, vec![((1, 0, 0), None)]), "{tiles}");
     }
+    let long = format!("{PLANET}/{}/{{z}}/{{x}}/{{y}}.pbf", "a".repeat(41));
+    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    c.part(&mut net, 0, (1, 0, 0));
+    net.serve(|_| (200, about(&long)));
+    c.finished(&mut net, 0);
+    assert_eq!((net.asked.len(), c.parts()), (0, vec![((1, 0, 0), None)]));
     for junk in ["[]", "{\"tiles\": 7}", "{\"tiles\": []}", "\u{0}"] {
         let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
         c.part(&mut net, 0, (1, 0, 0));

@@ -631,6 +631,34 @@ without = "let size = long;"
 test = "crates/ui/src/lib.rs maps::tests::a_picture_is_never_larger_than_the_screen"
 
 [[rule]]
+rule = "The shapes on a map only take so much work to draw, whatever way they go"
+file = "crates/ui/src/geo.rs"
+code = "let fits = takes <= *left;"
+without = "let fits = true;"
+test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
+
+[[rule]]
+rule = "The pictures of names on maps only take so much memory together"
+file = "crates/ui/src/maps.rs"
+code = "|| self.sprite_room > SPRITE_ROOM"
+without = ""
+test = "crates/ui/src/lib.rs maps::tests::pictures_of_names_only_take_so_much"
+
+[[rule]]
+rule = "A tile of a map takes no more memory than it says"
+file = "crates/map/src/tile.rs"
+code = "tile.labels.shrink_to_fit();"
+without = ""
+test = "crates/map/src/lib.rs tile::tests::a_tile_weighs_what_it_keeps"
+
+[[rule]]
+rule = "Tiles that are on the screen don't push each other out, or they would be asked for forever"
+file = "crates/map/src/atlas.rs"
+code = "&& !self.wanted.contains(k)"
+without = ""
+test = "crates/map/src/lib.rs atlas::tests::what_is_on_the_screen_does_not_push_itself_out"
+
+[[rule]]
 rule = "Long values in a tile of a map aren't read, because everything in it can share them"
 file = "crates/map/src/tile.rs"
 code = "v.len() <= LONGEST_VALUE"

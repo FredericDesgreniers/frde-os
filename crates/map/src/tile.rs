@@ -135,6 +135,12 @@ impl Tile {
         tile.labels.truncate(MOST_LABELS);
         tile.streets.sort_by_key(|s| core::cmp::Reverse(s.kind));
         tile.streets.truncate(MOST_LABELS);
+        // What was left out still has its place until then, and that can be most of it.
+        tile.labels.shrink_to_fit();
+        tile.streets.shrink_to_fit();
+        tile.areas.shrink_to_fit();
+        tile.ways.shrink_to_fit();
+        tile.ends.shrink_to_fit();
         tile.points.shrink_to_fit();
         Ok(tile)
     }
@@ -151,7 +157,11 @@ impl Tile {
 
     /// About how many bytes it takes to keep.
     pub fn weight(&self) -> usize {
-        self.points.len() * 4 + self.ends.len() * 4 + self.areas.len() * 20 + self.ways.len() * 20 + (self.streets.len() + self.labels.len()) * 48 + 200
+        fn room<T>(list: &Vec<T>) -> usize {
+            list.capacity() * size_of::<T>()
+        }
+        let names: usize = self.streets.iter().map(|s| &s.name).chain(self.labels.iter().map(|l| &l.name)).map(|n| n.len().max(16)).sum();
+        room(&self.points) + room(&self.ends) + room(&self.areas) + room(&self.ways) + room(&self.streets) + room(&self.labels) + names + size_of::<Tile>()
     }
 
     fn layer(&mut self, data: &[u8], count: &mut usize) -> Result<(), Damaged> {
@@ -594,6 +604,27 @@ mod tests {
     fn a_tile_can_only_cost_so_much() {
         assert_eq!(Tile::read(&zigzag(1000)).unwrap().points.len(), 1001);
         assert_eq!(Tile::read(&zigzag(MOST_POINTS as u32 + 1)), Err(Damaged));
+    }
+
+    /// What it takes to keep is what it says, also after most of its names were left out.
+    #[test]
+    fn a_tile_weighs_what_it_keeps() {
+        let field = |n: u8, value: &[u8]| {
+            let mut out = vec![n << 3 | 2];
+            let mut long = value.len();
+            while long > 127 {
+                out.push(long as u8 | 128);
+                long >>= 7;
+            }
+            out.push(long as u8);
+            out.extend(value);
+            out
+        };
+        let place = field(2, &[field(2, &[0, 0, 1, 0]), vec![3 << 3, 1], field(4, &[9, 2, 2])].concat());
+        let layer = [field(1, b"place"), place.repeat(100_000), field(3, b"class"), field(3, b"name"), field(4, &field(1, b"city"))].concat();
+        let tile = Tile::read(&field(3, &layer)).unwrap();
+        assert_eq!((tile.labels.len(), tile.labels.capacity()), (MOST_LABELS, MOST_LABELS));
+        assert!(tile.weight() < MOST_LABELS * 100);
     }
 
     /// Everything in a tile can share one value, which is read again for each.

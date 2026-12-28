@@ -28,6 +28,8 @@ pub struct Atlas {
     kept: BTreeMap<TileId, Kept>,
     weight: usize,
     asked: Vec<TileId>,
+    /// What is on the screen.
+    wanted: Vec<TileId>,
     failed: BTreeMap<TileId, Failed>,
     /// Counts up with every use, and in milliseconds.
     uses: u64,
@@ -36,7 +38,7 @@ pub struct Atlas {
 
 impl Default for Atlas {
     fn default() -> Self {
-        let mut atlas = Atlas { kept: BTreeMap::new(), weight: 0, asked: Vec::new(), failed: BTreeMap::new(), uses: 0, now: 0 };
+        let mut atlas = Atlas { kept: BTreeMap::new(), weight: 0, asked: Vec::new(), wanted: Vec::new(), failed: BTreeMap::new(), uses: 0, now: 0 };
         if let Ok(world) = Tile::read(WORLD) {
             atlas.keep(TileId::WORLD, world);
         }
@@ -74,10 +76,12 @@ impl Atlas {
 
     /// The next one to ask for, of those that are wanted.
     pub fn next(&mut self, wanted: impl Iterator<Item = TileId>) -> Option<TileId> {
+        self.wanted.clear();
+        self.wanted.extend(wanted);
         if self.asked.len() >= AT_ONCE {
             return None;
         }
-        let id = { wanted }.find(|id| {
+        let id = self.wanted.iter().copied().find(|id| {
             let wait = self.failed.get(id).is_some_and(|f| f.again > self.now);
             id.exists() && !wait && !self.kept.contains_key(id) && !self.asked.contains(id)
         })?;
@@ -93,8 +97,12 @@ impl Atlas {
         match data.map(Tile::read) {
             Some(Ok(tile)) => {
                 self.failed.remove(&id);
-                self.keep(id, tile);
-                true
+                if self.keep(id, tile) {
+                    return true;
+                }
+                // Asking for it again at once would never end.
+                self.failed.insert(id, Failed { times: 1, again: self.now + WAIT.1 });
+                false
             }
             _ => {
                 let times = self.failed.get(&id).map_or(0, |f| f.times);
@@ -113,7 +121,8 @@ impl Atlas {
         wanted.any(|id| self.failed.get(&id).is_some_and(|f| f.times > 1))
     }
 
-    fn keep(&mut self, id: TileId, tile: Tile) {
+    /// False if there is no room for it beside all that is on the screen.
+    fn keep(&mut self, id: TileId, tile: Tile) -> bool {
         self.uses += 1;
         let kept = Kept { weight: tile.weight(), tile, used: self.uses };
         self.weight += kept.weight;
@@ -122,12 +131,16 @@ impl Atlas {
         }
         while self.weight > ROOM {
             // The world is built in, and this one is about to be shown.
-            let old = self.kept.iter().filter(|(k, _)| **k != TileId::WORLD && **k != id).min_by_key(|(_, k)| k.used);
-            let Some(old) = old.map(|(k, _)| *k) else { break };
+            let old = self.kept.iter().filter(|(k, _)| **k != TileId::WORLD && **k != id && !self.wanted.contains(k)).min_by_key(|(_, k)| k.used);
+            let old = old.map_or(id, |(k, _)| *k);
             if let Some(gone) = self.kept.remove(&old) {
                 self.weight -= gone.weight;
             }
+            if old == id {
+                return false;
+            }
         }
+        true
     }
 }
 
@@ -167,6 +180,33 @@ mod tests {
         assert!(!a.put(id(3, 5, 5), Some(b"")));
         assert_eq!(a.source(id(3, 5, 5)), Some(TileId::WORLD));
         assert_eq!(a.source(id(9, 5, 5)), None);
+    }
+
+    /// If what is on the screen is too much, some of it stays away instead of being asked for forever.
+    #[test]
+    fn what_is_on_the_screen_does_not_push_itself_out() {
+        let mut a = Atlas::default();
+        let all: Vec<TileId> = (0..30).map(|i| id(9, i, 0)).collect();
+        let mut asked = 0;
+        for _ in 0..200 {
+            let Some(id) = a.next(all.iter().copied()) else { break };
+            asked += 1;
+            // As if each took a tenth of the room.
+            a.weight += ROOM / 10;
+            if !a.put(id, Some(b"")) {
+                a.weight -= ROOM / 10;
+            } else if let Some(k) = a.kept.get_mut(&id) {
+                k.weight += ROOM / 10;
+            }
+            assert!(a.weight <= ROOM);
+        }
+        assert_eq!(asked, 30, "once each");
+        assert!((8..=10).contains(&(a.kept.len() - 1)));
+        // What is elsewhere makes room.
+        a.pass(WAIT.1);
+        assert_eq!(a.next([id(9, 100, 0)].into_iter()), Some(id(9, 100, 0)));
+        a.weight += ROOM / 10;
+        assert!(a.put(id(9, 100, 0), Some(b"")));
     }
 
     #[test]
