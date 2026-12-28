@@ -182,6 +182,18 @@ pub(crate) fn last_eight(b: &[u8]) -> u64 {
     u64::from_le_bytes([first, mid, last, first, mid, last, first, first])
 }
 
+/// What goes after the `\` for a byte that has a short form, and 0 for the others.
+static ESCAPES: [u8; 128] = {
+    let mut all = [0; 128];
+    let short = *b"\"\"\\\\\nn\rr\tt\x08b\x0cf";
+    let mut n = 0;
+    while n < short.len() {
+        all[short[n] as usize] = short[n + 1];
+        n += 2;
+    }
+    all
+};
+
 fn quote(s: &str, out: &mut String) {
     let (eights, rest) = s.as_bytes().as_chunks::<8>();
     out.push('"');
@@ -189,25 +201,21 @@ fn quote(s: &str, out: &mut String) {
         out.push_str(s);
         return out.push('"');
     }
-    let mut done = 0;
+    // What is left, and where that starts.
+    let (mut left, mut done) = (s, 0);
     let mut escape = |at: usize| {
-        out.push_str(&s[done..at]);
-        done = at + 1;
-        let c = s.as_bytes()[at];
+        let (before, after) = left.split_at(at - done);
+        out.push_str(before);
         out.push('\\');
-        let last = match c {
-            b'"' | b'\\' => c as char,
-            b'\n' => 'n',
-            b'\r' => 'r',
-            b'\t' => 't',
-            8 => 'b',
-            12 => 'f',
-            _ => {
+        let c = after.as_bytes()[0];
+        match ESCAPES[usize::from(c & 127)] {
+            0 => {
                 out.push_str(if c < 16 { "u000" } else { "u001" });
-                b"0123456789abcdef"[usize::from(c & 15)] as char
+                out.push(b"0123456789abcdef"[usize::from(c & 15)] as char);
             }
-        };
-        out.push(last);
+            short => out.push(short as char),
+        }
+        (left, done) = (&after[1..], at + 1);
     };
     for (n, eight) in eights.iter().enumerate() {
         let mut found = specials(*eight);
@@ -221,7 +229,7 @@ fn quote(s: &str, out: &mut String) {
             escape(8 * eights.len() + n);
         }
     }
-    out.push_str(&s[done..]);
+    out.push_str(left);
     out.push('"');
 }
 
