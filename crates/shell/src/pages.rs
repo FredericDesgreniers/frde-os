@@ -242,7 +242,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
         ].map(|(title, about)| boxed(Frame { pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
         heading("Keyboard"),
         keys(&[
-            ("Super", "Talk to the agent. Again shows the conversation"),
+            ("Ctrl+K", "Talk to the agent. Again shows the conversation"),
             ("Tab", "Go to the next thing to press, and with Shift back"),
             ("Esc", "Close what is open"),
             ("F1 to F4", "Home, Files, History, Help"),
