@@ -272,6 +272,8 @@ onmessage = async ({ data }) => {
     send({ size });
     send({ online });
     send({ seen });
+    // Before the machine is here, because it may go on with something that waits for this.
+    if (data.connects) send({ can_connect: null });
     postMessage({ ready: true });
     if (held) take(opening);
     else wait();

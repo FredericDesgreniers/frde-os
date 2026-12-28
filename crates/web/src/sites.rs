@@ -13,6 +13,8 @@ pub const SERVICES: &str = "/os/api";
 const FRESH_MS: u64 = 60_000;
 const MOST_FRESH: usize = 20;
 const MOST_WAITING: usize = 40;
+/// A sign-in counts for a little less than it says, so that it doesn't expire on its way.
+pub const SPARE_MS: u64 = 60_000;
 /// Where proof of who the visitor is may be shown.
 const ACCOUNT_SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
 
@@ -124,14 +126,13 @@ impl Fetches {
     }
 
     /// Whether there is proof of who the visitor is at Google, that still counts.
-    pub fn knows_visitor(&self) -> bool {
-        self.google.as_ref().is_some_and(|(_, until)| self.now < *until)
+    pub fn knows_visitor(&self, now: u64) -> bool {
+        self.google.as_ref().is_some_and(|(_, until)| now < *until)
     }
 
     /// The visitor signed in to Google in the page, for this many seconds.
     pub fn signed_in(&mut self, token: String, seconds: u64) {
-        // A little less, so that it doesn't expire on its way.
-        self.google = Some((token, self.now.saturating_add(seconds.saturating_sub(60).saturating_mul(1000))));
+        self.google = Some((token, self.now.saturating_add(seconds.saturating_mul(1000).saturating_sub(SPARE_MS))));
     }
 
     /// The part of our services that is here: proof of who the visitor is, and where it may be shown.
@@ -140,7 +141,7 @@ impl Fetches {
         let google = self.google.as_ref().filter(|(_, until)| account["account"] == "google" && now < *until);
         let (status, body) = match google {
             Some((token, _)) => (200, fos_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
-            None => (403, "nobody is signed in to Google here, or it was more than an hour ago. Open frde.me/os#google and press Connect Google on Home, and then Refresh in the app".into()),
+            None => (403, "Google isn't connected, or that was more than an hour ago. Refresh in the app asks to connect it".into()),
         };
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
     }
