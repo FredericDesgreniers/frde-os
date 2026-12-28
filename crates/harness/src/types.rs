@@ -106,7 +106,7 @@ pub enum Command {
         file: Option<String>,
         #[serde(default)]
         view: Option<String>,
-        /// Of the file.
+        /// Of the file or view.
         #[serde(flatten)]
         part: Part,
     },
@@ -149,7 +149,11 @@ pub enum Command {
     },
     /// See a view's tree, or an app's code and variables.
     #[serde(rename = "view.read")]
-    ViewRead { name: String },
+    ViewRead {
+        name: String,
+        #[serde(flatten)]
+        part: Part,
+    },
     #[serde(rename = "view.open")]
     ViewOpen {
         name: String,
@@ -276,7 +280,7 @@ impl Command {
             TimerSet { secs, label } => format!("Set a {secs} second timer: {label}"),
             TimerCancel { id } => format!("Cancel timer {id}"),
             ViewSave { name, .. } => format!("Save the view {name}"),
-            ViewRead { name } => format!("Read the view {name}"),
+            ViewRead { name, .. } => format!("Read the view {name}"),
             ViewClose { .. } => "Go to the home screen".into(),
             AppKey { name, key } => format!("{name}: {}", Input::Key(key.clone()).describe()),
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),

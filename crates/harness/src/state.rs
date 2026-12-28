@@ -126,8 +126,11 @@ pub struct Turn {
     pub prompt: String,
     /// Model calls requested so far.
     pub steps: u32,
-    /// Outcomes since the model last answered.
+    /// How its commands turned out so far.
     pub feedback: Vec<String>,
+    /// Older ones that made way.
+    #[serde(default)]
+    pub gone: usize,
     /// Where it was asked, so that the answer opens there.
     #[serde(default)]
     pub screen: u64,
@@ -136,7 +139,7 @@ pub struct Turn {
     pub first: u64,
     #[serde(default)]
     pub did: Did,
-    /// Requests that apps made for it.
+    /// Requests that apps made for it in this step.
     #[serde(default)]
     pub asked: u32,
 }
@@ -630,7 +633,7 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0 };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, screen: ev.screen, first, did: Did::default(), asked: 0 };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -807,6 +810,7 @@ impl State {
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps = t.steps.saturating_add(1);
+                        t.asked = 0;
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
@@ -1052,6 +1056,15 @@ impl State {
                     size += old.len();
                 }
             }
+            // Many short ones are too much as well. The last one always stays.
+            let mut older = size - t.feedback[last].len();
+            let mut gone = 0;
+            while older > MAX_FEEDBACK {
+                older -= t.feedback[gone].len();
+                gone += 1;
+            }
+            t.feedback.drain(..gone);
+            t.gone += gone;
         }
     }
 
@@ -1130,11 +1143,8 @@ impl State {
             }
             EffectResult::Filed { status, path, truncated } => {
                 let (from, short) = answered(site, *status);
-                let cut = if *truncated { ", as far as there was room" } else { "" };
                 let content = self.files.get(path).map_or("", |f| &*f.content);
-                let (start, all) = (content.chars().take(SHOWN).collect::<String>(), content.chars().count());
-                let next = format!("(This is only the start. Read on with file.read from {SHOWN}, search it with file.find and its path, or let an app read it.)");
-                (from, short, format!("{what} answered {status} with {all} characters. They are{cut} in {path}, which starts with:\n{start}\n{next}"))
+                (from, short, filed(&format!("{what} answered {status}"), path, content, *truncated))
             }
         };
         if *result != EffectResult::Unknown {
@@ -1175,6 +1185,14 @@ impl State {
             _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
         })
     }
+}
+
+/// What a turn reads about a long answer that went to a file.
+pub(crate) fn filed(what: &str, path: &str, content: &str, truncated: bool) -> String {
+    let cut = if truncated { ", as far as there was room" } else { "" };
+    let (start, all) = (content.chars().take(SHOWN).collect::<String>(), content.chars().count());
+    let next = format!("(This is only the start. Read on with file.read from {SHOWN}, search it with file.find and its path, or let an app read it.)");
+    format!("{what} with {all} characters. They are{cut} in {path}, which starts with:\n{start}\n{next}")
 }
 
 /// What people read about an answer from the web.

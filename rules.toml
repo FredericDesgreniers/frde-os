@@ -324,17 +324,17 @@ without = "false"
 test = "crates/sim/tests/screen.rs apps_that_break"
 
 [[rule]]
-rule = "Files can't grow past the storage"
+rule = "Nothing that is kept can grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "s.kept_bytes() - s.kept_file(path) + path.len() + content.len() <= self.budget"
+code = "(self.state.kept_bytes() - was).saturating_add(size) <= self.budget"
 without = "true"
-test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
+test = "crates/sim/tests/extensions.rs nothing_grows_past_the_storage"
 
 [[rule]]
 rule = "Going back can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "self.state.stored_bytes() - size(&self.state) + size(then) > self.budget"
-without = "false"
+code = "self.room(size(&self.state), size(then))"
+without = "Ok::<(), String>(())"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
 
 # One machine in many tabs
@@ -636,3 +636,24 @@ file = "crates/log/src/lib.rs"
 code = "blocks_for(size) + self.layout.reserve() <= self.layout.area"
 without = "true"
 test = "crates/sim/tests/extensions.rs a_flood_from_an_app_is_saved"
+
+[[rule]]
+rule = "Events that only a snapshot knows of keep their numbers"
+file = "crates/log/src/lib.rs"
+code = "w.seq += extra.len() as u64"
+without = "w.seq += 0"
+test = "crates/sim/tests/log_chaos.rs crash_at_every_op_a"
+
+[[rule]]
+rule = "Losing what arrived during a snapshot is damage, not a torn write"
+file = "crates/log/src/lib.rs"
+code = "snap.header.count > 0 && at.n == 1"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs double_rot_is_never_silent"
+
+[[rule]]
+rule = "An app that always asks for more doesn't keep a request going forever"
+file = "crates/harness/src/runtime.rs"
+code = "t.asked < MAX_AWAITED"
+without = "true"
+test = "crates/sim/tests/extensions.rs a_request_doesnt_wait_forever"

@@ -10,7 +10,7 @@ use fos_app::{buttons, Program};
 use serde_json::{json, Value};
 
 /// A view in full: its tree, or an app's code, variables and buttons.
-/// Variables beyond `most` bytes in total are left out by size.
+/// Variables beyond `most` bytes in total are left out by size, and code beyond twice that is cut.
 pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
     if !v.is_app() {
@@ -26,6 +26,10 @@ pub fn describe(state: &State, name: &str, now: u64, most: usize) -> Value {
         }
     }
     let mut out = json!({"code": v.code, "variables": vars});
+    if v.code.len() > most.saturating_mul(2) {
+        out["code"] = cut(&v.code, 2 * most).into();
+        out["code_cut"] = format!("this is only the start of {} bytes, view.read shows the rest", v.code.len()).into();
+    }
     let host = Live(state, now);
     match Program::new(&v.code, v.born, &host).and_then(|p| p.view(&v.vars, &host)) {
         Ok(tree) => {

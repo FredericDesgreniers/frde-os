@@ -632,7 +632,8 @@ impl<D: BlockDevice> Log<D> {
         }
         let gen = self.gen + 1;
         let mut header = Header {
-            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq: w.seq, count: 0, len: w.len as u32, chain: 0, payload_crc: w.crc, n: 0, crc: 0,
+            // How many events were carried over, so that losing them can't look like a torn write.
+            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq: w.seq, count: w.carried.len() as u32, len: w.len as u32, chain: 0, payload_crc: w.crc, n: 0, crc: 0,
         };
         let head = header.encode();
         let mut chain = header.crc;
@@ -828,6 +829,10 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
         repair(dev, &layout, area, start, &rec, &mut report);
     }
 
+    // What was carried over was there before the snapshot counted.
+    if snap.header.count > 0 && at.n == 1 {
+        return Err(corrupt);
+    }
     if at.offset < layout.area {
         // A record is only written once the one before it was acknowledged,
         // so anything later than the gap proves the gap is damage.

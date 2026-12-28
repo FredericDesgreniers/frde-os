@@ -492,7 +492,11 @@ shown at once is limited, and then it's told how much there is and how to see th
 - An answer from the web that is longer than that is kept whole in a file under `web/`, and the agent sees its start.
   When something else needs the room, the oldest of these go first. One that is renamed or changed stays.
 - An app gets every answer whole. If there is really no room for one, it's told so in `error`.
-- When the results of a request are more than 128 KiB together, the oldest are shortened, and say so.
+- `view.read` and `history.read` read on with `from` in the same way. A long answer of an app to `app.run` goes to a file too.
+- Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
+- When the results of a request are more than 128 KiB together, the oldest are shortened, and then left out. Both are said.
+- All commands in a reply run, however many there are.
+- When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
 - A page shows the first 256 thousand characters of a file.
 - Events that are too large for the log at once are saved in a snapshot. If they don't
   fit there either, their result is saved, and history has a gap.

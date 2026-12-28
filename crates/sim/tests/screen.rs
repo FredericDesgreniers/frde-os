@@ -279,6 +279,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
     }
+    println!("{partial} partial frames");
     assert!(partial > 500, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
 }

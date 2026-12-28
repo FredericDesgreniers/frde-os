@@ -283,7 +283,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         25 | 26 => json!({"do": "history.read", "ago": rng.below(60), "file": secret(rng)}),
         27 => json!({"do": "file.find", "text": "s"}),
         28 => json!({"do": "history.find", "text": "wrote"}),
-        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"])}),
+        29 => json!({"do": "view.read", "name": *rng.pick(&["v", "app"]), "from": rng.below(2) * 40}),
         30 => json!({"do": "timer.cancel", "id": rng.below(200)}),
         31 => json!({"do": "theme.set", "name": *rng.pick(&["light", "dark"])}),
         32 => json!({"do": "view.delete", "name": "v"}),
