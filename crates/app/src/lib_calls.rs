@@ -1178,11 +1178,7 @@ impl Read<'_, '_> {
 
     fn value(&mut self, from: &mut fos_json::Text) -> fos_json::Result<Value> {
         let opened = from.open()?;
-        // A step for each, so there are never more than a run may take. `value_of` counts the others.
-        if !matches!(opened, Opened::Other(_)) {
-            let counted = self.to.work(1);
-            self.within(counted)?;
-        }
+        // Each takes a step, however small it is, so there are never more than a run may take.
         let made = match opened {
             Opened::Other(v) => self.to.value_of(&v),
             Opened::List(mut from) => {

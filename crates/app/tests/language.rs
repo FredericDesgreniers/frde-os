@@ -845,6 +845,10 @@ fn nothing_fills_the_memory() {
     }
     let nested = nested.replace('1', &format!("'{}'", of("x")));
     assert!(used(|| drop(App::start(&nested, &Value::Null, &Nothing))) < 160);
+    // What is kept of an app takes more than its text, most of all what is there many times.
+    let same = "let o = {}, l = [1, 2, 3, 4, 5].map(() => Array(40000).fill(o)); function view() { return [] }";
+    let most = used(|| assert!(App::start(same, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much memory"))));
+    assert!(most < 160, "{most} MB");
     // A long article is no problem, nor is a long list, and it's what it was.
     let rows: Vec<Value> = (0..5_000).map(|n| json!({"n": n, "name": format!("row \"{n}\""), "of": [n, -1.5, null, true]})).collect();
     let all = json!({"text": "Canada, a country. ".repeat(100_000), "rows": rows});

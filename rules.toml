@@ -715,7 +715,7 @@ rule = "Data for the system pays for the room it takes, not only for its text"
 file = "crates/app/src/keep.rs"
 code = "m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;"
 without = ""
-test = "crates/app/tests/language.rs nothing_runs_away"
+test = "crates/app/tests/language.rs nothing_fills_the_memory"
 
 [[rule]]
 rule = "What an app gives to others can only be so large"
@@ -780,7 +780,7 @@ rule = "Text that is too large for code is never read as code"
 file = "crates/app/src/files.rs"
 code = "len * 5 + size * PER_TOKEN > MAX_MEMORY"
 without = "false"
-test = "crates/app/tests/language.rs only_so_much_is_read"
+test = "crates/app/tests/language.rs long_files_are_not_all_read"
 
 [[rule]]
 rule = "What an app keeps in memory counts its constants"
@@ -1267,9 +1267,9 @@ test = "crates/sim/tests/screen.rs live_data_shares_the_room_of_a_page"
 
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
-file = "crates/app/src/lib_calls.rs"
-code = "self.to.work(1)"
-without = "self.to.work(0)"
+file = "crates/app/src/run.rs"
+code = "self.charge(size)?;"
+without = ""
 test = "crates/app/tests/language.rs nothing_fills_the_memory"
 
 [[rule]]

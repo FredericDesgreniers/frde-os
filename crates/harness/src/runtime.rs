@@ -611,7 +611,8 @@ impl<D: BlockDevice> Runtime<D> {
     /// Whether this call has done or written as much as it may.
     fn full(&self) -> bool {
         let written: usize = self.batch.iter().map(|(_, raw)| raw.len()).sum();
-        written > MAX_BATCH || self.steps.get() >= MAX_WORK
+        let long = written > MAX_BATCH;
+        long || self.steps.get() >= MAX_WORK
     }
 
     fn run_raw(&mut self, actor: &Actor, command: &Value) -> Outcome {
