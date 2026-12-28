@@ -117,8 +117,8 @@ publishes `main`, and needs the right to push to the website.
   suggestion, which fills the prompt, so that you can send it at once. The
   machine tells the page where those are, because the page must ask for the keyboard during the tap.
   Enter puts it away, and so does a tap anywhere else, such as on the button that sends.
-- What is at the bottom glides along with that keyboard, and an input that it would hide scrolls
-  into sight. A browser only says how high the keyboard is once it's there, so the page remembers
+- What is at the bottom glides along with that keyboard and ends close above it, and an input that
+  it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. The rest is tested in
   `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
@@ -231,8 +231,8 @@ The page fills the screen, and the agent is a layer on top of it.
   If what had the focus is gone, Tab goes on from there.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
-  or Super opens the whole conversation, with every screen at its top. The button,
-  Super, Esc or a click beside it closes it, and so does asking for something.
+  or Ctrl+K (also Cmd+K in a web page) opens the whole conversation, with every screen at its top. The button,
+  Ctrl+K, Esc or a click beside it closes it, and so does asking for something.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
   select, double-click for a word. The caret blinks, and stays in sight while you type.
@@ -255,7 +255,7 @@ The page fills the screen, and the agent is a layer on top of it.
   something, use it by hand, let the agent go on from there, take that back, and open the
   conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
-- During a game the pill shrinks to its f. Esc or Super brings it back.
+- During a game the pill shrinks to its f. Esc or Ctrl+K brings it back.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
