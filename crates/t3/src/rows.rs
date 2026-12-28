@@ -298,6 +298,10 @@ impl Item {
         self.fields.set(fields, version)
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn kind(&self) -> &str {
         text(&self.fields.value["k"])
     }

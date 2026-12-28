@@ -5,6 +5,7 @@
 //! sent, over one WebSocket that also carries the input.
 use crate::{
     picture::Encoder,
+    t3::{Page, T3},
     vm::{Machine, Picture, Qmp},
     web,
 };
@@ -40,6 +41,8 @@ struct Viewer {
     picture: Arc<Mutex<Option<Picture>>>,
     /// Where we last put the pointer.
     mouse: Mutex<Option<(i32, i32)>>,
+    /// To ask for a pairing link in the page, where the machine can't see it.
+    t3: Arc<T3>,
 }
 
 /// Start serving, and return the address to open. With a `port`, that address
@@ -57,6 +60,7 @@ pub fn start(m: &Machine, port: Option<u16>) -> std::io::Result<String> {
         memory: m.memory.clone().expect("memory is shared"),
         picture: m.picture.clone(),
         mouse: Mutex::new(None),
+        t3: m.outside.t3.clone(),
     });
     thread::spawn(move || {
         for s in listener.incoming().flatten() {
@@ -125,9 +129,11 @@ impl Viewer {
         // It may be a new visitor or a restarted machine, so find the pointer again.
         *self.mouse.lock().unwrap() = None;
         let (closed, waiting) = (AtomicBool::new(false), Mutex::new(VecDeque::new()));
+        // What to tell the page about computers with T3 Code.
+        let news: Mutex<Vec<Value>> = Mutex::default();
         thread::scope(|t| {
             t.spawn(|| {
-                self.send_frames(s, &closed, &waiting);
+                self.send_frames(s, &closed, &waiting, &news, self.t3.page());
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
@@ -137,19 +143,39 @@ impl Viewer {
                     waiting.lock().unwrap().pop_front();
                 } else if let Ok(events) = fos_json::from_slice::<Vec<Value>>(&m) {
                     self.input(&events);
+                } else if let Ok(v) = fos_json::from_slice::<Value>(&m) {
+                    // It asks another computer, which can take a while.
+                    let news = &news;
+                    t.spawn(move || {
+                        let computers = || self.t3.computers().unwrap_or_default();
+                        if v["link"].is_null() && v["forget"].is_null() {
+                            return news.lock().unwrap().push(json!({"ask": true, "computers": computers()}));
+                        }
+                        let (said, bad) = match self.t3.change(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
+                        news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
+                    });
                 }
             }
             closed.store(true, SeqCst);
         });
     }
 
-    fn send_frames(&self, mut s: &TcpStream, closed: &AtomicBool, waiting: &Mutex<VecDeque<usize>>) {
+    fn send_frames(&self, mut s: &TcpStream, closed: &AtomicBool, waiting: &Mutex<VecDeque<usize>>, news: &Mutex<Vec<Value>>, mut page: Page) {
         let mut encoder = Encoder::default();
         let mut last = None;
         let mut shown = vec![];
         let mut frame = vec![];
         let mut texts = vec![];
         while !closed.load(SeqCst) {
+            let mut tell = std::mem::take(&mut *news.lock().unwrap());
+            if page.wanted() {
+                tell.push(json!({"ask": true, "computers": self.t3.computers().unwrap_or_default()}));
+            }
+            for v in tell {
+                if s.write_all(&web::text(&v.to_string())).is_err() {
+                    return;
+                }
+            }
             let picture = *self.picture.lock().unwrap();
             let state = picture.map(|p| (p, self.count(&p)));
             let ready = state != last && {

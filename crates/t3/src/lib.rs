@@ -10,7 +10,7 @@
 //! simulator can take their place. Only the fields that are shown are read, and
 //! what isn't known is skipped, so that a newer T3 Code keeps working.
 //!
-//! Owns: T3 Code's protocol, what of it is worth showing, which changes someone hasn't seen, and when a connection is safe enough.
+//! Owns: T3 Code's protocol, what of it is worth showing, how a terminal looks, which changes someone hasn't seen, and when a connection is safe enough.
 //! Never: opens a connection, holds what proves who we are, or decides what to do.
 //! Instead: connections and signing in go in `xtask`, and what is shown and asked for goes in the app.
 //! Distrusts: what a T3 server sends, and the addresses and text that apps ask with.
@@ -20,13 +20,15 @@ extern crate alloc;
 
 mod ask;
 mod rows;
+mod shells;
 mod talk;
 pub mod trust;
+mod vt;
 
 pub use ask::Ask;
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -70,6 +72,9 @@ struct Machine {
     config: Value,
     projects: BTreeMap<String, Value>,
     threads: BTreeMap<String, Map>,
+    /// The request that tells which terminals there are, and what it told.
+    shells: String,
+    terminals: BTreeMap<shells::Key, Value>,
 }
 
 /// A conversation that someone is looking at.
@@ -134,11 +139,18 @@ enum Reading {
     Branches,
     /// Not a call, but a page that has to be fetched: what came before this item.
     History { thread: String, before: String },
+    /// The same, to look for words, on until some are found.
+    Seek { thread: String, words: String, pages: usize },
+    Folders,
 }
 
 enum Ticket {
     List { after: Option<String>, watch: bool, until: u64 },
     Thread { id: String, after: Option<String>, watch: bool, until: u64 },
+    /// What a terminal shows, or its words once it's quiet, asked for at this time.
+    Shell { key: shells::Key, after: Option<String>, watch: bool, words: Option<u64>, until: u64 },
+    /// Something that was typed in one.
+    Typed { id: String, until: u64 },
     Call { call: Call, until: u64 },
     Answer(u16, String),
 }
@@ -166,6 +178,10 @@ pub struct Bridge {
     stale: bool,
     /// Threads that a search found, which may not be in the list.
     found: BTreeMap<String, usize>,
+    shells: BTreeMap<shells::Key, shells::Shell>,
+    /// What was typed in terminals, by its name, and in which order.
+    typed: BTreeMap<String, shells::Typed>,
+    typed_order: VecDeque<String>,
 }
 
 impl Bridge {
@@ -183,6 +199,8 @@ impl Bridge {
             config: Value::Null,
             projects: BTreeMap::new(),
             threads: BTreeMap::new(),
+            shells: String::new(),
+            terminals: BTreeMap::new(),
         };
         Bridge {
             word: word.into(),
@@ -197,6 +215,9 @@ impl Bridge {
             about: Published::default(),
             stale: true,
             found: BTreeMap::new(),
+            shells: BTreeMap::new(),
+            typed: BTreeMap::new(),
+            typed_order: VecDeque::new(),
         }
     }
 
@@ -228,6 +249,15 @@ impl Bridge {
                 self.follow(now, &id);
                 self.thread(&id, after.as_deref(), watch, late)
             }
+            Ticket::Shell { key, after, watch, words, until } => {
+                let (key, after, watch, words, late) = (key.clone(), after.clone(), *watch, *words, now >= *until);
+                self.follow_shell(now, &key, false);
+                self.shell(now, &key, after.as_deref(), words, watch, late)
+            }
+            Ticket::Typed { id, until } => {
+                let late = (now >= *until).then(|| (504, "there was no answer, so look whether it arrived".into()));
+                self.typed.get(id).and_then(|t| t.result.clone()).or(late)
+            }
         };
         if found.is_some() {
             self.tickets.remove(&ticket);
@@ -246,6 +276,7 @@ impl Bridge {
         for id in old {
             self.close(&id);
         }
+        self.tidy_shells(now);
     }
 
     fn close(&mut self, id: &str) {

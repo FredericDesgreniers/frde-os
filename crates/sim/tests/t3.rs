@@ -27,6 +27,8 @@ struct World {
     waits: Vec<(u64, Ask, Option<u64>)>,
     /// Nobody has paired this computer yet.
     unpaired: bool,
+    /// Whether the person can be asked for a pairing link, and how often they were.
+    asked: Option<u32>,
 }
 
 /// The way from the machine to the program next to it, as `xtask` answers there.
@@ -48,7 +50,11 @@ impl Wire for World {
             let answer = match ticket {
                 None => Err(Failure { reason: "the connection broke".into(), maybe: true }),
                 // Whoever watches waits until someone pairs.
-                Some(_) if self.unpaired && !ask.watch => Ok(ask.unpaired()),
+                Some(_) if ask.wants_pairing() => Ok(match &mut self.asked {
+                    Some(n) => { *n += 1; (200, "{}".into()) }
+                    None => (409, "nobody has this screen open in a browser".into()),
+                }),
+                Some(_) if self.unpaired && !ask.can_wait() => Ok(ask.unpaired()),
                 Some(t) => match if self.unpaired { None } else { self.bridge.answer(self.now, t) } {
                     Some(answer) => Ok(answer),
                     None => {
@@ -65,7 +71,7 @@ impl Wire for World {
 
 impl World {
     fn new() -> World {
-        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0, waits: vec![], unpaired: false };
+        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0, waits: vec![], unpaired: false, asked: None };
         w.connect();
         w
     }
@@ -526,6 +532,251 @@ fn hostile_servers() {
     assert!(taken > 10_000);
 }
 
+/// What programs in a terminal write reaches us too, and anyone can write a program.
+#[test]
+fn hostile_terminals() {
+    let address = format!("t3://threads/{THREAD}/terminal/term-1");
+    let snapshot = json!({"type": "snapshot", "snapshot": {"status": "running", "cols": 80, "rows": 10, "history": "$ ls\r\nCargo.toml\r\n$ ", "exitCode": null, "label": "bash"}});
+    let events = [
+        snapshot.clone(), json!({"type": "output", "data": "\u{1b}[2;5H\u{1b}[31mred\u{1b}[?1049h\u{1b}[6n日本\r\n"}),
+        json!({"type": "activity", "hasRunningSubprocess": true, "label": "cargo", "cols": 60, "rows": 20}), json!({"type": "output", "data": "\u{1b}[?1049l\u{1b}[5;2r\u{1b}[3L\u{1b}["}),
+        json!({"type": "error", "message": "no"}), json!({"type": "cleared"}), json!({"type": "exited", "exitCode": 3}), json!({"type": "restarted", "snapshot": snapshot["snapshot"]}),
+    ];
+    let mut rng = Rng::new(8);
+    let huge = "é\u{1b}[9999;9999H\u{1b}[9999L\u{1b}[31mx\u{1b}[c\n".repeat(5_000);
+    let mut shown = 0;
+    for round in 0..1500 {
+        let mut b = Bridge::new("w", &["laptop".into()]);
+        b.up(0);
+        let asked = [get(&address), get(&format!("{address}?words=1"))].map(|a| b.ask(0, &a));
+        let said: Vec<Value> = b.say(0).iter().map(|f| fos_json::from_str(f).unwrap()).collect();
+        let request = |tag: &str| said.iter().find(|f| f["tag"] == tag).unwrap()["id"].clone();
+        let mut told = json!({"_tag": "Chunk", "requestId": request("subscribeTerminalMetadata"), "values": [{"type": "snapshot", "terminals": [{"threadId": THREAD, "terminalId": "term-1", "status": "running", "label": "bash", "hasRunningSubprocess": false}]}]});
+        spoil(&mut told["values"], &mut rng, &huge);
+        b.heard(0, &told.to_string()).unwrap();
+        for _ in 0..12 {
+            let mut v = json!([rng.pick(&events).clone()]);
+            for _ in 0..rng.below(3) {
+                spoil(&mut v, &mut rng, &huge);
+            }
+            b.heard(0, &json!({"_tag": "Chunk", "requestId": request("terminal.attach"), "values": v}).to_string()).unwrap();
+            assert!(b.say(0).iter().map(String::len).sum::<usize>() < 2000, "a program can't make us say much");
+        }
+        for t in asked {
+            let Some((status, text)) = b.answer(20_000, t) else { continue };
+            assert!(text.len() < 60_000, "round {round}: {} bytes", text.len());
+            shown += u32::from(status == 200);
+        }
+    }
+    assert!(shown > 1000, "{shown}");
+}
+
+/// What an app keeps of a terminal.
+#[derive(Default, Debug, PartialEq)]
+struct Lines(String, std::collections::BTreeMap<u64, Value>, Value);
+
+impl Lines {
+    fn take(&mut self, v: &Value) {
+        if v["all"] == true {
+            self.1.clear();
+        }
+        assert!(v["all"] == true || v["from"] == *self.0);
+        for l in v["lines"].as_array().unwrap() {
+            self.1.insert(l["n"].as_u64().unwrap(), l.clone());
+        }
+        let within = v["first"].as_u64().unwrap()..v["end"].as_u64().unwrap();
+        self.1.retain(|n, l| within.contains(n) && l["text"] != "");
+        (self.0, self.2) = (v["cursor"].as_str().unwrap().into(), v["pen"].clone());
+    }
+}
+
+/// From an empty terminal to one that is closed again.
+#[test]
+fn a_terminal() {
+    let mut w = World::new();
+    let address = format!("t3://threads/{THREAD}/terminal/term-1");
+    assert_eq!(w.ask(&get(&address)).0, 404, "looking doesn't open one");
+    assert!(w.t3.terminals.is_empty());
+    let write = |id: &str, seen: &Value, more: Value| {
+        let mut body = json!({"id": id, "seen": seen});
+        more.as_object().unwrap().iter().for_each(|(k, v)| body[k.as_str()] = v.clone());
+        put(&format!("{address}/write"), body)
+    };
+    for _ in 0..2 {
+        w.good(&put(&format!("{address}/open"), json!({"id": "open-1"})));
+    }
+    let first = w.good(&get(&address));
+    assert_eq!((&first["lines"], &first["pen"], &first["about"]["state"]), (&json!([{"n": 0, "text": "$"}]), &json!([0, 2]), &json!("running")));
+    assert_eq!(first["about"]["all"][0]["name"], "term-1");
+    let mut kept = Lines::default();
+    kept.take(&first);
+    // Typed twice, run once.
+    let ls = write("type-1", &first["cursor"], json!({"text": "ls", "key": "enter"}));
+    for _ in 0..2 {
+        w.good(&ls);
+    }
+    assert_eq!(w.t3.ran, ["ls"]);
+    let news = w.good(&get(&format!("{address}?after={}", kept.0)));
+    assert_eq!(news["lines"], json!([{"n": 0, "text": "$ ls"}, {"n": 1, "spans": [{"text": "ran ", "color": "good"}, {"text": "ls"}]}, {"n": 2, "text": "$"}]));
+    kept.take(&news);
+    // Nobody asked us anything until now.
+    w.t3.prints(THREAD, "term-1", "\u{1b}[c");
+    w.settle();
+    assert_eq!(w.t3.replies, ["\u{1b}[?1;2c"]);
+    // As words, once it's quiet.
+    let began = w.now;
+    let words = w.good(&get(&format!("{address}?words=1")));
+    assert_eq!((&words["text"], &words["busy"]), (&json!("$ ls\nran ls\n$"), &json!(false)));
+    assert!(w.now >= began + 800);
+    // What makes no sense is refused, and does nothing.
+    for (body, status) in [(json!({}), 400), (json!({"text": "\u{1b}\u{3}"}), 400), (json!({"key": "any"}), 400), (json!({"seen": "other.3", "text": "rm"}), 409), (json!({"seen": null, "text": "rm"}), 409)] {
+        assert_eq!(w.ask(&write("type-2", &words["cursor"], body.clone())).0, status, "{body}");
+    }
+    assert_eq!(w.ask(&get(&format!("t3://threads/{THREAD}/terminal/a%2Fb"))).0, 400);
+    // The program next to the machine starts again, and no longer knows what was typed.
+    w.bridge = Bridge::new("two", &["laptop".into()]);
+    w.connect();
+    w.good(&get(&address));
+    assert_eq!(w.ask(&ls).0, 409);
+    assert_eq!(w.t3.ran, ["ls"]);
+    // Its shell ends, and it can begin again.
+    w.t3.exits(THREAD, "term-1", 1);
+    w.settle();
+    let over = w.good(&get(&address));
+    assert_eq!((&over["about"]["state"], &over["about"]["code"]), (&json!("exited"), &json!(1)));
+    assert_eq!(w.ask(&write("type-3", &over["cursor"], json!({"text": "ls"}))).0, 409);
+    w.good(&put(&format!("{address}/open"), json!({"id": "open-2"})));
+    assert_eq!(w.good(&get(&address))["about"]["state"], "running");
+    // Closed is closed, also for whoever watches.
+    let cursor = w.good(&get(&address))["cursor"].as_str().unwrap().to_string();
+    let watch = w.bridge.ask(w.now, &Ask { watch: true, ..get(&format!("{address}?after={cursor}")) });
+    w.good(&put(&format!("{address}/close"), json!({"id": "close-1"})));
+    assert_eq!(w.bridge.answer(w.now, watch).unwrap().0, 404);
+    assert_eq!(w.ask(&get(&address)).0, 404);
+}
+
+/// Whatever breaks, what is typed in a terminal never runs twice, and when we say that it ran, it did.
+#[test]
+fn typed_once() {
+    let address = format!("t3://threads/{THREAD}/terminal/term-1");
+    let (mut unsure, mut fine, mut refused) = (0, 0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let mut w = World::new();
+        w.good(&put(&format!("{address}/open"), json!({"id": "open-1"})));
+        let mut kept = Lines::default();
+        let mut waiting: Vec<(u64, Ask, String)> = vec![];
+        let mut watch = None;
+        for step in 0..80 {
+            w.now += rng.below(1000);
+            match rng.below(12) {
+                0 if w.up => w.cut(),
+                1 | 2 if !w.up => w.connect(),
+                3..=5 if !kept.0.is_empty() => {
+                    let line = format!("line {step}");
+                    let ask = put(&format!("{address}/write"), json!({"id": format!("type-{step}"), "seen": kept.0, "text": line, "key": "enter"}));
+                    waiting.push((w.bridge.ask(w.now, &ask), ask, line));
+                }
+                6 => {
+                    w.bridge = Bridge::new(&format!("w{step}"), &["laptop".into()]);
+                    (w.up, watch) = (false, None);
+                }
+                // The machine starts again, and asks the same once more.
+                7 => waiting.iter_mut().for_each(|(t, ask, _)| {
+                    w.bridge.forget(*t);
+                    *t = w.bridge.ask(w.now, ask);
+                }),
+                8 => w.t3.prints(THREAD, "term-1", rng.pick(&["\u{1b}[H\u{1b}[2J", "a\r\nb\r\nc\r\nd\r\n", "\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[31mx"])),
+                _ => {}
+            }
+            if rng.below(3) > 0 {
+                w.step();
+            }
+            if step % 2 == 0 {
+                // Whoever lost the connection to the bridge asks it again.
+                waiting.iter_mut().for_each(|(t, ask, _)| {
+                    if w.bridge.answer(w.now, *t).is_none() {
+                        *t = w.bridge.ask(w.now, ask);
+                    }
+                });
+            }
+            waiting.retain(|(t, _, line)| {
+                let Some((status, _)) = w.bridge.answer(w.now, *t) else { return true };
+                let ran = w.t3.ran.iter().filter(|l| *l == line).count();
+                match status {
+                    200 => { fine += 1; assert_eq!(ran, 1, "seed {seed}: {line}") }
+                    502 | 504 => { unsure += 1; assert!(ran < 2, "seed {seed}: {line}") }
+                    409 | 503 => { refused += 1; assert!(ran < 2, "seed {seed}: {line}") }
+                    _ => panic!("seed {seed}: {status}"),
+                }
+                false
+            });
+            let t = *watch.get_or_insert_with(|| w.bridge.ask(w.now, &Ask { watch: true, ..get(&format!("{address}?after={}", kept.0)) }));
+            if let Some((status, text)) = w.bridge.answer(w.now, t) {
+                watch = None;
+                if status == 200 {
+                    kept.take(&fos_json::from_str(&text).unwrap());
+                }
+            }
+        }
+        if !w.up {
+            w.connect();
+        }
+        w.settle();
+        if let (200, v) = w.ask(&get(&format!("{address}?after={}", kept.0))) {
+            kept.take(&v);
+        }
+        let mut fresh = Lines::default();
+        fresh.take(&w.good(&get(&address)));
+        assert_eq!((kept.1, kept.2), (fresh.1, fresh.2), "seed {seed}");
+        let mut ran = w.t3.ran.clone();
+        ran.sort();
+        ran.dedup();
+        assert_eq!(ran.len(), w.t3.ran.len(), "seed {seed}: something ran twice");
+    }
+    assert!(unsure > 20 && fine > 500 && refused > 20, "{unsure} {fine} {refused}");
+}
+
+#[test]
+fn adding_a_project() {
+    let mut w = World::new();
+    let inside = w.good(&get("t3://folders?path=~/s"));
+    assert_eq!(inside, json!({"in": "/home/sam", "folders": [{"name": "shop", "path": "/home/sam/shop"}, {"name": "site", "path": "/home/sam/site"}]}));
+    let add = put("t3://projects", json!({"id": "add-123", "folder": "/home/sam/site/", "create": true}));
+    let id = w.good(&add)["project"].clone();
+    assert_eq!(w.good(&add)["project"], id);
+    assert_eq!(w.t3.projects, [(id.as_str().unwrap().to_string(), "site".to_string(), "/home/sam/site/".to_string())]);
+    assert!(w.good(&get("t3://threads"))["about"]["projects"].as_array().unwrap().iter().any(|p| p["id"] == id));
+    assert_eq!(w.ask(&put("t3://projects", json!({"id": "add-124", "folder": "/home/sam/site/"}))), (422, json!("There's a project in that folder already.")));
+    assert_eq!(w.ask(&put("t3://projects", json!({"id": "add-125", "folder": " "}))).0, 400);
+}
+
+/// Words are found wherever they are in a conversation, also in what was never fetched.
+#[test]
+fn finding_words_in_a_thread() {
+    let mut w = World::new();
+    w.t3.begin(THREAD, "running");
+    for n in 0..30 {
+        w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", if n % 10 == 3 { "The BASKET is empty here." } else { "Nothing." })}));
+    }
+    w.t3.item(THREAD, json!({"type": "command_execution", "input": "cat basket", "exitCode": 0}));
+    w.t3.threads.get_mut(THREAD).unwrap().hidden = 20;
+    let find = |words: &str| get(&format!("t3://threads/{THREAD}/find?q={words}"));
+    w.good(&get(&format!("t3://threads/{THREAD}")));
+    let found = w.good(&find("Basket"));
+    assert_eq!((found["found"].as_array().unwrap().len(), &found["more"], &found["found"][0]["text"]), (1, &json!(true), &json!("Step 23. The BASKET is empty here.")));
+    assert_eq!(found["found"][0]["by"], "assistant");
+    // Only further back, so it looks there.
+    let found = w.good(&find("step%203."));
+    assert_eq!((found["found"].as_array().unwrap().len(), &found["more"]), (1, &json!(false)));
+    let next = found["found"][0]["next"].as_str().unwrap();
+    let there = w.good(&get(&format!("t3://threads/{THREAD}/before/{next}")));
+    assert!(there["items"].as_array().unwrap().iter().any(|i| i["id"] == found["found"][0]["item"]));
+    assert_eq!(w.good(&find("basket"))["found"].as_array().unwrap().len(), 3);
+    assert_eq!(w.good(&find("nowhere")), json!({"found": [], "more": false}));
+    assert_eq!(w.ask(&find("x")).0, 400);
+}
+
 /// Neither can what it answers to a question, of any kind that there is.
 #[test]
 fn hostile_answers() {
@@ -552,6 +803,8 @@ fn hostile_answers() {
             ("Changes", get(&format!("t3://threads/{THREAD}/changes?file=login.ts"))),
             ("Turn", get(&format!("t3://threads/{THREAD}/changes?item={last}"))),
             ("Found", get("t3://search?q=login")),
+            ("Seek", get(&format!("t3://threads/{THREAD}/find?q=nowhere"))),
+            ("Folders", get("t3://folders?path=~/")),
             ("Branches", get(&format!("t3://branches?project={project}"))),
             ("History", get(&format!("t3://threads/{THREAD}/before/{first}"))),
         ];
@@ -996,12 +1249,24 @@ fn no_turn_waits_for_news() {
 #[test]
 fn before_and_after_pairing() {
     let mut d = Desk::with(1, true);
-    assert!(d.shows().contains("t3 pair") && !d.shows().contains("New thread"), "{}", d.shows());
+    assert!(d.shows().contains("Connect a computer") && !d.shows().contains("New thread"), "{}", d.shows());
+    // Without a browser, it says how to do it by hand.
+    d.press("Connect a computer", json!({}));
+    assert!(d.shows().contains("t3 pair") && d.shows().contains("nobody has this screen open"), "{}", d.shows());
+    d.w.asked = Some(0);
+    d.press("Connect a computer", json!({}));
+    assert!(d.w.asked == Some(1) && !d.shows().contains("t3 pair"), "{}", d.shows());
     d.pass(60_000);
     assert_eq!(d.w.waits.len(), 1, "one question waits, and nothing is asked again and again");
     d.w.unpaired = false;
     d.pass(1000);
-    assert!(d.shows().contains("Fix the login page") && !d.shows().contains("t3 pair"), "{}", d.shows());
+    assert!(d.shows().contains("Fix the login page") && !d.shows().contains("Connect a computer"), "{}", d.shows());
+    // One more computer, or one less.
+    d.press("Computers", json!({}));
+    assert_eq!(d.w.asked, Some(2));
+    d.w.unpaired = true;
+    d.pass(2000);
+    assert!(d.shows().contains("Connect a computer") && !d.shows().contains("Fix the login page"), "{}", d.shows());
 }
 
 /// A new thread in a copy of its own starts from the branch that shows as chosen.
@@ -1259,7 +1524,7 @@ fn everything_to_press_has_a_name() {
         assert!(count > 1, "{names:?}");
     };
     look(&d);
-    for step in ["New thread", "Claude Test, High", "Cancel", "Fix the login page", "More", "Delete", "What changed", "Back", "All threads"] {
+    for step in ["New thread", "Claude Test, High", "Cancel", "Fix the login page", "More", "Delete", "What changed", "Back", "Terminal", "More", "Back to the thread", "All threads", "New thread", "shop", "Add a project"] {
         d.press(step, json!({"text": ""}));
         d.pass(200);
         look(&d);
@@ -1290,4 +1555,164 @@ fn search() {
     d.press("All threads", json!({}));
     d.pass(500);
     assert!(d.shows().contains("\"Found\""), "{}", d.shows());
+}
+
+/// A terminal in the app: it opens one, shows it in colour, and sends what is typed once.
+#[test]
+fn a_terminal_on_the_screen() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.press("Terminal", json!({}));
+    d.pass(1500);
+    assert!(d.shows().contains("\"$ █\"") || d.shows().contains("█"), "{}", d.shows());
+    assert_eq!(d.w.t3.terminals.len(), 1);
+    d.press("Enter", json!({"line": "cargo test"}));
+    d.pass(1000);
+    assert_eq!(d.w.t3.ran, ["cargo test"]);
+    let shows = d.shows();
+    assert!(shows.contains("$ cargo test") && shows.contains("{\"text\":\"ran \",\"color\":\"good\"") && shows.contains("bash 1"), "{shows}");
+    // A key sends what was typed so far too, without running it.
+    d.press("Tab", json!({"line": "ls sr"}));
+    d.pass(500);
+    assert_eq!(d.w.t3.ran.len(), 1);
+    assert!(d.shows().contains("$ ls sr"), "{}", d.shows());
+    // Two at once arrive in their order.
+    d.press("Enter", json!({"line": ""}));
+    for line in ["one", "two", "three"] {
+        d.press("Enter", json!({"line": line}));
+    }
+    d.pass(3000);
+    assert_eq!(d.w.t3.ran[2..], ["one", "two", "three"]);
+    // What didn't surely arrive comes back to be looked at, and isn't typed again.
+    d.w.cut();
+    d.press("Enter", json!({"line": "rm -r build"}));
+    d.pass(3000);
+    assert!(d.shows().contains("\"value\":\"rm -r build\"") && !d.shows().contains("Try again"), "{}", d.shows());
+    d.w.connect();
+    d.pass(8000);
+    assert!(!d.w.t3.ran.contains(&"rm -r build".to_string()));
+    // Another one beside it, and back to the first.
+    d.press("Another terminal", json!({}));
+    d.pass(1500);
+    assert_eq!(d.w.t3.terminals.len(), 2);
+    d.press("bash 1", json!({}));
+    d.pass(1500);
+    assert!(d.shows().contains("$ cargo test"), "{}", d.shows());
+    d.w.t3.exits(THREAD, "term-1", 2);
+    d.pass(1000);
+    assert!(d.shows().contains("It ended with code 2."), "{}", d.shows());
+    d.press("Start again", json!({}));
+    d.pass(1500);
+    d.press("More", json!({}));
+    d.press("Close this terminal", json!({}));
+    d.pass(1500);
+    assert!(d.shows().contains("This terminal is closed.") && d.w.t3.terminals.len() == 1, "{}", d.shows());
+    d.press("Back to the thread", json!({}));
+    assert!(d.shows().contains("What should it do next?"));
+}
+
+/// Power cuts and broken connections right after a command was typed: it never runs twice.
+#[test]
+fn rough_days_in_a_terminal() {
+    let (mut cuts, mut ran, mut back) = (0, 0, 0);
+    for seed in 1..=30 {
+        let mut rng = Rng::new(seed);
+        let mut d = Desk::with(seed, false);
+        d.press("Fix the login page", json!({}));
+        d.press("Terminal", json!({}));
+        d.pass(1500);
+        for n in 0..12 {
+            if fos_app::buttons(&d.tree()).iter().any(|(l, _)| l == "Enter") {
+                let all = fos_app::buttons(&d.tree());
+                let (name, action) = all.iter().find(|(l, _)| l == "Enter").unwrap();
+                d.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": action["n"], "form": {"line": format!("line {n}")}}));
+            }
+            match rng.below(5) {
+                0 => { cuts += 1; d.power_cut() }
+                1 => { cuts += 1; d.pass(rng.below(200)); d.power_cut() }
+                2 => { cuts += 1; d.host_restarts(&format!("host{n}")) }
+                3 => { d.w.cut(); d.pass(rng.below(3000)); d.w.connect() }
+                _ => {}
+            }
+            d.pass(500 + rng.below(6000));
+            back += u32::from(d.state()["shell"]["error"] != "");
+        }
+        d.pass(10_000);
+        let mut once = d.w.t3.ran.clone();
+        ran += once.len();
+        // Two that came back are one text, with the line between them.
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), d.w.t3.ran.len(), "seed {seed}: {:?}", d.w.t3.ran);
+        assert!(d.shows().contains("█"), "seed {seed}: {}", d.shows());
+    }
+    println!("{cuts} {ran} {back}");
+    assert!(cuts > 50 && ran > 150 && back > 5, "{cuts} {ran} {back}");
+}
+
+/// The system's own agent runs something in a terminal, also in one that isn't open yet.
+#[test]
+fn the_agent_in_a_terminal() {
+    let mut d = Desk::new();
+    for (with, shows) in [(json!({"id": THREAD, "text": "git status", "key": "enter"}), "ran git status"), (json!({"id": THREAD}), "ran git status"), (json!({"id": THREAD, "text": "x", "key": "any"}), "`key` is enter")] {
+        d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "terminal", "with": with}])];
+        d.seen.clear();
+        d.tell(json!({"do": "prompt", "text": "go"}));
+        d.pass(6000);
+        assert!(d.steps.is_empty() && format!("{:?}", d.seen).contains(shows), "{with}: {:?}", d.seen);
+    }
+    assert_eq!(d.w.t3.ran, ["git status"]);
+    d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "add_project", "with": {"folder": "/home/sam/notes"}}])];
+    d.tell(json!({"do": "prompt", "text": "go"}));
+    d.pass(3000);
+    assert_eq!(d.w.t3.projects[0].1, "notes");
+}
+
+#[test]
+fn adding_a_project_on_the_screen() {
+    let mut d = Desk::new();
+    d.press("New thread", json!({}));
+    d.press("shop", json!({}));
+    d.press("Add a project", json!({}));
+    d.pass(500);
+    d.press("site", json!({}));
+    d.pass(500);
+    assert!(d.shows().contains("\"value\":\"/home/sam/site/\"") && d.shows().contains("No folders in it."), "{}", d.shows());
+    d.press("Add it", json!({"folder": "/home/sam/site"}));
+    d.pass(1500);
+    assert!(d.shows().contains("What should be done in site?"), "{}", d.shows());
+    // The same again is refused, and says why.
+    d.press("site", json!({}));
+    d.press("Add a project", json!({}));
+    d.press("Add it", json!({"folder": "/home/sam/site"}));
+    d.pass(500);
+    assert!(d.shows().contains("There's a project in that folder already."), "{}", d.shows());
+    assert_eq!(d.w.t3.projects.len(), 1);
+}
+
+#[test]
+fn finding_on_the_screen() {
+    let mut d = Desk::new();
+    d.w.t3.begin(THREAD, "running");
+    for n in 0..30 {
+        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", if n % 20 == 3 { "The Basket is empty." } else { "Nothing." })}));
+    }
+    d.w.t3.threads.get_mut(THREAD).unwrap().hidden = 10;
+    d.press("Fix the login page", json!({}));
+    d.press("More", json!({}));
+    d.press("Find", json!({"words": "Basket"}));
+    d.pass(500);
+    assert!(d.shows().contains("{\"text\":\"Basket\",\"bold\":true") && d.shows().contains("Step 23"), "{}", d.shows());
+    d.press("Step 23", json!({}));
+    assert!(d.shows().contains("\"mark\":\"basket\"") && d.shows().contains("What should it do next?") | d.shows().contains("Say something"), "{}", d.shows());
+    // One that was never fetched, on a page of what came before.
+    d.press("More", json!({}));
+    d.press("Find", json!({"words": "step 3."}));
+    d.pass(500);
+    d.press("Step 3", json!({}));
+    d.pass(500);
+    let shows = d.shows();
+    assert!(shows.contains("Before that") && shows.contains("\"mark\":\"step 3.\"") && shows.contains("Step 5"), "{shows}");
+    d.press("Back to now", json!({}));
+    assert!(d.shows().contains("Step 29"), "{}", d.shows());
 }

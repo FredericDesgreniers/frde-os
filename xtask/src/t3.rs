@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::exit,
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread,
@@ -207,7 +207,7 @@ impl Account {
             return Ok(t.clone());
         }
         let new = self.trade(&self.first, ACCESS).map_err(|(why, more)| {
-            (if more { why } else { "the sign-in has ended. Pair again with `./os connect t3` on the computer that runs this one".into() }, more)
+            (if more { why } else { "the sign-in has ended. Connect this computer again: open Threads, and then Computers".into() }, more)
         })?;
         *kept = Some((new.clone(), Instant::now()));
         Ok(new)
@@ -439,11 +439,59 @@ pub struct T3 {
     /// Where the pairing is kept. Without one, as in tests, there is none.
     file: OnceLock<PathBuf>,
     open: Mutex<(Option<SystemTime>, Option<Arc<Shared>>)>,
+    /// How often the machine wanted a pairing link, and how many pages there are now that can ask for one.
+    wanted: AtomicUsize,
+    pages: AtomicUsize,
+    /// One change to the file at a time.
+    changing: Mutex<()>,
+}
+
+/// A page that shows the machine's screen, as long as it does.
+pub struct Page<'a> {
+    t3: &'a T3,
+    seen: usize,
+}
+
+impl Page<'_> {
+    /// Whether the machine wanted a link since the last time.
+    pub fn wanted(&mut self) -> bool {
+        let now = self.t3.wanted.load(SeqCst);
+        core::mem::replace(&mut self.seen, now) != now
+    }
+}
+
+impl Drop for Page<'_> {
+    fn drop(&mut self) {
+        self.t3.pages.fetch_sub(1, SeqCst);
+    }
 }
 
 impl T3 {
     pub fn paired_in(&self, file: PathBuf) {
         let _ = self.file.set(file);
+    }
+
+    /// The page is drawn by this computer and not by the machine, so what is typed there stays here.
+    pub fn page(&self) -> Page<'_> {
+        self.pages.fetch_add(1, SeqCst);
+        Page { t3: self, seen: self.wanted.load(SeqCst) }
+    }
+
+    /// The names of the computers that we're paired with.
+    pub fn computers(&self) -> Result<Vec<String>, String> {
+        let all = kept(self.file.get().ok_or("this one has no place for a pairing")?)?;
+        Ok(all["computers"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(String::from)).collect())
+    }
+
+    /// What the person does on the page: use a link, or end a pairing. Returns what to say about it.
+    pub fn change(&self, v: &Value) -> Result<String, String> {
+        let file = self.file.get().ok_or("this one has no place for a pairing")?;
+        let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        match (v["link"].as_str(), v["forget"].as_str()) {
+            (Some(link), _) => pair(file, link, None).map(|name| format!("Connected to {name}.")),
+            (_, Some(name)) => forget(file, name).map(|_| format!("Disconnected {name}. To end its sign-in too, remove frde_os in T3 Code's settings.")),
+            _ => Err("there's nothing to do".into()),
+        }
     }
 
     fn shared(&self) -> Result<Option<Arc<Shared>>, String> {
@@ -465,12 +513,19 @@ impl T3 {
     /// Answer one question of the machine. This can take until there is something new.
     pub fn answer(&self, v: &Value) -> (u16, String) {
         let ask = Ask::from(v);
+        if ask.wants_pairing() {
+            if self.pages.load(SeqCst) == 0 {
+                return (409, "nobody has this screen open in a browser, and only there a link can be pasted".into());
+            }
+            self.wanted.fetch_add(1, SeqCst);
+            return (200, "{}".into());
+        }
         let since = Instant::now();
         loop {
             match self.shared() {
                 Ok(Some(s)) => return s.answer(&ask),
                 // Whoever watches hears of it as soon as someone pairs.
-                Ok(None) if ask.watch && since.elapsed() < UNPAIRED => thread::sleep(Duration::from_secs(1)),
+                Ok(None) if ask.can_wait() && since.elapsed() < UNPAIRED => thread::sleep(Duration::from_secs(1)),
                 Ok(None) => return ask.unpaired(),
                 Err(why) => {
                     // Whoever watches asks again at once.
@@ -518,6 +573,17 @@ pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, Strin
     Ok(name)
 }
 
+fn forget(file: &Path, name: &str) -> Result<(), String> {
+    let mut all = kept(file)?;
+    let list = all["computers"].as_array_mut().ok_or("nothing is paired")?;
+    let before = list.len();
+    list.retain(|c| c["name"] != *name);
+    if list.len() == before {
+        return Err(format!("nothing called {name} is paired"));
+    }
+    connect::keep(file, &all)
+}
+
 const WARNING: &str = "The agents of T3 Code can run anything on your computer. Whoever can use this system, and whatever fools its agent, can then tell them what to do.";
 
 pub fn run(args: &[String]) {
@@ -528,22 +594,14 @@ pub fn run(args: &[String]) {
                 println!("Paired with {name}. If the system is running, it's there right away: open Threads, or ask it to install Threads.");
             })
         }
-        [forget, name] if forget == "forget" => kept(&file()).and_then(|mut all| {
-            let list = all["computers"].as_array_mut().ok_or("nothing is paired")?;
-            let before = list.len();
-            list.retain(|c| c["name"] != **name);
-            if list.len() == before {
-                return Err(format!("nothing called {name} is paired"));
-            }
-            connect::keep(&file(), &all)?;
+        [word, name] if word == "forget" => forget(&file(), name).map(|_| {
             println!("Forgot {name}. To end the sign-in too, remove this device in T3 Code's settings.");
-            Ok(())
         }),
         [] => kept(&file()).map(|all| {
             for c in all["computers"].as_array().into_iter().flatten() {
                 println!("{}  {}", c["name"].as_str().unwrap_or("?"), c["url"].as_str().unwrap_or("?"));
             }
-            println!("To add a computer, run `t3 pair` there, and then here: ./os connect t3 <the link> [name]\nTo remove one: ./os connect t3 forget <name>");
+            println!("To add a computer, open Threads and press Connect a computer. Or run `t3 pair` there, and then here: ./os connect t3 <the link> [name]\nTo remove one: ./os connect t3 forget <name>");
         }),
         _ => Err("usage: ./os connect t3 [<pairing link> [name] | forget <name>]".into()),
     };
@@ -797,6 +855,38 @@ mod tests {
         let kept: Value = fos_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!((kept["computers"].as_array().unwrap().len(), &kept["computers"][0]["name"]), (1, &json!("Desk")));
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).1["about"]["machines"][0]["name"], "Desk");
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// Without a command: the machine wants a link, a page asks for it, and the machine only hears that it's paired.
+    #[test]
+    fn a_link_pasted_on_the_page() {
+        let (port, _server) = server();
+        let (file, t) = (folder("page"), T3::default());
+        t.paired_in(file.clone());
+        let want = || ask(&t, "PUT", "t3://pairing", json!({}), false).0;
+        assert_eq!(want(), 409, "nobody would see the question");
+        let (mut one, mut two) = (t.page(), t.page());
+        assert!(!one.wanted());
+        assert_eq!(want(), 200);
+        assert_eq!((one.wanted(), one.wanted(), two.wanted()), (true, false, true));
+        let link = format!("http://127.0.0.1:{port}/pair#token=CODE");
+        for bad in ["", "hello", "https://CODE", "http://10.0.0.1/pair#token=CODE"] {
+            let why = t.change(&json!({"link": bad})).unwrap_err();
+            assert!(!why.contains("CODE"), "{why}");
+        }
+        assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
+        assert_eq!(t.computers().unwrap(), ["workbench"]);
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
+        // It asks for one more, and can end this one.
+        assert_eq!(want(), 200);
+        assert!(t.change(&json!({"forget": "other"})).is_err());
+        t.change(&json!({"forget": "workbench"})).unwrap();
+        assert_eq!(ask(&t, "GET", "t3://threads?after=x", json!(null), true).0, 424, "whoever knows threads hears that they're gone");
+        assert!(t.computers().unwrap().is_empty());
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 424);
+        drop((one, two));
+        assert_eq!(want(), 409);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

@@ -14,9 +14,15 @@ use fos_json::{json, Value};
 const PAGE: usize = 24 << 10;
 /// Files in one list of changes.
 const MAX_FILES: usize = 100;
+/// Places in a thread that a search shows.
+const MAX_FOUND: usize = 30;
+/// How many pages back one search looks.
+const MAX_PAGES: usize = 60;
+/// How long the words of a terminal wait for the end of a command.
+const SETTLE_MS: u64 = 10_000;
 /// How long the first answer waits until there is something to show.
 const FIRST_MS: u64 = 15_000;
-const MAX_TEXT: usize = 60 << 10;
+pub(crate) const MAX_TEXT: usize = 60 << 10;
 
 /// One question: `GET` to know something, `PUT` to make it so.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,9 +44,20 @@ impl From<&Value> for Ask {
 }
 
 impl Ask {
-    /// The answer when there is no computer to ask. Whoever watches has only seen nothing new.
+    /// Whether it can wait until someone pairs. Whoever knows threads already has to hear that they're gone.
+    pub fn can_wait(&self) -> bool {
+        self.watch && !self.url.contains("after=")
+    }
+
+    /// The answer when there is no computer to ask. Whoever waits has only seen nothing new.
     pub fn unpaired(&self) -> (u16, String) {
-        if self.watch { (204, String::new()) } else { (424, "this computer isn't paired with T3 Code yet".into()) }
+        if self.can_wait() { (204, String::new()) } else { (424, "this computer isn't paired with T3 Code yet".into()) }
+    }
+
+    /// Whether it wants the person to be asked for a pairing link. What they answer is a key, so it's
+    /// asked for outside of the machine and never told here.
+    pub fn wants_pairing(&self) -> bool {
+        self.method == "PUT" && self.url == "t3://pairing"
     }
 }
 
@@ -112,6 +129,33 @@ impl Bridge {
                 let folder = self.folder(machine, id).ok_or((404, "its folder isn't known".to_string()))?;
                 Ok(self.wait(now, machine, "review.getDiffPreview", json!({"cwd": folder}), Reading::Changes { file }))
             }
+            ("GET", ["threads", id, "find"]) => {
+                self.follow(now, id);
+                if self.open.get(*id).is_none_or(|o| !o.synced) {
+                    return no(503, "that thread isn't open yet");
+                }
+                let words = given("q").unwrap_or_default().trim().to_lowercase();
+                if words.len() < 2 {
+                    return no(400, "search for at least two letters");
+                }
+                let machine = self.place(id)?;
+                Ok(match self.seek(id, &words, 0) {
+                    Ok((status, text)) => Ticket::Answer(status, text),
+                    Err((path, kind)) => self.wait(now, machine, "", json!(path), kind),
+                })
+            }
+            ("GET", ["threads", id, "terminal", name]) => {
+                self.place(id)?;
+                let (key, words) = ((id.to_string(), terminal(name)?), given("words").is_some());
+                self.follow_shell(now, &key, after.is_none());
+                Ok(Ticket::Shell { key, after, watch, words: words.then_some(now), until: if words { now + SETTLE_MS } else { until } })
+            }
+            ("GET", ["folders"]) => {
+                let machine = self.named(given("on").as_deref())?;
+                // With a slash at the end it's what is in there, and without one what begins like that.
+                let path = given("path").filter(|p| !p.trim().is_empty()).unwrap_or("~/".into());
+                Ok(self.wait(now, machine, "filesystem.browse", json!({"partialPath": clip(path.trim(), 1000)}), Reading::Folders))
+            }
             ("GET", ["search"]) => {
                 let words = given("q").unwrap_or_default();
                 if words.trim().len() < 2 {
@@ -152,6 +196,20 @@ impl Bridge {
         };
         if let ["threads"] = steps {
             return self.launch(now, body, &command, &words("text")?);
+        }
+        if let ["threads", thread, "terminal", name, what] = steps {
+            return self.change_shell(now, (thread.to_string(), terminal(name)?), what, id, body);
+        }
+        if let ["projects"] = steps {
+            let machine = self.named(body["on"].as_str())?;
+            let (folder, project) = (clip(&words("folder")?, 1000), uuid(&command));
+            let last = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            let title = words("title").unwrap_or(last);
+            let payload = json!({
+                "type": "project.create", "commandId": command, "projectId": project, "title": clip(if title.is_empty() { &folder } else { &title }, 100),
+                "workspaceRoot": folder, "createWorkspaceRootIfMissing": body["create"] == true,
+            });
+            return Ok(self.wait(now, machine, "projects.mutate", payload, Reading::Done(json!({"project": project}))));
         }
         let ["threads", thread, what] = steps else { return no(404, "there's nothing at that address") };
         let machine = self.place(thread)?;
@@ -283,11 +341,33 @@ impl Bridge {
     }
 
     /// The folder that a thread works in.
-    fn folder(&self, machine: usize, id: &str) -> Option<String> {
+    pub(crate) fn folder(&self, machine: usize, id: &str) -> Option<String> {
         let open = self.open.get(id).map(|o| &o.thread);
         let listed = self.machines[machine].threads.get(id);
         let field = |name: &str| open.and_then(|t| id_text(&t[name])).or_else(|| id_text(listed?.get(name)?));
         field("worktreePath").or_else(|| id_text(&self.machines[machine].projects.get(&field("projectId")?)?["workspaceRoot"]))
+    }
+
+    /// The folder that only this thread works in, if it has one.
+    pub(crate) fn own_folder(&self, machine: usize, id: &str) -> Option<String> {
+        let open = self.open.get(id).and_then(|o| id_text(&o.thread["worktreePath"]));
+        open.or_else(|| id_text(self.machines[machine].threads.get(id)?.get("worktreePath")?))
+    }
+
+    /// Where in a conversation someone said these words. Without any, the page to look in next.
+    pub(crate) fn seek(&self, id: &str, words: &str, pages: usize) -> Result<(u16, String), (String, Reading)> {
+        let Some(open) = self.open.get(id) else { return Ok((503, "that thread isn't open any more".into())) };
+        let said = |i: &&rows::Item| matches!(i.kind(), "user" | "says" | "plan") && i.text().to_lowercase().contains(words);
+        let mut found: Vec<Value> = Vec::new();
+        for (n, i) in open.items.iter().enumerate().rev().filter(|(_, i)| said(i)).take(MAX_FOUND) {
+            // What comes a little after it, so that whoever goes there sees how it went on.
+            let next = open.items.get(n + 4).map(|i| &i.id);
+            found.push(json!({"item": i.id, "by": if i.kind() == "user" { "user" } else { "assistant" }, "text": around(i.text(), words), "turn": i.ordinal / rows::TURN, "next": next}));
+        }
+        if let (Some(cursor), true, true) = (&open.history, found.is_empty(), pages < MAX_PAGES) {
+            return Err((history(id, cursor), Reading::Seek { thread: id.into(), words: words.into(), pages }));
+        }
+        Ok((200, json!({"found": found, "more": open.history.is_some()}).to_string()))
     }
 
     /// The part of a conversation before an item.
@@ -298,14 +378,23 @@ impl Bridge {
         if at > 0 || open.history.is_none() {
             return Ok(Ticket::Answer(200, page(&open.items, at, open.history.is_some())));
         }
-        let path = format!("/api/orchestration/threads/{}/history?cursor={}", encode(id), encode(open.history.as_deref().unwrap_or("")));
+        let path = history(id, open.history.as_deref().unwrap_or(""));
         let machine = open.machine;
         Ok(self.wait(now, machine, "", json!(path), Reading::History { thread: id.into(), before: item.into() }))
     }
 
     /// A page of older items arrived. What to answer with.
     pub(crate) fn older(&mut self, thread: &str, before: &str, page_of: &Value) -> (u16, String) {
-        let Some(open) = self.open.get_mut(thread) else { return (503, "that thread isn't open any more".into()) };
+        self.add_older(thread, page_of);
+        let Some(open) = self.open.get(thread) else { return (503, "that thread isn't open any more".into()) };
+        match open.items.iter().position(|i| i.id == before) {
+            Some(at) => (200, page(&open.items, at, open.history.is_some())),
+            None => (404, "that isn't in this thread any more".into()),
+        }
+    }
+
+    pub(crate) fn add_older(&mut self, thread: &str, page_of: &Value) {
+        let Some(open) = self.open.get_mut(thread) else { return };
         // Nobody has to be told about these: they are older than all that was shown.
         let version = open.since;
         let old = page_of["items"].as_array().into_iter().flatten().filter_map(|i| rows::Item::placed(i, version));
@@ -313,11 +402,26 @@ impl Bridge {
         open.items.splice(..0, old);
         open.history = id_text(&page_of["nextCursor"]).filter(|_| page_of["hasMoreHistory"] == true);
         open.sort_waiting(version);
-        match open.items.iter().position(|i| i.id == before) {
-            Some(at) => (200, page(&open.items, at, open.history.is_some())),
-            None => (404, "that isn't in this thread any more".into()),
-        }
     }
+}
+
+/// Names of terminals are ours to choose, as long as they're plain.
+fn terminal(name: &str) -> Result<String, No> {
+    let plain = (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'));
+    if plain { Ok(name.into()) } else { no(400, "that isn't the name of a terminal, such as term-1") }
+}
+
+fn history(thread: &str, cursor: &str) -> String {
+    format!("/api/orchestration/threads/{}/history?cursor={}", encode(thread), encode(cursor))
+}
+
+/// A little of a text, with these words in it. They are in lower case.
+fn around(s: &str, words: &str) -> String {
+    let low = s.to_lowercase();
+    // Some letters get longer in lower case, and then it's only about there.
+    let at = s.floor_char_boundary(low.find(words).unwrap_or(0).saturating_sub(60));
+    let from = if at == 0 { 0 } else { s[at..].find(char::is_whitespace).map_or(at, |n| if n < 40 { at + n + 1 } else { at }) };
+    format!("{}{}", if from > 0 { "…" } else { "" }, clip(s[from..].trim_start(), 240))
 }
 
 /// Whether a refusal says what to do instead.
@@ -435,7 +539,11 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
             }).collect();
             json!({"git": value["isRepo"] == true, "branches": refs})
         }
-        Reading::History { .. } => Value::Null,
+        Reading::Folders => {
+            let all: Vec<Value> = value["entries"].as_array().into_iter().flatten().take(200).map(|e| json!({"name": clip(text(&e["name"]), 200), "path": word(&e["fullPath"])})).collect();
+            json!({"in": word(&value["parentPath"]), "folders": all})
+        }
+        Reading::History { .. } | Reading::Seek { .. } => Value::Null,
     };
     (200, out.to_string())
 }

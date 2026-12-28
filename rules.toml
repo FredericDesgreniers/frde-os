@@ -673,6 +673,20 @@ without = "(self.url.starts_with(T3) || true)"
 test = "crates/sim/tests/t3.rs only_threads_are_told_again"
 
 [[rule]]
+rule = "What is typed in a terminal is never sent twice"
+file = "crates/t3/src/shells.rs"
+code = 'what == "write" && self.typed.contains_key(id)'
+without = 'what == "write" && false'
+test = "crates/sim/tests/t3.rs typed_once"
+
+[[rule]]
+rule = "Nobody types in a terminal that they haven't seen since we connected"
+file = "crates/t3/src/shells.rs"
+code = 'self.version_of(body["seen"].as_str()).is_none()'
+without = "false"
+test = "crates/sim/tests/t3.rs typed_once"
+
+[[rule]]
 rule = "Only threads can be watched, because a website could hold on to us"
 file = "crates/harness/src/runtime.rs"
 code = 'w.method == "GET" && w.url.starts_with(T3)'
