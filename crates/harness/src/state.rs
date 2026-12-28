@@ -1059,23 +1059,39 @@ impl State {
         }
         let Some(e) = self.effects.get_mut(&id) else { return };
         let sending = matches!(kind, EffectKind::Send { .. });
+        // What people read says which website, and the agent gets the whole address.
+        let whose = match &kind {
+            EffectKind::Web(w) => format!("Your request to {}", w.host()),
+            _ => what.clone(),
+        };
         let (from, short, full) = match result {
             EffectResult::Unknown if e.state == EffectState::Unknown => return,
             EffectResult::Unknown => {
                 e.state = EffectState::Unknown;
-                let text = format!("{what} was interrupted. It may or may not have gone through.");
-                (Chat::Error, text.clone(), text)
+                let end = "was interrupted. It may or may not have gone through.";
+                (Chat::Error, format!("{whose} {end}"), format!("{what} {end}"))
             }
             EffectResult::Failed(why) => {
-                let text = format!("{what} didn't go through: {why}");
-                (Chat::Error, text.clone(), text)
+                (Chat::Error, format!("{whose} didn't go through: {why}"), format!("{what} didn't go through: {why}"))
             }
             EffectResult::Ok(text) if sending => (Chat::System, format!("{what} was sent"), format!("{what} was sent. {text}")),
             EffectResult::Ok(text) => (Chat::System, format!("{what}: {text}"), format!("{what}: {text}")),
             EffectResult::Answer { status, body, truncated } => {
                 let cut = if *truncated { " (only the start)" } else { "" };
                 let from = if (200..300).contains(status) { Chat::System } else { Chat::Error };
-                (from, format!("{what} answered {status}"), format!("{what} answered {status}{cut}:\n{body}"))
+                let site = match &kind {
+                    EffectKind::Web(w) => w.host(),
+                    _ => "The other side",
+                };
+                let short = match status {
+                    200..300 => format!("{site} answered."),
+                    401 | 403 => format!("{site} doesn't allow that ({status})."),
+                    404 | 410 => format!("{site} couldn't find that page ({status})."),
+                    429 => format!("{site} wants fewer requests. Try again later ({status})."),
+                    500.. => format!("{site} has a problem of its own ({status})."),
+                    _ => format!("{site} didn't accept that ({status})."),
+                };
+                (from, short, format!("{what} answered {status}{cut}:\n{body}"))
             }
         };
         if *result != EffectResult::Unknown {

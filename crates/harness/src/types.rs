@@ -273,6 +273,11 @@ impl Web {
     pub fn describe(&self) -> String {
         format!("{} {}", self.method, self.url)
     }
+    /// The website, for people.
+    pub fn host(&self) -> &str {
+        let rest = self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest);
+        rest.split(['/', '?', '#']).next().unwrap_or(rest).trim_start_matches("www.")
+    }
     /// Only asks for something, so doing it twice is harmless.
     pub fn repeatable(&self) -> bool {
         matches!(self.method.as_str(), "GET" | "HEAD")

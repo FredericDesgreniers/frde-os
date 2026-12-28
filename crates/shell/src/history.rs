@@ -1,5 +1,5 @@
 //! The History page: any moment that is kept, as it was, and a way to bring it back.
-use crate::pages::{boxed, button, card, small, strong, text};
+use crate::pages::{boxed, button, card, small, text};
 use alloc::{
     format,
     string::{String, ToString},
@@ -7,14 +7,15 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Program;
-use fos_harness::{date, Hit, Live, Moment, Past, State};
-use fos_ui::{Flow, Frame, Gap, Node, Shape, Size, Tone, Tracks};
+use fos_harness::{date, Chat, Hit, Live, Moment, Past, State};
+use fos_ui::{Flow, Frame, Gap, Node, Pad, Shape, Size, Tone, Tracks};
 use serde_json::{json, Value};
 
 const LINES: usize = 40;
+pub const SEARCH: &str = "history search";
 /// Buttons for files that were different then.
 const OFFERED: usize = 6;
-const BAR: i32 = 28;
+const BAR: i32 = 44;
 /// How large the knob on the timeline is.
 const KNOB: i32 = 9;
 
@@ -98,7 +99,7 @@ impl History {
             Value::String(s) => match (s.as_str(), at) {
                 ("earlier", _) => Look::Earlier,
                 ("later", _) => Look::Later,
-                ("find", _) => Look::Find(field("history search")),
+                ("find", _) => Look::Find(field(SEARCH)),
                 ("line", Some((x, _))) => {
                     let width = action["width"].as_i64().unwrap_or(1).max(1);
                     let part = (x as i64).clamp(0, width) as u64;
@@ -112,17 +113,33 @@ impl History {
         true
     }
 
+    /// A hand moved the knob by this many pixels, on a line this wide.
+    pub fn slide(&mut self, by: i32, width: i64, now: &State) {
+        let at = match self.want {
+            Some(Look::At(Moment::Event(n))) => n,
+            _ => self.state().unwrap_or(now).events,
+        };
+        let all = now.events.saturating_sub(self.oldest) as i128;
+        let to = (at as i128 + by as i128 * all / width.max(1) as i128).clamp(self.oldest as i128, now.events as i128);
+        self.see(Look::At(Moment::Event(to as u64)));
+    }
+
     pub fn page(&self, now: &State, width: i32) -> Node {
         let shown = self.state().unwrap_or(now);
         let mut children = vec![Node::Heading { text: "History".into() }];
         let place = match &self.past {
-            None => "This is now. Go back with the left arrow key, or press the line.".to_string(),
-            Some(p) => format!("This is how it was on {}, after event {} of {}.", date(p.state.now), p.state.events, now.events),
+            None => "Drag to go back in time.".to_string(),
+            Some(p) => format!("How it was on {}.", date(p.state.now)),
         };
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
         let whole = now.events.saturating_sub(self.oldest).max(1);
-        let x = (shown.events.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
+        // The knob is where the hand is, also while that moment is still being fetched.
+        let at = match self.want {
+            Some(Look::At(Moment::Event(n))) => n.min(now.events),
+            _ => shown.events,
+        };
+        let x = (at.saturating_sub(self.oldest).saturating_mul((width - 2 * KNOB).max(1) as u64) / whole) as i32 + KNOB;
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
         let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
         children.push(Node::Canvas {
@@ -143,10 +160,12 @@ impl History {
         if let Some(p) = &self.past {
             children.extend(self.offers(&p.state, now));
         }
-        let input = Node::Input { name: "history search".into(), label: "Search what happened".into(), placeholder: "Whole words, such as a name".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
+        let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), lines: 1, place: Default::default(), rest: Default::default() };
         let mut search = vec![boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() })];
         for h in self.found.iter().flatten() {
-            search.push(button(format!("{}: {}", date(h.at), h.line), json!({"see": h.event})));
+            let (by, what) = h.line.split_once(' ').unwrap_or(("", &h.line));
+            let what = told(what.trim_start(), now).unwrap_or_else(|| what.trim().into());
+            search.push(found(&format!("{}: {what}", doer(by)), &date(h.at), json!({"see": h.event})));
         }
         if self.found.as_ref().is_some_and(Vec::is_empty) {
             search.push(text("Nothing found.", Tone::Muted));
@@ -181,33 +200,95 @@ impl History {
     }
 }
 
-/// The latest events, newest first, with who caused them. How an effect went is left out unless
-/// it went wrong, since what came of it is there too. Searching finds everything.
+/// Something that was found, to go to.
+fn found(what: &str, when: &str, action: Value) -> Node {
+    let mut words = fos_ui::Text { text: what.into(), lines: 1, ..Default::default() };
+    words.place.width = Some(Size::Fill(1));
+    let children = vec![Node::Text(alloc::boxed::Box::new(words)), small(when, Tone::Muted)];
+    boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), pad: Pad([11, 0, 11, 0]), align: Some(fos_ui::Align::Baseline), action, children, ..Default::default() })
+}
+
+fn doer(by: &str) -> &str {
+    match by.split_once([':', '#']) {
+        Some(("press" | "view", name)) => name,
+        Some(_) => "Agent",
+        None if by == "user" => "You",
+        None => "System",
+    }
+}
+
+/// A line of the log in words for people. `None` for what only says how the system went
+/// about it, since what came of that has a line of its own. Searching finds those too.
+fn told(line: &str, s: &State) -> Option<String> {
+    let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
+    // The size of a file or the number of a screen says little here.
+    let bare = |s: &str| s.rsplit_once(" (").filter(|(_, end)| end.ends_with(" B)")).map_or(s, |(s, _)| s).to_string();
+    let line = line.split(" on screen ").next().unwrap_or(line);
+    Some(match first {
+        "result:" | "screen" | "agent" | "the" | "what" | "erasing" => return None,
+        "booted" => "Started up".into(),
+        "turn" => {
+            let (id, how) = rest.split_once(' ')?;
+            match how.split_once(": ") {
+                Some(("failed", why)) => format!("Couldn't finish: {why}"),
+                _ if how.starts_with("started") => {
+                    let asked = s.chat.iter().find(|c| c.from == Chat::User && c.turn == id.parse().ok())?;
+                    format!("Asked: {}", asked.text)
+                }
+                _ => return None,
+            }
+        }
+        "wrote" => format!("Saved {}", bare(rest)),
+        "deleted" => format!("Deleted {rest}"),
+        "erased" => format!("Erased {} for good", rest.trim_end_matches(" from history")),
+        "theme" => format!("Switched to the {rest} theme"),
+        "network" => if rest.starts_with("up") { "Connected" } else { "Lost the network" }.into(),
+        "rejected:" => format!("Couldn't do that: {rest}"),
+        "timer" => match rest.split_once(' ')?.1 {
+            how if how.starts_with("set: ") => format!("Set a timer: {}", &how[5..]),
+            "cancelled" => "Stopped a timer".into(),
+            _ => "A timer rang".into(),
+        },
+        "view" => match rest.split(" on screen ").next()?.rsplit_once(' ')? {
+            (name, "saved") => format!("Saved the screen {name}"),
+            (name, "deleted") => format!("Deleted the screen {name}"),
+            _ => return None,
+        },
+        "effect" => {
+            let (_, how) = rest.split_once(' ')?;
+            match how.split_once(": ") {
+                Some(("finished", how)) if how.starts_with("failed, ") => format!("Didn't go through: {}", &how[8..]),
+                Some(("finished", "outcome unknown")) => "Was interrupted".into(),
+                Some(("finished", how)) if !how.starts_with("ok") && how != "answered 200" => format!("A website {how}"),
+                _ if how == "repeated" => "Sent it again".into(),
+                _ => return None,
+            }
+        }
+        _ if line.ends_with(" ticked") => return None,
+        _ => match line.split_once(" went back to event ") {
+            Some(("everything", _)) => "Put everything back".into(),
+            Some((what, _)) => format!("Put {what} back"),
+            None => line.into(),
+        },
+    })
+}
+
+/// What happened last, newest first, with who did it.
 fn happened(s: &State) -> Vec<Node> {
-    let quiet = |what: &str| what.starts_with("result: ") || what.starts_with("effect ") && [" requested: ", " started", ": ok"].iter().any(|w| what.contains(w));
-    let lines = s.recent.iter().rev().filter_map(|l| l.split_once(' ')).map(|(by, what)| (by, what.trim_start()));
+    let lines = s.recent.iter().rev().filter_map(|l| l.split_once(' '));
     let mut out: Vec<Node> = vec![];
     let mut last = "";
-    for (by, what) in lines.filter(|(_, what)| !quiet(what)).take(LINES) {
-        let who = match by.split_once([':', '#']) {
-            Some(("press" | "view", name)) => name,
-            Some(_) => "Agent",
-            None if by == "user" => "You",
-            None => "System",
-        };
-        let mut what = what.to_string();
-        if let Some(first) = what.get(..1).map(str::to_uppercase) {
-            what.replace_range(..1, &first);
-        }
+    for (by, what) in lines.filter_map(|(by, what)| Some((doer(by), told(what.trim_start(), s)?))).take(LINES) {
         // Said once for all that it did in a row.
-        let who = if who == core::mem::replace(&mut last, who) { text("", Tone::Muted) } else { strong(who) };
-        out.extend([who, small(what, Tone::Muted)]);
+        let who = if by == core::mem::replace(&mut last, by) { "" } else { by };
+        let who = Node::Text(alloc::boxed::Box::new(fos_ui::Text { text: who.into(), bold: Some(true), lines: 1, ..Default::default() }));
+        out.extend([who, text(what, Tone::Normal)]);
     }
     if out.is_empty() {
         return vec![text("Nothing yet.", Tone::Muted)];
     }
-    let columns = Some(Tracks::Each(vec![Size::Px(96), Size::Fill(1)]));
-    vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap(6, 12), align: Some(fos_ui::Align::Baseline), children: out, ..Default::default() })]
+    let columns = Some(Tracks::Each(vec![Size::Px(76), Size::Fill(1)]));
+    vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap(8, 12), children: out, ..Default::default() })]
 }
 
 /// The view that was open, drawn from the state then.
@@ -222,4 +303,33 @@ fn screen(s: &State, view: &str) -> Option<Node> {
     };
     tree.still();
     Some(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_reads_like_a_diary() {
+        let s = State::default();
+        for (line, says) in [
+            ("wrote packing (old).md (24 B)", Some("Saved packing (old).md")),
+            ("view Kyoto trip saved", Some("Saved the screen Kyoto trip")),
+            ("view Kyoto trip opened on screen 2", None),
+            ("timer 4 set: Tea", Some("Set a timer: Tea")),
+            ("turn 1 ended", None),
+            ("turn 1 failed: no model", Some("Couldn't finish: no model")),
+            ("effect 3 finished: failed, no route", Some("Didn't go through: no route")),
+            ("effect 3 started", None),
+            ("everything went back to event 9", Some("Put everything back")),
+            ("Budget: pressed \"Add\", changed items", Some("Budget: pressed \"Add\", changed items")),
+            ("network up, address 10.0.0.7", Some("Connected")),
+            // Cut off or not from us, it can say anything.
+            ("view", None),
+            ("turn", None),
+            ("timer é", None),
+        ] {
+            assert_eq!(told(line, &s).as_deref(), says, "{line}");
+        }
+    }
 }

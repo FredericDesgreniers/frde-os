@@ -43,8 +43,13 @@ pub struct Theme {
     pub lamp: u32,
     /// From the top down to the horizon.
     pub sky: [u32; 3],
-    /// From the farthest to the nearest: the colour of its ridge, and of the mist at its foot.
-    pub hills: [(u32, u32); 3],
+    /// Where the sun is just below the horizon, and how strongly it shines, up to 256.
+    pub dawn: (u32, u32),
+    /// The farthest hill and the nearest one, with those between them mixed from both:
+    /// the colour of the ridge, and of the mist at its foot.
+    pub hills: [(u32, u32); 2],
+    /// How dark the shadow under a card is. On something dark, light at its edge says the same.
+    pub lift: u32,
 }
 
 impl Theme {
@@ -56,24 +61,26 @@ impl Theme {
         raised: 0x24363d,
         border: 0x3a4d55,
         text: 0xf3f6f6,
-        muted: 0xb3c0c3,
+        muted: 0xb8c5c8,
         accent: 0xf2b84b,
         on_accent: 0x1c1405,
         good: 0x86dfa8,
-        warn: 0xf6b56e,
-        bad: 0xffa79d,
-        fills: [0xf2b84b, 0x3fcf7f, 0xf39a3d, 0xff6b5f],
-        card: see_through(0x20323a, 24),
-        edge: see_through(0xffffff, 90),
+        warn: 0xffb37c,
+        bad: 0xffaea5,
+        fills: [0xf2b84b, 0x3fcf7f, 0xf07a2b, 0xff6b5f],
+        card: see_through(0x243740, 10),
+        edge: see_through(0xffffff, 86),
         control: see_through(0xffffff, 88),
         well: see_through(0x000000, 74),
-        glass: see_through(0x44545a, 52),
-        rim: see_through(0xffffff, 55),
+        glass: see_through(0x5a6e76, 60),
+        rim: see_through(0xffffff, 52),
         limit: 52,
         light: false,
         lamp: 0xf2b84b,
-        sky: [0x0a1319, 0x14303a, 0x37605f],
-        hills: [(0x1d3f45, 0x2b5557), (0x142e35, 0x1f4247), (0x0d1f26, 0x0a171d)],
+        sky: [0x0a1218, 0x11262f, 0x1d3a42],
+        dawn: (0x3f6f6c, 66),
+        hills: [(0x1c3a43, 0x20414a), (0x0b181e, 0x081318)],
+        lift: 0,
     };
     pub const LIGHT: Theme = Theme {
         bg: 0xeef3f5,
@@ -81,24 +88,26 @@ impl Theme {
         raised: 0xe3eaed,
         border: 0xc3ced3,
         text: 0x12191c,
-        muted: 0x47545a,
-        accent: 0x7a4800,
+        muted: 0x3f4b51,
+        accent: 0x7a4900,
         on_accent: 0x1c1405,
-        good: 0x0c5a30,
-        warn: 0x7f3d00,
-        bad: 0x9a2018,
+        good: 0x095c32,
+        warn: 0x963300,
+        bad: 0x9f2019,
         fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
-        card: see_through(0xffffff, 26),
-        edge: see_through(0x0c2a34, 90),
+        card: see_through(0xffffff, 12),
+        edge: see_through(0x0c2a34, 88),
         control: see_through(0x0c2a34, 92),
-        well: see_through(0x0c2a34, 94),
+        well: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
         rim: see_through(0xffffff, 15),
         limit: 34,
         light: true,
         lamp: 0xffd78c,
-        sky: [0xcfdfea, 0xe3ecf0, 0xfbeedd],
-        hills: [(0xccdce3, 0xe4ecec), (0xbfd3da, 0xd6e3e5), (0xb3cad1, 0xc3d6da)],
+        sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
+        dawn: (0xffe2bd, 170),
+        hills: [(0xd0e1ea, 0xdfeaee), (0xb0cdd9, 0xbfd8e0)],
+        lift: 19,
     };
 
     /// A colour as an app writes it, for something that is filled in. Tones follow the theme.
@@ -183,7 +192,7 @@ impl Theme {
 
     /// How strongly the agent's light shines while it works.
     pub const fn glow(&self) -> u32 {
-        if self.light { 200 } else { 64 }
+        if self.light { 200 } else { 50 }
     }
 
     /// Behind selected text.

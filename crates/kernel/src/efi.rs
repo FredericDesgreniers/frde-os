@@ -39,6 +39,12 @@ pub struct Screen {
     /// Red and blue are swapped compared with our XRGB buffer.
     pub swap: bool,
 }
+impl Screen {
+    /// How many pixels to a unit. On a screen with this many, a unit of one would be too small to read.
+    pub fn scale(&self) -> i32 {
+        if self.height >= 1600 { 2 } else { 1 }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Boot {

@@ -64,6 +64,8 @@ const size = () => {
   const scale = Math.max(1, w / LARGEST[0], h / LARGEST[1]);
   return [Math.round(w / scale), Math.round(h / scale)];
 };
+// A display with more pixels gets a sharper picture. The machine decides whether it can.
+const sharp = () => Math.min(3, Math.round(devicePixelRatio + 0.2));
 let warmed = -Infinity;
 const send = (event) => {
   worker?.postMessage(event);
@@ -94,6 +96,7 @@ async function start() {
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
+      send({ sharp: sharp() });
       send({ covered });
       if (canConnect) send({ can_connect: null });
       signIn();
@@ -322,9 +325,32 @@ const place = (e) => {
 // Where the machine has texts to type in. It works elsewhere, and a phone only
 // shows its keyboard if we ask during the tap, so we have to know this before.
 let texts = [];
-let touch;
+const isText = (x, y) => texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h);
+screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
+let touch, flung;
+/** After a finger lets go, what it moved goes on at that speed, ever slower. */
+function fling({ at, across, trail }) {
+  const now = performance.now(), recent = trail.filter(([t]) => now - t < 80);
+  if (recent.length < 2) return;
+  // Pixels in a millisecond.
+  let speed = recent.reduce((sum, [, d]) => sum + d, 0) / Math.max(16, now - recent[0][0]);
+  let last = now, left = 0;
+  const step = (time) => {
+    const ms = Math.min(50, Math.max(0, time - last));
+    last = time;
+    left += speed * ms;
+    speed *= 0.998 ** ms;
+    const whole = Math.trunc(left);
+    left -= whole;
+    if (whole) send({ pan: [...at, across ? whole : 0, across ? 0 : whole] });
+    flung = Math.abs(speed) > 0.03 ? requestAnimationFrame(step) : undefined;
+  };
+  if (Math.abs(speed) > 0.15) flung = requestAnimationFrame(step);
+}
+screen.addEventListener("pointerup", () => touch?.moved && fling(touch));
 screen.addEventListener("pointerdown", (e) => {
   alone = false;
+  cancelAnimationFrame(flung);
   touch = undefined;
   if (!off.hidden) return;
   if (e.pointerType === "touch") touch = { x: e.clientX, y: e.clientY, moved: false };
@@ -335,13 +361,19 @@ screen.addEventListener("pointerdown", (e) => {
 });
 screen.addEventListener("pointermove", (e) => {
   if (e.pointerType !== "touch" && e.buttons & 1 && screen.hasPointerCapture(e.pointerId)) send({ drag: place(e) });
+  else if (e.pointerType !== "touch") {
+    const [x, y] = place(e);
+    send({ hover: [x, y] });
+    screen.style.cursor = isText(x, y) ? "text" : "";
+  }
   if (e.pointerType !== "touch" || !touch) return;
   const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
   if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
   // A finger is never quite straight, so the way it starts is the way it scrolls.
   const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
   const at = touch.at ?? place(e);
-  touch = { x: e.clientX, y: e.clientY, moved: true, across, at };
+  const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), across ? dx : dy]];
+  touch = { x: e.clientX, y: e.clientY, moved: true, across, at, trail };
   if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
 screen.addEventListener("click", (e) => {
@@ -352,11 +384,14 @@ screen.addEventListener("click", (e) => {
   // Elsewhere, such as after sending, the keyboard only covers what comes. If it was put
   // away, the field can still have the focus, and only getting it anew brings it back.
   typed.blur();
-  if (texts.some(([left, top, w, h]) => x >= left && x < left + w && y >= top && y < top + h)) {
+  if (isText(x, y)) {
     typed.focus({ preventScroll: true });
     expect(Number(localStorage.getItem(usual())) || undefined);
   }
 });
+const less = matchMedia("(prefers-reduced-motion: reduce)");
+const calm = () => send({ calm: less.matches });
+less.addEventListener("change", calm);
 let turned = [0, 0];
 screen.addEventListener("wheel", (e) => {
   const step = [1, 20, 400][e.deltaMode];
@@ -366,7 +401,11 @@ screen.addEventListener("wheel", (e) => {
   if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
 }, { passive: true });
 
-new ResizeObserver(() => send({ size: size() })).observe(screen);
+new ResizeObserver(() => {
+  send({ size: size() });
+  send({ sharp: sharp() });
+  calm();
+}).observe(screen);
 
 // The keyboard of a phone. Browsers only say how high it is once it's there, or make the page
 // smaller in one step. So the screen keeps its height, and the machine moves what is on it, from the

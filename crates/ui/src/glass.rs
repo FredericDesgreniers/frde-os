@@ -11,7 +11,7 @@ const CELL: i32 = 4;
 /// How far from its edge glass bends the light.
 const LENS: i32 = 9;
 /// How far the light or shade around a panel reaches.
-pub const REACH: i32 = 28;
+pub const REACH: i32 = 36;
 const SHADOW_DOWN: i32 = 8;
 
 /// A sine: a full circle is 65536, and the result runs from -256 to 256.
@@ -62,7 +62,7 @@ impl Blur {
                 }
             }
             let all = (cell * cell) as u32;
-            px.extend(sums.iter().map(|(rb, g)| ((rb >> 16) / all) << 16 | ((g >> 8) / all) << 8 | (rb & 0xffff) / all));
+            px.extend(sums.iter().map(|(rb, g)| (((rb >> 16) / all) << 16) | (((g >> 8) / all) << 8) | ((rb & 0xffff) / all)));
         }
         let mut blur = Blur { area, cell, w, h, px };
         if !blur.px.is_empty() {
@@ -162,6 +162,31 @@ fn soft(x: i32, of: i32, strength: u32) -> u32 {
     (((left * left) >> 8) as u32 * strength) >> 8
 }
 
+/// How strong a light around a panel is, by how far a place is from the middle of its
+/// round corner, across and down. All in pixels.
+pub(crate) struct Halo {
+    radius: i32,
+    side: i32,
+    fades: Vec<u32>,
+}
+
+impl Halo {
+    pub(crate) fn new(radius: i32, strength: u32, scale: i32) -> Halo {
+        let (radius, reach) = (radius * scale, REACH * scale);
+        let side = radius + reach + 1;
+        let at = |dx: i32, dy: i32| soft((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength);
+        Halo { radius, side, fades: (0..side).flat_map(|dy| (0..side).map(move |dx| at(dx, dy))).collect() }
+    }
+    fn reach(&self) -> i32 {
+        self.side - self.radius - 1
+    }
+}
+
+/// What is left of a light where the round corner of its panel covers some of it.
+fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
+    if side < 0 || above < 0 { fade } else { (fade * (256 - corner_coverage(radius, side, above))) >> 8 }
+}
+
 impl Canvas<'_> {
     /// Glass over whatever has been drawn so far. However bright or dark that
     /// is, text on the glass stays readable: see `Theme::limit`.
@@ -170,7 +195,7 @@ impl Canvas<'_> {
         let clear = 256 - (t.glass >> 24);
         let back = Blur::of(self.pixels, self.stride, r.inset(-REACH).intersect(&self.size).times(n), n);
         let back = back.map(|p| limited(mix(vivid(p), t.glass, clear), t));
-        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 40 } else { 120 });
+        self.around(r, radius, SHADOW_DOWN, 0x000000, if t.light { 30 } else { 120 });
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
@@ -193,39 +218,38 @@ impl Canvas<'_> {
             }
             self.copy(r.x + round, y, &line[round as usize..(r.w - round) as usize]);
         }
-        self.outline(all, wide, t.rim);
+        self.lined(all, wide, t.rim, 60);
     }
 
     /// Light or shade around a panel, up to `REACH` away from it.
     pub fn around(&mut self, r: Rect, radius: i32, down: i32, color: u32, strength: u32) {
-        let n = self.scale();
-        let (r, radius, down, reach) = (r.times(n), radius * n, down * n, REACH * n);
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        self.halo(r, &Halo::new(radius, strength, self.scale()), down, color);
+    }
+
+    /// The same, for many panels with the same corners.
+    pub(crate) fn halo(&mut self, r: Rect, halo: &Halo, down: i32, color: u32) {
+        let n = self.scale();
+        let (r, down, radius) = (r.times(n), down * n, halo.radius);
         let core = Rect { y: r.y + down, ..r }.inset(radius);
-        let all = r.inset(-reach).intersect(&self.clip);
-        let fades: Vec<u32> = (0..=radius + reach).map(|d| soft((d - radius).max(0), reach, strength)).collect();
-        let fade = |d: i32| fades.get(d as usize).copied().unwrap_or(0);
+        let all = Rect { h: r.h + 2 * halo.reach() + down, ..r.inset(-halo.reach()) }.intersect(&self.clip);
         let (left, right) = (core.x, core.x + core.w);
-        for y in all.y..all.y + all.h + down {
+        for y in all.y..all.y + all.h {
             let dy = (core.y - y).max(y - core.y - core.h + 1).max(0);
+            let Some(fades) = halo.fades.chunks(halo.side as usize).nth(dy as usize) else { continue };
             let above = (y - r.y).min(r.y + r.h - 1 - y);
             if above < 0 {
-                let a = fade(dy);
-                self.row(left, y, core.w).iter_mut().for_each(|p| *p = mix(*p, color, a));
+                self.row(left, y, core.w).iter_mut().for_each(|p| *p = mix(*p, color, fades[0]));
             }
-            for (from, to) in [(all.x, left.min(all.x + all.w)), (right.max(all.x), all.x + all.w)] {
-                for (x, p) in (from..).zip(self.row(from, y, to - from)) {
-                    let side = (x - r.x).min(r.x + r.w - 1 - x);
-                    // The panel covers this, except beside its round corners.
-                    let open = match above >= 0 && side >= 0 {
-                        true if above >= radius || side >= radius => continue,
-                        true => 256 - corner_coverage(radius, side, above),
-                        false => 256,
-                    };
-                    let dx = (left - x).max(x - right + 1);
-                    let d = if dy == 0 { dx } else { ((dx * dx + dy * dy) as u32).isqrt() as i32 };
-                    *p = mix(*p, color, (fade(d) * open) >> 8);
-                }
+            // The panel covers what is inside of it, except beside its round corners.
+            let cover = if above >= radius { radius } else { 0 };
+            let from = (left - halo.side + 1).max(all.x);
+            for (x, p) in (from..).zip(self.row(from, y, left - cover - from)) {
+                *p = mix(*p, color, open(fades[(left - x) as usize], halo.radius, x - r.x, above));
+            }
+            let from = (right + cover).max(all.x);
+            for (x, p) in (from..).zip(self.row(from, y, (right + halo.side - 1).min(all.x + all.w) - from)) {
+                *p = mix(*p, color, open(fades[(x - right + 1) as usize], halo.radius, r.x + r.w - 1 - x, above));
             }
         }
     }
@@ -331,14 +355,17 @@ fn limited(p: u32, t: &Theme) -> u32 {
 /// Hills under a sky, as far as the eye can see, `w` by `h` pixels. Mist lies
 /// between them, so that each stands out from the one behind it.
 pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
-    // Each hill: how far down it starts, its height, how wide its waves are, and where they start.
-    const HILLS: [(i32, i32, i32, i32); 3] = [(142, 16, 52000, 9000), (176, 15, 44000, 40000), (212, 14, 60000, 21000)];
-    let line = |x: i32, (top, tall, wide, from): (i32, i32, i32, i32)| {
-        let at = |part: i32| wave(((x as i64 * part as i64 / w.max(1) as i64) as i32).wrapping_add(from));
+    const COUNT: usize = 5;
+    // Each hill, in 1/256 of the height: how far down it starts, how high its waves are,
+    // how many of them there are to a height, in 1/65536, and where they start.
+    const HILLS: [(i32, i32, i32, i32); COUNT] = [(136, 9, 41000, 9000), (152, 12, 33000, 40000), (172, 12, 37000, 21000), (196, 13, 27000, 52000), (224, 12, 23000, 30000)];
+    // A narrow screen shows the middle of a wide one, and not all of it squeezed.
+    let line = |x: i32, (top, tall, many, from): (i32, i32, i32, i32)| {
+        let at = |part: i32| wave((((x - w / 2) as i64 * part as i64 / h.max(1) as i64) as i32).wrapping_add(from));
         // In 1/256 pixel.
-        h * top + tall * h / 256 * (at(wide) + at(wide * 5 / 2) / 3)
+        h * top + tall * h / 256 * (at(many) + at(many * 5 / 2) / 3)
     };
-    let lines: Vec<[i32; 3]> = (0..w).map(|x| HILLS.map(|hill| line(x, hill))).collect();
+    let lines: Vec<[i32; COUNT]> = (0..w).map(|x| HILLS.map(|hill| line(x, hill))).collect();
     // Colours in 1/256 of what a screen can show, which `grain` then hides the steps between.
     type Fine = [u32; 3];
     let fine = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v << 8);
@@ -346,27 +373,51 @@ pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         core::array::from_fn(|i| (a[i] as i64 + (b[i] as i64 - a[i] as i64) * part.clamp(0, of) / of.max(1)) as u32)
     };
     let grain = |x: i32, y: i32, c: Fine| {
-        let n = ((x * 4398 + y * 382 & 0xffff) * 53 >> 8 & 255) as u32;
-        let part = |v: u32| (v + n >> 8).min(255);
+        let n = ((((x * 4398 + y * 382) & 0xffff) * 53) >> 8 & 255) as u32;
+        let part = |v: u32| ((v + n) >> 8).min(255);
         part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
     };
-    let deepest = (h / 4).max(1);
-    let shades = t.hills.map(|(top, below)| -> Vec<Fine> {
-        (0..=deepest).map(|d| between(fine(top), fine(below), d as i64, deepest as i64)).collect()
-    });
-    let sky = t.sky.map(fine);
+    let deepest = (h / 6).max(1);
+    let [far, near] = t.hills;
+    let mut shades: [Vec<Fine>; COUNT] = Default::default();
+    for (i, shades) in shades.iter_mut().enumerate() {
+        let part = |a: u32, b: u32| between(fine(a), fine(b), i as i64, COUNT as i64 - 1);
+        let (top, below) = (part(far.0, near.0), part(far.1, near.1));
+        shades.extend((0..=deepest).map(|d| between(top, below, d as i64, deepest as i64)));
+    }
+    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.0));
+    // The light of the sun, which is about to come up a little left of the middle.
+    let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
+    let (sun_x, sun_y, reach) = (w / 2 - h / 4, h * 9 / 16, h * 3 / 4);
+    let across: Vec<i64> = (0..w).map(|x| sun(x, sun_x, reach)).collect();
+    // The far ridges are out of focus.
+    let soft = |i: usize| (256 * h / 800 * (5 - 2 * i as i32).max(1)).max(256);
+    let edges: [i32; COUNT] = core::array::from_fn(soft);
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
         // It ends where the first hills begin.
-        let (part, half) = (y as i64, h as i64 * 5 / 16);
+        let (part, half) = (y as i64, h as i64 * 9 / 32);
         let sky = if part < half { between(sky[0], sky[1], part, half) } else { between(sky[1], sky[2], part - half, half) };
+        let down = sun(y, sun_y, reach * 5 / 8);
         for (x, tops) in lines.iter().enumerate() {
+            let lit = (65536 - down - across[x]).max(0);
+            let lit = ((lit * lit) >> 16) * t.dawn.1 as i64;
             let mut p = sky;
-            for (top, shades) in tops.iter().zip(&shades) {
-                let inside = y * 256 + 128 - top;
+            // What is in front covers what is behind, so begin with the nearest that does.
+            let depth = |i: usize| y * 256 + 128 - tops[i];
+            let first = (0..COUNT).rev().find(|i| depth(*i) >= edges[*i]);
+            if first.is_none_or(|i| i < 2) && lit > 0 {
+                p = between(p, dawn, lit, 1 << 24);
+            }
+            for i in first.unwrap_or(0)..COUNT {
+                let inside = depth(i);
                 if inside > 0 {
-                    let shade = shades[(inside >> 8).min(deepest) as usize];
-                    p = if inside >= 256 { shade } else { between(p, shade, inside as i64, 256) };
+                    let mut shade = shades[i][(inside >> 8).min(deepest) as usize];
+                    // It still reaches the farthest hills.
+                    if i < 2 && lit > 0 {
+                        shade = between(shade, dawn, lit >> (i + 1), 1 << 24);
+                    }
+                    p = if inside >= edges[i] { shade } else { between(p, shade, inside as i64, edges[i] as i64) };
                 }
             }
             out.push(grain(x as i32, y, p));

@@ -32,7 +32,8 @@ impl Rect {
         let (x, y) = (self.x.min(o.x), self.y.min(o.y));
         Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
     }
-    pub(crate) fn times(&self, n: i32) -> Rect {
+    /// The same with every side this many times as long, as from units to pixels.
+    pub fn times(&self, n: i32) -> Rect {
         Rect { x: self.x * n, y: self.y * n, w: self.w * n, h: self.h * n }
     }
     pub fn inset(&self, d: i32) -> Rect {
@@ -56,7 +57,7 @@ impl Style {
     pub const CAPTION: Style = Style { font: Font::Regular, size: 13 };
     pub const BODY: Style = Style { font: Font::Regular, size: 15 };
     pub const STRONG: Style = Style { font: Font::Semibold, size: 15 };
-    pub const TITLE: Style = Style { font: Font::Semibold, size: 28 };
+    pub const TITLE: Style = Style { font: Font::Semibold, size: 34 };
     pub const MONO: Style = Style { font: Font::Mono, size: 13 };
 
     /// Small text needs air between its lines, and large text looks torn apart by it.
@@ -339,15 +340,40 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Let what is in `r` come out of a whole picture `under`, from its top to its bottom.
-    pub fn emerge(&mut self, r: Rect, under: &[u32]) {
-        let (all, wide) = (r.times(self.scale), self.size.w * self.scale);
-        let seen = all.intersect(&self.clip);
+    /// Let what was drawn in `r` fade into `under`, which `read(r)` gave before that. It's
+    /// all there at `whole` and gone at `gone`, which are heights on the screen.
+    pub fn melt(&mut self, r: Rect, under: &[u32], (whole, gone): (i32, i32)) {
+        let n = self.scale;
+        let of = r.intersect(&self.size).times(n);
+        let seen = of.intersect(&self.clip);
         for y in seen.y..seen.y + seen.h {
-            let part = ((y - all.y) * 256 / all.h) as u32;
-            let from = &under[(y * wide + seen.x) as usize..][..seen.w as usize];
-            self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*u, *p, part));
+            let part = ((y - whole * n) as i64 * 256 / ((gone - whole) * n) as i64).clamp(0, 256) as u32;
+            // Gently at both ends.
+            let part = (part * part * (768 - 2 * part)) >> 16;
+            let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
+            if part > 0 {
+                self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part));
+            }
         }
+    }
+
+    /// Draw something, and then put back what was in the corners of `r` outside of this radius.
+    pub(crate) fn rounded_off<R>(&mut self, r: Rect, radius: i32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let corners = [(r.x, r.y), (r.x + r.w - radius, r.y), (r.x, r.y + r.h - radius), (r.x + r.w - radius, r.y + r.h - radius)];
+        let corners = corners.map(|(x, y)| Rect::new(x, y, radius, radius)).map(|c| (c, self.read(c)));
+        let out = f(self);
+        let (n, all) = (self.scale, r.times(self.scale));
+        for (c, before) in &corners {
+            let c = c.intersect(&self.size).times(n);
+            for (i, old) in before.iter().enumerate() {
+                let (x, y) = (c.x + i as i32 % c.w, c.y + i as i32 / c.w);
+                let side = (x - all.x).min(all.x + all.w - 1 - x);
+                let above = (y - all.y).min(all.y + all.h - 1 - y);
+                self.blend(x, y, *old, 256 - corner_coverage(radius * n, side, above));
+            }
+        }
+        out
     }
 
     /// Whether drawing here can change anything.
@@ -395,6 +421,18 @@ impl<'a> Canvas<'a> {
     /// A thin line around a panel. A see-through one is as fine as the screen can
     /// show, and brighter at the top, as if lit from above.
     pub fn outline(&mut self, r: Rect, radius: i32, color: u32) {
+        self.lined(r, radius, color, 128);
+    }
+
+    /// Two lines around something, the outer one this far outside of it.
+    pub fn ring(&mut self, r: Rect, radius: i32, out: i32, color: u32) {
+        for by in out - 1..=out {
+            self.outline(r.inset(-by), (radius + by).max(0), color);
+        }
+    }
+
+    /// The same as `outline`, and `least` of 256 is how bright it is further down.
+    pub(crate) fn lined(&mut self, r: Rect, radius: i32, color: u32, least: u32) {
         let solid = 256 - (color >> 24);
         let scale = self.scale;
         let thick = if solid == 256 { scale } else { 1 };
@@ -402,7 +440,7 @@ impl<'a> Canvas<'a> {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
-            let lit = if solid == 256 { 256 } else { (solid * (256 - ((y - r.y) / scale).min(20) as u32 * 8)) >> 8 };
+            let lit = if solid == 256 { 256 } else { (solid * (256 - ((y - r.y) / scale).min(16) as u32 * (256 - least) / 16)) >> 8 };
             for i in 0..radius.max(thick).min(r.w) {
                 let covered = if from_edge >= radius {
                     if i < thick || from_edge < thick { 256 } else { break }

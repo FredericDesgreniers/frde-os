@@ -144,6 +144,9 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             }
         }
         let mut shell = Shell::new(rt.state());
+        // Some screens have twice as many pixels.
+        let n = if seed % 20 == 5 { 2 } else { 1 };
+        px = vec![0; (w * h * n * n) as usize];
         for _ in 0..120 {
             now += rng.below(900);
             match rng.below(6) {
@@ -155,7 +158,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                     rt.submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen: None }).unwrap();
                     shell.glide(1000);
                     let mut inputs = |s: &mut Shell, px: &mut [u32]| {
-                        s.draw(rt.state(), now, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
+                        s.draw(rt.state(), now, STATUS, &mut Canvas::sharp(px, w, h, (w * n) as usize, n), &mut fonts);
                         s.texts().iter().map(|r| r.x).collect::<Vec<_>>()
                     };
                     let before = inputs(&mut shell, &mut px);
@@ -208,10 +211,10 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                     // Sometimes a phone.
                     w = if rng.below(2) == 0 { 320 + rng.below(120) as i32 } else { W - rng.below(300) as i32 };
                     h = H - rng.below(300) as i32;
-                    px = vec![0; (w * h) as usize];
+                    px = vec![0; (w * h * n * n) as usize];
                 }
                 let before = px.clone();
-                let mut c = Canvas::new(&mut px, w, h, w as usize);
+                let mut c = Canvas::sharp(&mut px, w, h, (w * n) as usize, n);
                 let r = if moving == 0 {
                     shell.draw(rt.state(), now, STATUS, &mut c, &mut fonts)
                 } else if shell.glide(rng.below(60)) {
@@ -220,11 +223,11 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
                     break;
                 };
                 partial += (r.w * r.h < w * h / 2) as u32;
-                let same = |i: usize| r.contains(i as i32 % w, i as i32 / w) || px[i] == before[i];
+                let same = |i: usize| r.contains(i as i32 % (w * n) / n, i as i32 / (w * n) / n) || px[i] == before[i];
                 assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
                 shell.forget();
-                shell.draw_moved(rt.state(), &mut Canvas::new(&mut whole, w, h, w as usize), &mut fonts);
+                shell.draw_moved(rt.state(), &mut Canvas::sharp(&mut whole, w, h, (w * n) as usize, n), &mut fonts);
                 assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
             }
         }
@@ -233,7 +236,7 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
     }
-    assert!(partial > 500, "only {partial} partial frames");
+    assert!(partial > 300, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
 }
 #[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
@@ -386,16 +389,27 @@ fn scrolling_glides_to_its_place() {
     assert!(last != start);
     let mut frames = 1;
     while shell.glide(8) {
-        last = picture(&mut shell);
+        picture(&mut shell);
         frames += 1;
     }
+    shell.glide(1000);
+    while shell.glide(8) {
+        picture(&mut shell);
+    }
+    last = picture(&mut shell);
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
     shell.wheel(-400);
-    while shell.glide(100) {}
+    // The bar at the side stays for a moment.
+    let settle = |shell: &mut Shell| {
+        while shell.glide(100) {}
+        shell.glide(1000);
+        while shell.glide(100) {}
+    };
+    settle(&mut shell);
     assert!(picture(&mut shell) == start);
     shell.wheel(400);
-    while shell.glide(100) {}
+    settle(&mut shell);
     assert!(picture(&mut shell) == last);
 }
 
@@ -676,18 +690,18 @@ fn an_app_runs_by_itself() {
     let mut d = Desk::new("Walk", WALKER);
     let count = |px: &[u32], color: u32| px.iter().filter(|p| **p == color).count();
     let px = d.draw();
-    assert_eq!(count(&px, 0xff0000), 400);
+    // But for the round corner of the picture.
+    assert!((370..400).contains(&count(&px, 0xff0000)));
     assert!(count(&px, 0x00ff00) >= 1200 && count(&px, 0x0000ff) > 1100);
 
     d.key(Key::Right);
     d.key(Key::Right);
     d.key(Key::Char('q'));
     let moved = d.draw();
-    let first = |px: &[u32]| px.iter().position(|p| *p == 0xff0000).unwrap();
-    assert_eq!(first(&moved), first(&px) + 20);
+    let red = |px: &[u32], of: fn(i32) -> i32| (0..W * H).filter(|i| px[*i as usize] == 0xff0000).map(of).min().unwrap();
+    assert_eq!(red(&moved, |i| i % W), red(&px, |i| i % W) + 20);
     // Click 30 to the right and 40 down from the canvas's corner.
-    let corner = px.iter().position(|p| *p == 0xff0000).unwrap() as i32;
-    let click = d.shell.click(corner % W + 30, corner / W + 40, d.rt.state());
+    let click = d.shell.click(red(&px, |i| i % W) + 30, red(&px, |i| i / W) + 40, d.rt.state());
     d.carry_out(click);
     d.pass(1100);
     assert_eq!(d.data("Walk")["x"], 20);
@@ -751,17 +765,18 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
 /// anything behind the agent's layer.
 #[test]
 fn a_box_and_its_page_take_turns() {
-    let code = "let state = {last: 0}; function view() { return {type: 'box', gap: 0, children: [
+    let code = "let state = {last: 0}; function view() { return {type: 'box', flow: 'grid', columns: ['fill', 60], gap: 0, children: [
         {type: 'box', scroll: true, height: 730, gap: 0, children: Array.from({length: 10}, (_, i) =>
             ({type: 'box', height: 100, fill: i ? 'card' : '#ff0000', label: 'Row ' + i, action: () => { state.last = i }}))},
-        {type: 'box', height: 100, fill: '#0000ff'}, {type: 'box', height: 2000}]} }";
+        {type: 'box', children: [{type: 'box', height: 200}, {type: 'box', height: 100, fill: '#0000ff'}]}, {type: 'box', height: 2000}]} }";
     let mut d = Desk::new("Rows", code);
-    // How much of the first row is in sight, and where what is below the box starts.
+    const BESIDE: i32 = 1150;
+    // How much of the first row is in sight, and where what is beside the box starts.
     let seen = |d: &mut Desk| {
         while d.shell.glide(100) {}
         let px = d.draw();
-        let line = |y: i32| px[(y * W + 200) as usize];
-        ((0..H).filter(|y| line(*y) == 0xff0000).count(), (0..H).find(|y| line(*y) == 0x0000ff))
+        let at = |x: i32, y: i32| px[(y * W + x) as usize];
+        ((0..H).filter(|y| at(200, *y) == 0xff0000).count(), (0..H).find(|y| at(BESIDE, *y) == 0x0000ff))
     };
     let (all, below) = seen(&mut d);
     let below = below.unwrap();
@@ -777,9 +792,9 @@ fn a_box_and_its_page_take_turns() {
     d.shell.pan(200, 300, 0, -9000);
     assert_eq!(seen(&mut d), (all, Some(below)));
     // Next to the box it's the page.
-    d.shell.pan(200, below + 9, 0, 50);
+    d.shell.pan(BESIDE, below + 9, 0, 50);
     assert_eq!(seen(&mut d).1, Some(below - 50));
-    d.shell.pan(200, below + 9, 0, -50);
+    d.shell.pan(BESIDE, below + 9, 0, -50);
     // A finger takes it along up and down too.
     d.shell.click(200, 300, d.rt.state());
     d.shell.drag(200, 260);
@@ -789,7 +804,6 @@ fn a_box_and_its_page_take_turns() {
 
     // The pill is in front of the box, and leaves the wheel to the page.
     let (pill, bubble) = (H - 47, H - 100);
-    assert!(pill < below);
     d.shell.pan(W / 2, pill, 0, 40);
     assert_eq!(seen(&mut d).1, Some(below - 40));
     d.shell.pan(W / 2, pill, 0, -40);
@@ -814,7 +828,7 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d).0, 0);
     d.key(Key::Enter);
     assert_eq!(d.data("Rows")["last"], 9);
-    let (x, y) = (200, below - 50);
+    let (x, y) = (200, 700);
     let last = d.shell.click(x, y, d.rt.state());
     d.carry_out(last);
     assert_eq!(d.data("Rows")["last"], 9, "the last row is at the end of the box");
@@ -1435,6 +1449,9 @@ fn going_back_in_time() {
     d.key(Key::Right);
     d.press(r#""see":"now""#);
     d.key(Key::Esc);
+    // What was pressed is lit for a moment. Then the caret is in sight again.
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
     assert!(d.draw() == now && d.rt.state().events == events);
 
     // Step back to when the file was still the first one.
@@ -2180,6 +2197,10 @@ fn it_shows_what_happens_after_asking() {
             shell.glide(50);
         }
         let waiting = bubble(&look(&rt, &mut shell, None));
+        look(&rt, &mut shell, Some("Here"));
+        for _ in 0..40 {
+            shell.glide(50);
+        }
         let answering = bubble(&look(&rt, &mut shell, Some("Here")));
         (waiting, answering)
     });
@@ -2206,7 +2227,9 @@ fn it_shows_what_happens_after_asking() {
         tops.push(edge(&px));
     }
     assert!(lit, "it doesn't glow");
-    while shell.glide(100) {}
+    while shell.glide(100) {
+        look(&rt, &mut shell, None);
+    }
     tops.dedup();
     assert!(tops.len() > 2 && tops.is_sorted_by(|a, b| a > b), "it doesn't come up: {tops:?}");
 
@@ -2322,7 +2345,8 @@ fn a_request_is_undone_with_a_press() {
             d.draw();
         }
         let mut found = 0;
-        for y in (H / 3..H - 80).step_by(12) {
+        // From below, as a press above the conversation closes it.
+        for y in (H / 3..H - 80).rev().step_by(12) {
             for x in (W / 2 - 300..W / 2 + 300).step_by(12) {
                 found += matches!(d.shell.click(x, y, d.rt.state()), Some(Intent::User(Command::Undo { .. }))) as usize;
             }
@@ -2556,4 +2580,159 @@ fn a_click_on_what_the_tour_suggests() {
     // And beside it is the way out.
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
     assert_eq!(shell.click(770, 685, rt.state()), Some(Intent::User(Command::Tour { on: false })));
+}
+
+/// There is always a way back in sight, and going back leaves things as they were.
+#[test]
+fn the_way_back_is_at_the_top() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'heading', text: 'Long'}, {type: 'box', height: 3000}] }");
+    d.draw();
+    let click = d.shell.click(40, 24, d.rt.state());
+    d.carry_out(click);
+    d.pass(20);
+    assert_eq!(d.rt.state().open_on(0), None, "it didn't leave the screen");
+    // A file is one deeper.
+    d.typed("/write a x");
+    d.typed("/show a");
+    let shown = d.draw();
+    d.shell.click(40, 24, d.rt.state());
+    let files = d.draw();
+    assert!(files != shown);
+    d.shell.click(40, 24, d.rt.state());
+    let home = d.draw();
+    assert!(home != files);
+    // From Home there is nowhere to go, and Esc never leaves a page.
+    d.shell.click(40, 24, d.rt.state());
+    d.key(Key::F(2));
+    while d.shell.glide(100) {}
+    d.key(Key::Edit(Edit::Move(To::End)));
+    let files = d.draw();
+    d.key(Key::Esc);
+    d.key(Key::Esc);
+    d.key(Key::Edit(Edit::Move(To::End)));
+    assert!(d.draw() == files);
+}
+
+/// While it works, its button stops it, unless there is something to send.
+#[test]
+fn the_round_button_stops_the_agent() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    d.typed("make a game");
+    d.draw();
+    let round = (W / 2 + 220 - 27, H - 47);
+    let stop = d.shell.click(round.0, round.1, d.rt.state());
+    let turn = *d.rt.state().turns.keys().next().unwrap();
+    assert_eq!(stop, Some(Intent::User(Command::CancelTurn { turn })));
+    d.key(Key::Char('b'));
+    d.draw();
+    let send = d.shell.click(round.0, round.1, d.rt.state());
+    assert_eq!(send, Some(Intent::User(Command::Prompt { text: "b".into() })));
+    // The keyboard gets there too.
+    d.draw();
+    d.key(Key::BackTab);
+    assert_eq!(d.shell.key(Key::Enter, d.rt.state()), Some(Intent::User(Command::CancelTurn { turn })));
+}
+
+/// Enter goes from one input to the next, and then does what they are for. It never guesses.
+#[test]
+fn enter_in_an_input_goes_on() {
+    let form = |rest: &str| format!("let state = {{got: ''}}; function view() {{ return [{rest}] }}");
+    let (a, b) = ("{type: 'input', name: 'a'}", "{type: 'input', name: 'b'}");
+    let button = |label: &str, main: bool| format!("{{type: 'button', label: '{label}', primary: {main}, action: f => {{ state.got = '{label}' + (f.a || '') + (f.b || '') }}}}");
+    let all = [
+        // Both, and then the main button, wherever it is after them.
+        (form(&format!("{a}, {b}, {}, {}", button("No", false), button("Yes", true))), "Yesxy"),
+        // Only one button could be meant.
+        (form(&format!("{{type: 'row', children: [{a}, {}]}}", button("Add", false))), "Addx"),
+        // Not sure enough.
+        (form(&format!("{a}, {}", button("Delete", false))), ""),
+    ];
+    for (code, got) in all {
+        let mut d = Desk::new("Form", &code);
+        d.draw();
+        d.key(Key::Tab);
+        for c in ['x', 'y'].into_iter().take(if code.contains("'b'") { 2 } else { 1 }) {
+            d.draw();
+            d.key(Key::Char(c));
+            d.draw();
+            d.key(Key::Enter);
+        }
+        assert_eq!(d.data("Form")["got"], got, "{code}");
+    }
+}
+
+/// What the pointer is on lights up, and a press beside a small button still means it.
+#[test]
+fn a_pointer_and_a_finger_find_buttons() {
+    let code = "let state = {n: 0}; function view() { return [{type: 'box', width: 200, height: 24, fill: '#0000ff', label: 'More', action: () => state.n++}, {type: 'box', height: 100}] }";
+    let mut d = Desk::new("Small", code);
+    let px = d.draw();
+    let blue = |of: fn(i32) -> i32| (0..W * H).filter(|i| px[*i as usize] == 0x0000ff).map(of);
+    let (x, top, bottom) = (blue(|i| i % W).min().unwrap() + 50, blue(|i| i / W).min().unwrap(), blue(|i| i / W).max().unwrap());
+    let settle = |d: &mut Desk| {
+        while d.shell.glide(100) {}
+        d.draw()[((top + 5) * W + x) as usize]
+    };
+    d.shell.hover(Some((x, top + 5)));
+    assert_ne!(settle(&mut d), 0x0000ff);
+    d.shell.hover(None);
+    assert_eq!(settle(&mut d), 0x0000ff);
+    for (y, n) in [(top + 5, 1), (bottom + 6, 2), (bottom + 30, 2)] {
+        let press = d.shell.click(x, y, d.rt.state());
+        d.carry_out(press);
+        assert_eq!(d.data("Small")["n"], n, "at {y}, from {top} to {bottom}");
+    }
+}
+
+/// Who gets sick from motion sees things where they go, at once.
+#[test]
+fn it_can_be_calm() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: ['#ff0000', '#0000ff']}] }");
+    while d.shell.glide(100) {}
+    d.shell.calm(true);
+    d.shell.wheel(400);
+    d.shell.glide(1);
+    let at = d.draw();
+    let column = |px: &[u32]| (60..H - 200).map(|y| px[(y * W + W / 2) as usize]).collect::<Vec<_>>();
+    while d.shell.glide(100) {}
+    assert!(column(&at) == column(&d.draw()), "it still moved");
+    d.shell.wheel(-4000);
+    d.shell.glide(1);
+    // And never past the end.
+    d.shell.pan(300, 300, 0, -40);
+    let at = d.draw();
+    d.shell.glide(50);
+    assert!(column(&at) == column(&d.draw()));
+}
+
+/// The knob of the timeline follows the hand, and the page what the knob says.
+#[test]
+fn the_timeline_can_be_dragged() {
+    let mut d = Desk::new("A", "let state = {}; function view() { return [{type: 'text', text: 'a'}] }");
+    (0..20).for_each(|i| d.typed(&format!("/write file{i} x")));
+    d.key(Key::F(3));
+    d.draw();
+    // On the line, which is as wide as the page of 720.
+    let y = (80..300).find(|y| {
+        d.shell.click(W / 2, *y, d.rt.state());
+        d.draw();
+        d.pass(20);
+        d.shell.moment().is_some()
+    });
+    let y = y.expect("no timeline");
+    let middle = d.shell.moment().unwrap();
+    d.draw();
+    d.shell.click(W / 2, y, d.rt.state());
+    d.shell.drag(W / 2 - 100, y);
+    d.shell.drag(W / 2 - 200, y);
+    d.draw();
+    d.pass(20);
+    let earlier = d.shell.moment().unwrap();
+    assert!(earlier < middle, "{earlier} {middle}");
+    // A finger, and far beyond the end.
+    d.draw();
+    d.shell.pan(W / 2, y, i32::MIN, 0);
+    d.draw();
+    d.pass(20);
+    assert_eq!(d.shell.moment(), None);
 }

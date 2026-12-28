@@ -10,6 +10,9 @@ use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use serde_json::Value;
 
 const MIN_BUTTON: i32 = 44;
+/// Between the cards of a page, and above what begins a new part of it.
+const BETWEEN: i32 = 16;
+const PART: i32 = 32;
 /// Above the words on a button.
 const ABOVE: i32 = 9;
 
@@ -25,7 +28,7 @@ fn words<'a>(text: impl Into<String>, size: i32, tone: Tone) -> Item<'a> {
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn strong<'a>(text: impl Into<String>) -> Item<'a> {
-    let t = Text { text: text.into(), bold: Some(true), ..Default::default() };
+    let t = Text { text: text.into(), size: 18, bold: Some(true), ..Default::default() };
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 /// One line, which can get shorter if there is no room.
@@ -37,8 +40,8 @@ fn wide(mut i: Item<'_>) -> Item<'_> {
     i.place.width = Some(Size::Fill(1));
     i
 }
-fn panel(kids: Vec<Item<'_>>, gap: i32) -> Item<'_> {
-    let look = Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([16; 4]), gap: Gap(gap, gap), ..Default::default() };
+fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
+    let look = Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), gap: Gap(gap, gap), ..Default::default() };
     Item { card: true, ..frame(look, kids) }
 }
 fn line<'a>() -> Item<'a> {
@@ -61,7 +64,9 @@ fn bar<'a>(part: i64, whole: i64, height: i32) -> Item<'a> {
 }
 
 fn row<'a>(align: Align, kids: Vec<Item<'a>>) -> Item<'a> {
-    frame(Frame { flow: Flow::Row, gap: Gap(GAP, GAP), align: Some(align), ..Default::default() }, kids)
+    // Cards stand further apart than what is in them.
+    let gap = if kids.iter().any(|k| k.card) { BETWEEN } else { GAP };
+    frame(Frame { flow: Flow::Row, gap: Gap(gap, gap), align: Some(align), ..Default::default() }, kids)
 }
 
 /// A title with something under it and something at the side, and lines in between.
@@ -91,8 +96,8 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
 pub fn amount(bytes: usize) -> String {
     match bytes {
         1 => "1 byte".into(),
-        ..1000 => format!("{bytes} bytes"),
-        ..1_000_000 => format!("{}.{} KB", bytes / 1000, bytes / 100 % 10),
+        0 | 2..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{}.{} KB", bytes / 1000, bytes / 100 % 10),
         _ => format!("{}.{} MB", bytes / 1_000_000, bytes / 100_000 % 10),
     }
 }
@@ -114,7 +119,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn page(&self, n: &'a Node) -> Item<'a> {
         let Node::Column { children } = n else { return self.item(n) };
         let [Node::Heading { text }, rest @ ..] = &children[..] else { return self.item(n) };
-        let mut top = vec![words(text, 28, Tone::Normal)];
+        let mut top = vec![words(text, if self.roomy { 34 } else { 28 }, Tone::Normal)];
         // A line that says more about it belongs to it.
         let rest = match rest {
             [Node::Text(t), rest @ ..] if t.size == 0 => {
@@ -123,8 +128,17 @@ impl<'a> Ctx<'a> {
             }
             _ => rest,
         };
-        let title = frame(Frame { pad: Pad([8, 0, 4, 0]), gap: Gap(4, 4), ..Default::default() }, top);
-        stack(GAP, core::iter::once(title).chain(rest.iter().map(|c| self.item(c))).collect())
+        let mut parts = vec![frame(Frame { pad: Pad([8, 0, 4, 0]), gap: Gap(4, 4), ..Default::default() }, top)];
+        let mut rest = rest.iter().peekable();
+        while let Some(c) = rest.next() {
+            // A heading stands closer to what it's about than to what is above it.
+            let next = if matches!(c, Node::Heading { .. }) { rest.next_if(|n| !matches!(n, Node::Heading { .. })) } else { None };
+            parts.push(match next {
+                Some(n) => stack(GAP, vec![self.item(c), self.item(n)]),
+                None => self.item(c),
+            });
+        }
+        stack(BETWEEN, parts)
     }
 
     pub(crate) fn item(&self, n: &'a Node) -> Item<'a> {
@@ -151,10 +165,10 @@ impl<'a> Ctx<'a> {
             }
             Node::Card { title, children } => {
                 let title = (!title.is_empty()).then(|| strong(title));
-                panel(title.into_iter().chain(all(children)).collect(), GAP)
+                panel(title.into_iter().chain(all(children)).collect(), GAP, self.roomy)
             }
             Node::Heading { text } => {
-                let title = Frame { pad: Pad([8, 0, 0, 0]), ..Default::default() };
+                let title = Frame { pad: Pad([PART - BETWEEN, 0, 0, 0]), ..Default::default() };
                 frame(title, vec![words(text, 20, Tone::Normal)])
             }
             Node::Stat { label, value, detail, tone } => {
@@ -162,7 +176,7 @@ impl<'a> Ctx<'a> {
                 if !detail.is_empty() {
                     kids.push(words(detail, 13, Tone::Muted));
                 }
-                panel(kids, 2)
+                panel(kids, 2, self.roomy)
             }
             Node::Badge { text, tone } => {
                 let place = Place { width: Some(Size::Fit), ..Default::default() };
@@ -187,7 +201,7 @@ impl<'a> Ctx<'a> {
                 });
                 let columns = Some(Tracks::Each(vec![Size::Fit, Size::Fill(1), Size::Fit]));
                 let grid = Frame { columns, gap: Gap(8, GAP), align: Some(Align::Center), ..Default::default() };
-                panel(vec![strong(label), frame(grid, cells.collect())], GAP)
+                panel(vec![strong(label), frame(grid, cells.collect())], GAP, self.roomy)
             }
             Node::List { items } => rows(items.iter().map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone)).collect(), "Nothing here yet."),
             Node::Divider => line(),
@@ -211,7 +225,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Timers => {
                 let timers = self.data.timers().into_iter();
-                rows(timers.map(|t| (t.label, String::new(), clock(t.secs_left), Tone::Accent)).collect(), "No timers running.")
+                rows(timers.map(|t| (t.label, String::new(), clock(t.secs_left), Tone::Normal)).collect(), "No timers running.")
             }
             Node::File { path } => match self.data.file(path) {
                 Some(text) => words(text, 0, Tone::Normal),

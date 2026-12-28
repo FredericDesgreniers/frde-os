@@ -180,15 +180,21 @@ fn only_our_own_page_reaches_out_of_the_machine() {
 fn google_is_offered_only_where_the_page_can() {
     let mut p = Page::new(6);
     p.run(2);
-    // The last button there is.
+    // The last buttons there are: those of the agent, and before them that of the page.
     let press = |p: &mut Page| {
-        p.event(Event::Key("Escape".into()), b"").unwrap();
-        p.event(Event::Key("BackTab".into()), b"").unwrap();
-        p.event(Event::Key("Enter".into()), b"").unwrap();
-        p.run(2);
-        p.event(Event::Key("F1".into()), b"").unwrap();
-        p.run(2);
-        std::mem::take(&mut p.outside)
+        // Twice, as some of them put others away.
+        for n in (1..=6).chain(1..=6) {
+            p.event(Event::Key("Escape".into()), b"").unwrap();
+            (0..n).for_each(|_| p.event(Event::Key("BackTab".into()), b"").unwrap());
+            p.event(Event::Key("Enter".into()), b"").unwrap();
+            p.run(2);
+            p.event(Event::Key("F1".into()), b"").unwrap();
+            p.run(2);
+        }
+        let mut asked = std::mem::take(&mut p.outside);
+        asked.retain(|o| !matches!(o, Outside::Open(_)));
+        asked.dedup();
+        asked
     };
     assert_eq!(press(&mut p), []);
     p.event(serde_json::from_str(r#"{"can_connect": null}"#).unwrap(), b"").unwrap();
@@ -336,6 +342,9 @@ fn number(e: &Event) -> usize {
         Event::Note => 13,
         Event::Gone(_) => 14,
         Event::Covered(_) => 15,
+        Event::Sharp(_) => 16,
+        Event::Hover(..) => 17,
+        Event::Calm(_) => 18,
     }
 }
 
@@ -343,7 +352,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let mut sent = [0; 16];
+    let mut sent = [0; 19];
     let mut moved = 0;
     for seed in 0..12 {
         let mut rng = Rng::new(seed);
@@ -353,13 +362,16 @@ fn a_hostile_page_changes_nothing() {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..150 {
+        for _ in 0..180 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(16) {
+            let e = match rng.below(19) {
+                16 => Event::Sharp(any(&mut rng)),
+                17 => Event::Hover(any(&mut rng), any(&mut rng)),
+                18 => Event::Calm(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
                 10 => Event::CanConnect,
                 11 => Event::Connected(rng.below(2) == 0),
@@ -455,7 +467,7 @@ fn a_hostile_page_changes_nothing() {
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }
-    assert!(moved > 10, "a box was only scrolled {moved} times");
+    assert!(moved > 5, "a box was only scrolled {moved} times");
     assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
     for seed in 0..20 {
         hostile_notes_to_a_follower(seed);

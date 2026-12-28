@@ -45,9 +45,26 @@ function run(f) {
   }
 }
 
+/** How sharp the picture is at most, and how often drawing it took too long lately. */
+let sharp = 1, sharpest = 3, slow = 0;
+
+/** A smooth picture matters more than a sharp one, so a computer that can't keep up gets fewer pixels, for good. */
+function sharpen(wanted) {
+  sharp = Math.min(wanted, sharpest);
+  send({ sharp });
+}
+
 const step = () => run(() => {
   stepped = performance.now();
   wasm.step(Date.now(), stepped);
+  const took = performance.now() - stepped;
+  // Most steps draw nothing, and say nothing about how fast it is.
+  if (sharp < 2 || took < 2) return;
+  slow = Math.max(0, slow + (took > 14 ? 1 : -0.5));
+  if (slow < 30) return;
+  slow = 0;
+  sharpest = sharp - 1;
+  sharpen(sharp);
 });
 
 /** Goes around once for every picture that the display shows, so that everything moves evenly. */
@@ -214,6 +231,7 @@ others.onmessage = ({ data }) => {
 
 onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
+  if (data.sharp) return sharpen(data.sharp);
   if (!data.canvas) return send(data);
   context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;

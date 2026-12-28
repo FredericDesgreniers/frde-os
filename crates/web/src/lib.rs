@@ -41,7 +41,14 @@ pub enum Event {
     Drag(i32, i32),
     /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
     Pan(i32, i32, i32, i32),
+    /// How large the page is, in its own units.
     Size(i32, i32),
+    /// How many pixels of the display there are to a unit, across and down.
+    Sharp(i32),
+    /// The pointer is here, with no button down. Outside the page, it's nowhere.
+    Hover(i32, i32),
+    /// Whether this person asked for less motion.
+    Calm(bool),
     /// How many pixels a phone's keyboard covers at the bottom, or is about to.
     Covered(i32),
     Online(bool),

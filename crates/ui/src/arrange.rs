@@ -801,16 +801,16 @@ impl<'a> Ctx<'a> {
         self.emit_inside(p, rect, bg, fg);
         if cut {
             (self.clip, self.within) = (clip, within);
-            self.group(first, rect);
+            self.group(first, rect, 0);
         }
     }
 
     /// Cut everything from this op on to this place.
-    fn group(&mut self, first: usize, rect: Rect) {
+    fn group(&mut self, first: usize, rect: Rect, radius: i32) {
         let mut ops = self.scene.ops.split_off(first);
         ops.iter_mut().for_each(|o| o.shift(-rect.x, -rect.y));
         self.scene.forget_caret(first);
-        self.scene.ops.push(Op::Group { rect, ops });
+        self.scene.ops.push(Op::Group { rect, radius, ops });
     }
 
     /// Draw what is in a box that scrolls, as far as it's scrolled.
@@ -828,7 +828,7 @@ impl<'a> Ctx<'a> {
             self.emit(k, from.0, from.1, bg, fg);
         }
         (self.clip, self.within) = (clip, within);
-        self.group(first, r);
+        self.group(first, r, 0);
         // How much there is, and which part of it this is.
         let color = crate::canvas::see_through(self.theme.readable(self.theme.muted, bg), 40);
         let bar = |room: i32, all: i32, at: i32| {
@@ -907,17 +907,21 @@ impl<'a> Ctx<'a> {
                 } else {
                     fg
                 };
-                let focused = !f.action.is_null() && self.hit(r, Target::Button { action: f.action.clone() });
+                let focused = !f.action.is_null() && self.hit(r, radius, Target::Button { action: f.action.clone(), main: f.fill.0.first().is_some_and(|c| c == "accent") });
+                let first = self.scene.ops.len();
                 if let Some(size) = p.inside {
                     self.emit_scrolled(p, size, r, bg, fg);
                 } else {
                     p.kids.iter().for_each(|k| self.emit(k, r.x, r.y, bg, fg));
                 }
+                if self.scene.ops[first..].iter().any(|o| o.fills_corner(r, radius)) {
+                    self.group(first, r, radius);
+                    if let Some(edge) = edge {
+                        self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR });
+                    }
+                }
                 if focused {
-                    // Two lines, so focus shows without relying on colour.
-                    let ring = t.readable(t.text, bg);
-                    self.scene.ops.push(Op::Panel { rect: r, radius, border: ring, fill: CLEAR });
-                    self.scene.ops.push(Op::Panel { rect: r.inset(1), radius: (radius - 1).max(0), border: ring, fill: CLEAR });
+                    self.ring(r, radius);
                 }
             }
             Kind::Text(text) => {
@@ -1033,7 +1037,7 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Fill { rect, color: 0xe5484d } => out.push(Rect { x: rect.x + x, y: rect.y + y, ..*rect }),
-                    Op::Group { rect, ops } => of(ops, x + rect.x, y + rect.y, out),
+                    Op::Group { rect, ops, .. } => of(ops, x + rect.x, y + rect.y, out),
                     _ => {}
                 }
             }

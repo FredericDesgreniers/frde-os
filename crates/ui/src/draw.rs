@@ -22,7 +22,7 @@ pub(crate) fn icon(name: &str, size: i32) -> Vec<u8> {
     for part in line.split('|') {
         let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).collect();
         // Lines are 2 of 24 wide. A large icon looks better with thinner ones.
-        let width = if size > 32 { size * UNIT / 16 } else { size * UNIT / 12 };
+        let width = if size > 24 { size * UNIT / 15 } else { size * UNIT / 12 };
         stroke(&points, width.max(UNIT * 5 / 4), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))

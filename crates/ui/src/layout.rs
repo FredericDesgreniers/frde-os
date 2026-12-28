@@ -1,8 +1,9 @@
 use crate::{
     canvas::{see_through, CLEAR},
+    glass::Halo,
     draw::{arc, curve, stroke, UNIT},
     prim::SIZES,
-    Canvas, Font, Fonts, Node, Rect, Style, Theme,
+    Canvas, Font, Fonts, Node, Rect, Style, Theme, REACH,
 };
 use alloc::{
     collections::BTreeMap,
@@ -16,6 +17,8 @@ use serde_json::Value;
 
 pub const GAP: i32 = 12;
 const RADIUS: i32 = 16;
+/// How far the ring around what has the focus stands out.
+pub(crate) const RING: i32 = 4;
 pub(crate) const CONTROL_RADIUS: i32 = 12;
 pub(crate) const CONTROL: i32 = 40;
 /// Above the text in something to type in or press.
@@ -57,8 +60,10 @@ pub enum Op {
     Icon { rect: Rect, name: &'static str, color: u32 },
     /// From one colour at the top to another at the bottom.
     Shade { rect: Rect, radius: i32, from: u32, to: u32 },
-    /// Drawn relative to `rect`, and clipped to it.
-    Group { rect: Rect, ops: Vec<Op> },
+    /// Around `rect`, which has the focus: this far outside of it.
+    Ring { rect: Rect, radius: i32, out: i32, color: u32 },
+    /// Drawn relative to `rect`, and clipped to it and to its round corners.
+    Group { rect: Rect, radius: i32, ops: Vec<Op> },
 }
 
 impl Op {
@@ -67,6 +72,7 @@ impl Op {
         match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
             Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } => *rect,
+            Op::Ring { rect, out, .. } => rect.inset(-out),
             Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
             Op::Line { from, to, width, .. } => {
                 let (x, y) = (from.0.min(to.0), from.1.min(to.1));
@@ -75,9 +81,23 @@ impl Op {
         }
     }
 
+    /// Whether this would show outside a round corner of the box it is in.
+    pub(crate) fn fills_corner(&self, of: Rect, radius: i32) -> bool {
+        let rect = match self {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } => *rect,
+            // Words and icons don't get that close.
+            Op::Text { .. } | Op::Icon { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
+        };
+        // A corner is widest, about 3/10 of its radius, in the direction of the middle.
+        let radius = radius.min(of.w / 2).min(of.h / 2);
+        let at = |x: i32, y: i32| rect.contains(x, y);
+        let (x, y, d) = (of.x + of.w - 1, of.y + of.h - 1, radius / 4);
+        radius > 3 && (at(of.x + d, of.y + d) || at(x - d, of.y + d) || at(of.x + d, y - d) || at(x - d, y - d))
+    }
+
     pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
         match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } => {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } => {
                 (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
             }
             Op::Line { from, to, .. } => [from, to].into_iter().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
@@ -93,7 +113,8 @@ impl Op {
 pub enum Target {
     /// `value` is the text in it, and `lines` are those on screen.
     Input { name: String, value: String, lines: Vec<InputLine> },
-    Button { action: Value },
+    /// `main` is what the page is for, and looks like it.
+    Button { action: Value, main: bool },
     /// `scale` is how many canvas pixels there are to a number of screen pixels, across and down.
     Canvas { action: Value, scale: [(i32, i32); 2] },
 }
@@ -132,6 +153,8 @@ pub struct Hit {
     pub rect: Rect,
     /// The number of the box in which it scrolls, and where it is in there.
     pub inside: Option<(usize, Rect)>,
+    /// How round its corners are.
+    pub radius: i32,
     pub target: Target,
 }
 
@@ -144,6 +167,8 @@ pub struct Scene {
     cards: Vec<Rect>,
     /// The boxes that scroll, in the same order.
     pub scrolls: Vec<Scroll>,
+    /// Around what has the focus, and how round that is.
+    ring: Option<(Rect, i32)>,
     /// Which op is the caret, if an input has the focus.
     caret: Option<usize>,
     pub height: i32,
@@ -167,7 +192,7 @@ impl Scene {
     /// Something that is partly to the left or to the right of a page this wide.
     fn sticks_out(&self, width: i32) -> Option<&Op> {
         self.ops.iter().find(|op| match op {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
             Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
         })
     }
@@ -175,6 +200,16 @@ impl Scene {
     /// The part to draw again when this takes the place of `old`.
     pub fn changed(&self, old: &Scene) -> Rect {
         let mut out = Rect::default();
+        if self.ring != old.ring {
+            out = [self.ring, old.ring].into_iter().flatten().fold(out, |out, (r, _)| out.around(&r.inset(-RING)));
+        }
+        // What a card stands on has its shadow.
+        for i in 0..self.cards.len().max(old.cards.len()) {
+            let (a, b) = (self.cards.get(i), old.cards.get(i));
+            if a != b {
+                out = [a, b].into_iter().flatten().filter(|r| !r.is_empty()).fold(out, |out, r| out.around(&r.inset(-REACH)));
+            }
+        }
         for i in 0..self.ops.len().max(old.ops.len()) {
             let (a, b) = (self.ops.get(i), old.ops.get(i));
             if a != b {
@@ -210,6 +245,27 @@ impl Scene {
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
         canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, (area.x, area.y - scroll)))
     }
+
+    /// The shadows of the cards, from before they are drawn. They fall past the sides of the page.
+    pub fn lift(&self, c: &mut Canvas, by: (i32, i32), t: &Theme) {
+        if t.lift == 0 {
+            return;
+        }
+        let halo = Halo::new(RADIUS, t.lift, c.scale());
+        for r in self.cards().filter(|r| r.w > 2 * RADIUS && r.h > 2 * RADIUS) {
+            let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
+            if c.shows(&r.inset(-REACH)) {
+                c.halo(r, &halo, 5, 0x0c2a34);
+            }
+        }
+    }
+
+    /// The ring around what has the focus, which stands out past the sides too.
+    pub fn draw_ring(&self, c: &mut Canvas, by: (i32, i32), t: &Theme) {
+        if let Some((r, radius)) = self.ring {
+            c.ring(Rect { x: r.x + by.0, y: r.y + by.1, ..r }, radius, RING, t.accent);
+        }
+    }
 }
 
 fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32)) {
@@ -230,6 +286,10 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
                     c.text(fonts, *style, r.x, r.y, *color, text);
                 }
             }
+            Op::Ring { rect, radius, out, color } => {
+                let r = shift(rect);
+                c.ring(r, *radius, *out, *color)
+            }
             Op::Shape { rect, outlines, color } => c.outlines(outlines, *rect, by, *color),
             Op::Icon { rect, name, color } => {
                 let r = shift(rect);
@@ -247,10 +307,10 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
                 let at = |p: &(i32, i32)| (p.0 + by.0, p.1 + by.1);
                 c.line(at(from), at(to), *width, *color)
             }
-            Op::Group { rect, ops } => {
+            Op::Group { rect, radius, ops } => {
                 let r = shift(rect);
                 if visible(&r) {
-                    c.clipped(r, |c| draw(ops, c, fonts, area, (r.x, r.y)))
+                    c.clipped(r, |c| c.rounded_off(r, *radius, |c| draw(ops, c, fonts, area, (r.x, r.y))))
                 }
             }
         }
@@ -383,6 +443,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) clip: Option<Rect>,
     pub(crate) within: Option<Within>,
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
+    /// Whether the page has room to spare, as it hasn't on a phone.
+    pub(crate) roomy: bool,
 }
 
 /// Lay a view out at the given width. `focus` is an index into [`Scene::hits`],
@@ -411,7 +473,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, scrolled, roomy: width >= 560 };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();
@@ -456,7 +518,7 @@ impl Ctx<'_> {
         first.to_string()
     }
 
-    pub(crate) fn hit(&mut self, rect: Rect, target: Target) -> bool {
+    pub(crate) fn hit(&mut self, rect: Rect, radius: i32, target: Target) -> bool {
         let inside = self.within.filter(|w| !w.reach.intersect(&rect).is_empty());
         let inside = inside.map(|w| (w.n, Rect { x: rect.x - w.from.0, y: rect.y - w.from.1, ..rect }));
         let rect = self.clip.map_or(rect, |c| c.intersect(&rect));
@@ -464,7 +526,7 @@ impl Ctx<'_> {
             return false;
         }
         let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
-        self.scene.hits.push(Hit { rect, inside, target });
+        self.scene.hits.push(Hit { rect, inside, radius, target });
         focused
     }
 
@@ -498,8 +560,12 @@ impl Ctx<'_> {
             stops.iter_mut().for_each(|(_, x)| *x += 12);
             InputLine { y: FIELD_TOP + i * Style::BODY.line_height(), stops }
         }).collect();
-        let focused = self.hit(rect, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
-        let border = if focused { t.fills[0] } else { t.edge };
+        let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), value: typed.clone(), lines: shown.clone() });
+        let border = if focused { t.accent } else { t.edge };
+        if focused {
+            // Thicker, so that it shows without relying on colour.
+            self.scene.ops.push(Op::Ring { rect, radius: CONTROL_RADIUS, out: 1, color: border });
+        }
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.well });
         if typed.is_empty() && !focused {
             let hint = self.fitted(placeholder, Style::BODY, room);
@@ -565,9 +631,9 @@ impl Ctx<'_> {
         // Down, and for sizes.
         let sy = |v: i32| (v.clamp(-10_000, 10_000) as i64 * down.0 as i64 / down.1 as i64) as i32;
         let rect = Rect::new(x, y, s(*width).max(1), sy(*height).max(1));
-        if !action.is_null() {
-            self.hit(rect, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] });
-        }
+        let focused = !action.is_null() && {
+            self.hit(rect, 8, Target::Canvas { action: action.clone(), scale: [(scale.1, scale.0), (down.1, down.0)] })
+        };
         let fill = t.fill(background).unwrap_or(t.bg);
         let mut ops = Vec::with_capacity(shapes.len() + 1);
         ops.push(Op::Panel { rect: Rect::new(0, 0, rect.w, rect.h), radius: 8, border: fill, fill });
@@ -641,11 +707,25 @@ impl Ctx<'_> {
                 ops.push(Op::Text { rect: at, style, color, text: text.clone() });
             }
         }
-        self.scene.ops.push(Op::Group { rect, ops });
+        self.scene.ops.push(Op::Group { rect, radius: 8, ops });
+        if focused {
+            self.ring(rect, 8);
+        }
+    }
+
+    /// Show that this has the focus. A gap around it, so that it shows on any colour.
+    pub(crate) fn ring(&mut self, rect: Rect, radius: i32) {
+        // Where something would cut it off, it goes inside.
+        if self.clip.is_some() {
+            self.scene.ops.push(Op::Ring { rect, radius, out: 0, color: self.theme.accent });
+        } else {
+            self.scene.ring = Some((rect, radius));
+        }
     }
 }
 
-pub(crate) fn clock(secs: u64) -> String {
+/// How long that is, as a clock shows it.
+pub fn clock(secs: u64) -> String {
     if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     } else {

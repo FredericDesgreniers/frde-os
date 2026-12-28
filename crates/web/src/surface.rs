@@ -9,6 +9,8 @@ use serde::Deserialize;
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
+/// The most pixels that are drawn sharper than the page needs, so that everything still moves evenly.
+const SHARPEST: i32 = 9_000_000;
 
 /// The model that the website's server asks.
 #[derive(Deserialize)]
@@ -22,6 +24,8 @@ pub struct Surface {
     pub shell: Shell,
     fonts: Fonts,
     pub size: (i32, i32),
+    /// How many pixels to a unit the display has.
+    sharp: i32,
     /// What the page says that a keyboard covers.
     covered: i32,
     frame: Vec<u32>,
@@ -43,7 +47,7 @@ fn shell(screen: u64, state: &State, can_connect: bool) -> Shell {
 impl Surface {
     pub fn new(screen: u64, state: &State) -> Self {
         let shell = shell(screen, state, false);
-        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, texts: vec![], can_connect: false, fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -74,13 +78,20 @@ impl Surface {
         (texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
     }
 
+    /// How many pixels to a unit we draw.
+    fn scale(&self) -> i32 {
+        let (w, h) = self.size;
+        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST).unwrap_or(1)
+    }
+
     pub fn frame(&self) -> (&[u32], i32) {
-        (&self.frame, self.size.0)
+        (&self.frame, self.size.0 * self.scale())
     }
 
     /// Take what the person did. Everything else that happens isn't for here.
     pub fn input(&mut self, event: Event, state: &State) -> Option<Intent> {
-        self.dirty = true;
+        // The shell finds out by itself what a pointer changes.
+        self.dirty |= !matches!(event, Event::Hover(..));
         let (w, h) = self.size;
         let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         match event {
@@ -102,13 +113,16 @@ impl Surface {
                 self.shell.can_connect();
             }
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::Sharp(n) => self.sharp = n.clamp(1, 3),
+            Event::Hover(x, y) => self.shell.hover((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
+            Event::Calm(calm) => self.shell.calm(calm),
             Event::Covered(h) => self.covered = h,
             _ => {}
         }
         None
     }
 
-    /// Draw what is new, and say which part of the picture that is. `beat`
+    /// Draw what is new, and say which part of the picture that is, in pixels. `beat`
     /// changes when apps may look different though the state is the same, and
     /// comes with whether the shell found something to show in the past.
     pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Option<Rect> {
@@ -121,9 +135,9 @@ impl Surface {
         // The page calls this once for every picture that the display shows.
         let moved = self.shell.glide(up.saturating_sub(self.glided));
         self.glided = up;
-        let (w, h) = self.size;
-        self.frame.resize((w * h) as usize, 0);
-        let mut canvas = Canvas::new(&mut self.frame, w, h, w as usize);
+        let ((w, h), n) = (self.size, self.scale());
+        self.frame.resize((w * h * n * n) as usize, 0);
+        let mut canvas = Canvas::sharp(&mut self.frame, w, h, (w * n) as usize, n);
         let drawn = if self.dirty || now / 1000 != self.drawn_second {
             (self.dirty, self.drawn_second) = (false, now / 1000);
             self.shell.draw(state, now, status, &mut canvas, &mut self.fonts)
@@ -134,8 +148,8 @@ impl Surface {
         };
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
-            self.fonts.warm(1);
+            self.fonts.warm(n);
         }
-        (!drawn.is_empty()).then_some(drawn)
+        (!drawn.is_empty()).then(|| drawn.times(n))
     }
 }

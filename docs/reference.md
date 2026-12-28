@@ -203,8 +203,17 @@ The page fills the screen, and the agent is a layer on top of it.
 
 - You talk to it in the pill at the bottom. The f in it opens into an
   amber ring and the room lights up while it works. Your request stays above the pill until it
-  answers. What it says shows there for a moment, and problems stay until you press Esc.
-- A page comes in from a little below, and what the agent just made or changed glows.
+  answers. The button at the end of the pill stops it. What it says shows there for a moment,
+  and problems stay until you press Esc or their ×.
+- The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
+  that lie on top, and never leaves a page. A page remembers how far it was scrolled.
+- A page comes in from a little below while the one before it fades, and going back comes from
+  above. What the agent just made or changed glows. If you asked your system for less motion,
+  the page in a browser only fades.
+- On a touch screen, everything you can press is at least 44 pixels for a finger, however
+  small it's drawn. A page that is at its end gives a little and comes back.
+- Tab goes along everything you can press, first on the page and then in the agent's layer.
+  Enter in an input goes to the next one, and from the last one it presses the main button.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Super opens the whole conversation, with every screen at its top. The button,
   Super, Esc or a click beside it closes it, and so does asking for something.
@@ -236,7 +245,11 @@ The page fills the screen, and the agent is a layer on top of it.
   text on it stays readable over any picture, and the tests check that.
 
 Everything is drawn by the processor. While only the agent moves, only its part
-of the screen is drawn again.
+of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
+times in a browser, which lowers it again when drawing can't keep up, and twice on our own
+kernel from 1600 lines on. Everything is laid out in the same pixels, so sizes don't change.
+
+`./os gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.
 
 ## What an agent can do
 
@@ -417,7 +430,7 @@ does the same without it. Both only read: Google itself refuses anything else.
 When the log is compacted, old events move to history, and
 any moment in it can be looked at and brought back:
 
-- The **History** page (F3) has a line to press, arrow keys to step through time,
+- The **History** page (F3) has a line to drag, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
   file, an app or everything.
 - `/undo` takes back what the agent changed in its last request, and again the one
