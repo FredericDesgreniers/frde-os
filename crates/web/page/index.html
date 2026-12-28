@@ -530,7 +530,8 @@ screen.addEventListener("pointermove", (e) => {
   const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
   const at = touch.at ?? place(e);
   const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), across ? dx : dy]];
-  touch = { x: e.clientX, y: e.clientY, moved: true, across, at, trail };
+  // What was rounded off counts the next time, or what it moves would fall behind.
+  touch = { x: touch.x - dx, y: touch.y - dy, moved: true, across, at, trail };
   if (across ? dx : dy) send({ pan: [...at, across ? dx : 0, across ? 0 : dy] });
 });
 // After a tap, the browser would take the focus from what we just gave it to.
