@@ -8,15 +8,51 @@
   body { position: fixed; inset: 0 0 auto; margin: 0; height: 100dvh; display: grid; grid: 100% / 100%; place-items: center; background: #0b0c0e; color: #c9ccd1; font: 15px system-ui, sans-serif; }
   canvas { max-width: 100%; max-height: 100%; display: block; min-height: 0; touch-action: pinch-zoom; }
   /* It only makes a phone show its keyboard. Smaller letters would make the page zoom in. */
-  input { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
-  p { position: fixed; bottom: 12px; margin: 0; padding: 8px 14px; background: #22252b; border-radius: 6px; }
-  p:empty { display: none; }
+  .keys { position: absolute; top: 0; left: 50%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  [role=status] { position: fixed; bottom: 12px; margin: 0; padding: 8px 14px; background: #22252b; border-radius: 6px; }
+  [role=status]:empty { display: none; }
+  dialog { box-sizing: border-box; width: min(440px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; border: 1px solid #ffffff1f; border-radius: 16px; padding: 22px; background: #1b1d22; color: #c9ccd1; line-height: 1.45; }
+  dialog::backdrop { background: #000a; }
+  dialog h2 { margin: 0 0 8px; font-size: 20px; color: #fff; }
+  dialog ol { margin: 12px 0; padding-left: 20px; }
+  dialog li + li { margin-top: 6px; }
+  dialog b { color: #fff; }
+  dialog input { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid #ffffff2e; border-radius: 10px; background: #0b0c0e; color: #fff; font: 16px system-ui, sans-serif; }
+  dialog small { display: block; margin: 12px 0; color: #9a9ea6; font-size: 13px; }
+  dialog button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: #ffffff1a; color: #fff; font: inherit; }
+  dialog button[value=go] { background: #fff; color: #111; font-weight: 600; }
+  dialog button:disabled { opacity: .5; }
+  dialog p, .overheard :is(ul, ol, input, small, [value=go]) { display: none; }
+  .overheard p { display: block; }
+  dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
+  dialog ul { list-style: none; margin: 12px 0; padding: 0; }
+  dialog ul li { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+  dialog output { display: block; margin: 12px 0; }
+  dialog output:empty { display: none; }
+  dialog output.bad { color: #ff9a8a; }
 </style>
 <canvas width="1280" height="800" aria-label="The computer's screen"></canvas>
-<input aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+<input class="keys" aria-label="Type to the computer" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
 <p role="status">Connecting…</p>
+<!-- Drawn here and not by the machine, because the link is a key: it goes to the computer that runs the machine, and never into it. -->
+<dialog aria-labelledby="connect">
+  <form>
+    <h2 id="connect">Connect a computer</h2>
+    <ul aria-label="Connected computers"></ul>
+    <ol>
+      <li>In T3 Code, on your phone or computer, open <b>Settings</b>, then <b>Sharing &amp; access</b>.</li>
+      <li>Press <b>New pairing link</b>, then <b>Create link</b>. As its address, choose <b>T3 Connect</b> if it's there.</li>
+      <li>Press <b>Copy link</b>, and paste it here:</li>
+    </ol>
+    <input inputmode="url" aria-label="Pairing link" placeholder="Paste the pairing link" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <output></output>
+    <small>T3 Code's agents can run anything on that computer. Whoever can use this system, and whatever fools its agent, can then tell them what to do. The link works once and isn't shown to this system.</small>
+    <p>This page isn't encrypted, so someone on your network could read a pairing link that you paste here. Open the page over Tailscale or on the computer itself. Or type this there: <b>./os connect t3 &lt;the link&gt;</b></p>
+    <div class="row"><button type="button" value="close">Close</button><button value="go">Connect</button></div>
+  </form>
+</dialog>
 <script>
-const canvas = document.querySelector("canvas"), status = document.querySelector("p"), typed = document.querySelector("input");
+const canvas = document.querySelector("canvas"), status = document.querySelector("[role=status]"), typed = document.querySelector(".keys");
 // Small updates are quickest when the picture is kept in ordinary memory.
 const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
 
@@ -30,7 +66,10 @@ function connect() {
   // It may have come back as a newer version, with a newer page.
   socket.onopen = () => lost ? location.reload() : status.textContent = "";
   socket.onmessage = e => {
-    if (typeof e.data === "string") return texts = JSON.parse(e.data);
+    if (typeof e.data === "string") {
+      const news = JSON.parse(e.data);
+      return Array.isArray(news) ? texts = news : pairing(news);
+    }
     draw(unpack(new Uint8Array(e.data)));
     socket.send("");  // Ready for another.
   };
@@ -109,7 +148,7 @@ function type(c) {
   else if (shifted[c]) send({ keys: ["shift", shifted[c]] });
 }
 addEventListener("keydown", e => {
-  if (e.isComposing) return;
+  if (e.isComposing || dialog.open) return;
   if (e.ctrlKey && /^([acx]|Arrow(Left|Right)|Backspace|Delete)$/.test(e.key)) {
     send({ keys: ["ctrl", ...(e.shiftKey ? ["shift"] : []), named[e.key] ?? e.key] });
     return e.preventDefault();
@@ -129,14 +168,62 @@ addEventListener("keydown", e => {
   e.preventDefault();
 });
 const write = text => { for (const c of text.replace(/\s+/g, " ")) type(c); };
+// Connecting a computer with T3 Code.
+const dialog = document.querySelector("dialog"), link = dialog.querySelector("input"), said = dialog.querySelector("output"), go = dialog.querySelector("[value=go]");
+const say = (text, bad) => { said.textContent = text; said.className = bad ? "bad" : ""; };
+const change = what => {
+  if (socket.readyState !== 1) return say("This page isn't connected right now. Try again in a moment.", true);
+  go.disabled = true;
+  say("One moment…");
+  socket.send(JSON.stringify(what));
+};
+// Whether nobody can read along on the way to here.
+let isPrivate = false;
+function pairing(news) {
+  if ("private" in news) { isPrivate = news.private; dialog.className = isPrivate ? "" : "overheard"; return; }
+  if (news.ask && !dialog.open) { typed.blur(); say(""); link.value = ""; go.disabled = false; dialog.showModal(); }
+  if (news.said) { say(news.said, news.bad); go.disabled = false; if (!news.bad) link.value = ""; }
+  dialog.querySelector("ul").replaceChildren(...news.computers.map(name => {
+    const li = document.createElement("li"), end = document.createElement("button");
+    end.type = "button";
+    end.textContent = "Disconnect";
+    end.setAttribute("aria-label", `Disconnect ${name}`);
+    end.onclick = () => change({ forget: name });
+    li.append(name, end);
+    return li;
+  }));
+}
+dialog.querySelector("form").onsubmit = e => { e.preventDefault(); change({ link: link.value }); };
+dialog.querySelector("[value=close]").onclick = () => dialog.close();
+// <links>
+// The pairing link in a text, or nothing. The part between these marks is also run by our tests.
+const isLink = word => {
+  const w = word.toLowerCase();
+  return w.includes("://") && ["#token=", "%23token=", "%23token%3d"].some(t => w.includes(t)) || w.includes("://") && w.includes("/pair?") && w.includes("token=");
+};
+const findLink = text => text.split("\n").join(" ").split("\t").join(" ").split(" ").find(isLink) || "";
+// <links>
+// It's a key, so it must not end up in the machine, whatever it was pasted into. True if there was one.
+function kept(text) {
+  const found = findLink(text);
+  if (!found) return false;
+  pairing({ ask: true, computers: [] });
+  if (isPrivate) { link.value = found; socket.send("{}"); }
+  return true;
+}
+// Nothing of a key stays behind.
+dialog.onclose = () => link.value = "";
+
 // Lines stay lines where there can be some, and Shift+Enter never sends what is there so far.
 addEventListener("paste", e => {
+  if (dialog.open) return;
   const lines = e.clipboardData.getData("text").trimEnd().split(/\r?\n/);
+  if (kept(lines.join("\n"))) return e.preventDefault();
   lines.forEach((l, i) => { if (i) send({ keys: ["shift", "ret"] }); for (const c of l.replaceAll("\t", "  ")) type(c); });
   e.preventDefault();
 });
 // Keyboards on phones often only say what was typed. The field never empties, so that there's something to delete.
-const taken = () => { write(typed.value.slice(1)); typed.value = " "; };
+const taken = () => { const text = typed.value.slice(1); typed.value = " "; if (!kept(text)) write(text); };
 typed.value = " ";
 typed.addEventListener("input", e => {
   if (e.isComposing) return;

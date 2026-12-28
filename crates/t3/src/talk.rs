@@ -10,7 +10,7 @@ use alloc::{
 use fos_json::{json, Map, Value};
 
 impl Machine {
-    fn request(&mut self, tag: &str, payload: &Value) -> String {
+    pub(crate) fn request(&mut self, tag: &str, payload: &Value) -> String {
         self.next += 1;
         let id = self.next.to_string();
         self.out.push(json!({"_tag": "Request", "id": id, "tag": tag, "payload": payload, "headers": []}).to_string());
@@ -39,6 +39,7 @@ impl Bridge {
             open.refused = None;
             open.request = self.machines[machine].subscribe(id);
         }
+        self.shells_up(machine);
         self.stale = true;
         self.send_calls();
     }
@@ -58,6 +59,7 @@ impl Bridge {
                 }
             }
         }
+        self.shells_down(machine);
         self.stale = true;
     }
 
@@ -71,7 +73,7 @@ impl Bridge {
         let mut out = Vec::new();
         for (ticket, t) in &mut self.tickets {
             let Ticket::Call { call, .. } = t else { continue };
-            if let (Reading::History { .. }, true, None) = (&call.kind, call.machine == machine && call.request.is_empty(), &call.result) {
+            if let (Reading::History { .. } | Reading::Seek { .. }, true, None) = (&call.kind, call.machine == machine && call.request.is_empty(), &call.result) {
                 call.request = "fetch".into();
                 out.push(Fetch { ticket: *ticket, path: text(&call.payload).into() });
             }
@@ -81,9 +83,26 @@ impl Bridge {
 
     pub fn fetched(&mut self, ticket: u64, page: Result<&str, &str>) {
         let Some(Ticket::Call { call, .. }) = self.tickets.get(&ticket) else { return };
-        let Reading::History { thread, before } = call.kind.clone() else { return };
+        let kind = call.kind.clone();
         let read = page.map_err(String::from).and_then(|p| fos_json::from_str::<Value>(p).map_err(|_| "that page made no sense".into()));
-        let result = read.map_or_else(|why| (502, why), |page| self.older(&thread, &before, &page));
+        let result = match (kind, read) {
+            (_, Err(why)) => (502, why),
+            (Reading::History { thread, before }, Ok(page)) => self.older(&thread, &before, &page),
+            (Reading::Seek { thread, words, pages }, Ok(page)) => {
+                self.add_older(&thread, &page);
+                match self.seek(&thread, &words, pages + 1) {
+                    Ok(found) => found,
+                    // Not there either, so look further back.
+                    Err((path, kind)) => {
+                        if let Some(Ticket::Call { call, .. }) = self.tickets.get_mut(&ticket) {
+                            (call.request, call.payload, call.kind) = (String::new(), json!(path), kind);
+                        }
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
         if let Some(Ticket::Call { call, .. }) = self.tickets.get_mut(&ticket) {
             call.result = Some(result);
         }
@@ -94,7 +113,7 @@ impl Bridge {
         for t in self.tickets.values_mut() {
             let Ticket::Call { call, .. } = t else { continue };
             let m = &mut self.machines[call.machine];
-            if m.connected && call.request.is_empty() && call.result.is_none() && !matches!(call.kind, Reading::History { .. }) {
+            if m.connected && call.request.is_empty() && call.result.is_none() && !matches!(call.kind, Reading::History { .. } | Reading::Seek { .. }) {
                 call.request = m.request(call.tag, &call.payload);
             }
         }
@@ -120,6 +139,10 @@ impl Bridge {
                     values.iter().for_each(|v| self.on_list(machine, v));
                 } else if let Some(id) = self.open.iter().find(|(_, o)| o.machine == machine && o.request == request).map(|(id, _)| id.clone()) {
                     values.iter().for_each(|v| self.on_thread(&id, v));
+                } else if request == self.machines[machine].shells {
+                    values.iter().for_each(|v| self.on_shells(machine, v));
+                } else if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.request == request).map(|(k, _)| k.clone()) {
+                    values.iter().for_each(|v| self.on_shell(&key, v));
                 }
             }
             "Exit" => return self.ended(machine, request, &v["exit"]),
@@ -151,6 +174,18 @@ impl Bridge {
             if !ok {
                 open.refused = Some(why(exit));
             }
+            return Ok(());
+        }
+        if request == self.machines[machine].shells {
+            // An older one can't tell which there are. The one that is open works without.
+            return Ok(());
+        }
+        if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.request == request).map(|(k, _)| k.clone()) {
+            self.shell_ended(&key, exit);
+            return Ok(());
+        }
+        if let Some(t) = self.typed.values_mut().find(|t| t.machine == machine && t.request == request && t.result.is_none()) {
+            t.result = Some(if ok { (200, "{}".into()) } else { (422, why(exit)) });
             return Ok(());
         }
         let asked = |t: &Ticket| matches!(t, Ticket::Call { call, .. } if call.machine == machine && call.request == request);
@@ -201,6 +236,7 @@ impl Bridge {
                     }
                 }
                 m.synced = true;
+                self.shells_synced();
             }
             "synchronized" => m.synced = true,
             "project.updated" => {
@@ -521,7 +557,7 @@ const LATER: u64 = 1_000_000_000;
 const MAX_TURNS: usize = 40;
 
 /// Why something failed, in the server's words.
-fn why(exit: &Value) -> String {
+pub(crate) fn why(exit: &Value) -> String {
     let e = &exit["cause"][0];
     let error = if e["error"].is_null() { &e["defect"] } else { &e["error"] };
     let detail = error["detail"].as_str().or(error["cause"]["message"].as_str()).or(error["message"].as_str()).or(error.as_str());

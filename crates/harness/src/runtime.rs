@@ -1383,7 +1383,7 @@ impl<D: BlockDevice> Runtime<D> {
             if let Some(t) = turn.and_then(|t| self.state.turns.get(&t)) {
                 self.named.list(&t.seen);
             }
-            of = self.quotes(true);
+            of.extend(self.quotes(true));
             if turn.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.stale(&of)) {
                 return format!("{start}\n(This is only the start. The rest isn't kept, because it may repeat a file that was erased.)");
             }
