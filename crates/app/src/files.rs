@@ -1,6 +1,6 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names}, run::Host, MAX_CODE};
+use crate::{parse::{parse, Import, Names}, run::Host, start, MAX_CODE, MAX_WHY};
 use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 
 /// Comes before each file in the whole, so that errors can say where they are.
@@ -17,6 +17,11 @@ pub const PARSING: u64 = 4;
 /// `path` is the file it's from, which decides what `./` means. For code that
 /// isn't in a file it's empty, or a folder with a `/` at the end.
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    // What is wrong may quote any name in it.
+    join(path, code, host).map_err(|e| start(&e, MAX_WHY))
+}
+
+fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
     fits(code.len())?;
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {

@@ -588,9 +588,16 @@ without = "name.to_string()"
 test = "crates/app/tests/language.rs only_so_much_comes_out"
 
 [[rule]]
+rule = "Whatever is wrong with files that go together is said in few words"
+file = "crates/app/src/files.rs"
+code = "start(&e, MAX_WHY)"
+without = "e"
+test = "crates/app/tests/language.rs only_so_much_comes_out"
+
+[[rule]]
 rule = "The screen looks at an app again when files changed"
 file = "crates/shell/src/apps.rs"
-code = "self.files != version(state)"
+code = "!files(state).eq(self.files.iter().map(|(path, event)| (path, *event)))"
 without = "false"
 test = "crates/sim/tests/screen.rs a_file_mends_an_app"
 

@@ -403,6 +403,14 @@ fn only_so_much_comes_out() {
         let e = App::start(&format!("const k = 'x'.repeat(1000000); {code}; function view() {{ return ['x'] }}"), &Value::Null, &Nothing).err().unwrap();
         assert!(e.len() < 1200, "{} bytes: {code}", e.len());
     }
+    let name = "n".repeat(200_000);
+    let twice = format!("import './b'\nconst {name} = 1");
+    for code in [format!("let {name} {name}"), format!("import {{{name}}} from './b'"), twice, format!("import '{name}'")] {
+        let other = if code.contains("= 1") { format!("const {name} = 2") } else { String::new() };
+        let host = files(vec![("b.js", &other)]);
+        let e = fos_app::bundle("a.js", &code, &host).unwrap_err();
+        assert!(e.len() < 1200, "{} bytes: {e:.300}", e.len());
+    }
     // Nor does what is on a button.
     let button = |l: &str| format!("let on = 0; function key() {{ on = 1 }} function view() {{ return on ? [{{type: 'button', label: 'b', action: {{do: 'file.list', l: {l}}}}}] : ['x'] }}");
     for list in ["Array(20).fill(k)", "odd", "Array(40).fill(odd)"] {

@@ -16,14 +16,14 @@ pub struct Shown {
     code: String,
     born: u64,
     /// Which files there were. What it did as it started may be from any of them.
-    files: u64,
+    files: Vec<(String, u64)>,
     program: Result<Program, String>,
     stopped: bool,
 }
 
-/// Another number whenever a file has changed.
-fn version(state: &State) -> u64 {
-    state.files.values().fold(state.files.len() as u64, |v, f| v.wrapping_mul(31).wrapping_add(f.event))
+/// Each file, and the event that made it what it is.
+fn files(state: &State) -> impl Iterator<Item = (&String, u64)> {
+    state.files.iter().map(|(path, f)| (path, f.event))
 }
 
 impl Shown {
@@ -32,7 +32,7 @@ impl Shown {
             name: name.into(),
             code: view.code.clone(),
             born: view.born,
-            files: version(state),
+            files: files(state).map(|(path, event)| (path.clone(), event)).collect(),
             program: Program::new(&view.code, view.born, &Live(state, state.now)),
             stopped: false,
         }
@@ -47,7 +47,7 @@ impl Shown {
     }
 
     pub fn sync(&mut self, view: &View, state: &State) {
-        if self.files != version(state) {
+        if !files(state).eq(self.files.iter().map(|(path, event)| (path, *event))) {
             *self = Shown::new(&self.name, view, state);
         }
         self.stopped = view.error.is_some();
