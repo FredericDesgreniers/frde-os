@@ -455,6 +455,7 @@ fn a_hostile_page_changes_nothing() {
                         r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
                         r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
+                        r#"{"do":{"tab":"x","n":3,"wanted":"notnow"}}"#,
                     ];
                     let note = rng.pick(&notes).as_bytes();
                     let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
@@ -583,7 +584,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
         assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
     // Nobody asked for this one, so it isn't taken.
-    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None, asks: false, durable: true };
+    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None, durable: true };
     p.hears(&serde_json::to_string(&welcome).unwrap());
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 
@@ -678,8 +679,11 @@ fn a_visitor_connects_their_calendar() {
     p.press(CONNECT);
     p.step().unwrap();
     assert_eq!(std::mem::take(&mut p.outside), [Outside::Connect]);
-    // Someone who closes that window can still do it.
-    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    // Someone who closes that window can still do it, however long they think about it.
+    for _ in 0..20 {
+        p.up += 130_000;
+        assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    }
 
     p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
     let sent = run(&mut p);
@@ -699,6 +703,11 @@ fn a_visitor_connects_their_calendar() {
     assert!(!p.shows(CONNECT) && calendar_error(&mut p).contains("Refresh"));
     // Someone who presses that is asked, and can say no.
     p.press("Refresh");
+    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    // Also when they do it again, and load the page again.
+    p.press("Refresh");
+    p.restart();
+    p.event(Event::CanConnect, b"").unwrap();
     assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     p.press("Not now");
     assert!(run(&mut p).is_empty() && !p.shows(CONNECT));
@@ -771,6 +780,122 @@ fn the_agent_waits_for_the_account() {
         assert!(heard.contains(if yes { "Dentist" } else { "said not now" }), "{heard}");
         assert!(!p.shows("Connect Google"));
     }
+}
+
+/// An app may use another for the person who pressed something in it, but not to bother them by itself.
+#[test]
+fn only_a_person_makes_an_app_ask_for_the_account() {
+    let app = |by_itself: bool| {
+        let ask = r#"os({do: "app.run", name: "Calendar", action: "refresh"})"#;
+        let prompt = r#"os({do: "prompt", text: "look at my calendar"})"#;
+        let tick = if by_itself { format!("let every = 1000; let n = 0; function tick() {{ if (n++ === 0) {{ {ask}; {prompt} }} }}") } else { String::new() };
+        format!(r#"{tick} function view() {{ return {{type: "button", label: "Look", action: () => {{ {ask} }}}} }}"#)
+    };
+    for by_itself in [false, true] {
+        let mut p = Page::new(4);
+        // Installed without a way to connect, so that is over with.
+        p.ask("/install Calendar");
+        p.run(30);
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+        for c in [json!({"do": "view.save", "name": "Other", "code": app(by_itself)}), json!({"do": "view.open", "name": "Other"})] {
+            let done = rt.submit(NOW + p.up, Actor::User, serde_json::from_value(c).unwrap()).unwrap();
+            assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+        }
+        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+        p.event(Event::CanConnect, b"").unwrap();
+        for _ in 0..200 {
+            p.step().unwrap();
+            for (id, _) in std::mem::take(&mut p.waiting) {
+                let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
+                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            }
+        }
+        assert!(!p.shows("Connect Google"), "it asked by itself");
+        if by_itself {
+            assert!(p.m().state().chat.iter().any(|c| c.text == "look at my calendar"), "the app never did anything");
+        } else {
+            p.press("Look");
+            p.run(60);
+            assert!(p.shows("Connect Google"));
+        }
+    }
+}
+
+/// While something waits for the account, the plug is pulled at any write and time goes by. Once
+/// it's connected, what was wanted is there.
+#[test]
+fn chaos_while_the_account_is_asked_for() {
+    let (mut cuts, mut late) = (0, 0);
+    let mut google = Google::default();
+    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut p = Page::new(seed);
+        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::CanConnect, b"").unwrap();
+        p.ask("/install Calendar");
+        let connects = rng.below(120);
+        let mut since = None;
+        for n in 0..300 {
+            if n < 200 && rng.below(12) == 0 {
+                let mut disk = p.m.take().unwrap().into_device().into_device();
+                disk.power_cycle();
+                disk.crash_in = Some(1 + rng.below(12));
+                p.waiting.clear();
+                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true) else {
+                    // Cut while starting, which `log_chaos` is for.
+                    break;
+                };
+                cuts += 1;
+                p.m = Some(m);
+                p.event(Event::CanConnect, b"").unwrap();
+                if let Some(at) = since {
+                    let left = 3600 - (p.up - at) / 1000;
+                    p.event(Event::Google { token: "x".into(), seconds: left }, b"").unwrap();
+                }
+            }
+            if n < connects && rng.below(10) == 0 {
+                p.up += rng.below(400_000);
+                late += 1;
+            }
+            if n == connects {
+                p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+                since = Some(p.up);
+            }
+            let went = p.step().and_then(|()| {
+                assert!(since.is_some() || p.waiting.is_empty(), "seed {seed}: it went out without a sign-in");
+                for (id, r) in std::mem::take(&mut p.waiting) {
+                    let body = google.answer(&r.url).1;
+                    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
+                }
+                Ok(())
+            });
+            if went.is_err() {
+                p.restart();
+                cuts += 1;
+                p.event(Event::CanConnect, b"").unwrap();
+                if since.is_some() {
+                    p.event(Event::Google { token: "x".into(), seconds: 3000 }, b"").unwrap();
+                }
+            }
+            if n >= 200 {
+                p.up += 1000;
+            }
+            // It waits, so nothing ever fails for want of the account.
+            if let Some(v) = p.m().state().views.get("Calendar") {
+                assert_eq!(v.vars["state"]["error"], "", "seed {seed}");
+            }
+        }
+        if p.m.is_none() {
+            continue;
+        }
+        let s = p.m().state();
+        // Cut before it was saved, the wish itself is gone.
+        if s.views.contains_key("Calendar") {
+            assert!(s.files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), "seed {seed}: {}", s.views["Calendar"].vars["state"]);
+        }
+    }
+    assert!(cuts > 100 && late > 100, "only {cuts} power cuts and {late} waits");
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the

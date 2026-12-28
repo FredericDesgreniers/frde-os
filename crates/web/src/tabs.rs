@@ -5,7 +5,7 @@
 //!
 //! The browser gives the disk to the next tab when the one with the machine is
 //! gone. To the machine, that is a power cut.
-use crate::{distant::{About, Answer, Distant}, surface::Surface, Event, Machine, Step};
+use crate::{distant::{About, Answer, Distant}, sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Event as Happened, Fatal, State};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Outside, Status};
@@ -26,11 +26,11 @@ pub enum Note {
     Here { tab: Option<String> },
     /// Let me join, on the screen that I had. `seen` is whether anyone can see me.
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, asks: bool, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
     /// There are too many already.
     Full { tab: String },
     /// What happened after the state had `after` events.
-    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String>, asks: bool },
+    Events { after: u64, events: Vec<Happened>, beat: u64, saying: Option<String> },
     Seen { tab: String, seen: bool },
     Do { tab: String, n: u64, wanted: Wanted },
     /// The machine took what `Do` asked, or says why not.
@@ -77,7 +77,6 @@ struct Follower {
     state: Option<State>,
     beat: u64,
     saying: Option<String>,
-    asks: bool,
     past: Distant,
     durable: bool,
     joined: bool,
@@ -96,7 +95,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, asks: false, past: Distant::default(), durable: true, joined: false,
+            surface: Surface::new(0, &State::default()), screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
             asked: None, waiting: None, full: false, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -122,10 +121,10 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, saying, asks, durable } if tab == me && !self.joined && self.asked.is_some() => {
+            Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 self.past.forget();
-                (self.saying, self.asks) = (saying, asks);
+                self.saying = saying;
                 if self.state.is_none() {
                     self.surface.restart(screen, &state);
                 } else {
@@ -138,14 +137,14 @@ impl Follower {
                 }
             }
             Note::Full { tab } if tab == me => self.full = true,
-            Note::Events { after, events, beat, saying, asks } if self.joined => {
+            Note::Events { after, events, beat, saying } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
                     // We missed something, so start from the state again.
                     (self.joined, self.asked) = (false, None);
                     return;
                 };
                 events.iter().for_each(|e| state.apply(e));
-                (self.beat, self.saying, self.asks) = (beat, saying, asks);
+                (self.beat, self.saying) = (beat, saying);
             }
             Note::Told { tab, about, answer } if tab == me => self.past.hear(about, answer),
             Note::Did { tab, n, refused } if tab == me => {
@@ -157,7 +156,7 @@ impl Follower {
         }
     }
 
-    fn step(&mut self, now: u64, up: u64, me: &str, seen: bool, out: &mut Vec<Note>) -> Step {
+    fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         if step.outside.take_if(|o| *o == Outside::NotNow).is_some() {
             self.want(Wanted::NotNow, me, out);
@@ -183,7 +182,7 @@ impl Follower {
         if let Some(state) = &self.state {
             let found = self.joined && self.past.show(state, |all| self.surface.shell.recall(all));
             out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
-            let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.asks };
+            let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
             step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);
@@ -261,6 +260,8 @@ impl<D: BlockDevice> Tab<D> {
         if let Some((token, until)) = &self.google {
             m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
         }
+        // They may have said not now.
+        m.look_for_account(self.up);
         for wanted in std::mem::take(&mut f.queue) {
             m.want(now, wanted)?;
         }
@@ -325,7 +326,10 @@ impl<D: BlockDevice> Tab<D> {
         self.up = up;
         match &mut self.role {
             Role::Machine(m) => m.step(now, up),
-            Role::Follower(f) => Ok(f.step(now, up, &self.name, self.seen, &mut self.out)),
+            Role::Follower(f) => {
+                let connected = self.google.as_ref().is_some_and(|(_, until)| up + sites::SPARE_MS < *until);
+                Ok(f.step(now, up, (&self.name, self.seen), connected, &mut self.out))
+            }
         }
     }
 

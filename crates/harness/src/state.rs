@@ -135,6 +135,9 @@ pub struct Turn {
     /// Requests that apps made for it.
     #[serde(default)]
     pub asked: u32,
+    /// A person started it, and not an app by itself.
+    #[serde(default = "yes")]
+    pub wanted: bool,
 }
 
 /// What a turn changed.
@@ -204,16 +207,13 @@ pub struct Effect {
     /// The turn that it's part of, also when that is over.
     #[serde(default)]
     pub asker: Option<u64>,
+    /// A person did something that led to it, or a turn of theirs. An app that works by itself never bothers anyone.
+    #[serde(default)]
+    pub wanted: bool,
 }
 
-impl Effect {
-    /// The turn that waits for it.
-    pub fn waiter(&self) -> Option<u64> {
-        match self.by {
-            Actor::Agent { turn } => Some(turn),
-            _ => self.turn,
-        }
-    }
+fn yes() -> bool {
+    true
 }
 
 fn system() -> Actor {
@@ -293,6 +293,8 @@ pub struct State {
     pub screens: BTreeMap<u64, Screen>,
     /// Where the person last did something.
     pub last_screen: u64,
+    /// The event with which they last did something. It's the cause of all that this led to.
+    pressed: u64,
     /// Only in old snapshots: what the only screen showed.
     #[serde(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
@@ -346,6 +348,7 @@ impl Default for State {
             views: BTreeMap::new(),
             screens: BTreeMap::from([(0, Screen::default())]),
             last_screen: 0,
+            pressed: 0,
             open_view: None,
             theme: "dark".into(),
             tour: None,
@@ -610,6 +613,7 @@ impl State {
         }
         if matches!(ev.by, Actor::User | Actor::Press { .. }) {
             self.last_screen = ev.screen;
+            self.pressed = ev.cause.unwrap_or(first);
         }
         let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
         self.tour = self.tour.map(|t| t.after(ev));
@@ -621,7 +625,7 @@ impl State {
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0 };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), screen: ev.screen, first, did: Did::default(), asked: 0, wanted: ev.cause.unwrap_or(first) == self.pressed };
                 self.turns.insert(*id, turn);
                 self.say_in(Some(*id), Chat::User, prompt.clone());
             }
@@ -801,7 +805,9 @@ impl State {
                     }
                 }
                 let state = EffectState::Waiting { not_before: ev.at };
-                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker });
+                let of_turn = turn.or(ev.for_turn()).and_then(|t| self.turns.get(&t));
+                let wanted = of_turn.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
+                self.effects.insert(*id, Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: *turn, asker: ev.asker, wanted });
             }
             Body::EffectStarted { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
@@ -1142,14 +1148,10 @@ impl State {
         }
     }
 
-    /// Whether someone waits for this effect: a turn that isn't over, or a person who just used the
-    /// app that asked. An app that works by itself has nobody waiting.
-    pub fn awaited(&self, id: u64) -> bool {
-        self.effects.get(&id).is_some_and(|e| match (e.waiter(), &e.by) {
-            (Some(turn), _) => self.turns.contains_key(&turn),
-            (None, Actor::View { name }) => self.views.get(name).is_some_and(|v| v.event == e.cause),
-            (None, by) => *by != Actor::System,
-        })
+    /// What waits to use this account, because a person or a turn of theirs wants it.
+    pub fn wants<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
+        let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
+        self.effects.iter().filter(move |(_, e)| e.wanted && its(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
     /// Whether a turn is still waiting for something it started.

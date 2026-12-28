@@ -294,10 +294,17 @@ without = "secret.map_or(body.to_string(), |_| body.to_string())"
 test = "crates/sim/tests/effects.rs signing_in"
 
 [[rule]]
-rule = "An app that works by itself never asks for an account"
-file = "crates/web/src/lib.rs"
-code = "self.state().awaited(start.id)"
+rule = "What needs an account doesn't start while someone is asked for it"
+file = "crates/harness/src/runtime.rs"
+code = "!held.contains(id)"
 without = "true"
+test = "crates/sim/tests/browser.rs chaos_while_the_account_is_asked_for"
+
+[[rule]]
+rule = "An app that works by itself never asks for an account"
+file = "crates/harness/src/state.rs"
+code = "e.wanted && its(e)"
+without = "its(e)"
 test = "crates/sim/tests/browser.rs a_visitor_connects_their_calendar"
 
 [[rule]]

@@ -95,6 +95,8 @@ pub struct Runtime<D> {
     saying: Option<(u64, String)>,
     /// What this build offers to install.
     library: &'static [Extension],
+    /// An account that isn't connected, and that the person can be asked for.
+    missing: Option<&'static str>,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -128,7 +130,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), cause: None, skew, now, budget, programs: BTreeMap::new(), rhythm: BTreeMap::new(), ticking: BTreeMap::new(), asker: None, shared: false, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -1037,6 +1039,25 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
+    /// This account isn't connected, but the person can be asked for it. What they want from it
+    /// doesn't start until that changes, however long they take.
+    pub fn missing(&mut self, account: Option<&'static str>) {
+        self.missing = account;
+    }
+
+    /// The person won't connect the missing account, so nothing waits for it any longer.
+    pub fn go_without(&mut self, now: u64, why: &str) -> Result<(), Fatal> {
+        self.tick(now);
+        let waiting: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
+        for id in waiting {
+            // Hearing of one can end others.
+            if let Some(effect) = self.state.effects.get(&id).cloned() {
+                self.led_by(effect.cause, |rt| rt.take_result(id, effect, EffectResult::Failed(why.into())));
+            }
+        }
+        self.commit()
+    }
+
     /// The start of an answer has arrived, up to and including `text`.
     pub fn answering(&mut self, id: u64, text: &str) {
         let running = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::Model { .. }, EffectState::Running { .. }));
@@ -1220,9 +1241,10 @@ impl<D: BlockDevice> Runtime<D> {
         }
         // Without a network, whatever needs one waits for it.
         let online = self.state.network.is_some();
+        let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
         for (id, e) in &self.state.effects {
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);
-            if due && (online || !e.kind.needs_network()) {
+            if due && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
             }
         }

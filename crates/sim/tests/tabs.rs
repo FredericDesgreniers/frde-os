@@ -931,6 +931,9 @@ fn any_tab_can_answer_for_the_account() {
         b.ask("a", "/install Calendar");
         b.run(60);
         assert_eq!(b.signed(), 0);
+        // One that never joined answers for nobody.
+        b.slip("a", Note::Do { tab: "x".into(), n: 1, wanted: Wanted::NotNow });
+        b.run(60);
         let label = if yes { "Connect Google" } else { "Not now" };
         assert!(b.at("a", label).is_some());
         let r = b.at("b", label).expect("the other tab asks too");
@@ -1185,7 +1188,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = serde_json::to_string(b.state("a")).unwrap();
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, asks: false, durable: true };
+    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, durable: true };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,

@@ -80,6 +80,11 @@ impl Surface {
         self.dirty = true;
     }
 
+    /// Whether to ask for the Google account, because something waits for it. Without a network it couldn't be connected.
+    pub fn asks(&self, state: &State, connected: bool) -> bool {
+        self.can_connect && !connected && state.network.is_some() && state.wants(crate::GOOGLE).next().is_some()
+    }
+
     /// Someone tried to connect Google. The page may say that it worked, but only proof counts.
     pub fn connected(&mut self, proven: bool) {
         if proven {
