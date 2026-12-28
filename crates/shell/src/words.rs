@@ -105,6 +105,10 @@ impl Shell {
             if let Some((_, name)) = self.above() {
                 out.push(own(Own::Back, format!("Back to {name}"), self.back));
             }
+            if self.sky.w > 0 {
+                let other = if self.night.target() > 0 { "light" } else { "dark" };
+                out.push(own(Own::Theme, format!("Use the {other} theme"), self.sky));
+            }
             if self.settle.w > 0 {
                 out.push(own(Own::Settle, "Something needs an answer".to_string(), self.settle));
             }

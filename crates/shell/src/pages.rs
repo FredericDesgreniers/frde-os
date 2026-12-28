@@ -247,6 +247,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
         rows([
             ("Home", "All your screens. Go back there with the arrow at the top left."),
             ("The conversation", "Press the button at the right of the field at the bottom."),
+            ("Light and dark", "Press the sun or the moon at the top left."),
             ("Undo", "Press it next to what the agent said, or in the conversation."),
             ("History", "See how everything was at any moment, and bring it back."),
         ].map(|(title, about)| boxed(Frame { pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
