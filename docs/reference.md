@@ -306,7 +306,7 @@ will be familiar.
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.
 - A property, colour or icon that doesn't exist is an error that says which ones do, so that
   a model can correct itself.
-- A view has at most 1200 components, 14 deep. Its paths and arcs have at most 20,000 points
+- A view has at most 10,000 components, 14 deep, and 512 KB of text. Its paths and arcs have at most 20,000 points
   together, where a full arc counts for 181 and each point of a smooth path for 8.
 
 What is missing: photos, dragging one thing onto another, and anything that moves by itself,
@@ -493,7 +493,7 @@ shown at once is limited, and then it's told how much there is and how to see th
   When something else needs the room, the oldest of these go first. One that is renamed or changed stays.
 - An app gets every answer whole. If there is really no room for one, it's told so in `error`.
 - When the results of a request are more than 128 KiB together, the oldest are shortened, and say so.
-- A page shows the first 64 thousand characters of a file.
+- A page shows the first 256 thousand characters of a file.
 - Events that are too large for the log at once are saved in a snapshot. If they don't
   fit there either, their result is saved, and history has a gap.
 

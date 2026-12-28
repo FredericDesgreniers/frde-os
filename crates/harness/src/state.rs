@@ -1341,7 +1341,7 @@ pub(crate) fn part(text: &str, Part { from, length }: Part) -> (String, String) 
 }
 
 /// Characters of a file that a page shows.
-const ON_A_PAGE: usize = 64 * 1024;
+const ON_A_PAGE: usize = 256 * 1024;
 
 /// Of more files than this, a list shows the ones that changed last.
 pub const FILES_LISTED: usize = 200;

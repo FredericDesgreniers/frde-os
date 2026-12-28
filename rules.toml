@@ -326,7 +326,7 @@ test = "crates/sim/tests/screen.rs apps_that_break"
 [[rule]]
 rule = "Files can't grow past the storage"
 file = "crates/harness/src/runtime.rs"
-code = "after <= self.budget"
+code = "s.kept_bytes() - s.kept_file(path) + path.len() + content.len() <= self.budget"
 without = "true"
 test = "crates/sim/tests/screen.rs going_back_stops_when_storage_is_full"
 

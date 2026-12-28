@@ -477,7 +477,7 @@ function event(e) {
   if (e.type !== 'web') return;
   try { state.text = JSON.parse(e.body).text; state.error = '' } catch (x) { state.error = 'Could not parse the article.' }
 }
-function view() { return [{type: 'heading', text: 'Canada'}, {type: 'text', text: state.error || state.text.length + ' letters'}] }";
+function view() { return [{type: 'heading', text: 'Canada'}, {type: 'text', text: state.error || state.text.length + ' letters'}, {type: 'text', text: state.text}] }";
 
 /// An agent that says it's done still gets to see what its app made of the answer, also
 /// when the app hides that something went wrong. If all is well, it has nothing to add.
@@ -491,7 +491,8 @@ fn an_agent_sees_what_its_app_shows() {
         assert_eq!(rt.state().turns.len(), 1, "it isn't over while the app waits");
         answer(&mut rt, NOW, body.into());
         let seen = step(&mut rt, NOW, json!([]));
-        assert_eq!(seen["open_app"]["shows"], shows);
+        assert!(seen["open_app"]["shows"].as_str().unwrap().starts_with(shows), "{}", seen["open_app"]);
+        assert!(screen(&rt, "Canada", NOW).len() > rt.state().views["Canada"].vars["state"]["text"].as_str().unwrap().len(), "all of it is on the page");
         let results = seen["results"].to_string();
         assert!(results.contains(&format!("GET https://wiki.test/Canada answered 200 with {} characters", body.chars().count())), "{results}");
         assert_eq!(results.contains("Could not parse"), shows.contains("Could not"));
