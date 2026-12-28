@@ -111,7 +111,9 @@ impl Map {
             }
         }
         let fit = View::around(&all, w, h, zoom.unwrap_or(CLOSEST).min(MOST_ZOOM));
-        fit.unwrap_or(Spot { lat: 20.0, lon: 0.0, zoom: zoom.unwrap_or(1.0) }).tidy()
+        // With nothing to show, it's the world once, or as much of it as there is room for.
+        let world = (0..=2).rev().find(|z| 256 << z <= w).unwrap_or(0) as f64;
+        fit.unwrap_or(Spot { lat: 20.0, lon: 0.0, zoom: zoom.unwrap_or(world) }).tidy()
     }
 
     /// The same for any size. Where someone moved the map to holds for as long as this stays the same.
@@ -274,7 +276,7 @@ impl Ctx<'_> {
         let high = style.line_height();
         let wide = lines.iter().map(|l| self.fonts.width(style, l)).max().unwrap_or(0);
         let back = Rect::new(r.w - wide - 10, r.h - high * lines.len() as i32 - 4, wide + 10, high * lines.len() as i32 + 4);
-        ops.push(Op::Panel { rect: back, radius: 0, border: t.surface, fill: see_through(t.surface, 25) });
+        ops.push(Op::Panel { rect: back, radius: 0, border: t.surface, fill: see_through(t.surface, 10) });
         for (i, l) in lines.iter().enumerate() {
             let rect = Rect::new(back.x + 5, back.y + 2 + i as i32 * high, self.fonts.width(style, l), high);
             ops.push(Op::Text { rect, style, color: t.muted, text: l.to_string() });

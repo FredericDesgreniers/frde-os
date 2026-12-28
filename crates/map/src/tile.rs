@@ -542,6 +542,7 @@ impl<'a> Fields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     /// It's built in, so it has to be good.
     #[test]
@@ -561,6 +562,36 @@ mod tests {
         }
         assert_eq!(Tile::read(b"<html>Too many requests</html>"), Err(Damaged));
         assert_eq!(Tile::read(b""), Ok(Tile::default()));
+    }
+
+    /// A tile with one area that zigzags this often, in two bytes each time.
+    fn zigzag(times: u32) -> Vec<u8> {
+        let number = |mut n: u32, out: &mut Vec<u8>| {
+            while n > 127 {
+                out.push(n as u8 | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        };
+        let field = |n: u8, value: &[u8], out: &mut Vec<u8>| {
+            out.push(n << 3 | 2);
+            number(value.len() as u32, out);
+            out.extend(value);
+        };
+        let (mut line, mut feature, mut layer, mut tile) = (vec![9, 0, 0], vec![3 << 3, 3], vec![], vec![]);
+        number(times << 3 | 2, &mut line);
+        (0..times).for_each(|i| line.extend([i as u8 % 2 + 1, 2]));
+        field(4, &line, &mut feature);
+        field(1, b"water", &mut layer);
+        field(2, &feature, &mut layer);
+        field(3, &layer, &mut tile);
+        tile
+    }
+
+    #[test]
+    fn a_tile_can_only_cost_so_much() {
+        assert_eq!(Tile::read(&zigzag(1000)).unwrap().points.len(), 1001);
+        assert_eq!(Tile::read(&zigzag(MOST_POINTS as u32 + 1)), Err(Damaged));
     }
 
     #[test]

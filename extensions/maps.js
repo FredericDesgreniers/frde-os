@@ -108,13 +108,13 @@ function far(metres) { return metres < 950 ? `${Math.round(metres / 10) * 10} m`
 function long(minutes) { return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min` }
 function map() {
   const r = state.route, chosen = state.places[state.chosen];
-  const m = {type: "map", name: "Maps", height: 460};
+  const m = {type: "map", name: "Maps", height: 380};
   if (r) return {...m, shapes: [{path: r.path, width: 6, color: "blue"}], markers: [{at: r.from.at, label: r.from.name, color: "green"}, {at: r.to.at, label: r.to.name, icon: "flag", color: "red"}]};
   if (chosen) return {...m, center: chosen.at, zoom: chosen.zoom, markers: [{at: chosen.at, label: chosen.name, icon: "map-pin", color: "red"}]};
   return {...m, markers: state.places.map((p, i) => ({at: p.at, label: p.name, icon: "map-pin", color: "red", action: () => { state.chosen = i }}))};
 }
 function results() {
-  return state.places.map((p, i) => ({type: "box", flow: "row", gap: 12, pad: [10, 14], radius: 12, fill: i === state.chosen ? "accent/20" : "card", label: p.name,
+  return state.places.map((p, i) => ({type: "box", flow: "row", gap: 12, pad: [10, 14], radius: 12, fill: i === state.chosen ? "accent/20" : "card",
     action: () => { state.chosen = i === state.chosen ? null : i }, children: [
       {type: "icon", name: "map-pin", color: "accent"},
       {type: "box", width: "fill", children: [{type: "text", text: p.name, bold: true}, p.detail && {type: "text", text: p.detail, size: 13, color: "muted"}]}

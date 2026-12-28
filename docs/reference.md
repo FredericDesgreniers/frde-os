@@ -104,7 +104,7 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.rs` keeps to the pace that they ask
-  for, and "About this demo" credits them. The page asks no other site, though
+  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - At `/os#google`, Home has a button that connects your own Google Calendar and Gmail,
@@ -128,7 +128,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 48 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 51 everyday requests, three times each (--detail shows failures)
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
 CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
 ~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
@@ -278,7 +278,7 @@ that is where a later layer could judge them.
 
 ## What screens are made of
 
-Five primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+Six primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
 will be familiar.
 
 | | |
@@ -288,6 +288,7 @@ will be familiar.
 | `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
+| `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
 
 - Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
   `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
@@ -315,6 +316,35 @@ other than by drawing it again.
 `./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
 default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
+
+## Maps
+
+`{"type": "map"}` shows everything that is on it, or a `center` and a `zoom`. A hand moves it with a
+drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -, or two clicks.
+
+- **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
+  seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
+  after a restart, until the view itself says something else about where the map is. `open_view_maps` tells the
+  agent where the maps on the screen are, and an app hears the event `{type: "map"}`.
+- **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
+  which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
+  the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
+  can't get any. OpenFreeMap sees which parts of the world someone looks at, from the address of the machine.
+- `map` (`crates/map`) reads tiles and knows where things are, `ui` draws them, and `effects` gets them, at
+  most 4 at a time. In a browser each tab gets its own. A tile is refused if it's damaged or has more than
+  1.5 million points.
+- Closer than zoom 14, the same tiles are drawn larger, up to zoom 20.
+- Names are in the Latin alphabet where the map has them so, and others are left out, because the font lacks their letters.
+- A map has at most 300 markers, and a view 4 maps.
+- `assets/map/world.pbf` is the map that is built in. It's made from
+  [Natural Earth](https://www.naturalearthdata.com) 5.1.2 at 1:110 million, which is in the public domain:
+  the sea, the borders, and the names of countries and large cities.
+
+The extension `Maps` finds places with [Photon](https://photon.komoot.io) and routes with
+[OSRM at FOSSGIS](https://routing.openstreetmap.de/about.html), for people and for the agent. Both are free, and ask
+for little use: it only asks after a press of a button or a request.
+
+What is missing: turning or tilting a map, live traffic, directions for each corner, and where you are.
 
 ## Apps
 
@@ -346,7 +376,7 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 
 - `os(command)` does anything an agent can do, including asking the agent.
   `read(path)` and `files()` read files. A `canvas` component draws shapes and
-  takes clicks.
+  takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
 - Each call has a limit on steps and memory, so a stuck app shows an error

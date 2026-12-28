@@ -599,3 +599,40 @@ file = "crates/shell/src/lib.rs"
 code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# Maps
+
+[[rule]]
+rule = "The server that says where the map is only gets to choose its edition"
+file = "crates/effects/src/lib.rs"
+code = "plain.then(|| start.into())"
+without = "(plain || true).then(|| start.into())"
+test = "crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere"
+
+[[rule]]
+rule = "What a tile of a map can cost is limited"
+file = "crates/map/src/tile.rs"
+code = "self.points.len() > MOST_POINTS"
+without = "self.points.len() > MOST_POINTS && false"
+test = "crates/map/src/lib.rs tile::tests::a_tile_can_only_cost_so_much"
+
+[[rule]]
+rule = "Where a map is goes into the log once a hand lets go of it, not all the way there"
+file = "crates/shell/src/travel.rs"
+code = "h.still_ms < REST_MS || busy || send.is_some()"
+without = "h.still_ms < REST_MS && !busy && false || send.is_some()"
+test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
+
+[[rule]]
+rule = "Pulling a map along isn't a press on what is under it"
+file = "crates/shell/src/travel.rs"
+code = "self.travel.pulls.take().map(|p| p.far)"
+without = "self.travel.pulls.take().map(|p| p.far && false)"
+test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
+
+[[rule]]
+rule = "Nothing on a map can be pressed beyond its edge"
+file = "crates/ui/src/geo.rs"
+code = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28).intersect(&r)"
+without = "Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28)"
+test = "crates/sim/tests/screen.rs fuzz_trees_a"
