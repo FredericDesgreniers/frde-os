@@ -30,7 +30,7 @@ pub use glass::{unfocus, wallpaper, REACH};
 pub use layout::{clock, fill_action, breaks, layout, layout_scrolled, span, stops, wrap, wrap_well, Data, FileRow, Hit, InputLine, Op, Parts, Said, Scene, Selection, Target, TimerRow, What};
 pub use maps::{Maps, Moved};
 pub use node::{At, Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
-pub use draw::icon_names;
+pub use draw::{icon_names, TURNS};
 pub use preset::{amount, card, roomy, to_end};
 pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use theme::{Theme, FACES};

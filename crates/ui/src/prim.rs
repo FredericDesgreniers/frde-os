@@ -344,6 +344,10 @@ pub struct Frame {
     /// writes in. Only for the last one in the box around everything.
     #[json(skip_serializing_if = "is_default")]
     pub foot: bool,
+    /// It stays in sight at the left while the page scrolls beside it, such as a list of what there is
+    /// to go to, and scrolls by itself. Without room for both, it isn't there. Only for the first one in the box around everything.
+    #[json(skip_serializing_if = "is_default")]
+    pub side: bool,
     /// Width to height.
     #[json(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
@@ -423,6 +427,9 @@ pub struct Text {
 #[json(default)]
 pub struct Icon {
     pub name: String,
+    /// It turns, for something that goes on right now.
+    #[json(skip_serializing_if = "is_default")]
+    pub spin: bool,
     #[json(skip_serializing_if = "is_default")]
     pub size: i32,
     #[json(skip_serializing_if = "is_default")]
@@ -472,7 +479,7 @@ pub(crate) fn unknown(what: &str, rest: &Rest, has: &str) -> Result<(), String> 
 }
 
 impl Frame {
-    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, foot, action, label, children";
+    pub(crate) const HAS: &str = "flow, columns, rows, gap, pad, align, justify, fill, border, radius, color, ratio, scroll, follow, foot, side, action, label, children";
     pub fn is_grid(&self) -> bool {
         self.flow == Flow::Grid || self.columns.is_some() || self.rows.is_some()
     }
@@ -485,5 +492,5 @@ impl Text {
     }
 }
 impl Icon {
-    pub(crate) const HAS: &str = "name, size, color";
+    pub(crate) const HAS: &str = "name, size, color, spin";
 }

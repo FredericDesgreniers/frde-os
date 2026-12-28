@@ -120,7 +120,7 @@ pub struct Fonts {
     /// The same for each two characters of plain English after each other, by style. A page asks
     /// for tens of thousands, so these are only looked up.
     pairs: Vec<(Style, Vec<i16>)>,
-    icons: BTreeMap<(&'static str, i32), Vec<u8>>,
+    icons: BTreeMap<(&'static str, i32, i32), Vec<u8>>,
     /// How many styles `warm` has prepared.
     warmed: usize,
     /// What maps are drawn from. Only gone while that happens.
@@ -223,8 +223,8 @@ impl Fonts {
     }
 
     /// The coverage of an icon, as a square. There are only so many sizes.
-    pub(crate) fn icon(&mut self, name: &'static str, size: i32) -> &[u8] {
-        self.icons.entry((name, size)).or_insert_with(|| crate::draw::icon(name, size))
+    pub(crate) fn icon(&mut self, name: &'static str, size: i32, degrees: i32) -> &[u8] {
+        self.icons.entry((name, size, degrees)).or_insert_with(|| crate::draw::icon(name, size, degrees))
     }
 
     /// Prepare the common characters of one more style, so that nothing

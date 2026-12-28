@@ -64,6 +64,8 @@ pub enum Op {
     /// Outlines that are filled in, and the area that they reach.
     Shape { rect: Rect, outlines: Vec<Vec<(i32, i32)>>, color: u32 },
     Icon { rect: Rect, name: &'static str, color: u32 },
+    /// One that turns, and how far it is.
+    Spin { rect: Rect, name: &'static str, color: u32, turn: i32 },
     /// From one colour at the top to another at the bottom.
     Shade { rect: Rect, radius: i32, from: u32, to: u32 },
     /// Around `rect`, which has the focus: this far outside of it.
@@ -79,7 +81,7 @@ impl Op {
     fn reach(&self) -> Rect {
         match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
-            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
+            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
             Op::Ring { rect, out, .. } => rect.inset(-out),
             Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
             Op::Line { from, to, width, .. } => {
@@ -94,7 +96,7 @@ impl Op {
         let rect = match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
             // Words and icons don't get that close.
-            Op::Text { .. } | Op::Icon { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
+            Op::Text { .. } | Op::Icon { .. } | Op::Spin { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
         };
         // A corner is widest, about 3/10 of its radius, in the direction of the middle.
         let radius = radius.min(of.w / 2).min(of.h / 2);
@@ -105,7 +107,7 @@ impl Op {
 
     pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
         match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => {
                 (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
             }
             Op::Line { from, to, .. } => [from, to].into_iter().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
@@ -214,6 +216,9 @@ pub struct Scene {
     pub height: i32,
     /// Where the part begins that stays in sight at the bottom, if there is one. It goes down to `height`.
     pub foot: Option<i32>,
+    /// Where the part ends, across, that stays in sight at the left, if there is one. It begins at the top,
+    /// whatever the rest is scrolled to.
+    pub side: Option<i32>,
     /// Where the part is that someone should see first, if the page says so.
     pub begins: Option<i32>,
 }
@@ -246,7 +251,7 @@ impl Scene {
     /// Something that is partly to the left or to the right of a page this wide.
     fn sticks_out(&self, width: i32) -> Option<&Op> {
         self.ops.iter().find(|op| match op {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
             Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
         })
     }
@@ -289,6 +294,13 @@ impl Scene {
             }
             _ => Rect::default(),
         }
+    }
+
+    /// Turn what turns this far, in parts of `TURNS`. Returns each part to draw again.
+    pub fn spin(&mut self, turn: i32) -> Vec<Rect> {
+        let mut out = Vec::new();
+        spin(&mut self.ops, turn, (0, 0), None, &mut out);
+        out
     }
 
     /// Light up something to press that a pointer is on. `much` goes up to 255.
@@ -376,6 +388,23 @@ impl Parts<'_> {
     }
 }
 
+/// What turns in these, as far as the boxes around it show it.
+fn spin(ops: &mut [Op], to: i32, by: (i32, i32), seen: Option<Rect>, out: &mut Vec<Rect>) {
+    for op in ops {
+        let (Op::Spin { rect, .. } | Op::Group { rect, .. }) = op else { continue };
+        let r = Rect { x: rect.x + by.0, y: rect.y + by.1, ..*rect };
+        let shows = seen.map_or(r, |s| s.intersect(&r));
+        match op {
+            Op::Spin { turn, .. } if *turn != to => {
+                *turn = to;
+                out.extend((!shows.is_empty()).then_some(shows));
+            }
+            Op::Group { ops, .. } => spin(ops, to, (r.x, r.y), Some(shows), out),
+            _ => {}
+        }
+    }
+}
+
 /// The maps that show in this part of the screen, and where they are.
 fn maps_in_sight<'a>(ops: &'a [Op], seen: Rect, by: (i32, i32), out: &mut Vec<(&'a str, Rect)>) {
     for op in ops {
@@ -416,6 +445,12 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
             Op::Shape { rect, outlines, color } => c.outlines(outlines, *rect, by, *color),
             Op::Map { rect, name, view, light, names: true, .. } => draw_names(c, fonts, shift(rect), name, view, *light),
             Op::Map { rect, name, view, still, light, .. } => draw_ground(c, fonts, shift(rect), name, view, *still, *light),
+            Op::Spin { rect, name, color, turn } => {
+                let r = shift(rect);
+                if visible(&r) {
+                    c.spun(fonts, name, r, *turn, *color);
+                }
+            }
             Op::Icon { rect, name, color } => {
                 let r = shift(rect);
                 if visible(&r) {
@@ -668,14 +703,18 @@ pub fn layout(
     fields: &BTreeMap<String, String>,
     focus: Option<(usize, Selection)>,
 ) -> Scene {
-    layout_scrolled(node, width, fonts, theme, data, fields, focus, &BTreeMap::new())
+    layout_scrolled(node, (width, 0), fonts, theme, data, fields, focus, &BTreeMap::new())
 }
 
-/// The same, with how far each box that scrolls is, by its place in [`Scene::scrolls`].
+/// How wide what is at the side of a page is, if it doesn't say, and the room between them.
+const SIDE: i32 = 280;
+pub(crate) const SIDE_GAP: i32 = 32;
+
+/// The same, for a screen that shows this much of the page's height, with how far each box that scrolls is, by its place in [`Scene::scrolls`].
 #[expect(clippy::too_many_arguments, reason = "each is a different thing that a page depends on")]
 pub fn layout_scrolled(
     node: &Node,
-    width: i32,
+    (width, high): (i32, i32),
     fonts: &mut Fonts,
     theme: &Theme,
     data: &dyn Data,
@@ -685,11 +724,29 @@ pub fn layout_scrolled(
 ) -> Scene {
     fonts.maps().begin();
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, scrolled, roomy: crate::roomy(width), live: crate::MAX_TEXT.into() };
-    let item = cx.page(node);
-    let mut page = cx.solve(item, width.max(1));
+    let mut item = cx.page(node);
+    // Only the page itself has one, and not a card that is all there is.
+    let side = if node.beside(i32::MAX) { item.take_side() } else { None };
+    let across = side.as_ref().filter(|_| node.beside(width)).map(|s| s.across(SIDE).clamp(200, 400));
+    let from = across.map_or(0, |w| w + SIDE_GAP);
+    let main = if across.is_some() { (width - from).min(node.page()) } else { width };
+    cx.roomy = crate::roomy(main);
+    let mut page = cx.solve(item, main.max(1));
     let h = page.height();
     cx.settle(&mut page, h);
-    cx.emit(&page, 0, 0, theme.bg, None);
+    // It comes first on the page, and cards are known by their number.
+    match (side, across) {
+        (Some(side), Some(w)) => {
+            let high = if high > 0 { high } else { h };
+            let mut part = cx.solve(side.made_high(high), w);
+            cx.settle(&mut part, high);
+            cx.emit(&part, 0, 0, theme.bg, None);
+            cx.scene.side = Some(w + SIDE_GAP / 2);
+        }
+        (Some(side), None) => cx.leave_out(&side),
+        _ => {}
+    }
+    cx.emit(&page, from + (width - from - main) / 2, 0, theme.bg, None);
     (cx.scene.height, cx.scene.foot, cx.scene.begins) = (h, page.foot(), page.begins());
     // Clipping hides what sticks out, so every test that shows a page looks for it here.
     // Narrower than on a screen of 320 pixels, not everything can fit.

@@ -548,6 +548,11 @@ impl Agent {
         around(r, self.panel).into_iter().flat_map(|part| around(part, bubble)).collect()
     }
 
+    /// Whether one of these is behind this layer, or its shadow.
+    pub fn is_near(&self, all: &[Rect]) -> bool {
+        self.glass.opened > 0 || all.iter().any(|r| !r.intersect(&self.glass.covers).is_empty())
+    }
+
     /// Whether it's what the pointer is on, and not the page.
     pub fn covers(&self, x: i32, y: i32) -> bool {
         self.panel.contains(x, y) || self.bubble.target() > 0 && self.bubble_at.contains(x, y)

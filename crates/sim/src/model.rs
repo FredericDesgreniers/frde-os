@@ -369,7 +369,7 @@ fn map(rng: &mut Rng, w: &dyn Fn(&mut Rng) -> String) -> Value {
 }
 
 /// A page with a box that scrolls both ways, full of things to press and type in,
-/// and with more below it. With a foot, it's also read from its end.
+/// and with more below it. With a foot, it's also read from its end, and has more at its side.
 pub fn scrolling(foot: bool) -> Value {
     let row = |r: usize| json!({"type": "row", "children": (0..12).map(|c| match (r + c) % 3 {
         0 => json!({"type": "input", "name": format!("i{r}-{c}"), "width": 150}),
@@ -382,6 +382,10 @@ pub fn scrolling(foot: bool) -> Value {
     ]});
     if foot {
         page["follow"] = json!("talk");
+        page["children"].as_array_mut().unwrap().insert(0, json!({"type": "box", "side": true, "children": (0..30).map(|n| json!({"type": "row", "children": [
+            {"type": "icon", "name": "sun", "spin": n % 9 == 0},
+            {"type": "box", "width": 90, "height": 40, "fill": "card", "label": "Go", "action": {"do": "timer.set", "secs": 5, "label": "x"}}, {"type": "input", "name": format!("s{n}"), "width": 90},
+        ]})).collect::<Vec<_>>()}));
         page["children"].as_array_mut().unwrap().extend([
             json!({"type": "markdown", "text": "Some `code`:\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```"}),
             json!({"type": "box", "foot": true, "gap": 8, "pad": 8, "fill": "surface", "children": [
@@ -451,7 +455,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(4) {
             2 => map(rng, w),
-            0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200)}),
+            0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200), "spin": rng.below(2) == 0}),
             1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5), "send": rng.below(2) == 0, "focus": rng.below(3) == 0}),
             _ => {
                 let mut shapes = vec![
@@ -472,7 +476,7 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
-                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
+                ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("side", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {
                     f[key] = any(rng, all);
                 }

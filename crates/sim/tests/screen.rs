@@ -32,11 +32,20 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
-        let scene = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        let scene = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
         // Whatever is on the page is said, also if there is no room for it.
         let plain = |s: &str| s.split_whitespace().collect::<String>();
         let says = plain(&scene.says.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
-        node.walk(&mut |n| {
+        // But for what is at its side, which needs room for both.
+        let mut said = node.clone();
+        if node.beside(9999) && scene.side.is_none() {
+            match &mut said {
+                Node::Frame(f) => drop(f.children.remove(0)),
+                Node::Column { children } => drop(children.remove(0)),
+                _ => {}
+            }
+        }
+        said.walk(&mut |n| {
             let all: Vec<&str> = match n {
                 Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
                 Node::Heading { text } | Node::Badge { text, .. } => vec![text],
@@ -70,7 +79,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             if let Some((n, r)) = h.inside.filter(|_| h.rect.is_empty()) {
                 // It's further on in a box that scrolls, and comes into sight there.
                 scrolled.insert(n, (r.x, r.y));
-                let there = layout_scrolled(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+                let there = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
                 assert!(!there.hits[i].rect.is_empty(), "seed {seed}: can't be scrolled into sight: {:?}", there.hits[i]);
                 hidden += 1;
                 continue;
@@ -4587,6 +4596,88 @@ fn an_agent_knows_how_far_the_markers_are() {
         let [_, Outcome::Done(all)] = [what, read].map(|c| rt.submit(2000, Actor::User, fos_json::from_value(c).unwrap()).unwrap()) else { panic!("it can be read") };
         assert!(all.contains(&format!("{name}69: 7672 km")) && !all.contains("markers_left_out"), "{all}");
     }
+}
+
+/// What is at the side of a page stays while the rest scrolls, and the other way around. A press,
+/// the wheel and a finger go to the one that they're on.
+#[test]
+fn the_side_of_a_page_stays() {
+    let code = "let state = {got: []}; const row = (n, fill) => ({type: 'box', height: 40, fill, label: n, action: () => { state.got.push(n) }});
+        function view() { return {type: 'box', gap: 0, children: [{type: 'box', side: true, gap: 0, children: Array.from({length: 60}, (_, i) => row('side ' + i, i ? '#0000ff' : '#ffff00'))},
+            ...Array.from({length: 60}, (_, i) => row('page ' + i, i ? '#00ff00' : '#ff0000')), {type: 'box', foot: true, height: 60, fill: '#ff00ff', children: []}]} }";
+    let mut d = Desk::new("List", code);
+    let still = |d: &mut Desk| {
+        d.draw();
+        let mut n = 0; while d.shell.glide(100) { d.draw(); n += 1; assert!(n < 300, "it never stands still") }
+        let px = d.draw();
+        let at = |color: u32| (0..W * H).filter(|i| px[*i as usize] == color).map(|i| (i % W, i / W)).fold(None, |a: Option<(i32, i32, i32, i32)>, (x, y)| Some(a.map_or((x, x, y, y), |a| (a.0.min(x), a.1.max(x), a.2.min(y), a.3.max(y)))));
+        [0xffff00, 0x0000ff, 0xff0000, 0x00ff00, 0xff00ff].map(at)
+    };
+    let start = still(&mut d);
+    let [Some(first), Some(side), Some(top), Some(page), Some(foot)] = start else { panic!("{start:?}") };
+    assert!(side.1 < 320 && page.0 > side.1 && foot.0 > side.1 && first.0 < 40, "{start:?}");
+    assert!(side.3 > foot.3, "the side goes on beside the foot");
+    // Only the page moves.
+    d.shell.pan(W / 2, H / 2, 0, 300);
+    let now = still(&mut d);
+    assert!(now[0] == start[0] && now[1] == start[1] && now[2].is_none() && now[4] == start[4], "{start:?} {now:?}");
+    let press = |d: &mut Desk, x: i32, y: i32| {
+        let press = d.shell.click(x, y, d.rt.state());
+        d.carry_out(press);
+        d.data("List")["got"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string()
+    };
+    assert_eq!(press(&mut d, first.0 + 60, first.2 + 10), "side 0");
+    assert_ne!(press(&mut d, top.0 + 60, top.2 + 10), "page 0");
+    // Also beside the foot, where the page has something else.
+    assert!(press(&mut d, first.0 + 60, foot.2 + 10).starts_with("side "));
+    // Only the side moves.
+    d.shell.pan(first.0 + 60, H / 2, 0, 400);
+    let then = still(&mut d);
+    assert!(then[0].is_none() && then[3] == now[3], "{then:?}");
+    assert_eq!(press(&mut d, first.0 + 60, first.2 + 10), "side 10");
+    d.shell.pan(first.0 + 60, H / 2, 0, -400);
+    d.shell.pan(W / 2, H / 2, 0, -300);
+    assert_eq!(still(&mut d), start);
+    // Going through it with keys brings what is far down into sight.
+    for _ in 0..40 {
+        d.key(Key::Tab);
+    }
+    let there = still(&mut d);
+    assert!(there[0].is_none() && there[2] == start[2], "{there:?}");
+}
+
+/// What turns moves by itself, and takes little work. For someone who wants it calm, it stands still.
+#[test]
+fn what_turns() {
+    let code = "function view() { return {type: 'box', children: [{type: 'box', side: true, children: [{type: 'icon', name: 'refresh-cw', size: 20, spin: true}]}, {type: 'icon', name: 'refresh-cw', size: 20, spin: true}, {type: 'box', height: 3000}, {type: 'icon', name: 'refresh-cw', size: 20, spin: true}]} }";
+    let mut d = Desk::new("Works", code);
+    d.draw();
+    for _ in 0..100 {
+        d.shell.glide(100);
+        d.draw();
+    }
+    let mut frames = vec![d.draw()];
+    let mut again = 0;
+    for _ in 0..120 {
+        if d.shell.glide(10) {
+            again += 1;
+            let mut c = Canvas::new(&mut d.px, W, H, W as usize);
+            d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
+        }
+        // Drawn in parts, it's the same as drawn whole.
+        let part = d.px.clone();
+        d.shell.forget();
+        assert!(d.draw() == part);
+        frames.push(part);
+    }
+    // The caret blinks too.
+    assert!((24..=26).contains(&again), "one turn takes {again} pictures");
+    let moved = (0..(W * H) as usize).filter(|i| frames.iter().any(|f| f[*i] != frames[0][*i])).count();
+    assert!((100..2 * 22 * 22).contains(&moved), "{moved} pixels");
+    d.shell.calm(true);
+    d.shell.glide(10);
+    d.draw();
+    assert!((0..200).filter(|_| d.shell.glide(10)).count() <= 4, "but for the caret");
 }
 
 /// The foot of a page is drawn after the rest of it, and maps show in both.

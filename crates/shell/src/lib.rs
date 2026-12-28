@@ -37,7 +37,7 @@ pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When};
-use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme};
+use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, TURNS, Canvas, Fonts, Hit, InputLine, Node, Rect, Scene, Selection, Style, Target, Theme};
 use hand::{Glow, Hand, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
@@ -90,6 +90,8 @@ const PRESSED: i32 = 34;
 const HELD: u32 = 50;
 /// Two clicks within this time select a word.
 const DOUBLE_MS: u64 = 400;
+/// How long something that turns takes to go around.
+const TURN_MS: u64 = 1200;
 /// How long the caret stays, and then how long it's gone.
 const BLINK_MS: u64 = 530;
 
@@ -157,6 +159,8 @@ struct Seat {
     /// Where on the page its foot begins, which stays in sight, and where its top left
     /// corner would be if all of it was drawn as far down as that.
     foot: Option<(i32, i32)>,
+    /// Where its side ends, across, which stays where it is, and how far down the screen that begins.
+    side: Option<(i32, i32)>,
 }
 
 impl Seat {
@@ -170,17 +174,28 @@ impl Seat {
         self.top().map(|y| y - over)
     }
 
-    fn is_foot(&self, y: i32) -> bool {
-        self.foot.is_some_and(|(f, _)| y >= f)
+    fn is_foot(&self, r: Rect) -> bool {
+        !self.is_side(r) && self.foot.is_some_and(|(f, _)| r.y >= f)
+    }
+
+    fn is_side(&self, r: Rect) -> bool {
+        self.side.is_some_and(|(to, _)| r.x < to)
     }
 
     fn place(&self, r: Rect) -> Rect {
-        let y = self.foot.filter(|_| self.is_foot(r.y)).map_or(self.by.1, |f| f.1);
+        let y = match (self.side, self.foot) {
+            (Some((_, y)), _) if self.is_side(r) => y,
+            (_, Some((_, y))) if self.is_foot(r) => y,
+            _ => self.by.1,
+        };
         Rect { x: r.x + self.by.0, y: r.y + y, ..r }
     }
 
     /// The other way around.
     fn on_page(&self, x: i32, y: i32) -> (i32, i32) {
+        if let Some((_, top)) = self.side.filter(|(to, _)| x - self.by.0 < *to) {
+            return (x - self.by.0, y - top);
+        }
         let on = match self.foot {
             Some((f, by)) if y - by >= f => y - by,
             // Between the end of a short page and its foot, there is nothing.
@@ -341,6 +356,10 @@ pub struct Shell {
     look: [i32; 7],
     /// Where the parts of the page are in `drawn`.
     seated: Seat,
+    /// How far what turns is, for how long it does, and where that has to be drawn again.
+    turn: i32,
+    turned_ms: u64,
+    spots: Vec<Rect>,
     /// The same for what is lit.
     lit: [Glow; 2],
     /// What in the line at the top has the focus.
@@ -435,6 +454,9 @@ impl Shell {
             drawn: Vec::new(),
             look: Default::default(),
             seated: Seat::default(),
+            turn: 0,
+            turned_ms: 0,
+            spots: Vec::new(),
             lit: Default::default(),
             ringed: None,
             stale: Rect::default(),
@@ -1046,9 +1068,10 @@ impl Shell {
             self.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
             self.pressed.much.aim(0);
             self.came = true;
-            let on_foot = self.foot_height() > 0 && self.scene.foot.is_some_and(|f| hit.rect.y >= f);
-            // The foot is always in sight, so only on the page itself can it run away.
-            self.tapped_at = (!on_foot).then_some(hit.rect);
+            let seat = self.seat(0, self.covered.target());
+            let on_foot = seat.is_foot(hit.rect);
+            // The foot and the side are always in sight, so only on the page itself can it run away.
+            self.tapped_at = (!on_foot && !seat.is_side(hit.rect)).then_some(hit.rect);
             // What someone just sent is at the end, wherever they were reading.
             if on_foot && matches!(hit.target, Target::Button { main: true, .. }) {
                 self.scroll.aim(self.ends_page());
@@ -1229,7 +1252,7 @@ impl Shell {
         let room = h - FOOT - covered;
         // One that would hide most of the page is a part of it like any other.
         let foot = scene.foot.filter(|f| (scene.height - f) <= room * 2 / 3).map(|f| (f, y + room - scene.height));
-        Seat { by, foot }
+        Seat { by, foot, side: scene.side.map(|to| (to, y)) }
     }
 
     /// How much of the bottom the foot of the page takes.
@@ -1470,7 +1493,20 @@ impl Shell {
         }
         let lit = self.over.much.step(ms, HOVER_MS) | self.pressed.much.step(ms, PRESS_MS) | self.bar.step(ms, HOVER_MS);
         let waits = self.wait(ms);
-        travelled | turned | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+        self.turned_ms = self.turned_ms.saturating_add(ms);
+        let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / TURNS as u64) % TURNS as u64) as i32 };
+        let spins = core::mem::replace(&mut self.turn, turn) != turn && self.turn_on();
+        spins | travelled | turned | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+    }
+
+    /// Turn what turns. Returns whether any of that can be seen.
+    fn turn_on(&mut self) -> bool {
+        let all = self.scene.spin(self.turn);
+        let seen = all.into_iter().map(|r| self.on_screen(r)).filter(|r| !r.is_empty()).map(|r| r.inset(-1));
+        let before = self.spots.len();
+        let new: Vec<Rect> = seen.collect();
+        self.spots.extend(new);
+        self.spots.len() > before
     }
 
     /// Whether there is a caret: keys go to the prompt or to an input.
@@ -1642,9 +1678,9 @@ impl Shell {
                 }
             }
             let h = Hit { rect, ..h };
-            let foot = self.foot_height();
+            let (foot, seat) = (self.foot_height(), self.seat(0, self.covered.target()));
             // It's always in sight.
-            if foot > 0 && self.scene.foot.is_some_and(|f| h.rect.y >= f) {
+            if seat.is_foot(h.rect) || seat.is_side(h.rect) {
                 return;
             }
             let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - self.kept_free() - FOOT - foot);
@@ -1757,12 +1793,21 @@ impl Shell {
         }
         let caret = self.scene.show_caret(self.caret_shown(), &t);
         self.stale = self.stale.around(&self.stains(caret));
+        // What turns is small, and can be anywhere, so each is drawn by itself. What is behind the glass goes with that.
+        let mut spots = core::mem::take(&mut self.spots);
+        spots.retain(|r| !r.intersect(&c.size).is_empty() && r.intersect(&self.stale) != *r);
+        if self.agent.is_near(&spots) || spots.len() > 40 {
+            self.stale = spots.drain(..).fold(self.stale, |all, r| all.around(&r));
+        }
         let stale = core::mem::take(&mut self.stale).intersect(&c.size);
         let mut drawn = core::mem::take(&mut self.drawn);
         drawn.resize(self.wall.2.len(), 0);
         let n = c.scale();
-        Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(stale, |c| self.paint(stale, c, fonts, &t));
+        for r in spots.iter().map(|r| r.intersect(&c.size)).chain([stale]) {
+            Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(r, |c| self.paint(r, c, fonts, &t));
+        }
         self.drawn = drawn;
+        spots.iter().for_each(|r| c.put(*r, c.size, &self.drawn));
         let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
             hint: question.or_else(|| state.tour.and_then(|t| self.hint(t, state))),
@@ -1788,7 +1833,7 @@ impl Shell {
                 c.fade(c.size, c.size, old, &now, there.get() as u32);
             }
         }
-        drawn
+        spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size)))
     }
 
     /// What to say to someone who is being shown around, and what they can press.
@@ -1823,7 +1868,7 @@ impl Shell {
         let follows = matches!(&self.tree, Node::Frame(f) if !f.follow.is_empty());
         let far = self.ends_page() - self.scroll.target() > END_FAR;
         match self.seated.end(self.look[6]) {
-            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.wall.1 .0.w - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
+            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.wall.1 .0.w + self.scene.side.map_or(0, |to| self.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
             _ => Rect::default(),
         }
     }
@@ -1840,7 +1885,7 @@ impl Shell {
         let edge = self.seated.end(self.look[6]).unwrap_or(i32::MAX);
         let on = self.seated.place(r).intersect(&self.content);
         // What is behind the foot can't be seen.
-        if self.seated.is_foot(r.y) { on } else { Rect { h: on.h.min(edge.saturating_sub(on.y)).max(0), ..on } }
+        if self.seated.is_foot(r) || self.seated.is_side(r) { on } else { Rect { h: on.h.min(edge.saturating_sub(on.y)).max(0), ..on } }
     }
 
     /// The same, with what may stand out from it.
@@ -1848,7 +1893,14 @@ impl Shell {
         if r.is_empty() {
             return r;
         }
+        // It can reach from the side into the rest.
+        if let Some((to, _)) = self.seated.side.filter(|(to, _)| r.x < *to && r.x + r.w > *to) {
+            return self.stains(Rect { w: to - r.x, ..r }).around(&self.stains(Rect { x: to, w: r.x + r.w - to, ..r }));
+        }
         let mut on = self.seated.place(r);
+        if self.seated.is_side(r) {
+            return on.inset(-RING).intersect(&self.around_content());
+        }
         // It can reach from the page into its foot.
         if let Some((f, _)) = self.seated.foot.filter(|(f, _)| r.y < *f && r.y + r.h > *f) {
             on = Rect { h: f - r.y, ..on }.around(&self.seated.place(Rect::new(r.x, f, r.w, r.y + r.h - f)));
@@ -1890,27 +1942,28 @@ impl Shell {
             // Lines of text shouldn't get longer than eyes can follow.
             _ => READING,
         };
-        let w = widest.min(most);
+        let w = if self.tree.beside(widest) { widest } else { widest.min(most) };
         let before = (self.content, self.around_content());
         let top = if self.tree.is_titled() { TOP } else { TOP + BARE };
         self.content = Rect::new((full.w - w) / 2, top, w, full.h - top);
+        let size = (w, self.content.h - BARE);
         // Before the page, because the maps that count are those of what is laid out last.
         self.end_button = layout(&to_end(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
-        let mut scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &self.scrolled);
+        let mut scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &self.scrolled);
         if self.keys.page().is_some() && self.scene_page != self.page {
             // It went with its page.
             self.keys = Keys::Gone(0);
-            scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, None, &self.scrolled);
+            scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, None, &self.scrolled);
         } else if let Some(i) = self.keys.page().filter(|_| old != self.tree || !scene.hits.iter().map(|h| &h.target).eq(self.scene.hits.iter().map(|h| &h.target))) {
             let (old, new) = (Things::of(&self.scene), Things::of(&scene));
             self.keys = old.follow(i, &new).map_or_else(|| Keys::Gone(old.after(i, &new)), Keys::Page);
             if self.keys != Keys::Page(i) {
-                scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &self.scrolled);
+                scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &self.scrolled);
             }
         }
         if let Some(i) = asks_focus(&self.tree).filter(|name| self.came && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
             (self.keys, self.field_marked, self.came) = (Keys::Page(i), Selection::at(usize::MAX), false);
-            scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
+            scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
         }
         // An app put another text there, so the caret isn't where it was in it.
         let says = |s: &Scene, i: usize| match s.hits.get(i).map(|h| &h.target) {
@@ -1924,10 +1977,11 @@ impl Shell {
             });
             if before.is_some_and(|b| *b != value) {
                 self.field_marked = Selection::at(usize::MAX);
-                scene = layout_scrolled(&self.tree, w, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
+                scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &self.scrolled);
             }
         }
         scene.show_caret(self.caret_shown(), t);
+        scene.spin(self.turn);
         let old_scene = core::mem::replace(&mut self.scene, scene);
         let changed = self.scene.changed(&old_scene);
         // The bar says how much there is.
@@ -1970,16 +2024,18 @@ impl Shell {
         let last = Rect::new(0, end - MELTS, c.size.w, MELTS).intersect(&r);
         let (above, below, under) = (c.read(top), c.read(foot), c.read(last));
         // Behind the foot there is only the wallpaper. On a short page it isn't where it would be.
-        let page = (0, seat.foot.map_or(c.size.h, |(f, _)| end.min(seat.by.1 + f)), seat.by.1);
-        let its_foot = seat.foot.map(|(f, by)| (f + by, c.size.h, by));
-        let wide = c.size.w;
-        let cut = |r: Rect, (from, to, _): (i32, i32, i32)| r.intersect(&Rect::new(0, from, wide, to - from));
-        let seen = [Some(page), its_foot].into_iter().flatten().map(|p| (cut(self.content, p), cut(self.content, p).y - p.2));
+        let aside = seat.side.map_or(0, |(to, _)| self.content.x + to);
+        let main = Rect::new(aside, 0, c.size.w - aside, c.size.h);
+        let page = (Rect { h: seat.foot.map_or(c.size.h, |(f, _)| end.min(seat.by.1 + f)), ..main }, seat.by.1);
+        let its_foot = seat.foot.map(|(f, by)| (Rect { y: f + by, h: c.size.h - f - by, ..main }, by));
+        let its_side = seat.side.map(|(_, y)| (Rect { x: 0, w: aside, ..main }, y));
+        let cut = |r: Rect, (part, _): (Rect, i32)| r.intersect(&part);
+        let seen = [Some(page), its_foot, its_side].into_iter().flatten().map(|p| (Rect { x: self.content.x, ..cut(self.content, p) }, cut(self.content, p).y - p.1));
         let parts = self.scene.parts(c, fonts, &seen.collect::<Vec<_>>());
-        let mut part = |c: &mut Canvas, p: (i32, i32, i32)| {
-            let (by, content, around) = ((self.content.x, p.2), cut(self.content, p), cut(self.around_content(), p));
+        let mut part = |c: &mut Canvas, p: (Rect, i32)| {
+            let (by, content, around) = ((self.content.x, p.1), cut(self.content, p), cut(self.around_content(), p));
             c.clipped(around, |c| self.scene.lift(c, by, t));
-            parts.draw(c, fonts, content, content.y - by.1);
+            c.clipped(content, |c| parts.draw(c, fonts, Rect { x: by.0, w: content.x + content.w - by.0, ..content }, content.y - by.1));
             c.clipped(around, |c| self.scene.draw_ring(c, by, t));
             c.clipped(content, |c| {
                 for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
@@ -2003,6 +2059,10 @@ impl Shell {
             }
         }
         c.melt(top, &above, (top.y + 24, top.y));
+        // Last, because what the rest fades into doesn't touch it.
+        if let Some(side) = its_side {
+            part(c, side);
+        }
         if self.to_end.w > 0 {
             c.clipped(self.to_end, |c| self.end_button.draw(c, fonts, self.to_end, 0));
         }

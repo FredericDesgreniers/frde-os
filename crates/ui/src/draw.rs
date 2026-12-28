@@ -9,18 +9,25 @@ type Points = Vec<(i32, i32)>;
 /// Lucide's outlines on a grid of 192, one icon a line: its name, then its lines.
 const ICONS: &str = include_str!("icons.txt");
 const GRID: i32 = 192;
+/// The pictures of an icon that turns. Each is drawn once and kept.
+pub const TURNS: i32 = 24;
 
 pub fn icon_names() -> impl Iterator<Item = &'static str> {
     ICONS.lines().filter_map(|l| l.split(':').next())
 }
 
-/// The coverage of an icon this large, as a square.
-pub(crate) fn icon(name: &str, size: i32) -> Vec<u8> {
+/// The coverage of an icon this large, as a square, turned around its middle by this many degrees.
+pub(crate) fn icon(name: &str, size: i32, degrees: i32) -> Vec<u8> {
+    let ((sin, cos), middle) = (turn(degrees), size * UNIT / 2);
+    let turned = |(x, y): (i32, i32)| {
+        let (x, y) = ((x - middle) as i64, (y - middle) as i64);
+        (middle + ((x * cos - y * sin) / 4096) as i32, middle + ((x * sin + y * cos) / 4096) as i32)
+    };
     let line = ICONS.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("");
     let at = |n: &str| n.parse::<i32>().unwrap_or(0) * size * UNIT / GRID;
     let mut out = vec![];
     for part in line.split('|') {
-        let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).collect();
+        let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).map(|p| if degrees == 0 { p } else { turned(p) }).collect();
         // Lines are 2 of 24 wide. A large icon looks better with thinner ones.
         let width = if size > 24 { size * UNIT / 15 } else { size * UNIT / 12 };
         stroke(&points, width.max(UNIT * 5 / 4), &mut out);
@@ -169,7 +176,13 @@ impl Canvas<'_> {
     /// One of our icons, as large as this square.
     pub fn icon(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, color: u32) {
         let r = r.times(self.scale());
-        self.stamp(fonts.icon(name, r.w), r, color);
+        self.stamp(fonts.icon(name, r.w, 0), r, color);
+    }
+
+    /// The same, this far around: in parts of `TURNS`.
+    pub(crate) fn spun(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, turn: i32, color: u32) {
+        let r = r.times(self.scale());
+        self.stamp(fonts.icon(name, r.w, turn.rem_euclid(TURNS) * 360 / TURNS), r, color);
     }
 
     /// Fill in these outlines, moved by `by` pixels. `reach` is where they are before that.
@@ -235,7 +248,7 @@ mod tests {
         assert!((area - 7854.0).abs() < 40.0, "{area}");
         for name in icon_names() {
             for size in [12, 16, 24, 48] {
-                let ink = icon(name, size).iter().map(|c| *c as i32).sum::<i32>() / 255;
+                let ink = icon(name, size, 0).iter().map(|c| *c as i32).sum::<i32>() / 255;
                 assert!(ink > size * size / 40 && ink < size * size * 6 / 10, "{name} at {size}: {ink}");
             }
         }

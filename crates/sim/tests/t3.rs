@@ -1015,9 +1015,18 @@ impl Desk {
     fn shows(&self) -> String {
         fos_json::to_string(&self.tree())
     }
+    /// The list beside a page, if it has one.
+    fn side(&self) -> Option<Node> {
+        let tree = self.tree();
+        let Node::Frame(page) = &tree else { return None };
+        page.children.first().filter(|_| tree.beside(9999)).cloned()
+    }
     /// Press the first button that says this, with what is typed.
     fn press(&mut self, label: &str, form: Value) {
-        let all = fos_app::buttons(&self.tree());
+        let mut all = fos_app::buttons(&self.tree());
+        // The page itself comes before the list beside it.
+        let beside = self.side().map_or(0, |s| fos_app::buttons(&s).len());
+        all.rotate_left(beside);
         let (name, action) = all.iter().find(|(l, _)| l.contains(label)).unwrap_or_else(|| panic!("no {label} in {all:?}"));
         let n = action["n"].clone();
         self.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": n, "form": form}));
@@ -2016,4 +2025,73 @@ fn finding_on_the_screen() {
     assert!(shows.contains("Before that") && shows.contains("\"mark\":\"step 3.\"") && shows.contains("Step 5"), "{shows}");
     d.press("Back to now", json!({}));
     assert!(d.shows().contains("Step 29"), "{}", d.shows());
+}
+
+/// Threads in every state that there is.
+fn all_kinds() -> Desk {
+    let mut d = Desk::new();
+    let t = &mut d.w.t3;
+    for (n, title, status) in [(2, "Totals in the cart", "running"), (3, "Move to the new API", "running"), (4, "Rename the exports", "completed"), (5, "Update the packages", "failed"), (6, "Old idea", "idle"), (7, "Dark mode", "running")] {
+        let id = format!("b{n}f00000-0000-4000-8000-000000000001");
+        t.add(&id, title);
+        if status != "idle" {
+            t.begin(&id, "running");
+            t.item(&id, json!({"type": "user_message", "createdBy": "user", "text": title, "attachments": []}));
+            t.item(&id, json!({"type": "command_execution", "input": "cargo test", "output": "fine", "exitCode": 0}));
+            t.item(&id, json!({"type": "assistant_message", "text": "It works, and here is **why**."}));
+        }
+        if status == "completed" || status == "failed" {
+            t.end(&id, status);
+        }
+    }
+    t.asks("b3f00000-0000-4000-8000-000000000001", false);
+    d.pass(500);
+    d.press("Settle Old idea", json!({}));
+    d
+}
+
+/// Next to a thread are all the others: first those that wait for someone, then what is settled as one
+/// line, and what goes on by itself last. What can be done with one can be done from there.
+#[test]
+fn the_others_are_beside_a_thread() {
+    let mut d = all_kinds();
+    assert!(d.side().is_none(), "the list is the page itself");
+    d.press("Dark mode", json!({}));
+    let names = |d: &Desk| fos_app::buttons(&d.side().unwrap()).into_iter().map(|(l, _)| l).filter(|l| !l.starts_with("Settle ") && !l.starts_with("What to do")).collect::<Vec<_>>();
+    let order = |d: &Desk, all: &[&str]| {
+        let names = names(d);
+        let at: Vec<_> = all.iter().map(|t| names.iter().position(|n| n.contains(t)).unwrap_or_else(|| panic!("no {t} in {names:?}"))).collect();
+        assert!(at.is_sorted(), "{names:?}");
+    };
+    order(&d, &["Move to the new API", "Update the packages", "Rename the exports", "Fix the login page", "Settled and snoozed (1)", "Totals in the cart"]);
+    order(&d, &["Settled and snoozed (1)", "Dark mode"]);
+    assert!(!names(&d).iter().any(|n| n.contains("Old idea")), "collapsed until someone wants them");
+    d.press("Settled and snoozed", json!({}));
+    order(&d, &["Settled and snoozed (1)", "Old idea", "Totals in the cart"]);
+    d.press("Settled and snoozed", json!({}));
+
+    // It's the one that is open, whatever happens to another.
+    let open = d.state()["on"]["id"].clone();
+    d.press("Settle Rename the exports", json!({}));
+    assert!(d.w.t3.threads["b4f00000-0000-4000-8000-000000000001"].settled);
+    order(&d, &["Fix the login page", "Settled and snoozed (2)"]);
+    d.press("What to do with Update the packages", json!({}));
+    d.press("A day", json!({}));
+    let snoozed = d.w.t3.done.last().unwrap();
+    assert!(snoozed["type"] == "thread.snooze" && snoozed["threadId"] == "b5f00000-0000-4000-8000-000000000001", "{snoozed}");
+    assert_eq!(d.state()["on"]["id"], open);
+    // One that works or waits isn't settled by one press.
+    assert!(!fos_app::buttons(&d.side().unwrap()).iter().any(|(l, _)| l == "Settle Dark mode" || l == "Settle Move to the new API"));
+    // To another one, and back to all of them.
+    d.press("Move to the new API", json!({}));
+    assert_eq!(d.state()["on"]["id"], "b3f00000-0000-4000-8000-000000000001");
+    // Also from the list itself.
+    d.press("All threads", json!({}));
+    assert!(d.side().is_none());
+    d.press("What to do with Fix the login page", json!({}));
+    d.press("Pin", json!({}));
+    let pinned = d.w.t3.done.last().unwrap();
+    assert!(pinned["type"] == "thread.pin" && pinned["threadId"] == THREAD, "{pinned}");
+    d.press("Settle Fix the login page", json!({}));
+    assert!(d.w.t3.threads[THREAD].settled);
 }

@@ -49,7 +49,7 @@ pub fn hogs() -> Vec<(f64, Vec<u8>)> {
 pub fn page(map: &Value, width: i32, fonts: &mut Fonts, tile: Option<&[u8]>) -> Scene {
     let (node, state): (Node, _) = (fos_json::from_value(map.clone()).unwrap(), State::default());
     loop {
-        let scene = layout_scrolled(&node, width, fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+        let scene = layout_scrolled(&node, (width, 0), fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
         let mut came = false;
         while let Some(id) = tile.and_then(|_| fonts.maps().wanted()) {
             fonts.maps().put(id, tile);

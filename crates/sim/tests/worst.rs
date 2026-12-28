@@ -126,7 +126,7 @@ fn maps_only_take_so_much_memory() {
             for scroll in [0, 1500] {
                 loop {
                     let boxes = BTreeMap::from([(0, (scroll, scroll))]);
-                    let scene = layout_scrolled(&node, 1900, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &boxes);
+                    let scene = layout_scrolled(&node, (1900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &boxes);
                     let before = asked;
                     while let Some(id) = fonts.maps().wanted() {
                         fonts.maps().put(id, Some(tile));
@@ -158,7 +158,7 @@ fn maps_only_take_so_much_memory() {
         let mut came = 0;
         for step in 0..60 {
             let node: Node = fos_json::from_value(json!({"type": "map", "height": 900, "center": [i * 5, step], "zoom": 14})).unwrap();
-            layout_scrolled(&node, 900, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+            layout_scrolled(&node, (900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
             while let Some(id) = fonts.maps().wanted() {
                 fonts.maps().put(id, Some(&tile));
                 came += 1;

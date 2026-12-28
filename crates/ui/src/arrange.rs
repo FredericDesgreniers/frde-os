@@ -201,6 +201,23 @@ impl<'a> Item<'a> {
     pub fn new(kind: Kind<'a>, place: Place) -> Item<'a> {
         Item { kind, place, card: false, needs: None }
     }
+    /// Takes what is at the side of this page out of it.
+    pub fn take_side(&mut self) -> Option<Item<'a>> {
+        let Kind::Frame(_, kids) = &mut self.kind else { return None };
+        let there = matches!(kids.first(), Some(Item { kind: Kind::Frame(s, _), .. }) if s.side);
+        there.then(|| kids.remove(0))
+    }
+    pub fn across(&self, usual: i32) -> i32 {
+        px(self.place.width).unwrap_or(usual)
+    }
+    /// A box of this height, in which the rest scrolls.
+    pub fn made_high(mut self, h: i32) -> Item<'a> {
+        if let Kind::Frame(f, _) = &mut self.kind {
+            f.to_mut().scroll = Some(0);
+        }
+        self.place.height = Some(Size::Px(h));
+        self
+    }
     pub fn is_empty_box(&self) -> bool {
         matches!(&self.kind, Kind::Frame(_, kids) if kids.is_empty())
     }
@@ -964,6 +981,16 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// There is no room for this. Its cards still count, because they are known by their number.
+    pub(crate) fn leave_out(&mut self, item: &Item<'a>) {
+        if item.card {
+            self.scene.card(Rect::default());
+        }
+        if let Kind::Frame(_, kids) = &item.kind {
+            kids.iter().for_each(|k| self.leave_out(k));
+        }
+    }
+
     fn skip(&mut self, p: &Part<'a>, r: Rect) {
         self.unseen(&p.item.kind, r);
         if p.item.card {
@@ -1073,7 +1100,7 @@ impl<'a> Ctx<'a> {
                 let size = icon_size(i).min(r.w);
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
                     let rect = Rect::new(r.x, r.y, size, size);
-                    self.scene.ops.push(Op::Icon { rect, name, color });
+                    self.scene.ops.push(if i.spin { Op::Spin { rect, name, color, turn: 0 } } else { Op::Icon { rect, name, color } });
                     self.say(rect, name, What::Icon);
                 }
             }
@@ -1246,6 +1273,38 @@ mod tests {
         assert_eq!(red(&show(bars, 400)), [Rect::new(0, 40, 10, 60), Rect::new(10, 0, 10, 100)]);
     }
 
+    /// The side is there when there is room for it, and then scrolls by itself. Cards keep their number either way.
+    #[test]
+    fn a_side_only_where_it_fits() {
+        use crate::layout::SIDE_GAP;
+        let press = |label: &str| json!({"type": "box", "height": 40, "action": {"do": label}, "label": label});
+        let page = node(json!({"type": "box", "children": [
+            {"type": "box", "side": true, "width": 9999, "children": [{"type": "card", "children": [press("a"), press("b"), press("c")]}]},
+            {"type": "card", "children": [press("main")]}, {"type": "box", "side": true, "children": [press("not the first")]}]}));
+        let at = |w: i32| layout_scrolled(&page, (w, 100), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::new());
+        let (wide, narrow) = (at(1200), at(899));
+        assert_eq!((wide.side, narrow.side), (Some(400 + SIDE_GAP / 2), None));
+        assert_eq!((wide.hits.len(), narrow.hits.len()), (5, 2));
+        let shown = |s: &Scene| s.cards().map(|r| !r.is_empty()).collect::<Vec<_>>();
+        assert_eq!((shown(&wide), shown(&narrow)), (vec![true, true], vec![false, true]));
+        // The page isn't higher because of it, and it goes on below what shows.
+        assert_eq!(wide.height, narrow.height);
+        assert!(wide.scrolls[0].most.1 > 0 && wide.scrolls[0].rect.h == 100);
+        assert!(wide.hits[3..].iter().all(|h| h.rect.x >= 400 + SIDE_GAP && h.rect.x + h.rect.w <= 1200), "{:?}", wide.hits);
+        let inside = json!({"type": "box", "children": [{"type": "box", "side": true, "children": [{"type": "box", "scroll": true, "children": []}]}]});
+        assert!(fos_json::from_value::<Node>(inside).unwrap().validate(&mut |_| Ok(())).is_err());
+    }
+
+    /// Only what turns is drawn again, and only where it can be seen.
+    #[test]
+    fn what_turns_says_where() {
+        let sun = |spin: bool| json!({"type": "icon", "name": "sun", "size": 20, "spin": spin});
+        let mut s = show(json!({"type": "box", "gap": 0, "children": [sun(true), sun(false), {"type": "box", "scroll": true, "height": 30, "gap": 0, "children": [sun(true), sun(true), sun(true)]}]}), 300);
+        assert_eq!(s.spin(1), [Rect::new(0, 0, 20, 20), Rect::new(0, 40, 20, 20), Rect::new(0, 60, 20, 10)]);
+        assert_eq!(s.spin(1), []);
+        assert_eq!(s.spin(2).len(), 3);
+    }
+
     /// What is cut can't be pressed where it can't be seen.
     #[test]
     fn nothing_hidden_can_be_pressed() {
@@ -1261,7 +1320,7 @@ mod tests {
         // With room, there is nothing to scroll.
         assert_eq!(show(week.clone(), 800).scrolls[0].most, (0, 0));
         let n = node(week);
-        let at = |x: i32| layout_scrolled(&n, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (x, 0))]));
+        let at = |x: i32| layout_scrolled(&n, (300, 0), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (x, 0))]));
         let days = |x| at(x).hits.iter().map(|h| (h.rect.x, h.rect.w)).collect::<Vec<_>>();
         assert_eq!((at(0).scrolls[0].most, days(0)[..3].to_vec()), ((200, 0), vec![(0, 100), (100, 100), (200, 100)]));
         // The ones that can't be seen are still there to go to, by where they are.
@@ -1393,7 +1452,7 @@ mod tests {
         assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefhijaftergOne that is much too long for its line, and then says more");
         assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
         // Scrolled, it's drawn elsewhere, and still in the same place.
-        let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
+        let far = layout_scrolled(&page, (300, 0), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
         assert_eq!(on(&far), on(&s));
         let place = |s: &Scene| s.says.iter().map(|s| s.at).collect::<Vec<_>>();
         assert_eq!(place(&far), place(&s));

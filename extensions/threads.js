@@ -382,6 +382,7 @@ const muted = (s, o) => text(s, {size: 13, color: "muted", ...o});
 const col = (children, o) => ({type: "box", gap: 12, ...o, children});
 const row = (children, o) => ({type: "box", flow: "row", gap: 10, align: "center", ...o, children});
 const icon = (name, color, size) => ({type: "icon", name, size: size || 16, color: color || "muted"});
+const works = size => ({...icon("refresh-cw", "blue", size), spin: true});
 const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || topic()}`, action: act(f)});
 // What a thing to press is about, so that a press counts also if the page grows meanwhile.
 const topic = () => page === "new" ? state.project : state.on ? state.on.id : "";
@@ -442,8 +443,8 @@ function lookIn(id, by) {
 function threadRow(t, named) {
   const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), says = under(t);
   const asks = t.state === "asks", about = [p && p.title, t.branch, t.with].filter(x => x).join(", ");
-  return row([
-    icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
+  return withMenu(t, row([
+    t.state === "works" ? works(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
     col([
       text(t.title || "Untitled", {bold: !!t.unread || asks, lines: 1}),
       row([
@@ -453,7 +454,31 @@ function threadRow(t, named) {
     ], {gap: 1, width: "fill"}),
     t.pinned && icon("pin", "muted", 14),
     muted(ago(t.at))
-  ], {pad: [10, 12], radius: 10, key: `open ${t.id}`, action: act(() => lookIn(t.id))});
+  ], {gap: 10, pad: [10, 12], radius: 10, width: "fill", key: `open ${t.id}`, action: act(() => lookIn(t.id))}));
+}
+// What can be done with a thread without opening it, wherever it's listed.
+function withMenu(t, line, look) {
+  const name = `row ${t.id}`, on = menu === name, of = t.title || "Untitled", busy = t.state === "works" || t.state === "asks";
+  const small = {pad: 7};
+  return col([
+    row([line,
+      !busy && !on && sign(t.settled ? "undo-2" : "check", `${t.settled ? "Reopen" : "Settle"} ${of}`, () => { tell(t.id, t.settled ? "unsettle" : "settle", {}) }, {...small, key: `settle ${t.id}`}),
+      sign(on ? "x" : "ellipsis", on ? `Close what to do with ${of}` : `What to do with ${of}`, () => { menu = on ? "" : name }, {...small, key: `menu ${t.id}`})
+    ], {gap: 0, radius: 10, pad: [0, 4, 0, 0], ...look}),
+    on && {...chips(doings(t.id, t, () => { menu = "" })), pad: [4, 8, 10, 8]}
+  ], {gap: 4});
+}
+function asleep(t) { return !!t.snoozed && t.snoozed > now() && t.state !== "asks" }
+function doings(id, t, after) {
+  const does = (label, verb, body, look, then) => ({...chip(label, false, () => { tell(id, verb, body); (then || (() => { menu = "" }))() }, look), key: `${label} ${id}`});
+  const later = (label, hours) => does(label, "snooze", {until: new Date(now() + hours * 60 * MINUTE).toISOString()}, "moon", after);
+  return [
+    does(t.settled ? "Reopen" : "Settle", t.settled ? "unsettle" : "settle", {}, "circle-check"),
+    does(t.pinned ? "Unpin" : "Pin", t.pinned ? "unpin" : "pin", {}, "pin"),
+    ...(asleep(t) ? [does("Wake it up", "unsnooze", {}, "sun")] : [later("Snooze an hour", 1), later("A day", 24), later("A week", 168)]),
+    does("Mark unread", "mark-unread", {}, "mail", after),
+    does("Archive", "archive", {}, "archive")
+  ];
 }
 function rows(all, named) { return col(all.map(t => threadRow(t, named)), {gap: 0, pad: [4, 4], radius: 16, fill: "card", border: "edge"}) }
 function section(title, all, side, named) {
@@ -492,17 +517,52 @@ function byHandCard() {
   ], {gap: 14})] : [];
 }
 
-function listPage() {
-  if (state.problem === "pair") return pairing();
+// First what waits for the person or is done, and last what goes on without them.
+function sorted() {
   const all = Object.values(state.threads).sort((a, b) => b.at - a.at);
-  const asleep = t => t.snoozed && t.snoozed > now() && t.state !== "asks";
   const active = all.filter(t => !t.settled && !asleep(t));
   const needs = active.filter(t => t.state === "asks" || (t.unread && t.state !== "works"));
   const first = t => t.state === "asks" ? 0 : t.state === "failed" ? 1 : 2;
   needs.sort((a, b) => first(a) - first(b) || b.at - a.at);
-  const works = active.filter(t => t.state === "works" && !needs.includes(t));
-  const pins = active.filter(t => t.pinned && !needs.includes(t) && !works.includes(t));
-  const others = active.filter(t => !needs.includes(t) && !works.includes(t) && !pins.includes(t));
+  const busy = active.filter(t => t.state === "works" && !needs.includes(t));
+  const pins = active.filter(t => t.pinned && !needs.includes(t) && !busy.includes(t));
+  const others = active.filter(t => !needs.includes(t) && !busy.includes(t) && !pins.includes(t));
+  return {active, needs, busy, pins, others, done: all.filter(t => t.settled || asleep(t))};
+}
+// The list beside a thread, where there is room for it.
+function sideRow(t) {
+  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), says = under(t);
+  return withMenu(t, row([
+    t.state === "works" ? works(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
+    col([
+      text(t.title || "Untitled", {size: 13, bold: here || !!t.unread || t.state === "asks", lines: 1}),
+      text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
+    ], {gap: 0, width: "fill"})
+  ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
+}
+function side() {
+  const {needs, busy, pins, others, done} = sorted(), first = [...needs, ...pins, ...others];
+  return col([
+    row([
+      row([text("Threads", {size: 18, bold: true})], {width: "fill", radius: 10, key: "all threads", action: act(back)}),
+      sign("plus", "New thread", () => compose((state.on && state.threads[state.on.id] || {}).project || ""), {key: "new beside"})
+    ], {gap: 4, pad: [0, 4, 4, 8]}),
+    first.length === 0 && muted("Nothing needs you.", {pad: [4, 8]}),
+    ...first.slice(0, 60).map(sideRow),
+    first.length > 60 && text(`${first.length - 60} more`, {size: 13, color: "muted", pad: [6, 8], key: "more beside", action: act(back)}),
+    done.length > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
+    ...(settled ? done.slice(0, 40).map(sideRow) : []),
+    busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "muted", pad: [10, 8, 4, 8]}),
+    ...busy.map(sideRow)
+  ], {side: true, width: 288, gap: 2, pad: [0, 8, 96, 0]});
+}
+function beside(main) {
+  if (state.problem === "pair") return main;
+  return Array.isArray(main) ? {type: "box", gap: 16, children: [side(), ...main]} : {...main, children: [side(), ...main.children]};
+}
+function listPage() {
+  if (state.problem === "pair") return pairing();
+  const {active, needs, busy, pins, others, done} = sorted();
   const groups = [];
   for (const t of others) {
     const g = groups.find(g => g.id === t.project);
@@ -510,19 +570,20 @@ function listPage() {
   }
   const away = state.machines.filter(m => !m.there);
   const name = id => { const p = project(id); return p ? p.title + (state.machines.length > 1 ? ` on ${p.machine}` : "") : "Other threads" };
-  const done = all.filter(t => t.settled || asleep(t));
   return [
-    head("Threads", state.cursor ? [needs.length && `${needs.length} for you`, works.length && `${works.length} working`].filter(x => x).join(", ") || "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
+    head("Threads", state.cursor ? [needs.length && `${needs.length} for you`, busy.length && `${busy.length} working`].filter(x => x).join(", ") || "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
     ...away.map(m => row([icon("wifi", "warn"), text(`${m.name} isn't reachable: ${m.why}. This is how it was.`, {color: "warn", width: "fill"})])),
     state.problem && row([icon("wifi", "warn"), text(`T3 Code can't be asked now: ${state.problem}`, {color: "warn", width: "fill"})]),
     ...failed(),
     row([{type: "input", name: "words", placeholder: "Search all conversations", width: "fill"}, button("Search", f => { if (f.words.trim()) search(f.words.trim()) })]),
-    section("For you", needs, null, true), section("Working", works, null, true), section("Pinned", pins, null, true),
+    section("For you", needs, null, true), section("Pinned", pins, null, true),
     ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id), false, g.id))),
     state.cursor !== "" && active.length === 0 && muted("No open threads. Start one, and an agent gets to work."),
-    state.cursor !== "" && row([done.length > 0 && button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled }), button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
-    ...byHandCard(),
-    settled && done.length > 0 && rows(done, true)
+    done.length > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
+    settled && done.length > 0 && rows(done, true),
+    section("Working", busy, null, true),
+    row([button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
+    ...byHandCard()
   ];
 }
 
@@ -803,7 +864,7 @@ function shown(i) {
   }
   // In a turn that is over, nothing goes on any more.
   if (i.k === "todo") return card(i.steps.map(s => row([
-    icon(s.state === "done" ? "circle-check" : s.state === "runs" && !i.over ? "refresh-cw" : "square", s.state === "done" ? "good" : s.state === "runs" && !i.over ? "blue" : "muted", 14),
+    s.state === "runs" && !i.over ? works(14) : icon(s.state === "done" ? "circle-check" : "square", s.state === "done" ? "good" : "muted", 14),
     text(s.text, {size: 13, width: "fill", ...(s.state === "done" ? {color: "muted"} : {})})
   ], {gap: 8, align: "start"})), {gap: 6});
   if (i.k === "ask") return asked(i);
@@ -851,7 +912,7 @@ function threadPage() {
       return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
-    going && !o.items.some(i => i.k === "ask" && i.open) && row([icon("refresh-cw", "blue", 14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
+    going && !o.items.some(i => i.k === "ask" && i.open) && row([works(14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
     h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
@@ -885,7 +946,7 @@ function composer(o, h, title, inside, going) {
     // Its title is far up by now.
     row([
       sign("chevron-left", "All threads", back),
-      going && row([icon(asks ? "circle-help" : "refresh-cw", asks ? "warn" : "blue", 14)], {width: "fit", label: asks ? "Waits for you" : "Working"}),
+      going && row([asks ? icon("circle-help", "warn", 14) : works(14)], {width: "fit", label: asks ? "Waits for you" : "Working"}),
       text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
       asks && going && small("Stop", () => tell(id, "stop", {})),
       sign("terminal", "Terminal", () => openShell("term-1")), sign("file-text", "What changed", () => changes("")), sign("ellipsis", "More", () => { menu = menu === "more" ? "" : "more" })
@@ -910,17 +971,12 @@ function rewind(o, files) {
 }
 function plan(id, h) { tell(id, "plan", {on: !h.plan}); h.plan = !h.plan }
 function moreCard(id, h, title, inside) {
-  const later = (label, hours) => chip(label, false, () => { tell(id, "snooze", {until: new Date(now() + hours * 60 * MINUTE).toISOString()}); back() }, "moon");
   return card([
     muted([inside, h.folder].filter(x => x).join("\n")),
     chips([
-      chip(h.settled ? "Reopen" : "Settle", false, () => tell(id, h.settled ? "unsettle" : "settle", {}), "circle-check"),
-      chip(h.pinned ? "Unpin" : "Pin", false, () => tell(id, h.pinned ? "unpin" : "pin", {}), "pin"),
-      chip("Mark unread", false, () => { tell(id, "mark-unread", {}); back() }, "mail"),
-      chip("Archive", false, () => tell(id, "archive", {}), "archive"),
+      ...doings(id, {...(state.threads[id] || {}), settled: h.settled, pinned: h.pinned}, back),
       chip("Delete", false, () => { menu = "delete" }, "trash-2"),
       chip("New title", false, () => { tell(id, "retitle", {}); menu = "" }, "sparkles"),
-      later("Snooze an hour", 1), later("A day", 24), later("A week", 168),
       chip("Plan first", h.plan, () => plan(id, h), "list")
     ]),
     row([{type: "input", name: "words", placeholder: "Find in this thread", width: "fill"}, button("Find", f => { if (f.words.trim()) seek(f.words.trim()) })]),
@@ -997,7 +1053,7 @@ function terminalPage() {
       ], {gap: 12, fill: "raised"}),
       row([
         sign("chevron-left", "Back to the thread", () => { page = "thread"; menu = ""; state.shell = null; follow() }),
-        a.busy && row([icon("refresh-cw", "blue", 14)], {width: "fit", label: "Working"}),
+        a.busy && row([works(14)], {width: "fit", label: "Working"}),
         {type: "box", flow: "wrap", gap: 6, width: "fill", children: (all.length ? all : [{name: s.name, label: a.label}]).map(t => chip(called(t), t.name === s.name, () => { if (t.name !== s.name) openShell(t.name) }, "", true))},
         sign("plus", "Another terminal", () => openShell(`term-${free}`))
       ], {gap: 6}),
@@ -1181,13 +1237,13 @@ function calls(got, now) {
 
 function view() {
   if (page === "list" || (!state.on && ["thread", "past", "changes", "terminal"].includes(page))) return listPage();
-  if (page === "new") return newPage();
-  if (page === "found") return extra && extra.within && state.on ? withinPage(extra) : foundPage();
-  if (page === "terminal" && state.shell && state.on) return terminalPage();
-  if (page === "add") return addPage();
-  if (page === "past") return pastPage();
-  if (page === "changes") return changesPage();
-  return threadPage();
+  if (page === "new") return beside(newPage());
+  if (page === "found") return beside(extra && extra.within && state.on ? withinPage(extra) : foundPage());
+  if (page === "terminal" && state.shell && state.on) return beside(terminalPage());
+  if (page === "add") return beside(addPage());
+  if (page === "past") return beside(pastPage());
+  if (page === "changes") return beside(changesPage());
+  return beside(threadPage());
 }
 
 // ---- What the agent and other apps can ask

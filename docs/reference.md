@@ -361,6 +361,10 @@ will be familiar.
 - **The last child of that box can be its `foot`**, with `"foot": true`. It stays in sight at the bottom while
   the page scrolls behind it, unless it's higher than two thirds of what shows. Its main button goes to the end, and so does a round button
   above it that comes when someone reads further up. What the agent says shows above it too, so nothing moves.
+- **The first child of that box can be its `side`**, with `"side": true`, such as a list of what there is to go to.
+  It stays in sight at the left, scrolls by itself, and is 280 pixels wide unless it has a `width` from 200 to 400. The page then takes the
+  whole screen. Narrower than 900 pixels, the side isn't there, so nothing may only be in it.
+- **An `icon` with `"spin": true` turns** once every 1.2 seconds, for something that goes on right now. For someone who asked their computer for less movement, it stands still.
 - **A press counts only if nothing around it changed meanwhile**, but for numbers, because an app's button
   may be for something else by then. With a `key` next to its `action`, an app says that it always does the same,
   and then a press counts whatever else moves.

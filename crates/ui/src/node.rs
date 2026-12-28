@@ -19,6 +19,8 @@ const MAX_SIDE: i32 = 4000;
 /// How wide a page gets on a large screen, and how wide one can ask to be.
 const PAGE: i32 = 1080;
 const WIDEST: i32 = 2000;
+/// A page this wide has room for something at its side.
+const BESIDE: i32 = 900;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
@@ -394,6 +396,16 @@ impl Node {
         }
     }
 
+    /// Whether a page made of this has something at its side, with room for that in this width. Then it takes all of the width.
+    pub fn beside(&self, width: i32) -> bool {
+        let children = match self {
+            Node::Frame(f) if f.flow == crate::prim::Flow::Column && !f.is_grid() => &f.children,
+            Node::Column { children } => children,
+            _ => return false,
+        };
+        width >= BESIDE && matches!(children.first(), Some(Node::Frame(s)) if s.side)
+    }
+
     fn wants(&self) -> i32 {
         match self {
             Node::Column { children } => children.iter().map(Node::wants).max().unwrap_or(0),
@@ -477,11 +489,12 @@ impl Node {
             Node::Frame(f) => {
                 unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
                 let mut scrolls = 0;
-                if f.scroll.is_some() {
-                    self.walk(&mut |n| scrolls += matches!(n, Node::Frame(f) if f.scroll.is_some()) as usize);
+                // What is at the side of a page scrolls too.
+                if f.scroll.is_some() || f.side {
+                    self.walk(&mut |n| scrolls += matches!(n, Node::Frame(f) if f.scroll.is_some() || f.side) as usize);
                 }
                 if scrolls > 1 {
-                    return err("a box with `scroll` can't be inside another one: leave it out of one of them".into());
+                    return err("a box with `scroll` or `side` can't be inside another one: leave it out of one of them".into());
                 }
                 f.fill.0.iter().chain([&f.border, &f.color]).try_for_each(|c| color("a box", c))?;
                 if !f.action.is_null() {
