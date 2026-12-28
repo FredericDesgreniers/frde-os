@@ -741,7 +741,7 @@ test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything
 [[rule]]
 rule = "An app from before there were primitives still opens"
 file = "crates/app/src/lib.rs"
-code = "read(&Node::as_before(&tree)).map_err(|_: String| why)"
+code = "read(&Node::as_before(tree)).map_err(|_: String| why)"
 without = "Err(why)"
 test = "crates/app/tests/language.rs an_old_app_still_opens"
 
