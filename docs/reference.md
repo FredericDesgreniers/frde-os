@@ -25,8 +25,8 @@ don't wait for the network. What changes something does: it's done once the mach
 - If the connection breaks, the page says so after 3 seconds and tries again. What you did meanwhile is
   kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
 - A machine that comes back as another version makes the page load itself again.
-- At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. If 64 MB
-  waits for a machine's wire that nobody reads, everyone starts from the state again.
+- At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
+  the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
 - Browsers only let a page use the clipboard with HTTPS, so without it, what you copy stays in the machine.
 - The first start builds the page, which takes a minute or so. `./os build` does that too.
 

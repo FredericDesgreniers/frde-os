@@ -241,19 +241,24 @@ function wait(later = 0) {
  * @param {string} address
  */
 function follow(address) {
-  let socket, heard = 0, answered = false;
-  // As when the machine moves to another tab: ask to join, and say what got lost.
-  const join = () => send("note", new TextEncoder().encode('{"here":{"tab":null}}'));
+  let socket, heard = 0;
+  const join = () => send({ rejoin: null });
   function connect() {
     const mine = socket = new WebSocket(address);
-    [heard, answered] = [performance.now(), false];
+    // A long note comes in parts. The last one ends with a new line.
+    let parts = [];
+    heard = performance.now();
     mine.onopen = () => mine === socket && join();
     mine.onmessage = ({ data }) => {
       if (mine !== socket) return;
       // It came back as another version, and the page has to be from that too.
       if (data === "old") return postMessage({ old: true });
-      [heard, answered] = [performance.now(), true];
-      send("note", new TextEncoder().encode(data));
+      heard = performance.now();
+      parts.push(data);
+      if (!data.endsWith("\n")) return;
+      const note = parts.join("");
+      parts = [];
+      send("note", new TextEncoder().encode(note));
     };
     mine.onclose = () => {
       if (mine !== socket) return;
@@ -265,9 +270,9 @@ function follow(address) {
     stuck: false,
     say: (note) => socket.readyState === 1 && socket.send(note),
   };
-  // A connection can be dead without saying so, such as after a phone slept. The first answer has everything in it, and can take long.
+  // A connection can be dead without saying so, such as after a phone slept. One that is only slow brings a part now and then.
   setInterval(() => {
-    if (!link.stuck || socket.readyState > 1 || performance.now() - heard < (answered ? 5000 : 30_000)) return;
+    if (!link.stuck || socket.readyState > 1 || performance.now() - heard < 10_000) return;
     const old = socket;
     connect();
     old.close();

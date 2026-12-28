@@ -125,6 +125,7 @@ uses = [
 ]
 attacks = [
     "xtask/src/main.rs web::junk_from_visitors_is_harmless",
+    "xtask/src/main.rs relay::browsers_only_get_and_say_their_own",
     "xtask/src/main.rs t3::tests::servers_that_give_it_away",
     "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
 ]

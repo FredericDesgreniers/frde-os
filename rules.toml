@@ -467,7 +467,7 @@ test = "crates/sim/tests/tabs.rs a_machine_without_a_disk_stays"
 
 [[rule]]
 rule = "What another tab may ask of the past is limited"
-file = "crates/link/src/distant.rs"
+file = "crates/link/src/past.rs"
 code = "(*most).min(100)"
 without = "*most"
 test = "crates/sim/tests/tabs.rs a_search_from_a_tab_is_limited"
@@ -505,8 +505,8 @@ test = "crates/sim/tests/link.rs nobody_speaks_for_another"
 [[rule]]
 rule = "A note that is too long is never kept"
 file = "crates/link/src/wire.rs"
-code = "self.long |= text.len() > room;"
-without = ""
+code = "&text[..text.len().min(room)]"
+without = "text"
 test = "crates/sim/tests/link.rs hostile_screens"
 
 [[rule]]
@@ -515,6 +515,13 @@ file = "crates/link/src/wire.rs"
 code = "self.out.len() > MOST_WAITING"
 without = "false"
 test = "crates/sim/tests/link.rs a_wire_that_nobody_reads"
+
+[[rule]]
+rule = "Not everyone gets the whole state at once"
+file = "crates/link/src/wire.rs"
+code = "self.out.len() < BUSY"
+without = "true"
+test = "crates/sim/tests/link.rs a_full_house_with_much_data_gets_in"
 
 # What is on the screen
 

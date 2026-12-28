@@ -7,9 +7,9 @@
 //! gone. To the machine, that is a power cut.
 //!
 //! A tab can also show a machine on another computer. It then follows that one, and never has the disk.
-use crate::{sites, surface::Surface, Event, Machine, Step};
+use crate::{distant::Distant, sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, State};
-use fos_link::{Distant, Note, Wanted};
+use fos_link::{Note, Wanted};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
 use std::collections::BTreeMap;
@@ -277,6 +277,7 @@ impl<D: BlockDevice> Tab<D> {
         };
         let Some(event) = f.surface.streets(event, body) else { return Ok(()) };
         match event {
+            Event::Rejoin => f.lose(),
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::Note => {
                 if let Ok(note) = fos_json::from_slice(body) {

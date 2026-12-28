@@ -12,12 +12,12 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
-mod distant;
 mod host;
+mod past;
 mod wire;
 
-pub use distant::{About, Answer, Distant};
 pub use host::{carry_out, Host};
+pub use past::{About, Answer};
 pub use wire::{clean, close, say, Door, Line, Lines, MOST, START};
 
 use alloc::{boxed::Box, string::String, vec::Vec};

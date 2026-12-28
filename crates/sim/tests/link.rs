@@ -35,7 +35,11 @@ struct World {
 
 impl World {
     fn new(seed: u64) -> World {
-        let disk = Runtime::format(SimDisk::new(2050, seed), 1).unwrap();
+        World::with(2050, seed)
+    }
+    /// With this many blocks on its disk.
+    fn with(blocks: u64, seed: u64) -> World {
+        let disk = Runtime::format(SimDisk::new(blocks, seed), 1).unwrap();
         let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
         let mut w = World { rt: Some(rt), door: Door::new(0, true), screens: BTreeMap::new(), there: VecDeque::new(), back: Lines::new(64 << 20), last: 0, up: 0, rng: Rng::new(seed), most: 1 << 20, started: false };
@@ -56,7 +60,7 @@ impl World {
         let s = self.screens.get_mut(name).unwrap();
         (s.who, s.inbox) = (Some(self.last), VecDeque::new());
         // As the page does when its connection opens.
-        s.tab.event(NOW + self.up, Event::Note, br#"{"here":{"tab":null}}"#).unwrap();
+        s.tab.event(NOW + self.up, Event::Rejoin, b"").unwrap();
     }
     /// Its connection ends. The machine hears of it, unless it's `dead` without a word.
     fn cut(&mut self, name: &str, dead: bool) {
@@ -64,7 +68,7 @@ impl World {
         if let (Some(who), false) = (s.who.take(), dead) {
             self.there.extend(close(who));
         }
-        s.tab.event(NOW + self.up, Event::Note, br#"{"here":{"tab":null}}"#).unwrap();
+        s.tab.event(NOW + self.up, Event::Rejoin, b"").unwrap();
     }
     fn power_cut(&mut self) {
         let mut disk = self.rt.take().unwrap().into_device();
@@ -84,7 +88,7 @@ impl World {
     fn machine(&mut self) {
         let (now, rt) = (NOW + self.up, self.rt.as_mut().unwrap());
         let n = (self.there.len() as u64).min(1 + self.rng.below(self.most)) as usize;
-        let came: Vec<u8> = self.there.drain(..n).collect();
+        let came: Vec<u8> = if self.door.listens() { self.there.drain(..n).collect() } else { vec![] };
         self.door.hear(rt, now, &came).unwrap();
         for start in rt.pump(now).unwrap() {
             rt.effect_done(now, start.id, EffectResult::Failed("not here".into())).unwrap();
@@ -231,6 +235,26 @@ fn the_state_is_asked_for_once() {
     assert_eq!(hellos, 1);
 }
 
+/// Everyone comes back at once after a restart, and all their states together are more than can wait.
+#[test]
+fn a_full_house_with_much_data_gets_in() {
+    let mut w = World::with(1 << 16, 1);
+    let rt = w.rt.as_mut().unwrap();
+    for n in 0..200 {
+        let write = fos_json::json!({"do": "file.write", "path": format!("f{n}"), "content": format!("{n}\"").repeat(32_000 / (n.to_string().len() + 1))});
+        rt.submit(NOW, Actor::User, fos_json::from_value(write).unwrap()).unwrap();
+    }
+    let size = fos_json::to_string(rt.state()).len();
+    assert!(size * 15 > 70 << 20, "only {size} bytes each");
+    for n in 0..15 {
+        w.open(&format!("s{n}"), None);
+    }
+    (w.most, w.last) = (8 << 20, 1000);
+    w.run(100);
+    let got: Vec<_> = w.screens.values().map(|s| (s.who, s.tab.state().map(|s| s.files.len()))).collect();
+    assert!(got.iter().all(|(who, files)| who.is_some() && *files == Some(w.state().files.len())), "someone was sent away: {got:?}");
+}
+
 /// Connections break and the machine loses power, also halfway through a note. What was
 /// confirmed stays, and in the end everyone agrees.
 fn chaos(seeds: std::ops::Range<u64>) {
@@ -352,7 +376,8 @@ fn hostile_screens() {
     assert_eq!(w.state(), &before);
     // The one that said too much is sent away, whatever it was.
     let mut long = Lines::new(10);
-    long.read(b"7 12345");
+    long.read(&[&b"7 12345"[..], &[b'x'; 5000]].concat());
+    assert!(long.kept() < 30, "it keeps {} bytes", long.kept());
     assert_eq!(long.read(&[&[b'x'; 50][..], b"\n8 fine\n"].concat()), [Line::TooLong(7), Line::Said(8, b"fine".to_vec())]);
     // The others noticed nothing.
     w.ask("b", "/write two 2");
@@ -396,9 +421,15 @@ fn a_wire_that_nobody_reads() {
     assert!(waiting.len() < 65 << 20, "{} bytes", waiting.len());
     // Whoever reads on hears that everything starts again.
     assert!(waiting.starts_with(START));
+    w.door.hear(w.rt.as_mut().unwrap(), NOW, b"").unwrap();
     let crowd: Vec<u8> = (100..300).flat_map(|n| say(n, hello(&format!("c{n}")).as_bytes())).collect();
     w.door.hear(w.rt.as_mut().unwrap(), NOW, &crowd).unwrap();
-    let out = Lines::new(64 << 20).read(&w.door.send(usize::MAX));
+    let (mut lines, mut out) = (Lines::new(64 << 20), vec![]);
+    while !w.door.listens() {
+        out.extend(lines.read(&w.door.send(usize::MAX)));
+        w.door.hear(w.rt.as_mut().unwrap(), NOW, b"").unwrap();
+    }
+    out.extend(lines.read(&w.door.send(usize::MAX)));
     assert_eq!(out.iter().filter(|l| matches!(l, Line::Gone(_))).count(), 200 - 64);
     assert_eq!(w.state().screens.len(), 16);
 }

@@ -7,6 +7,7 @@
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, and answers from the internet.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod distant;
 mod sites;
 mod surface;
 mod tabs;
@@ -75,6 +76,8 @@ pub enum Event {
     Seen(bool),
     /// Another tab says something. It comes separately, like a body.
     Note,
+    /// The way to a machine on another computer is new, or broke. Whatever was on it may be lost.
+    Rejoin,
     /// A tab that had joined was closed.
     Gone(String),
     /// The visitor signed in to Google, and this proves it for so many seconds.

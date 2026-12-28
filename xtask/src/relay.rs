@@ -19,6 +19,8 @@ use std::{
 const MOST_FROM_MACHINE: usize = 64 << 20;
 /// What can wait for a browser that is too slow. After that it has to join again.
 const MOST_WAITING: usize = 96 << 20;
+/// The most in one message, so that a slow browser notices that something comes.
+const PART: usize = 32 << 10;
 
 struct Browser {
     socket: TcpStream,
@@ -106,8 +108,9 @@ impl Relay {
             t.spawn(|| {
                 let mut to = s;
                 for note in notes {
+                    let sent = parts(&note).try_for_each(|p| to.write_all(&web::text(&p)));
                     waiting.fetch_sub(note.len(), SeqCst);
-                    if to.write_all(&web::text(&note)).is_err() {
+                    if sent.is_err() {
                         break;
                     }
                 }
@@ -127,6 +130,27 @@ impl Relay {
 
     fn tell(&self, line: &[u8]) -> std::io::Result<()> {
         self.wire.lock().unwrap().write_all(line)
+    }
+}
+
+/// A note as messages. The last one ends with a new line, which is never in a note.
+fn parts(note: &str) -> impl Iterator<Item = String> + '_ {
+    let mut rest = Some(note);
+    std::iter::from_fn(move || {
+        let all = rest?;
+        let (part, more) = all.split_at(all.floor_char_boundary(PART));
+        rest = Some(more).filter(|m| !m.is_empty());
+        Some(if rest.is_some() { part.into() } else { format!("{part}\n") })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_note_comes_in_parts() {
+    for note in ["".to_string(), "a".into(), "a".repeat(PART), "a".repeat(PART + 1), format!("a{}", "\u{20ac}".repeat(PART))] {
+        let all: Vec<String> = parts(&note).collect();
+        assert_eq!(all.concat(), format!("{note}\n"));
+        assert!(all.iter().all(|p| p.len() <= PART + 1) && all.iter().filter(|p| p.ends_with('\n')).count() == 1);
     }
 }
 
@@ -178,11 +202,14 @@ fn browsers_only_get_and_say_their_own() {
     let b_is = line().split(' ').next().unwrap().to_string();
     assert_ne!(a_is, b_is);
     (&machine).write_all(format!("{a_is} for a\n{b_is} for b\n99 for nobody\n").as_bytes()).unwrap();
-    assert_eq!((get(&a), get(&b)), (Some("for a".into()), Some("for b".into())));
+    assert_eq!((get(&a), get(&b)), (Some("for a\n".into()), Some("for b\n".into())));
     // Someone who speaks for another is sent away, and the machine only hears that.
     send(&a, &format!("x\n{b_is} y"));
     assert_eq!((line(), get(&a)), (format!("{a_is}\n"), None));
     // A machine that starts again knows nobody.
+    (&machine).write_all(format!("{b_is} the last\n").as_bytes()).unwrap();
+    assert_eq!(get(&b), Some("the last\n".into()));
     (&machine).write_all(format!("{b_is} half a no\nstart\n").as_bytes()).unwrap();
-    assert_eq!((get(&b), get(&b)), (Some("half a no".into()), None));
+    while get(&b).is_some() {}
+    assert!(relay.there.lock().unwrap().browsers.is_empty());
 }

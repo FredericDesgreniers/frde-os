@@ -219,7 +219,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             n.keep(cpu::uptime(), |id| rt.state().effects.contains_key(&id));
         }
         if let Some((wire, door)) = &mut wire {
-            let came = wire.receive();
+            let came = if door.listens() { wire.receive() } else { vec![] };
             busy |= !came.is_empty();
             must(door.hear(&mut rt, now, &came));
         }

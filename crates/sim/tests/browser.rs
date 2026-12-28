@@ -375,6 +375,7 @@ fn number(e: &Event) -> usize {
         Event::Choose(..) => 23,
         Event::Stand(..) => 24,
         Event::Zoom(..) => 25,
+        Event::Rejoin => 26,
     }
 }
 
@@ -382,7 +383,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 26], 0);
+    let (mut sent, mut moved) = ([0; 27], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let parts: Vec<_> = (0..6).map(|n| s.spawn(move || hostile_page(2 * n..2 * n + 2))).collect();
@@ -406,8 +407,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 26], u32) {
-    let (mut sent, mut moved) = ([0; 26], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 27], u32) {
+    let (mut sent, mut moved) = ([0; 27], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -416,14 +417,15 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 26], u32) {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..230 {
+        for _ in 0..240 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(26) {
+            let e = match rng.below(27) {
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
+                26 => Event::Rejoin,
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),

@@ -587,6 +587,7 @@ fn knows_where_its_texts_are(m: &mut Machine) {
 struct Elsewhere {
     tab: fos_web::Tab<Image>,
     socket: tungstenite::WebSocket<std::net::TcpStream>,
+    parts: Vec<u8>,
     from: Instant,
 }
 
@@ -595,7 +596,7 @@ impl Elsewhere {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None), socket, from: Instant::now() };
+        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None), socket, parts: vec![], from: Instant::now() };
         e.tab.event(0, fos_web::Event::Size(800, 600), b"").unwrap();
         e
     }
@@ -611,7 +612,12 @@ impl Elsewhere {
                 }
             }
             match self.socket.read() {
-                Ok(m) => self.tab.event(0, fos_web::Event::Note, &m.into_data()).unwrap(),
+                Ok(m) => {
+                    self.parts.extend_from_slice(&m.into_data());
+                    if self.parts.ends_with(b"\n") {
+                        self.tab.event(0, fos_web::Event::Note, &std::mem::take(&mut self.parts)).unwrap();
+                    }
+                }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(_) => return false,
             }

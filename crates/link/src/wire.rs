@@ -18,6 +18,8 @@ pub const START: &[u8] = b"\nstart\n";
 pub const MOST: usize = 4 << 20;
 /// How much can wait for a wire that nobody reads, before everyone has to join again.
 const MOST_WAITING: usize = 64 << 20;
+/// While this much waits, nobody gets more: a state for everyone at once would never fit.
+const BUSY: usize = 1 << 20;
 /// Names are made up by the screens, and each is kept while it's there.
 const LONGEST_NAME: usize = 64;
 /// Screens on the wire at once. The harness decides how many of those can join.
@@ -53,6 +55,11 @@ pub struct Lines {
 impl Lines {
     pub fn new(most: usize) -> Self {
         Lines { most, line: Vec::new(), long: false }
+    }
+
+    /// How much of an unfinished line is kept.
+    pub fn kept(&self) -> usize {
+        self.line.len()
     }
 
     pub fn read(&mut self, bytes: &[u8]) -> Vec<Line> {
@@ -93,6 +100,8 @@ pub struct Door {
     /// Who is who. A name belongs to the last one that said hello with it.
     names: BTreeMap<u32, String>,
     out: VecDeque<u8>,
+    /// What came in, and has to wait until less goes out.
+    held: VecDeque<Line>,
     /// The screen that the machine shows itself.
     own: u64,
     durable: bool,
@@ -100,12 +109,19 @@ pub struct Door {
 
 impl Door {
     pub fn new(own: u64, durable: bool) -> Self {
-        Door { host: Host::default(), lines: Lines::new(MOST), names: BTreeMap::new(), out: START.iter().copied().collect(), own, durable }
+        Door { host: Host::default(), lines: Lines::new(MOST), names: BTreeMap::new(), out: START.iter().copied().collect(), held: VecDeque::new(), own, durable }
+    }
+
+    /// Whether to take more from the wire. Otherwise it has to wait there.
+    pub fn listens(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// Take what came in.
     pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, bytes: &[u8]) -> Result<(), Fatal> {
-        for line in self.lines.read(bytes) {
+        self.held.extend(self.lines.read(bytes));
+        while self.out.len() < BUSY {
+            let Some(line) = self.held.pop_front() else { break };
             match line {
                 Line::Said(who, text) => {
                     let Ok(note) = fos_json::from_slice::<Note>(&text) else { continue };
