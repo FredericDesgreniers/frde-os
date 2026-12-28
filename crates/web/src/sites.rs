@@ -4,7 +4,7 @@
 //! Besides those, there's the visitor's own Google account, once they sign in.
 use fos_effects::{To, Wire};
 use fos_net::{Failure, Request, Response, Url, MAX_BODY};
-use serde::Deserialize;
+use fos_json::FromJson;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Where the page finds what costs money: the model. Not a site, so it has no line.
@@ -18,26 +18,26 @@ pub const SPARE_MS: u64 = 60_000;
 /// Where proof of who the visitor is may be shown.
 const ACCOUNT_SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
 
-#[derive(Deserialize)]
+#[derive(FromJson)]
 struct Site {
     name: String,
     link: String,
     /// What it wants to read next to that link.
-    #[serde(default)]
+    #[json(default)]
     credit: Option<String>,
     /// What its addresses start with.
     starts: Vec<String>,
     /// Milliseconds between the starts of two requests.
     gap: u64,
-    #[serde(rename = "atOnce")]
+    #[json(rename = "atOnce")]
     at_once: usize,
     /// The header in which it wants to know who we are.
-    #[serde(default)]
+    #[json(default)]
     says: Option<String>,
 }
 
 fn sites() -> Vec<Site> {
-    serde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
+    fos_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
 }
 
 /// Many of them ask for a link to where their data is from: a text and an address.
@@ -137,10 +137,10 @@ impl Fetches {
 
     /// The part of our services that is here: proof of who the visitor is, and where it may be shown.
     fn pass(&self, now: u64, question: &[u8]) -> Response {
-        let account = serde_json::from_slice::<serde_json::Value>(question).unwrap_or_default();
+        let account = fos_json::from_slice::<fos_json::Value>(question).unwrap_or_default();
         let google = self.google.as_ref().filter(|(_, until)| account["account"] == "google" && now < *until);
         let (status, body) = match google {
-            Some((token, _)) => (200, serde_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
+            Some((token, _)) => (200, fos_json::json!({"token": token, "sites": ACCOUNT_SITES}).to_string()),
             None => (403, "Google isn't connected, or that was more than an hour ago. Refresh in the app asks to connect it".into()),
         };
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_model_hears_of_every_site() {
-        let sites: Vec<serde_json::Value> = serde_json::from_str(include_str!("../page/sites.json")).unwrap();
+        let sites: Vec<fos_json::Value> = fos_json::from_str(include_str!("../page/sites.json")).unwrap();
         for s in sites {
             let line = fos_harness::IN_A_PAGE.lines().find(|l| l.starts_with(&format!("- {}. ", s["name"].as_str().unwrap()))).expect("a line about it");
             assert!(line.contains(s["credit"].as_str().unwrap_or("")), "{line}");

@@ -21,7 +21,7 @@ pub fn build(site: &Path) -> Res<()> {
     let (public, server) = (site.join("public/os"), site.join("src/os"));
     let page = |name: &str| fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
     // The machine tells people which model gets their words, so that has to be true.
-    let model: serde_json::Value = serde_json::from_str(&page("model.json")).unwrap();
+    let model: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
     let asked = fs::read_to_string(server.join("model.ts")).unwrap_or_default();
     if !asked.contains(&format!("const MODEL = {};", model["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));

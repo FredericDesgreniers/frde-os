@@ -6,7 +6,7 @@ use crate::{model::{Model, DEFAULT}, vm::root};
 use fos_harness::*;
 use fos_sim::{looks::{looks, machine}, photo::photo};
 use fos_ui::{Fonts, Node};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
 
 /// What the model is asked, as a person would.
@@ -58,7 +58,7 @@ struct Made {
 
 fn names(node: &Node, out: &mut BTreeSet<String>) {
     node.walk(&mut |n| {
-        out.insert(serde_json::to_value(n).unwrap()["type"].as_str().unwrap().into());
+        out.insert(fos_json::to_value(n)["type"].as_str().unwrap().into());
     });
 }
 
@@ -125,7 +125,7 @@ fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<
         let mut save = view.clone();
         save["do"] = json!("view.save");
         for c in [save, json!({"do": "view.open", "name": view["name"]})] {
-            let c: Command = serde_json::from_value(c).map_err(|e| e.to_string())?;
+            let c: Command = fos_json::from_value(c).map_err(|e| e.to_string())?;
             if let Outcome::Rejected(why) = rt.submit(now, Actor::User, c).unwrap() {
                 return Err(format!("{why:?}"));
             }
@@ -180,7 +180,7 @@ pub fn run(args: &[String]) {
                     match make(model, id, asked) {
                         Ok(m) => {
                             let all = json!({"id": m.id, "asked": m.asked, "model": model.name, "said": m.said, "steps": m.steps, "secs": m.secs, "cost": m.cost, "tokens": m.tokens, "refused": m.refused, "view": m.view});
-                            fs::write(&file, serde_json::to_string_pretty(&all).unwrap()).unwrap();
+                            fs::write(&file, fos_json::to_string_pretty(&all)).unwrap();
                         }
                         Err(why) => {
                             println!("{id}: {why}");
@@ -189,7 +189,7 @@ pub fn run(args: &[String]) {
                     }
                 }
                 let Ok(text) = fs::read_to_string(&file) else { continue };
-                let all: Value = serde_json::from_str(&text).unwrap();
+                let all: Value = fos_json::from_str(&text).unwrap();
                 match develop(&folder, id, &all["view"]) {
                     Ok(used) => println!("{id}: {} steps, {:.0} s, {} tokens, ${:.4}, made of {}", all["steps"], all["secs"].as_f64().unwrap(), all["tokens"], all["cost"].as_f64().unwrap(), used.into_iter().collect::<Vec<_>>().join(" ")),
                     Err(why) => println!("{id}: {why}"),

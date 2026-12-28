@@ -8,8 +8,7 @@ use alloc::{
 };
 use fos_app::Input;
 use fos_ui::{Data, FileRow, Node, TimerRow};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use fos_json::{json, FromJson, ToJson, Value};
 
 const CHAT_KEPT: usize = 100;
 const RECENT_KEPT: usize = 200;
@@ -26,57 +25,57 @@ const DID_KEPT: usize = 20;
 const UNDO_KEPT: usize = 500;
 const UNDO_KEPT_OVER: usize = 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct File {
     pub content: Rc<str>,
     pub changed: u64,
     /// The event that made it what it is. When it's brought back, that is an old one.
-    #[serde(default)]
+    #[json(default)]
     pub event: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Timer {
     pub due: u64,
     pub label: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct View {
     pub tree: Node,
     pub by: Actor,
     /// An app's code. Empty for a fixed screen.
-    #[serde(default)]
+    #[json(default)]
     pub code: String,
     /// Everything the app is at this moment: its variables, by name.
-    #[serde(default)]
+    #[json(default)]
     pub vars: Value,
     /// When this code was started.
-    #[serde(default)]
+    #[json(default)]
     pub born: u64,
     /// Why the app stopped.
-    #[serde(default)]
+    #[json(default)]
     pub error: Option<String>,
     /// The last signal the app has heard.
-    #[serde(default)]
+    #[json(default)]
     pub heard: u64,
     /// Until when the commands it may give by itself are used up.
-    #[serde(default)]
+    #[json(default)]
     pub busy_until: u64,
     /// The event in which an agent last changed it, or 0.
-    #[serde(default)]
+    #[json(default)]
     pub touched: u64,
     /// As for a file. What an app does by itself doesn't count.
-    #[serde(default)]
+    #[json(default)]
     pub event: u64,
     /// When it last ticked.
-    #[serde(default)]
+    #[json(default)]
     pub ticked: u64,
     /// Bytes it takes to keep.
-    #[serde(default)]
+    #[json(default)]
     pub size: usize,
     /// Only in old snapshots: what became `vars`.
-    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[json(default, skip_serializing_if = "Value::is_null")]
     pub data: Value,
 }
 
@@ -110,14 +109,14 @@ fn old_data(data: &Value) -> Value {
 }
 
 /// Something apps may react to, in the form they see it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Signal {
     /// Counts up, so that nobody reacts twice.
     pub n: u64,
     pub event: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Turn {
     pub prompt: String,
     /// Model calls requested so far.
@@ -125,34 +124,34 @@ pub struct Turn {
     /// Outcomes since the model last answered.
     pub feedback: Vec<String>,
     /// Where it was asked, so that the answer opens there.
-    #[serde(default)]
+    #[json(default)]
     pub screen: u64,
     /// The event that started it.
-    #[serde(default)]
+    #[json(default)]
     pub first: u64,
-    #[serde(default)]
+    #[json(default)]
     pub did: Did,
     /// Requests that apps made for it.
-    #[serde(default)]
+    #[json(default)]
     pub asked: u32,
     /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
-    #[serde(default = "yes")]
+    #[json(default = "yes")]
     pub wanted: bool,
 }
 
 /// What a turn changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Did {
     /// For people to read.
     pub what: Vec<String>,
     pub changed: Vec<Changed>,
     /// There were too many to know them all.
-    #[serde(default)]
+    #[json(default)]
     pub more: bool,
 }
 
 /// A file or a view that a turn changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Changed {
     pub name: String,
     pub view: bool,
@@ -164,26 +163,26 @@ pub struct Changed {
     /// has another one by now was changed by someone else, or brought back.
     pub event: Option<u64>,
     /// It was undone.
-    #[serde(default)]
+    #[json(default)]
     pub over: bool,
     /// A fingerprint of the variables that the turn found, while it only used the app.
-    #[serde(default)]
+    #[json(default)]
     pub vars: Option<u64>,
 }
 
 /// A turn that is over, and the events in which it happened. What it asked for
 /// can still arrive after that.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Finished {
     pub turn: u64,
     pub first: u64,
     pub last: u64,
-    #[serde(default)]
+    #[json(default)]
     pub did: Did,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum EffectState {
     Waiting { not_before: u64 },
     Running { since: u64 },
@@ -191,24 +190,24 @@ pub enum EffectState {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Effect {
-    #[serde(default = "system")]
+    #[json(default = "system")]
     pub by: Actor,
     /// The event that led to it.
-    #[serde(default)]
+    #[json(default)]
     pub cause: u64,
     pub kind: EffectKind,
     pub state: EffectState,
     pub attempts: u32,
     /// The turn that waits for it, though an app asked for it.
-    #[serde(default)]
+    #[json(default)]
     pub turn: Option<u64>,
     /// The turn that it's part of, also when that is over.
-    #[serde(default)]
+    #[json(default)]
     pub asker: Option<u64>,
     /// The person did something in an app that led to it, or a turn of theirs did that is over. An app that works by itself never bothers anyone.
-    #[serde(default)]
+    #[json(default)]
     pub wanted: bool,
 }
 
@@ -230,8 +229,8 @@ fn system() -> Actor {
     Actor::System
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Chat {
     User,
     Agent,
@@ -239,26 +238,26 @@ pub enum Chat {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct ChatItem {
     pub at: u64,
     pub from: Chat,
     pub text: String,
     /// The request that this is about, if it's one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
 }
 
 /// Something the person did directly, not by asking the agent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Act {
     pub at: u64,
     /// The events in which they did it. Whatever has one of these as its cause belongs to it.
-    #[serde(default)]
+    #[json(default)]
     events: Vec<u64>,
     pub what: String,
     /// What it changed in an app, and what the app then did.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[json(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
 }
 
@@ -281,15 +280,15 @@ impl Act {
 }
 
 /// One of the places where the machine is looked at.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Screen {
     pub open: Option<String>,
     /// Event count when a view was last opened, so the screen notices a reopen.
     pub opened_at: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct State {
     pub boots: u32,
     /// Time of the last event.
@@ -306,7 +305,7 @@ pub struct State {
     /// The event with which they last did something. It's the cause of all that this led to.
     pressed: u64,
     /// Only in old snapshots: what the only screen showed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     open_view: Option<String>,
     pub theme: String,
     /// While someone new is shown around: what comes next.
@@ -319,30 +318,30 @@ pub struct State {
     /// Summaries of the latest events, for the on-screen log.
     pub recent: VecDeque<String>,
     /// Which event each of them was.
-    #[serde(default)]
+    #[json(default)]
     pub recent_at: VecDeque<u64>,
     /// The latest of what is worth telling people.
-    #[serde(default)]
+    #[json(default)]
     pub diary: VecDeque<Told>,
     /// How often each app has ticked since anything else happened.
-    #[serde(default)]
+    #[json(default)]
     ticks: BTreeMap<String, u64>,
-    #[serde(default)]
+    #[json(default)]
     pub signals: VecDeque<Signal>,
     /// The latest turns that are over.
-    #[serde(default)]
+    #[json(default)]
     pub finished: VecDeque<Finished>,
     /// Files that are being erased from history, and since which event.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
     /// The latest things the person did directly, for the agent to know about.
-    #[serde(default)]
+    #[json(default)]
     pub acts: VecDeque<Act>,
     /// The app that the last act was a key in, while the agent did nothing since.
-    #[serde(default)]
+    #[json(default)]
     typing: Option<String>,
     /// Bytes of files and views.
-    #[serde(skip)]
+    #[json(skip)]
     bytes: usize,
 }
 

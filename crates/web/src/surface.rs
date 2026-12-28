@@ -4,7 +4,7 @@ use crate::{key, sites, Event};
 use fos_harness::State;
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{Canvas, Fonts, Rect};
-use serde::Deserialize;
+use fos_json::FromJson;
 
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
@@ -15,7 +15,7 @@ const SHARPEST: i32 = 9_000_000;
 const WORDS_MS: u64 = 250;
 
 /// The model that the website's server asks.
-#[derive(Deserialize)]
+#[derive(FromJson)]
 struct Model {
     name: String,
     maker: String,
@@ -53,7 +53,7 @@ pub struct Surface {
 }
 
 fn shell(screen: u64, state: &State) -> Shell {
-    let Model { name, maker, id } = serde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
+    let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
     Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits() })
 }
 

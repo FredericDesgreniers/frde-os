@@ -5,8 +5,7 @@
 //! and a name that doesn't exist is an error that says which ones do.
 use crate::Node;
 use alloc::{collections::BTreeMap, format, string::String, string::ToString, vec, vec::Vec};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use fos_json::{json, Error, FromJson, Sink, Source, ToJson, Value};
 
 /// The largest size, gap or place, in pixels.
 const MOST: i64 = 4000;
@@ -25,18 +24,18 @@ fn length(v: &Value) -> Option<i32> {
 /// Read by hand, so that a mistake is explained in the words of this syntax.
 macro_rules! written {
     ($name:ty, $read:expr, $write:expr, $form:expr) => {
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let v = Value::deserialize(d)?;
+        impl FromJson for $name {
+            fn read<S: Source>(from: S) -> fos_json::Result<Self> {
+                let v = from.value()?;
                 #[allow(clippy::redundant_closure_call, reason = "that is how the macro takes it")]
-                ($read)(&v).ok_or_else(|| serde::de::Error::custom(format!("{v} isn't {}", $form)))
+                ($read)(&v).ok_or_else(|| Error::new(format!("{v} isn't {}", $form)))
             }
         }
-        impl Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        impl ToJson for $name {
+            fn write<S: Sink>(&self, to: S) -> S::Done {
                 #[allow(clippy::redundant_closure_call, reason = "that is how the macro takes it")]
                 let v: Value = ($write)(self);
-                v.serialize(s)
+                v.write(to)
             }
         }
     };
@@ -249,8 +248,8 @@ impl Fill {
 }
 written!(Fill, Fill::read, Fill::write, "a fill: use a colour, or a list of two for a gradient");
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Flow {
     #[default]
     Column,
@@ -262,43 +261,43 @@ pub enum Flow {
     Layers,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Align {
-    #[serde(alias = "left", alias = "top")]
+    #[json(alias = "left", alias = "top")]
     Start,
-    #[serde(alias = "middle")]
+    #[json(alias = "middle")]
     Center,
-    #[serde(alias = "right", alias = "bottom")]
+    #[json(alias = "right", alias = "bottom")]
     End,
     Stretch,
     /// Texts of different sizes on one line.
     Baseline,
     /// The first at the start, the last at the end.
-    #[serde(alias = "space-between")]
+    #[json(alias = "space-between")]
     Between,
 }
 
 /// What any primitive can say about where it is in the box around it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Place {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub width: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub height: Option<Size>,
     /// The narrowest and the widest it can be, in pixels.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub min: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub max: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub x: Option<Pos>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub y: Option<Pos>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub col: Option<Cell>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub row: Option<Cell>,
 }
 
@@ -307,130 +306,130 @@ pub type Rest = BTreeMap<String, Value>;
 
 /// The one container. It puts what is in it below, beside, between or on top of
 /// each other, can be coloured in, and can be pressed.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Frame {
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub flow: Flow,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Tracks>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Tracks>,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub gap: Gap,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub pad: Pad,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub justify: Option<Align>,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub fill: Fill,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub border: String,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub radius: i32,
     /// Of the text and icons in it that don't say their own.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub color: String,
     /// It scrolls when there isn't enough room: sideways if it would get narrower than
     /// this inside, and down if it has a `height` in pixels and more is in it.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "scroll")]
+    #[json(skip_serializing_if = "Option::is_none", deserialize_with = "scroll")]
     pub scroll: Option<i32>,
     /// Width to height.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<[i32; 2]>,
     /// A harness command, for something that can be pressed.
-    #[serde(skip_serializing_if = "Value::is_null")]
+    #[json(skip_serializing_if = "Value::is_null")]
     pub action: Value,
     /// What pressing it is called, if its text doesn't say.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub label: String,
-    #[serde(flatten)]
+    #[json(flatten)]
     pub place: Place,
     pub children: Vec<Node>,
-    #[serde(flatten, skip_serializing)]
+    #[json(flatten, skip_serializing)]
     pub rest: Rest,
 }
 
 /// A part of a text that looks different.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson)]
 pub struct Span {
     pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub mono: bool,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub color: String,
 }
-impl<'de> Deserialize<'de> for Span {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
+impl FromJson for Span {
+    fn read<S: Source>(from: S) -> fos_json::Result<Self> {
+        let v = from.value()?;
         let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
         match (&v, &v["text"]) {
             (Value::String(s), _) => Ok(Span { text: s.clone(), ..Default::default() }),
             (_, Value::String(text)) => Ok(Span { text: text.clone(), bold: v["bold"].as_bool(), mono: v["mono"] == true, color: word("color") }),
-            _ => Err(serde::de::Error::custom(format!("{v} isn't a span: use a text, or {{\"text\": \"…\", \"bold\": true, \"color\": \"accent\"}}"))),
+            _ => Err(Error::new(format!("{v} isn't a span: use a text, or {{\"text\": \"…\", \"bold\": true, \"color\": \"accent\"}}"))),
         }
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Text {
     pub text: String,
     /// In place of `text`, when parts of it look different.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub spans: Vec<Span>,
     /// In pixels. The nearest of `SIZES` is used, and 0 is that of normal text.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub size: i32,
     /// Large text is bold if this isn't given.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub mono: bool,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub strike: bool,
     /// What `color` was called before there were other colours than tones.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub tone: crate::Tone,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub color: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[json(skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
     /// The most lines. What doesn't fit ends in an ellipsis. 0 is no limit.
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub lines: i32,
-    #[serde(flatten)]
+    #[json(flatten)]
     pub place: Place,
-    #[serde(flatten, skip_serializing)]
+    #[json(flatten, skip_serializing)]
     pub rest: Rest,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+#[json(default)]
 pub struct Icon {
     pub name: String,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub size: i32,
-    #[serde(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default")]
     pub color: String,
-    #[serde(flatten)]
+    #[json(flatten)]
     pub place: Place,
-    #[serde(flatten, skip_serializing)]
+    #[json(flatten, skip_serializing)]
     pub rest: Rest,
 }
 
 /// The width to keep. `true` is that of what is in it.
-fn scroll<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
-    match Value::deserialize(d)? {
+fn scroll(from: impl Source) -> fos_json::Result<Option<i32>> {
+    match from.value()? {
         Value::Null | Value::Bool(false) => Ok(None),
         Value::Bool(true) => Ok(Some(0)),
         v => match v.as_f64() {
             Some(n) => Ok(Some((n as i32).clamp(0, 4000))),
-            None => Err(serde::de::Error::custom(format!("{v} isn't a scroll: use the least width in pixels that it needs inside, or true"))),
+            None => Err(Error::new(format!("{v} isn't a scroll: use the least width in pixels that it needs inside, or true"))),
         },
     }
 }

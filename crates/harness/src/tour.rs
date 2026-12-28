@@ -6,11 +6,11 @@ use crate::{
 };
 use alloc::string::String;
 use fos_app::Input;
-use serde::{Deserialize, Serialize};
+use fos_json::{FromJson, ToJson};
 
 /// What someone new does next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Tour {
     /// Ask for something, and get a screen.
     Ask,

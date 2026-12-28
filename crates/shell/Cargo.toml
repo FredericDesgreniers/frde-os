@@ -7,4 +7,4 @@ edition.workspace = true
 fos-harness.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
-serde_json.workspace = true
+fos-json.workspace = true

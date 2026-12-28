@@ -4,7 +4,7 @@
 use crate::{agent::Offer, pages::{button, card, text}};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_ui::{Node, Tone};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
 const SOURCE: &str = "https://github.com/FredericDesgreniers/frde-os";

@@ -104,7 +104,7 @@ impl Browser {
         let tab = &mut self.tabs.get_mut(from).unwrap().0;
         let joined = tab.joined();
         for note in tab.notes() {
-            let note = serde_json::to_string(&note).unwrap();
+            let note = fos_json::to_string(&note);
             assert!(!note.contains(TOKEN), "a sign-in went to other tabs");
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
@@ -151,7 +151,7 @@ impl Browser {
             self.words.insert(name.into(), words);
         }
         for (id, r) in out.requests {
-            let reply = serde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.late.push((name.into(), id, reply));
             self.sent.push(r);
         }
@@ -185,10 +185,10 @@ impl Browser {
     }
     /// A note from no tab in particular, for one.
     fn slip(&mut self, name: &str, note: Note) {
-        self.tabs.get_mut(name).unwrap().1.push_back(serde_json::to_string(&note).unwrap());
+        self.tabs.get_mut(name).unwrap().1.push_back(fos_json::to_string(&note));
     }
-    fn command(&mut self, tab: &str, c: serde_json::Value) {
-        let wanted = Wanted::User(serde_json::from_value(c).unwrap());
+    fn command(&mut self, tab: &str, c: fos_json::Value) {
+        let wanted = Wanted::User(fos_json::from_value(c).unwrap());
         let host = self.host.clone().unwrap();
         self.slip(&host, Note::Do { tab: tab.into(), n: 1000, wanted });
         self.run(2);
@@ -228,7 +228,7 @@ impl Browser {
         }
         let host = self.state(self.host.as_ref().unwrap());
         for name in self.tabs.keys() {
-            let [mine, theirs] = [self.state(name), host].map(|s| serde_json::to_value(s).unwrap());
+            let [mine, theirs] = [self.state(name), host].map(fos_json::to_value);
             for (k, v) in mine.as_object().unwrap() {
                 assert_eq!(*v, theirs[k], "{k} in {name}, with the machine in {:?}", self.host);
             }
@@ -510,7 +510,7 @@ fn every_tab_can_search_the_past() {
     for tab in ["a", "b"] {
         b.event(tab, Event::Pan(160, 100, 0, 200));
     }
-    b.command("b", serde_json::json!({"do": "file.write", "path": "more", "content": "x"}));
+    b.command("b", fos_json::json!({"do": "file.write", "path": "more", "content": "x"}));
     b.run(100);
     before = b.picture("a");
     for tab in ["a", "b"] {
@@ -742,7 +742,7 @@ fn two_games_keep_two_lines() {
     let mut b = two();
     let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
     for (tab, name) in [("a", "one"), ("b", "two")] {
-        b.command("b", serde_json::json!({"do": "view.save", "name": name, "code": code}));
+        b.command("b", fos_json::json!({"do": "view.save", "name": name, "code": code}));
         b.ask(tab, &format!("/open {name}"));
     }
     b.run(3);
@@ -849,7 +849,7 @@ fn a_tab_joins_once() {
 fn a_clock_moves_in_every_tab() {
     let mut b = two();
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
-    b.command("b", serde_json::json!({"do": "view.save", "name": "clock", "code": code}));
+    b.command("b", fos_json::json!({"do": "view.save", "name": "clock", "code": code}));
     b.ask("b", "/open clock");
     b.keys("b", &["Escape"]);
     b.run(500);
@@ -916,8 +916,8 @@ fn every_tab_reaches_its_own_page() {
     // What was said on the way there has to be gone.
     b.run(800);
     assert!(!b.texts["b"].is_empty() && b.texts["a"] == b.texts["b"]);
-    let tree = serde_json::json!({"type": "input", "name": "who", "label": "Who"});
-    b.command("b", serde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
+    let tree = fos_json::json!({"type": "input", "name": "who", "label": "Who"});
+    b.command("b", fos_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
     b.ask("b", "/open Form");
     b.run(200);
     // Home has wider ones that fill the prompt, but an input is always this high.
@@ -977,8 +977,8 @@ fn an_agent_goes_on_without_the_account_on_its_own_screen() {
     b.slow = true;
     b.ask("b", "never mind my calendar");
     b.run(3);
-    let commands = serde_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
-    b.late[0].2 = serde_json::json!({"say": "", "done": true, "commands": commands}).to_string();
+    let commands = fos_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
+    b.late[0].2 = fos_json::json!({"say": "", "done": true, "commands": commands}).to_string();
     b.slow = false;
     b.run(60);
     assert_eq!((b.shown("a"), b.shown("b")), (Some("Calendar"), Some("Calendar")));
@@ -1006,7 +1006,7 @@ fn every_tab_says_whether_it_connected() {
 fn the_tour_ends_once() {
     let mut b = two();
     for _ in 0..2 {
-        b.command("b", serde_json::json!({"do": "tour", "on": true}));
+        b.command("b", fos_json::json!({"do": "tour", "on": true}));
         for what in ["Make a grocery list I can tick off, with milk, eggs and bread", "", "Add what's missing for pancakes", "Take that back"] {
             if what.is_empty() {
                 b.keys("b", &["Tab", "Enter", "Escape"]);
@@ -1030,7 +1030,7 @@ fn the_tour_ends_once() {
         b.run(20);
         assert_eq!(b.state("b").tour, None);
         b.keys("b", &["Agent"]);
-        b.command("b", serde_json::json!({"do": "view.delete", "name": "Groceries"}));
+        b.command("b", fos_json::json!({"do": "view.delete", "name": "Groceries"}));
     }
 }
 
@@ -1039,14 +1039,14 @@ fn the_tour_ends_once() {
 fn a_search_from_a_tab_is_limited() {
     let mut b = two();
     for n in 0..130 {
-        let write = serde_json::json!({"do": "file.write", "path": format!("f{}", n % 9), "content": n.to_string()});
-        b.slip("a", Note::Do { tab: "b".into(), n: 1000 + n, wanted: Wanted::User(serde_json::from_value(write).unwrap()) });
+        let write = fos_json::json!({"do": "file.write", "path": format!("f{}", n % 9), "content": n.to_string()});
+        b.slip("a", Note::Do { tab: "b".into(), n: 1000 + n, wanted: Wanted::User(fos_json::from_value(write).unwrap()) });
     }
     b.run(3);
     b.said.clear();
-    b.slip("a", serde_json::from_value(serde_json::json!({"ask": {"tab": "b", "about": {"find": {"text": "wrote", "before": null, "most": 1_000_000}}}})).unwrap());
+    b.slip("a", fos_json::from_value(fos_json::json!({"ask": {"tab": "b", "about": {"find": {"text": "wrote", "before": null, "most": 1_000_000}}}})).unwrap());
     b.run(3);
-    let told: serde_json::Value = b.said.iter().find(|n| n.starts_with("{\"told\"")).map(|n| serde_json::from_str(n).unwrap()).unwrap();
+    let told: fos_json::Value = b.said.iter().find(|n| n.starts_with("{\"told\"")).map(|n| fos_json::from_str(n).unwrap()).unwrap();
     assert_eq!(told["told"]["answer"]["found"][0].as_array().unwrap().len(), 100);
 }
 
@@ -1194,7 +1194,7 @@ fn a_sign_in_goes_where_the_machine_goes() {
     assert_eq!(b.host.as_deref(), Some("b"));
     b.run(5);
     assert!(b.signed() > 0, "it wasn't signed in after the move");
-    assert!(!serde_json::to_string(b.state("b")).unwrap().contains(TOKEN));
+    assert!(!fos_json::to_string(b.state("b")).contains(TOKEN));
     // The hour goes on too. The apps look again every 10 minutes.
     b.slow = false;
     b.run(5);
@@ -1219,14 +1219,14 @@ fn a_hostile_tab_changes_nothing() {
     let mut b = two();
     b.ask("a", "/write one 1");
     b.run(3);
-    let state = serde_json::to_string(b.state("a")).unwrap();
+    let state = fos_json::to_string(b.state("a"));
     let before = b.state("a").clone();
     let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None, durable: true };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
-        serde_json::to_string(&fake).unwrap(),
-        serde_json::to_string(&stranger).unwrap(),
+        fos_json::to_string(&fake),
+        fos_json::to_string(&stranger),
         r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into(),
         r#"{"seen":{"tab":"x","seen":true}}"#.into(),
         r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
@@ -1238,7 +1238,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(5);
     assert_eq!(b.state("a"), &before);
     // A made-up screen number isn't kept.
-    let hello = serde_json::to_string(&Note::Hello { tab: "y".into(), screen: Some(u64::MAX), seen: false }).unwrap();
+    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: Some(u64::MAX), seen: false });
     b.tabs.get_mut("a").unwrap().1.push_back(hello);
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);

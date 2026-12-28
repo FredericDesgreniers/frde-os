@@ -1,8 +1,7 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use fos_app::{Change, Input, Press};
 use fos_ui::Node;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use fos_json::{FromJson, Map, ToJson, Value};
 
 pub const MAX_PATH: usize = 120;
 pub const MAX_FILE: usize = 64 * 1024;
@@ -21,8 +20,8 @@ pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 pub const MAX_FEEDBACK: usize = 128 * 1024;
 
 /// Who caused something. Recorded on every event. Everyone may do everything.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Actor {
     /// The person at the machine, through trusted UI.
     User,
@@ -35,180 +34,180 @@ pub enum Actor {
 }
 
 /// A request to a web address.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Web {
-    #[serde(default = "get")]
+    #[json(default = "get")]
     pub method: String,
     pub url: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[json(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
     /// Keep a successful answer in this file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<String>,
     /// Keep a web page's HTML instead of turning it into text.
-    #[serde(default)]
+    #[json(default)]
     pub raw: bool,
     /// For an app: hand it the answer as an event that carries this word.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     /// Sign in with this account. Only its name is ever here, never what proves it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
 }
 fn get() -> String {
     "GET".into()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "do")]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(tag = "do")]
 pub enum Command {
-    #[serde(rename = "prompt")]
+    #[json(rename = "prompt")]
     Prompt { text: String },
-    #[serde(rename = "turn.cancel")]
+    #[json(rename = "turn.cancel")]
     CancelTurn { turn: u64 },
-    #[serde(rename = "file.write")]
+    #[json(rename = "file.write")]
     FileWrite { path: String, content: String },
-    #[serde(rename = "file.read")]
+    #[json(rename = "file.read")]
     FileRead { path: String },
-    #[serde(rename = "file.delete")]
+    #[json(rename = "file.delete")]
     FileDelete { path: String },
-    #[serde(rename = "file.move")]
+    #[json(rename = "file.move")]
     FileMove { path: String, to: String },
     /// Search the names and contents of files.
-    #[serde(rename = "file.find")]
+    #[json(rename = "file.find")]
     FileFind { text: String },
     /// Delete a file, if it's still there, and everything it ever held from history.
-    #[serde(rename = "file.erase")]
+    #[json(rename = "file.erase")]
     FileErase { path: String },
     /// See how things were.
-    #[serde(rename = "history.read")]
+    #[json(rename = "history.read")]
     HistoryRead {
-        #[serde(flatten)]
+        #[json(flatten)]
         point: When,
-        #[serde(default)]
+        #[json(default)]
         file: Option<String>,
-        #[serde(default)]
+        #[json(default)]
         view: Option<String>,
     },
     /// Search what happened, newest first.
-    #[serde(rename = "history.find")]
+    #[json(rename = "history.find")]
     HistoryFind {
         text: String,
         /// Only look before this event.
-        #[serde(default)]
+        #[json(default)]
         before: Option<u64>,
     },
     /// Bring a file, a view or everything back as it was. What happened since stays in history.
-    #[serde(rename = "rewind")]
+    #[json(rename = "rewind")]
     Rewind {
-        #[serde(flatten)]
+        #[json(flatten)]
         point: When,
-        #[serde(default)]
+        #[json(default)]
         file: Option<String>,
-        #[serde(default)]
+        #[json(default)]
         view: Option<String>,
     },
     /// Undo what an agent changed in a request, by default the last one.
-    #[serde(rename = "undo")]
+    #[json(rename = "undo")]
     Undo {
-        #[serde(default)]
+        #[json(default)]
         turn: Option<u64>,
     },
-    #[serde(rename = "timer.set")]
+    #[json(rename = "timer.set")]
     TimerSet { secs: u64, label: String },
-    #[serde(rename = "timer.cancel")]
+    #[json(rename = "timer.cancel")]
     TimerCancel { id: u64 },
-    #[serde(rename = "view.save")]
+    #[json(rename = "view.save")]
     /// A screen: either a fixed `tree`, or the `code` of an app.
     ViewSave {
         name: String,
-        #[serde(default)]
+        #[json(default)]
         tree: Option<Node>,
-        #[serde(default)]
+        #[json(default)]
         code: Option<String>,
     },
     /// See a view's tree, or an app's code and variables.
-    #[serde(rename = "view.read")]
+    #[json(rename = "view.read")]
     ViewRead { name: String },
-    #[serde(rename = "view.open")]
+    #[json(rename = "view.open")]
     ViewOpen {
         name: String,
         /// Where. If not said, on the screen that this came from.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
     /// Go back to the system's own pages.
-    #[serde(rename = "view.close")]
+    #[json(rename = "view.close")]
     ViewClose {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
-    #[serde(rename = "view.delete")]
+    #[json(rename = "view.delete")]
     ViewDelete { name: String },
     /// Press a key in an app.
-    #[serde(rename = "app.key")]
+    #[json(rename = "app.key")]
     AppKey { name: String, key: String },
     /// Press a button in an app, or a place on its canvas.
-    #[serde(rename = "app.press")]
+    #[json(rename = "app.press")]
     AppPress {
         name: String,
-        #[serde(flatten)]
+        #[json(flatten)]
         press: Press,
     },
     /// Change an app's variables. The keys are paths, such as `state.items.0`.
-    #[serde(rename = "app.set")]
-    AppSet { name: String, values: Map<String, Value> },
+    #[json(rename = "app.set")]
+    AppSet { name: String, values: Map },
     /// Start an app again, with its `state` or without.
-    #[serde(rename = "app.restart")]
+    #[json(rename = "app.restart")]
     AppRestart {
         name: String,
-        #[serde(default)]
+        #[json(default)]
         fresh: bool,
     },
     /// Ask an app to do one of its actions.
-    #[serde(rename = "app.run")]
+    #[json(rename = "app.run")]
     AppRun {
         name: String,
         action: String,
-        #[serde(default)]
+        #[json(default)]
         with: Value,
     },
     /// Add an extension that this build offers, or put its own code back.
-    #[serde(rename = "app.install")]
+    #[json(rename = "app.install")]
     AppInstall { name: String },
-    #[serde(rename = "theme.set")]
+    #[json(rename = "theme.set")]
     ThemeSet { name: String },
     /// Show the person around, from the start, or stop that.
-    #[serde(rename = "tour")]
+    #[json(rename = "tour")]
     Tour { on: bool },
     /// Hand a message to the outside world. Can't be undone or safely repeated.
-    #[serde(rename = "message.send")]
+    #[json(rename = "message.send")]
     MessageSend { to: String, body: String },
-    #[serde(rename = "web.request")]
+    #[json(rename = "web.request")]
     Web(Web),
-    #[serde(rename = "power")]
+    #[json(rename = "power")]
     Power { reboot: bool },
     /// Settle an effect whose outcome was lost in a crash.
-    #[serde(rename = "effect.resolve")]
+    #[json(rename = "effect.resolve")]
     Resolve { id: u64, again: bool },
     /// Go on without this account, for all that waits until someone connects it.
-    #[serde(rename = "account.skip")]
+    #[json(rename = "account.skip")]
     AccountSkip { account: String },
 }
 
 /// A moment in the past, in one of these ways.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct When {
     /// Right after this event.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<u64>,
     /// Seconds ago.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub ago: Option<u64>,
     /// Milliseconds since 1970.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<u64>,
 }
 
@@ -291,8 +290,8 @@ impl Web {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(tag = "kind", rename_all = "lowercase")]
 pub enum EffectKind {
     /// Ask the model for the next step of a turn. Harmless to repeat.
     Model { turn: u64 },
@@ -317,8 +316,8 @@ impl EffectKind {
 }
 
 /// What the machine reports about an effect it started.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum EffectResult {
     Ok(String),
     /// A web server answered, whatever it thought of the request.
@@ -329,28 +328,28 @@ pub enum EffectResult {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Event {
     /// Milliseconds since 1970. Never goes backwards.
     pub at: u64,
     pub by: Actor,
     /// The screen it came from, or that it's about. The machine's own is 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[json(default, skip_serializing_if = "is_zero")]
     pub screen: u64,
     /// The number of the event that led to this one, unless it stands by itself:
     /// the press that made an app give a command, or that asked for what a web
     /// server now answers. An app that hears about something acts by itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<u64>,
     /// The turn that this is part of, when an app did it for the agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<u64>,
-    #[serde(flatten)]
+    #[json(flatten)]
     pub body: Body,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(tag = "event", rename_all = "snake_case")]
 pub enum Body {
     Booted,
     TurnStarted { id: u64, prompt: String },
@@ -368,13 +367,13 @@ pub enum Body {
     ViewSaved {
         name: String,
         tree: Node,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[json(default, skip_serializing_if = "String::is_empty")]
         code: String,
         /// The variables an app starts with.
-        #[serde(default, skip_serializing_if = "Value::is_null")]
+        #[json(default, skip_serializing_if = "Value::is_null")]
         vars: Value,
         /// Only in old logs: an app's `state`.
-        #[serde(default, skip_serializing_if = "Value::is_null")]
+        #[json(default, skip_serializing_if = "Value::is_null")]
         data: Value,
     },
     /// Only in old logs.
@@ -384,16 +383,16 @@ pub enum Body {
     AppRan {
         name: String,
         input: Input,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
         changes: Vec<Change>,
         /// The signal it heard.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         heard: Option<u64>,
         /// Commands it gave that nobody asked for.
-        #[serde(default, skip_serializing_if = "is_zero")]
+        #[json(default, skip_serializing_if = "is_zero")]
         gave: u64,
         /// How many ticks this was.
-        #[serde(default = "one", skip_serializing_if = "is_one")]
+        #[json(default = "one", skip_serializing_if = "is_one")]
         times: u64,
     },
     /// Someone changed an app's variables from outside.
@@ -418,7 +417,7 @@ pub enum Body {
         id: u64,
         effect: EffectKind,
         /// The turn that waits for it, if an app asked for it on behalf of an agent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
     /// Logged before the machine is told to act.
@@ -433,17 +432,17 @@ pub enum Body {
         to: u64,
         time: u64,
         what: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[json(default, skip_serializing_if = "Vec::is_empty")]
         back: Vec<Back>,
         /// The request that this undid, if it was one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
     /// Someone else asked for the same as this effect of a turn, so it's no longer only the turn's.
     EffectShared {
         id: u64,
         /// A turn that waits for it from now on.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[json(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
     /// A request can't be undone for these, because what was there before isn't kept.
@@ -469,7 +468,7 @@ impl Event {
 }
 
 /// A file or view that is again what it was after an event.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Back {
     pub name: String,
     pub view: bool,

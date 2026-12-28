@@ -1,6 +1,6 @@
 //! A stand-in for Google Calendar and Gmail: enough of both for the apps that
 //! come with the system.
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 
 /// One mail: id, sender, subject, text, and whether it's unread.
 pub type Mail = (&'static str, &'static str, &'static str, &'static str, bool);

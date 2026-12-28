@@ -13,5 +13,4 @@ fos-log.workspace = true
 fos-net.workspace = true
 fos-shell.workspace = true
 fos-ui.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+fos-json.workspace = true

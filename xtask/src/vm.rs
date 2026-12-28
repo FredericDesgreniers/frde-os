@@ -1,6 +1,6 @@
 //! One virtual computer, and the simulated outside world it is connected to.
 use crate::{connect::Google, model::Model, web};
-use serde_json::{json, Value};
+use fos_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -68,7 +68,7 @@ impl Qmp {
             if q.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 return Err("qemu went away".into());
             }
-            let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            let v: Value = fos_json::from_str(&line).map_err(|e| e.to_string())?;
             if v.get("error").is_some() {
                 return Err(format!("qemu: {v}"));
             }
@@ -422,7 +422,7 @@ fn plain(line: &str) -> String {
 /// Answer one request from the machine: the model, and an outbox.
 fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
     let Some(r) = web::read(&s) else { return };
-    let v: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+    let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
     match r.path.as_str() {
         "/model" => {
             outside.model_calls.fetch_add(1, SeqCst);

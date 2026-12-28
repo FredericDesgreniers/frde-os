@@ -1,11 +1,11 @@
 //! The past, for a tab without the disk. It asks the machine, and the page is
 //! drawn once the answers are here.
 use fos_harness::{Hit, Moment, Past, State};
-use serde::{Deserialize, Serialize};
+use fos_json::{FromJson, ToJson};
 
 /// A question about the past, as in `Past`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum About {
     Event(u64),
     Time(u64),
@@ -14,8 +14,8 @@ pub enum About {
     Find { text: String, before: Option<u64>, most: usize },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
 pub enum Answer {
     State(Option<Box<State>>),
     Oldest(Option<(u64, u64)>),
