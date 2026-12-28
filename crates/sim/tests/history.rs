@@ -657,6 +657,8 @@ enum Wrong {
     Cut,
     /// Some blocks can't be read or written for a while.
     Broken,
+    /// The same, where the state is that isn't history yet.
+    Live,
     Anything,
 }
 
@@ -669,7 +671,10 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     let diary = noise(&mut rng, 60_000);
     files.extend([("diary", diary.clone()), ("e", noise(&mut rng, 55_000)), ("f", noise(&mut rng, 55_000))]);
     let pieces: Vec<&str> = (0..59).map(|n| &diary[n * 1000..n * 1000 + 20]).collect();
-    let has = |c: &[u8]| pieces.iter().any(|p| c.windows(20).any(|w| w[0] == p.as_bytes()[0] && w == p.as_bytes()));
+    // By how each starts, because this looks at whole disks.
+    let mut starts = vec![vec![]; 1 << 16];
+    pieces.iter().for_each(|p| starts[usize::from(p.as_bytes()[0]) << 8 | usize::from(p.as_bytes()[1])].push(p.as_bytes()));
+    let has = |c: &[u8]| c.windows(20).any(|w| starts[usize::from(w[0]) << 8 | usize::from(w[1])].iter().any(|p| w == *p));
     let all = |disk: &mut SimDisk| {
         let mut all = vec![0; 8192 * BLOCK];
         disk.read(0, &mut all).unwrap();
@@ -746,8 +751,9 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
                 check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
             }
         }
-        // The same for a block with a state that isn't history yet, if only a few writes fail,
-        // or if it still can't be written when the machine starts again.
+    }
+    if goes_wrong == Wrong::Live {
+        // A few writes fail, or one block still can't be written when the machine starts again.
         let ring = history::blocks(8192).unwrap().start as usize;
         for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
             let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
@@ -775,7 +781,10 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
             while rt.log().generation() == start {
                 rt.pump(5000).unwrap();
             }
-            restarted += rt.log().live_one_sided() as u32;
+            if !rt.log().live_one_sided() {
+                continue; // Nothing was written there.
+            }
+            restarted += 1;
             let mut rt = Runtime::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
             rt.device().stuck.clear();
             assert!(erase(&mut rt));
@@ -790,6 +799,8 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
             rt.device().broken.clear();
             assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
         }
+    }
+    if goes_wrong == Wrong::Broken {
         // It tries again by itself.
         let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().broken = vec![places[part as usize] as u64];
@@ -854,6 +865,10 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
 #[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1) }
 #[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2) }
 #[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3) }
+#[test] fn erased_for_good_live_a() { erasing_is_for_good(Wrong::Live, 0) }
+#[test] fn erased_for_good_live_b() { erasing_is_for_good(Wrong::Live, 1) }
+#[test] fn erased_for_good_live_c() { erasing_is_for_good(Wrong::Live, 2) }
+#[test] fn erased_for_good_live_d() { erasing_is_for_good(Wrong::Live, 3) }
 #[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0) }
 #[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1) }
 #[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2) }

@@ -827,14 +827,14 @@ fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
     for m in 0..2 {
         let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
         let len = log.history_size(0);
-        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
-        assert_eq!(log.put_history(0, note, &Packed::of(b"secret")).unwrap(), Some(len - 3));
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 2 {}
+        assert_eq!(log.put_history(0, note, &Packed::of(b"secret")).unwrap(), Some(len - 1));
         log.drop_history(0, u64::MAX);
         log.commit_history().unwrap();
-        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 4 {}
+        while log.put_history(0, note, &Packed::of(b"small")).unwrap().unwrap() % len != len - 2 {}
         log.drop_history(0, u64::MAX);
         log.commit_history().unwrap();
-        let gap = ring + len - 3 + m * BLOCKS / 2;
+        let gap = ring + len - 1 + m * BLOCKS / 2;
         log.device().broken = vec![gap];
         assert_eq!(log.put_history(0, note, &large).unwrap(), Some(2 * len));
         let all = |log: &mut Log<SimDisk>| {

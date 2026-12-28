@@ -133,7 +133,7 @@ rule = "Nothing counts as erased while one mirror may still have an old state"
 file = "crates/harness/src/archive.rs"
 code = "log.one_sided()"
 without = "false"
-test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+test = "crates/sim/tests/history.rs erased_for_good_live_a"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
@@ -147,7 +147,7 @@ rule = "A block of the live area that can't be repaired isn't forgotten when the
 file = "crates/log/src/lib.rs"
 code = "a == area && !same"
 without = "{ let _ = (a, area, same); false }"
-test = "crates/sim/tests/history.rs erased_for_good_broken_a"
+test = "crates/sim/tests/history.rs erased_for_good_live_a"
 
 [[rule]]
 rule = "Both mirrors have the start of a gap in history when something is erased"
