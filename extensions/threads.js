@@ -92,7 +92,7 @@ function event(e) {
   if (what === "thread") return heardThread(answer, e.status, why);
   if (what === "put") return heardPut(of, e.status, answer, why);
   if (what === "agent") return forAgent(of, more, answer, why);
-  if (what === "branches") { if (of === state.project && answer) fresh.branches = answer.branches; return }
+  if (what === "branches") { if (of === state.project && answer) { fresh.branches = answer.branches; fresh.branch = fresh.branch || (answer.branches.find(b => b.current) || {name: ""}).name } return }
   if (what === "start") return begin(answer, why);
   if (!extra || extra.tag !== e.tag) return;
   if (answer) { extra.got = merged(extra, answer); extra.error = "" }
@@ -207,8 +207,9 @@ function heardPut(id, status, a, why) {
     s.error = status === 422 || status === 400 || status === 404 || status === 409 ? why : `It didn't get there: ${why}`;
     return s.asked ? {error: s.error} : undefined;
   }
-  // A message stays until the conversation has it.
-  if (s.what === "send") s.done = true; else delete state.sent[id];
+  // A message stays until the conversation shows it, which can be before this answer.
+  const o = state.on && state.on.id === s.thread && !state.on.items.some(i => i.sent === id) ? state.on : null;
+  if (s.what === "send" && o) s.done = true; else delete state.sent[id];
   if (s.what === "start") {
     delete state.drafts.new;
     if (!s.asked) open(a.thread);
@@ -622,7 +623,9 @@ function compose(id) {
   const u = state.usual[state.project] || state.usual.any || {};
   fresh = {access: u.access || "", plan: false, where: u.where || "folder", branch: "", model: u.model || null, branches: null};
   models();
+  if (fresh.where === "worktree") branches();
 }
+function branches() { get(`branches?project=${encodeURIComponent(state.project)}`, `branches ${state.project}`) }
 function usualModel(got) {
   const all = got.agents.filter(a => a.models.length);
   if (got.model && all.some(a => a.instance === got.model.instance)) return got.model;
@@ -639,7 +642,7 @@ function picker(got, now, choose) {
   return [
     col([muted("Agent"), chips(got.agents.map(a => chip(a.name, a === agent, () => { const m = a.models.find(m => m.usual) || a.models[0]; if (m) choose({instance: a.instance, model: m.model, options: []}) })))], {gap: 6}),
     col([muted("Model"), chips(agent.models.map(m => chip(m.name, m === model, () => choose({instance: agent.instance, model: m.model, options: []}))))], {gap: 6}),
-    ...((model && model.options) || []).map(o => col([muted(o.label), chips(o.choices.map(c => chip(c.label, c.id === value(o), () => choose({...now, options: [...(now.options || []).filter(x => x.id !== o.id), {id: o.id, value: c.id}]}))))], {gap: 6}))
+    ...((model && model.options) || []).filter(o => o.choices.length > 1).map(o => col([muted(o.label), chips(o.choices.map(c => chip(c.label, c.id === value(o), () => choose({...now, options: [...(now.options || []).filter(x => x.id !== o.id), {id: o.id, value: c.id}]}))))], {gap: 6}))
   ];
 }
 function modelPage() {
@@ -678,10 +681,10 @@ function newPage() {
       col([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === may, () => { fresh.access = a })))], {gap: 6}),
       col([muted("Where it works"), chips([
         chip("In the project's folder", fresh.where === "folder", () => { fresh.where = "folder" }, "folder"),
-        chip("In a copy of its own", fresh.where === "worktree", () => { fresh.where = "worktree"; get(`branches?project=${encodeURIComponent(state.project)}`, `branches ${state.project}`) }, "copy"),
+        chip("In a copy of its own", fresh.where === "worktree", () => { fresh.where = "worktree"; branches() }, "copy"),
         chip("Make a plan first", fresh.plan, () => { fresh.plan = !fresh.plan }, "list")
       ])], {gap: 6}),
-      fresh.where === "worktree" && fresh.branches && fresh.branches.length > 0 && col([muted("Starting from branch"), chips(fresh.branches.slice(0, 24).map(b => chip(b.name, fresh.branch ? b.name === fresh.branch : b.current, () => { fresh.branch = b.name })))], {gap: 6})
+      fresh.where === "worktree" && fresh.branches && fresh.branches.length > 0 && col([muted("Starting from branch"), chips(fresh.branches.slice(0, 24).map(b => chip(b.name, b.name === fresh.branch, () => { fresh.branch = b.name })))], {gap: 6})
     ], {gap: 14})
   ]};
 }

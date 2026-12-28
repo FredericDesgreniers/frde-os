@@ -2,7 +2,7 @@
 //!
 //! Everything that changes something carries an `id` that the app chose, and T3
 //! Code ignores one that it has seen. So asking again never does it twice.
-use crate::{clip, id_text, rows, text, window, word, Bridge, Reading, Ticket, WATCH_MS};
+use crate::{clip, id_text, rows, text, window, word, Bridge, Reading, Ticket, OURS, WATCH_MS};
 use alloc::{
     format,
     string::{String, ToString},
@@ -126,7 +126,7 @@ impl Bridge {
         // Without it, asking again could do something twice.
         let plain = |s: &&str| (6..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let id = body["id"].as_str().filter(plain).ok_or((400, "give this an `id` of its own: 6 to 80 letters and digits".to_string()))?;
-        let command = format!("frde-{id}");
+        let command = format!("{OURS}{id}");
         let words = |name: &str| -> Result<String, No> {
             let s = text(&body[name]).trim();
             if s.is_empty() || s.len() > MAX_TEXT { no(400, &format!("`{name}` is missing or too long")) } else { Ok(s.into()) }
@@ -195,13 +195,8 @@ impl Bridge {
         let (machine, project) = self.project(text(&body["project"]))?;
         let place = match body["where"].as_str().unwrap_or("folder") {
             "folder" => json!({"type": "root"}),
-            "worktree" => {
-                let mut v = json!({"type": "worktree"});
-                if let Some(base) = id_text(&body["branch"]) {
-                    v["baseRef"] = json!(base);
-                }
-                v
-            }
+            // T3 Code wants to know from where. Without a branch, that's what the project is at now.
+            "worktree" => json!({"type": "worktree", "baseRef": id_text(&body["branch"]).unwrap_or_else(|| "HEAD".into())}),
             _ => return no(400, "`where` is folder or worktree"),
         };
         let thread = uuid(command);

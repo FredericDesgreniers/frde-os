@@ -39,6 +39,8 @@ const WATCH_MS: u64 = 25_000;
 const CALL_MS: u64 = 40_000;
 /// A conversation that nobody asked about for this long is no longer followed.
 const UNWATCHED_MS: u64 = 90_000;
+/// How the names begin of what we send, so that we know it when it comes back.
+const OURS: &str = "frde-";
 /// Conversations to follow at once.
 const MAX_OPEN: usize = 4;
 /// Most of a conversation that one answer holds, in bytes. An app can keep

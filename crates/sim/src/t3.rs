@@ -266,6 +266,9 @@ impl T3 {
         let id = p["threadId"].as_str().unwrap().to_string();
         let mut result = json!({"sequence": self.seen.len()});
         if !p["projectId"].is_null() {
+            if p["workspaceStrategy"]["type"] == "worktree" && p["workspaceStrategy"]["baseRef"].is_null() {
+                return Err("Select a base branch before sending in New worktree mode.");
+            }
             self.add(&id, p["title"].as_str().unwrap());
             self.begin(&id, "running");
             let text = p["initialMessage"]["text"].as_str().unwrap();
@@ -283,7 +286,7 @@ impl T3 {
                     if queued || !busy {
                         self.begin(&id, if queued { "queued" } else { "running" });
                     }
-                    self.item(&id, json!({"id": format!("turn-item:message:{}", p["messageId"].as_str().unwrap()), "type": "user_message", "createdBy": "user", "text": p["text"], "attachments": []}));
+                    self.item(&id, json!({"id": format!("turn-item:message:{}", p["messageId"].as_str().unwrap()), "messageId": p["messageId"], "type": "user_message", "createdBy": "user", "text": p["text"], "attachments": []}));
                     self.messages.push((id.clone(), p["text"].as_str().unwrap().into()));
                 }
                 "runtime-request.respond" => {

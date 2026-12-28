@@ -347,6 +347,10 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
     match text(&raw["type"]) {
         "user_message" => {
             let mut v = json!({"k": "user"});
+            // Whoever sent it from here knows by this that it arrived.
+            if let Some(id) = text(&raw["messageId"]).strip_prefix(crate::OURS) {
+                v["sent"] = json!(clip(id, 80));
+            }
             if raw["createdBy"] != "user" {
                 v["by"] = json!("agent");
             }

@@ -493,14 +493,29 @@ struct Desk {
     rt: Runtime<SimDisk>,
     /// What it asked and has no answer to yet.
     waits: Vec<(u64, Ask, u64)>,
+    /// What the system's own agent does, one list of commands per step, and what it was told of them.
+    steps: Vec<Value>,
+    seen: Vec<Value>,
+    /// Nobody has paired this computer yet.
+    unpaired: bool,
+}
+
+const NOW: u64 = 1_798_380_000_000;
+
+fn runtime(seed: u64) -> Runtime<SimDisk> {
+    let disk = Runtime::format(SimDisk::new(8192, seed), seed | 1).unwrap();
+    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    rt.network(NOW, Some("10.0.0.7".into())).unwrap();
+    rt
 }
 
 impl Desk {
     fn new() -> Desk {
-        let disk = Runtime::format(SimDisk::new(8192, 1), 1).unwrap();
-        let mut d = Desk { w: World::new(), rt: Runtime::open(disk, 0, EXTENSIONS).ok().unwrap().0, waits: vec![] };
-        d.w.now = 1_798_380_000_000;
-        d.rt.network(d.w.now, Some("10.0.0.7".into())).unwrap();
+        Desk::with(1, false)
+    }
+    fn with(seed: u64, unpaired: bool) -> Desk {
+        let mut d = Desk { w: World::new(), rt: runtime(seed), waits: vec![], steps: vec![], seen: vec![], unpaired };
+        d.w.now = NOW;
         d.tell(json!({"do": "app.install", "name": "Threads"}));
         d.tell(json!({"do": "view.open", "name": "Threads"}));
         d.pass(1000);
@@ -515,13 +530,34 @@ impl Desk {
         while self.w.now < end {
             self.w.settle();
             for s in self.rt.pump(self.w.now).unwrap() {
+                if let EffectKind::Model { .. } = &s.kind {
+                    self.seen.push(s.request["results"].clone());
+                    let commands = if self.steps.is_empty() { json!([]) } else { self.steps.remove(0) };
+                    self.rt.effect_done(self.w.now, s.id, EffectResult::Ok(json!({"say": "ok", "commands": commands}).to_string())).unwrap();
+                    continue;
+                }
                 let EffectKind::Web(web) = &s.kind else { panic!("{:?}", s.kind) };
+                if self.unpaired {
+                    if !web.watch {
+                        self.rt.effect_done(self.w.now, s.id, EffectResult::Answer { status: 424, body: "not paired".into(), truncated: false }).unwrap();
+                        continue;
+                    }
+                }
                 let ask = Ask { method: web.method.clone(), url: web.url.clone(), body: web.body.clone(), watch: web.watch };
                 let ticket = self.w.bridge.ask(self.w.now, &ask);
                 self.waits.push((s.id, ask, ticket));
             }
             self.w.settle();
             for (id, ask, ticket) in core::mem::take(&mut self.waits) {
+                // What was given up is asked no more.
+                if !self.rt.state().effects.contains_key(&id) {
+                    self.w.bridge.forget(ticket);
+                    continue;
+                }
+                if self.unpaired {
+                    self.waits.push((id, ask, ticket));
+                    continue;
+                }
                 match self.w.bridge.answer(self.w.now, ticket) {
                     Some((204, _)) if ask.watch => {
                         let ticket = self.w.bridge.ask(self.w.now, &ask);
@@ -534,6 +570,23 @@ impl Desk {
             self.w.now += 50;
         }
         assert_eq!(self.rt.state().views["Threads"].error, None);
+    }
+    /// The machine loses its power, and with it what it hadn't written down.
+    fn power_cut(&mut self) {
+        let mut disk = std::mem::replace(&mut self.rt, runtime(9)).into_device();
+        disk.power_cycle();
+        self.rt = Runtime::open(disk, self.w.now, EXTENSIONS).ok().unwrap().0;
+        self.rt.network(self.w.now, Some("10.0.0.7".into())).unwrap();
+        self.waits.drain(..).for_each(|(_, _, ticket)| self.w.bridge.forget(ticket));
+    }
+    /// The program next to the machine starts again, and knows nothing of before.
+    fn host_restarts(&mut self, word: &str) {
+        self.w.bridge = Bridge::new(word, &["laptop".into()]);
+        self.w.connect();
+        // The machine sees its connections break.
+        for (id, _, _) in core::mem::take(&mut self.waits) {
+            self.rt.effect_done(self.w.now, id, EffectResult::Unknown).unwrap();
+        }
     }
     fn tree(&self) -> Node {
         let v = &self.rt.state().views["Threads"];
@@ -611,6 +664,163 @@ fn a_day_of_work() {
     d.pass(500);
     assert!(d.chat().last().unwrap().ends_with("is done."), "{:?}", d.chat());
     assert!(d.waits.iter().all(|w| w.1.url.starts_with("t3://threads?")), "nobody looks at the conversation: {:?}", d.waits);
+}
+
+/// Whatever breaks on the way, every message arrives, none arrives twice, and
+/// the screen ends up showing what T3 Code has.
+fn rough_day(seed: u64, count: &mut [u32; 5]) {
+    let mut rng = Rng::new(seed);
+    let mut d = Desk::with(seed, false);
+    d.w.t3.add("b2f00000-0000-4000-8000-000000000002", "Another one");
+    d.press("Fix the login page", json!({}));
+    let mut sent = vec![];
+    let mut spoken = None;
+    for n in 0..40 {
+        match rng.below(12) {
+            0..=2 => {
+                let words = format!("message {n} of the day");
+                let button = if d.shows().contains("\"Queue\"") && rng.below(2) == 0 { "Queue" } else { "Send" };
+                let all = fos_app::buttons(&d.tree());
+                let (name, action) = all.iter().find(|(l, _)| l == button).unwrap_or_else(|| panic!("seed {seed}: no {button} in {all:?}"));
+                let (name, press) = (name.clone(), action["n"].clone());
+                d.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": press, "form": {"text": words}}));
+                sent.push(words);
+                // Right after, before anything else could happen.
+                if rng.below(4) == 0 {
+                    count[0] += 1;
+                    d.power_cut();
+                }
+            }
+            3 => {
+                count[1] += 1;
+                d.w.cut();
+                // Long enough to give up on what was asked.
+                if rng.below(3) == 0 {
+                    let words = format!("message {n} into the void");
+                    d.press("Send", json!({"text": words}));
+                    sent.push(words);
+                    d.pass(50_000);
+                }
+            }
+            4 | 5 if !d.w.up => d.w.connect(),
+            6 => {
+                count[2] += 1;
+                d.host_restarts(&format!("host{n}"));
+            }
+            7 => {
+                count[0] += 1;
+                d.power_cut();
+            }
+            8 | 9 => {
+                let words = format!("said {n}. ");
+                d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": words}));
+                spoken = Some(words);
+            }
+            10 => {
+                d.w.t3.end(THREAD, "completed");
+            }
+            _ => {}
+        }
+        d.pass(rng.below(4000));
+    }
+    if !d.w.up {
+        d.w.connect();
+    }
+    d.pass(70_000);
+    // What didn't get there says so, and goes when someone tries again.
+    for _ in 0..200 {
+        if !d.shows().contains("Try again") {
+            break;
+        }
+        count[3] += 1;
+        d.press("Try again", json!({}));
+    }
+    d.pass(2000);
+    for words in &sent {
+        let arrived = d.w.t3.messages.iter().filter(|(_, m)| m == words).count();
+        assert_eq!(arrived, 1, "seed {seed}: {words}");
+        count[4] += 1;
+    }
+    assert_eq!(d.state()["sent"], json!({}), "seed {seed}: {}", d.state()["on"]);
+    let shows = d.shows();
+    for words in sent.iter().rev().take(1).chain(&spoken) {
+        assert!(shows.contains(words.trim()), "seed {seed}: {words} doesn't show in {shows}");
+    }
+    assert_eq!(d.waits.len(), 2, "seed {seed}: it watches the list and the thread, and nothing else: {:?}", d.waits);
+}
+
+#[test]
+fn rough_days() {
+    let seeds: Vec<u64> = std::env::var("SEED").map_or((1..=40).collect(), |s| vec![s.parse().unwrap()]);
+    let mut count = [0; 5];
+    seeds.iter().for_each(|s| rough_day(*s, &mut count));
+    println!("power cuts, cables, hosts, tried again, arrived: {count:?}");
+    assert!(seeds.len() == 1 || count.iter().all(|n| *n > 0), "{count:?}");
+}
+
+/// It says how to pair, and goes on by itself once someone did.
+#[test]
+fn before_and_after_pairing() {
+    let mut d = Desk::with(1, true);
+    assert!(d.shows().contains("t3 pair") && !d.shows().contains("New thread"), "{}", d.shows());
+    d.pass(60_000);
+    assert_eq!(d.waits.len(), 1, "one question waits, and nothing is asked again and again");
+    d.unpaired = false;
+    d.pass(1000);
+    assert!(d.shows().contains("Fix the login page") && !d.shows().contains("t3 pair"), "{}", d.shows());
+}
+
+/// A new thread in a copy of its own starts from the branch that shows as chosen.
+#[test]
+fn a_thread_in_a_copy_of_its_own() {
+    let mut d = Desk::new();
+    let strategy = |d: &Desk| d.w.t3.done.last().unwrap()["workspaceStrategy"].clone();
+    d.press("New thread", json!({}));
+    d.press("In a copy of its own", json!({"text": "One"}));
+    d.press("Start", json!({"text": "One"}));
+    assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "main"}));
+    // That is usual from now on, and another branch can be chosen.
+    d.press("Threads", json!({}));
+    d.press("New thread", json!({}));
+    d.press("next", json!({"text": "Two"}));
+    d.press("Start", json!({"text": "Two"}));
+    assert_eq!(strategy(&d), json!({"type": "worktree", "baseRef": "next"}));
+}
+
+/// The system's own agent reads threads, works with them and answers what they ask.
+#[test]
+fn what_the_agent_can_do() {
+    let mut d = Desk::new();
+    let run = |d: &mut Desk, action: &str, with: Value| {
+        d.seen.clear();
+        d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": action, "with": with}])];
+        d.tell(json!({"do": "prompt", "text": "go"}));
+        d.pass(3000);
+        d.seen.last().unwrap().to_string()
+    };
+    assert!(run(&mut d, "threads", json!({"words": "login"})).contains(THREAD));
+    let said = run(&mut d, "send", json!({"id": THREAD, "text": "Please fix it"}));
+    assert!(said.contains("done") && d.w.t3.messages == [(THREAD.to_string(), "Please fix it".to_string())], "{said}");
+    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "It was the cookie."}));
+    d.w.t3.asks(THREAD, false);
+    d.pass(500);
+    assert!(run(&mut d, "threads", json!({"state": "asks"})).contains(THREAD));
+    let read = run(&mut d, "read", json!({"id": THREAD}));
+    assert!(read.contains("It was the cookie."), "{read}");
+    // It takes the item from what it read.
+    let at = read.find("item").unwrap_or_else(|| panic!("{read}"));
+    let item: String = read[at + 4..].trim_start_matches(['\\', '"', ':', ' ']).chars().take_while(|c| !"\\\"".contains(*c)).collect();
+    run(&mut d, "answer", json!({"id": THREAD, "item": item, "decision": "accept"}));
+    assert_eq!(d.w.t3.answers.len(), 1, "{read}");
+    let said = run(&mut d, "start", json!({"project": "shop", "text": "Write the docs", "where": "worktree"}));
+    assert!(said.contains("thread") && d.w.t3.messages.last().unwrap().1 == "Write the docs", "{said}");
+    assert_eq!(d.w.t3.done.last().unwrap()["workspaceStrategy"]["baseRef"], "HEAD");
+    assert!(run(&mut d, "send", json!({"id": "nope", "text": "x"})).contains("no such thread"));
+    assert!(run(&mut d, "start", json!({"project": "nope", "text": "x"})).contains("no such project"));
+    run(&mut d, "change", json!({"id": THREAD, "do": "settle"}));
+    assert!(d.w.t3.threads[THREAD].settled);
+    // Nobody pressed a thing, so nothing of it is on the way or left over.
+    assert_eq!(d.state()["sent"], json!({}));
 }
 
 /// Pictures of it, to judge how it looks: PICTURES=folder cargo test -p fos-sim --test t3 pictures -- --ignored
