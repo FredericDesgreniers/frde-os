@@ -187,6 +187,21 @@ fn real_https(m: &mut Machine) {
     m.expect("view Web opened");
     thread::sleep(Duration::from_millis(300));
     m.screenshot("9-internet");
+    // The streets on a map come from there too, and make it another picture than the one that is built in.
+    m.type_line("/install Maps");
+    m.expect("view Maps saved");
+    m.type_line("/open Maps");
+    m.expect("view Maps opened");
+    thread::sleep(Duration::from_millis(300));
+    let before = m.middle();
+    for _ in 0..60 {
+        thread::sleep(Duration::from_millis(500));
+        if m.middle() != before {
+            m.screenshot("9-map");
+            return;
+        }
+    }
+    panic!("no streets came for the map");
 }
 
 /// The machine gets a token for each request, and it never reaches the disk.
