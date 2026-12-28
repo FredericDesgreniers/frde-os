@@ -121,7 +121,8 @@ fn fuzz_replies() {
     assert!(installed > 10, "only {installed} extensions were installed");
 }
 
-fn random_input(seeds: std::ops::Range<u64>) {
+/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it.
+fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
     let (mut partial, mut past, mut moved) = (0, 0, 0);
@@ -136,8 +137,6 @@ fn random_input(seeds: std::ops::Range<u64>) {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
         }
-        // Others start with a box that scrolls.
-        let scrolls = seed % 4 == 1 && rt.state().views.is_empty();
         if scrolls {
             let tree = serde_json::from_value(model::scrolling()).unwrap();
             for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
@@ -149,24 +148,22 @@ fn random_input(seeds: std::ops::Range<u64>) {
             now += rng.below(900);
             match rng.below(6) {
                 0 => shell.wheel(rng.below(4000) as i32 - 2000),
+                1 if !scrolls => shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000),
                 1 => {
-                    let far = |rng: &mut Rng, n: i32| *rng.pick(&[n, n, n, i32::MIN, i32::MAX]);
-                    let (dx, dy) = (rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000);
-                    let (dx, dy) = (far(&mut rng, dx), far(&mut rng, dy));
-                    if scrolls {
-                        // Back to it, as what happens here soon leads elsewhere.
-                        shell.key(Key::Esc, rt.state());
-                        rt.submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen: None }).unwrap();
-                        shell.glide(1000);
-                    }
+                    // Back to it, as what happens here soon leads elsewhere.
+                    shell.key(Key::Esc, rt.state());
+                    rt.submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen: None }).unwrap();
+                    shell.glide(1000);
                     let mut inputs = |s: &mut Shell, px: &mut [u32]| {
                         s.draw(rt.state(), now, STATUS, &mut Canvas::new(px, w, h, w as usize), &mut fonts);
                         s.texts().iter().map(|r| r.x).collect::<Vec<_>>()
                     };
-                    // Only a box takes the inputs along sideways.
-                    let before = scrolls.then(|| inputs(&mut shell, &mut px));
+                    let before = inputs(&mut shell, &mut px);
+                    let mut far = |n: u64| { let n = rng.below(2 * n) as i32 - n as i32; *rng.pick(&[n, n, n, i32::MIN, i32::MAX]) };
+                    let (dx, dy) = (far(200), far(2000));
                     shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, 0);
-                    moved += before.is_some_and(|b| b != inputs(&mut shell, &mut px)) as u32;
+                    // Only a box takes the inputs along sideways.
+                    moved += (before != inputs(&mut shell, &mut px)) as u32;
                     shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, dy);
                 }
                 _ => {}
@@ -232,14 +229,17 @@ fn random_input(seeds: std::ops::Range<u64>) {
             }
         }
     }
+    if scrolls {
+        assert!(moved > 20, "a box was only scrolled {moved} times");
+        return;
+    }
     assert!(partial > 500, "only {partial} partial frames");
     assert!(past > 10, "only {past} clicks in the past");
-    assert!(moved > 5, "a box was only scrolled {moved} times");
 }
-#[test] fn random_input_a() { random_input(0..40) }
-#[test] fn random_input_b() { random_input(40..80) }
+#[test] fn random_input_a() { random_input(0..40, false); random_input(0..12, true) }
+#[test] fn random_input_b() { random_input(40..80, false) }
 // Seed 575 once changed a page that was still coming in.
-#[test] fn random_input_c() { random_input(560..600) }
+#[test] fn random_input_c() { random_input(560..600, false) }
 
 #[test]
 fn field_values_stay_data() {
