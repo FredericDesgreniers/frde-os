@@ -81,6 +81,8 @@ const GLOW_MS: i64 = 220;
 /// How long what was pressed stays lit, and how fast what the pointer is on lights up.
 const PRESS_MS: i64 = 140;
 const HOVER_MS: i64 = 50;
+/// How the sun turns into the moon.
+const NIGHT_MS: i64 = 110;
 /// How strong those lights are, of 256.
 const OVER: i32 = 13;
 const PRESSED: i32 = 34;
@@ -227,6 +229,8 @@ impl Keys {
 enum Own {
     /// The way back.
     Back,
+    /// From the light theme to the dark one, and back.
+    Theme,
     /// What needs an answer.
     Settle,
     /// The end of a conversation, for whoever reads further up.
@@ -287,6 +291,10 @@ pub struct Shell {
     from: i32,
     /// The way back, in the status line.
     back: Rect,
+    /// The sun or moon beside it, how far it is from the first to the second, up to 256, and how it was drawn.
+    sky: Rect,
+    night: Ease,
+    night_was: i32,
     /// Where something needs an answer.
     settle: Rect,
     /// Where to press to get to the end of a conversation.
@@ -398,6 +406,9 @@ impl Shell {
             before: Vec::new(),
             from: ARRIVE,
             back: Rect::default(),
+            sky: Rect::default(),
+            night: Ease::default(),
+            night_was: 0,
             settle: Rect::default(),
             to_end: Rect::default(),
             end_button: Scene::default(),
@@ -593,6 +604,7 @@ impl Shell {
     fn has(&self, own: &Own) -> bool {
         match own {
             Own::Back => self.back.w > 0 && !self.agent.is_open(),
+            Own::Theme => self.sky.w > 0 && !self.agent.is_open(),
             Own::Settle => self.settle.w > 0 && !self.agent.is_open(),
             Own::End => self.to_end.w > 0 && !self.agent.is_open(),
             Own::Agent(touch) => self.agent.button(touch).is_some(),
@@ -710,7 +722,7 @@ impl Shell {
                 // First the page, then what is at the top, then the agent's buttons, and then the prompt again.
                 let open = self.agent.is_open();
                 let mut stops: Vec<Keys> = (0..if open { 0 } else { self.scene.hits.len() }).map(Keys::Page).collect();
-                stops.extend([Own::End, Own::Back, Own::Settle].into_iter().filter(|own| self.has(own)).map(Keys::Own));
+                stops.extend([Own::End, Own::Back, Own::Theme, Own::Settle].into_iter().filter(|own| self.has(own)).map(Keys::Own));
                 stops.extend(self.agent.buttons().into_iter().map(|(_, touch)| Keys::Own(Own::Agent(touch))));
                 let gone = if let Keys::Gone(i) = self.keys { (!open).then_some(i) } else { None };
                 let next = match (stops.iter().position(|s| *s == self.keys), key == Key::Tab) {
@@ -859,6 +871,7 @@ impl Shell {
     fn press_own(&mut self, own: Own, state: &State) -> Option<Intent> {
         match own {
             Own::Back => self.above().and_then(|(page, _)| self.go(page)),
+            Own::Theme => Some(Intent::User(Command::ThemeSet { name: if night(state) > 0 { "light" } else { "dark" }.into() })),
             Own::Settle => self.go(Page::Home),
             Own::End => {
                 self.scroll.aim(self.ends_page());
@@ -1166,6 +1179,9 @@ impl Shell {
         if self.settle.contains(x, y) {
             return self.go(Page::Home);
         }
+        if self.sky.contains(x, y) {
+            return self.press_own(Own::Theme, state);
+        }
         if let Some((page, _)) = self.above().filter(|_| self.back.contains(x, y)) {
             return self.go(page);
         }
@@ -1435,10 +1451,10 @@ impl Shell {
         if read {
             self.notice = None;
         }
-        let (covered, scrolled) = if self.calm {
-            (self.covered.arrive(), self.scroll.arrive() | self.pull.arrive())
+        let (covered, turned, scrolled) = if self.calm {
+            (self.covered.arrive(), self.night.arrive(), self.scroll.arrive() | self.pull.arrive())
         } else {
-            (self.covered.spring(ms, PACE), self.scroll.step(ms, GLIDE_MS) | self.pull.spring(ms, PULL_MS))
+            (self.covered.spring(ms, PACE), self.night.spring(ms, NIGHT_MS), self.scroll.step(ms, GLIDE_MS) | self.pull.spring(ms, PULL_MS))
         };
         let over = self.over_page();
         let over = core::mem::replace(&mut self.over_was, over) != over;
@@ -1454,7 +1470,7 @@ impl Shell {
         }
         let lit = self.over.much.step(ms, HOVER_MS) | self.pressed.much.step(ms, PRESS_MS) | self.bar.step(ms, HOVER_MS);
         let waits = self.wait(ms);
-        travelled | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+        travelled | turned | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
     }
 
     /// Whether there is a caret: keys go to the prompt or to an input.
@@ -1646,6 +1662,8 @@ impl Shell {
         self.sync(state);
         self.seen_now = now;
         let t = Theme::named(&state.theme);
+        // Nobody saw another theme before, so the sun or moon is just there.
+        let first = self.wall.0.is_empty();
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
             self.forget();
@@ -1656,10 +1674,14 @@ impl Shell {
             self.agent.set_open(false);
         }
         let above = self.above().map(|(_, name)| name);
-        let (line, back, settle) = status_line(state, now, status, above, c.size.w, fonts, &t);
+        let (line, back, sky, settle) = status_line(state, now, status, above, c.size.w, fonts, &t);
         (self.back, self.settle) = (back, settle);
-        if self.line != line {
-            self.line = line;
+        self.night.aim(night(state));
+        if first {
+            self.night.arrive();
+        }
+        if (&self.line, self.sky) != (&line, sky) {
+            (self.line, self.sky) = (line, sky);
             self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));
         }
         let working = !state.turns.is_empty() && state.network.is_some() && !status.asks;
@@ -1721,6 +1743,9 @@ impl Shell {
             self.stale = self.stale.around(&self.lights(old)).around(&self.lights(new));
         }
         self.lit = lit;
+        if core::mem::replace(&mut self.night_was, self.night.get()) != self.night_was {
+            self.stale = self.stale.around(&self.sky);
+        }
         let (ringed, pick) = match &self.keys {
             Keys::Own(Own::Agent(touch)) => (None, Some(touch)),
             Keys::Own(own) => (Some(own.clone()), None),
@@ -1995,6 +2020,7 @@ impl Shell {
         }
         let ring = match self.ringed {
             Some(Own::Back) => self.back_shape(),
+            Some(Own::Theme) => self.sky_shape(),
             Some(Own::Settle) => self.settle_shape(),
             Some(Own::End) => self.to_end,
             _ => Rect::default(),
@@ -2005,6 +2031,8 @@ impl Shell {
         if self.back.w > 0 {
             c.icon(fonts, "chevron-left", Rect::new(PAD - 6, 15, 18, 18), t.text);
         }
+        let sky = self.sky_shape();
+        c.sky((sky.x + sky.w / 2, sky.y + sky.h / 2), self.night_was, t.text);
         for (x, style, color, text) in &self.line {
             c.text(fonts, *style, *x, if *style == Style::BODY { 13 } else { 16 }, *color, text);
         }
@@ -2059,6 +2087,11 @@ fn light(full: Rect) -> Rect {
     Rect::new((full.w - w) / 2, full.h - h / 2, w, h)
 }
 
+/// Where between the sun and the moon the theme is.
+fn night(state: &State) -> i32 {
+    if Theme::named(&state.theme).light { 0 } else { 256 }
+}
+
 /// Where a piece of text starts, how it looks, and what it says.
 type Word = (i32, Style, u32, String);
 
@@ -2070,8 +2103,8 @@ fn asks_focus(tree: &Node) -> Option<&str> {
 }
 
 /// One quiet line at the top: the way back, and what the machine itself is doing. Also
-/// returns where to press for the way back, and to settle what needs an answer.
-fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect) {
+/// returns where to press for the way back, for the other theme, and to settle what needs an answer.
+fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect, Rect) {
     let date = date(now);
     let (day, clock) = date.split_once(", ").unwrap_or(("", &date));
     let mut line = Vec::new();
@@ -2092,6 +2125,9 @@ fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: 
         // The arrow stands before it.
         back = item(&mut x, Style::BODY, t.text, name).map_or(back, |r| Rect::new(0, 0, (r.x + r.w + 16).max(2 * TOUCH), TOP));
     }
+    // The corner is for whichever comes first.
+    let sky = Rect::new(back.w, 0, if back.w > 0 { TOUCH } else { PAD + 32 }, TOP);
+    x = sky.x + sky.w + 4;
     match &state.network {
         Some(_) if above.is_none() => {
             item(&mut x, Style::CAPTION, t.muted, day);
@@ -2120,5 +2156,5 @@ fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: 
     if x <= at {
         line.push((at, Style::CAPTION, t.text, clock.into()));
     }
-    (line, back, settle.unwrap_or_default())
+    (line, back, sky, settle.unwrap_or_default())
 }

@@ -593,7 +593,7 @@ fn the_f_opens_into_a_ring() {
     // The soft edge of its end can add a pixel or two on the way.
     let sizes = |seen: &[(usize, u32)]| seen.iter().map(|s| s.0).collect::<Vec<_>>();
     let rest = follow(&mut d)[59];
-    assert!(rest.0 > 20 && rest.1 == Theme::DARK.text, "{rest:x?}");
+    assert!(rest.0 > 20 && rest.1 == Theme::LIGHT.text, "{rest:x?}");
 
     "hello".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
@@ -1451,6 +1451,84 @@ fn old_disks_without_causes_still_open() {
     assert_eq!(acts, [("Old: pressed Go", 1), ("Old: pressed a button: theme light", 0)]);
 }
 
+/// A new machine is light. One from when they were dark stays as its person knows it.
+#[test]
+fn only_new_machines_are_light() {
+    assert_eq!(runtime().state().theme, "light");
+    let mut state = fos_json::to_value(State::default());
+    state["theme"] = "dark".into();
+    let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    let rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    assert_eq!(rt.state().theme, "dark");
+}
+
+/// The sun at the top left turns into a moon, and back, with a press, a key or by asking.
+#[test]
+fn the_sun_turns_into_the_moon() {
+    let mut d = Desk::new("Walk", "function view() { return {type: 'text', text: 'Hi'} }");
+    let find = |d: &mut Desk, name: &str| {
+        d.draw();
+        d.shell.read().into_iter().find(|r| r.text == name).unwrap_or_else(|| panic!("no {name}")).rect
+    };
+    let sky = |d: &mut Desk, r: Rect| {
+        let px = d.draw();
+        (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px[(y * W + x) as usize]).collect::<Vec<_>>()
+    };
+    for home in [false, true] {
+        if home {
+            d.key(Key::F(1));
+        }
+        d.draw();
+        while d.shell.glide(100) { d.draw(); }
+        let at = find(&mut d, "Use the dark theme");
+        assert!(at.x + at.w < 200 && at.w >= 44 && (at.x == 0) == home, "{at:?}");
+        let sun = sky(&mut d, at);
+        // At its edges too, and nothing else is there.
+        // A click doesn't light it up, so all that changes is the sun.
+        let press = |d: &mut Desk, x: i32| {
+            let press = d.shell.click(x, at.y + 20, d.rt.state());
+            assert!(matches!(press, Some(Intent::User(Command::ThemeSet { .. }))), "{press:?}");
+            d.carry_out(press);
+        };
+        press(&mut d, at.x);
+        assert_eq!(d.rt.state().theme, "dark");
+        // It takes some pictures, of which each is another one, and then it rests.
+        let mut seen = vec![sky(&mut d, at)];
+        while d.shell.glide(16) {
+            seen.push(sky(&mut d, at));
+            assert!(seen.len() < 200, "it never rests");
+        }
+        seen.dedup();
+        assert!(seen.len() > 10, "{} pictures", seen.len());
+        assert_eq!(find(&mut d, "Use the light theme"), at);
+        // For who gets sick from motion, it's there at once.
+        d.shell.calm(true);
+        press(&mut d, at.x + at.w - 1);
+        d.draw();
+        d.shell.glide(1);
+        assert!(d.rt.state().theme == "light" && sky(&mut d, at) == sun, "the sun is as it was, at once");
+        d.shell.calm(false);
+    }
+    // With a mouse it counts once it's let go.
+    assert_eq!(d.shell.down(30, 20, d.rt.state()), None);
+    let up = d.shell.up(30, 20, d.rt.state());
+    assert_eq!(up, Some(Intent::User(Command::ThemeSet { name: "dark".into() })));
+    // The keys get there too, and who sees no icons hears what it does.
+    d.key(Key::Esc);
+    while !d.shell.read().iter().any(|r| r.here && r.text == "Use the dark theme") {
+        d.key(Key::Tab);
+        d.draw();
+    }
+    d.key(Key::Enter);
+    assert_eq!(d.rt.state().theme, "dark");
+    // A screen that was made before it knew the machine, as in a second tab, begins with the moon.
+    d.shell = Shell::new(&State::default());
+    let at = find(&mut d, "Use the light theme");
+    let moon = sky(&mut d, at);
+    d.shell.glide(50);
+    assert!(sky(&mut d, at) == moon, "it turns, though nobody switched");
+}
+
 /// Typing goes to a game while it's in use, and to the prompt otherwise.
 #[test]
 fn keys_go_where_expected() {
@@ -2161,7 +2239,7 @@ fn asking_closes_the_conversation() {
     let open = look(&mut d);
     d.key(Key::Enter);
     assert!(look(&mut d) == open && open != closed);
-    "/theme dark".chars().for_each(|c| d.key(Key::Char(c)));
+    "/theme light".chars().for_each(|c| d.key(Key::Char(c)));
     d.key(Key::Enter);
     assert!(look(&mut d) == closed);
     for (typed, millionths) in [("/budget 2", 2_000_000), ("/budget $0.5", 500_000), ("/budget much", 500_000), ("/budget 0", 500_000)] {
@@ -2309,7 +2387,7 @@ fn what_the_agent_changed_glows() {
     // How much of the left and the right half is in the colour of the glow's edge.
     let mut glowing = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-        let lit = |i: &usize| px[*i] == Theme::DARK.fills[0] && (*i as i32 / W) < 300;
+        let lit = |i: &usize| px[*i] == Theme::LIGHT.fills[0] && (*i as i32 / W) < 300;
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
@@ -2370,7 +2448,7 @@ fn it_shows_what_happens_after_asking() {
     let model = start(&mut rt, 1000);
     let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
-    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::DARK.fills[0]).map(|i| i as i32 / W);
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::LIGHT.fills[0]).map(|i| i as i32 / W);
     assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
     // The upper edge of the card is the most amber line up there.
     let edge = |px: &[u32]| {
@@ -2417,7 +2495,7 @@ fn the_status_line_keeps_what_matters() {
         px.truncate((PHONE * 40) as usize);
         px
     };
-    let bad = |px: &[u32]| px.contains(&Theme::DARK.bad);
+    let bad = |px: &[u32]| px.contains(&Theme::LIGHT.bad);
     assert!(bad(&line(false, 1000)) && !bad(&line(true, 1000)));
     assert!(line(false, 1000) == line(false, 9_000_000), "the time is still there");
 }
@@ -2495,7 +2573,7 @@ fn a_request_is_undone_with_a_press() {
         let reply = fos_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
         d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
     };
-    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::DARK.fills[0]).count() > 500;
+    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::LIGHT.fills[0]).count() > 500;
     d.pass(1100);
     assert!(!glows(&d.draw()), "it only ticked");
     turn(&mut d, fos_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
@@ -3517,11 +3595,11 @@ fn the_screen_can_be_heard() {
     d.key(Key::Esc);
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
-    for _ in 0..5 {
+    for _ in 0..6 {
         d.key(Key::Tab);
         reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
     }
-    assert_eq!(reached, ["Again", "note", "Back to Home", "Open the conversation"]);
+    assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Open the conversation"]);
     d.key(Key::Esc);
     (0..3).for_each(|_| d.key(Key::Tab));
     d.key(Key::Enter);
@@ -3532,7 +3610,9 @@ fn the_screen_can_be_heard() {
 /// narrow screen, an empty conversation says all of what it says.
 #[test]
 fn nothing_stays_hidden_on_a_phone() {
-    let rt = runtime();
+    let mut rt = runtime();
+    // Words are the brightest there.
+    rt.submit(1000, Actor::User, Command::ThemeSet { name: "dark".into() }).unwrap();
     let (w, h) = (390, 640);
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (w * h) as usize]);
     let mut shell = Shell::new(rt.state());
@@ -4502,7 +4582,7 @@ fn maps_show_in_all_parts_of_a_page() {
     let (maps, px) = (d.shell.maps(), d.draw());
     let sea = |r: &Rect| px[((r.y + r.h / 2) * W + r.x + r.w / 2) as usize];
     let [a, b] = &maps[..] else { panic!("{maps:?}") };
-    assert_eq!([sea(a), sea(b)], [0x0c2e43; 2], "the colour of water, and not of land");
+    assert_eq!([sea(a), sea(b)], [0xabd4ea; 2], "the colour of water, and not of land");
 }
 
 /// Leaving right after moving one doesn't lose that, and the past shows it where it was then.
@@ -4759,6 +4839,8 @@ fn a_press_counts_for_what_an_app_named() {
         let code = "let state = {n: 3, on: 'a', got: []}; function view() { return {type: 'box', follow: 'one', children: [...Array.from({length: state.n}, (_, i) => ({type: 'text', text: 'Line ' + i, height: 30})),
             {type: 'box', foot: true, height: 60, children: [{type: 'button', label: 'Stop', KEY action: () => { state.got = [...state.got, state.on] }}]}]} }".replace("KEY", if named { "key: `stop ${state.on}`," } else { "" });
         let mut d = Desk::new("Talk", &code);
+        // What is lit is brighter there.
+        d.rt.submit(d.now, Actor::User, Command::ThemeSet { name: "dark".into() }).unwrap();
         d.draw();
         let set = |d: &mut Desk, what: fos_json::Value| {
             let press = Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() };

@@ -58,6 +58,7 @@ pub(crate) enum Aim {
     Page(Thing),
     /// To this page.
     Back(Page),
+    Theme,
     Settle,
     End,
     Agent(Touch),
@@ -121,6 +122,9 @@ impl Shell {
         if let Some((page, _)) = self.above().filter(|_| self.back.contains(x, y)) {
             return Some((Aim::Back(page), lit(On::Line, self.back_shape(), 16)));
         }
+        if self.sky.contains(x, y) {
+            return Some((Aim::Theme, lit(On::Line, self.sky_shape(), 16)));
+        }
         if self.settle.contains(x, y) {
             return Some((Aim::Settle, lit(On::Line, self.settle_shape(), 16)));
         }
@@ -141,6 +145,9 @@ impl Shell {
 
     pub(crate) fn back_shape(&self) -> Rect {
         Rect::new(PAD - 12, 8, (self.back.w - PAD + 8).max(0), 32)
+    }
+    pub(crate) fn sky_shape(&self) -> Rect {
+        Rect::new(self.sky.x + self.sky.w - 38, 8, 32, 32)
     }
     pub(crate) fn settle_shape(&self) -> Rect {
         Rect::new(self.settle.x - 12, 8, self.settle.w + 24, TOP - 16)
