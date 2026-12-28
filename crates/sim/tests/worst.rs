@@ -37,9 +37,11 @@ struct Machine {
     /// How many bytes are in use now, and the most since a test began to look.
     live: AtomicUsize,
     peak: AtomicUsize,
+    /// How many were ever asked for, also if they were given back at once.
+    asked: AtomicUsize,
 }
 #[global_allocator]
-static MACHINE: Machine = Machine { heap: heap::Heap::new(), busy: AtomicBool::new(false), start: AtomicUsize::new(0), most: AtomicUsize::new(0), live: AtomicUsize::new(0), peak: AtomicUsize::new(0) };
+static MACHINE: Machine = Machine { heap: heap::Heap::new(), busy: AtomicBool::new(false), start: AtomicUsize::new(0), most: AtomicUsize::new(0), live: AtomicUsize::new(0), peak: AtomicUsize::new(0), asked: AtomicUsize::new(0) };
 const MEMORY: usize = 1 << 30;
 
 impl Machine {
@@ -61,6 +63,7 @@ impl Machine {
     }
     fn used(&self, p: *mut u8, size: usize) -> *mut u8 {
         self.most.fetch_max((p as usize + size).saturating_sub(self.start.load(Relaxed)), Relaxed);
+        self.asked.fetch_add(size, Relaxed);
         self.peak.fetch_max(self.live.fetch_add(size, Relaxed) + size, Relaxed);
         p
     }
@@ -289,16 +292,37 @@ fn maps_in_all_parts_of_a_picture_share_the_room() {
     let empty = MACHINE.live.load(Relaxed);
     let mut kept = 0;
     for again in [false, true] {
-        MACHINE.peak.store(0, Relaxed);
+        let before = MACHINE.asked.load(Relaxed);
         let mut c = Canvas::sharp(&mut px, 1000, 800, 2000, 2);
-        scene.look(&c, &mut fonts, &parts);
-        parts.iter().for_each(|(area, scroll)| scene.draw_part(&mut c, &mut fonts, *area, *scroll));
-        let more = MACHINE.peak.load(Relaxed).saturating_sub(empty + kept);
+        let all = scene.parts(&c, &mut fonts, &parts);
+        parts.iter().for_each(|(area, scroll)| all.draw(&mut c, &mut fonts, *area, *scroll));
+        // Drawing one again drops its old picture first, so the most at one time wouldn't show that.
+        let more = MACHINE.asked.load(Relaxed) - before;
         assert!(!again || more < 500_000, "{more} bytes, and drawing one takes more than 1 MB");
         kept = MACHINE.live.load(Relaxed) - empty;
     }
     let kept = kept as f64 / (4 * px.len()) as f64;
     assert!((1.9..2.2).contains(&kept), "{kept}: room for two");
+}
+
+/// Something small that is drawn after a page, such as a button over it, doesn't make its maps start over.
+#[test]
+fn a_button_beside_a_page_leaves_its_maps() {
+    let _alone = alone();
+    let mut fonts = Fonts::new();
+    let maps: Vec<_> = (0..10).map(|i| json!({"type": "map", "name": i.to_string(), "center": [48, 8], "zoom": 14, "height": 140})).collect();
+    let button = page(&json!({"type": "box", "height": 40, "fill": "card"}), 40, &mut fonts, None);
+    let scene = page(&json!({"type": "box", "children": maps}), 1000, &mut fonts, None);
+    let mut px = vec![0u32; 4 * 1000 * 1400];
+    let mut asked = [0; 2];
+    for n in &mut asked {
+        let before = MACHINE.asked.load(Relaxed);
+        let mut c = Canvas::sharp(&mut px, 1000, 1400, 2000, 2);
+        scene.draw(&mut c, &mut fonts, Rect::new(0, 0, 1000, 1400), 0);
+        button.draw(&mut c, &mut fonts, Rect::new(0, 0, 40, 40), 0);
+        *n = MACHINE.asked.load(Relaxed) - before;
+    }
+    assert!(asked[0] > 10_000_000 && asked[1] < 500_000, "{asked:?} bytes");
 }
 
 /// How many rows the edges of all shapes on a map of this size cross, how many pixels are between their

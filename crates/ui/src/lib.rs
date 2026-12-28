@@ -27,7 +27,7 @@ pub use canvas::{see_through, Canvas, Font, Fonts, Rect, Style};
 pub use fos_map::{Spot, TileId, View};
 pub use geo::{Drawn, Map, Marker, MAX_MARKERS};
 pub use glass::{unfocus, wallpaper, REACH};
-pub use layout::{clock, fill_action, breaks, layout, layout_scrolled, span, stops, wrap, wrap_well, Data, FileRow, Hit, InputLine, Op, Said, Scene, Selection, Target, TimerRow, What};
+pub use layout::{clock, fill_action, breaks, layout, layout_scrolled, span, stops, wrap, wrap_well, Data, FileRow, Hit, InputLine, Op, Parts, Said, Scene, Selection, Target, TimerRow, What};
 pub use maps::{Maps, Moved};
 pub use node::{At, Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
 pub use draw::icon_names;

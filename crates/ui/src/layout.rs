@@ -320,17 +320,12 @@ impl Scene {
 
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
-        self.look(canvas, fonts, &[(area, scroll)]);
-        self.draw_part(canvas, fonts, area, scroll);
+        self.parts(canvas, fonts, &[(area, scroll)]).draw(canvas, fonts, area, scroll);
     }
 
-    /// The same for one of several parts, after `look` got all of them.
-    pub fn draw_part(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
-        canvas.clipped(area, |c| draw(&self.ops, c, fonts, area, (area.x, area.y - scroll)))
-    }
-
-    /// These parts are about to be drawn, each scrolled this far. The maps in all of them share what one picture may take.
-    pub fn look(&self, canvas: &Canvas, fonts: &mut Fonts, parts: &[(Rect, i32)]) {
+    /// The same for a picture that shows it in several parts, each scrolled this far. The maps in all
+    /// of them share what one picture may take, so say all of them first.
+    pub fn parts(&self, canvas: &Canvas, fonts: &mut Fonts, parts: &[(Rect, i32)]) -> Parts<'_> {
         let mut maps = vec![];
         for (area, scroll) in parts {
             maps_in_sight(&self.ops, area.intersect(&canvas.size), (area.x, area.y - scroll), &mut maps);
@@ -338,6 +333,7 @@ impl Scene {
         if let Some(m) = &mut fonts.maps {
             m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), canvas.size.times(canvas.scale()));
         }
+        Parts(self)
     }
 
     /// The shadows of the cards, from before they are drawn. They fall past the sides of the page.
@@ -367,6 +363,16 @@ impl Scene {
         if let Some((r, radius)) = self.ring {
             c.ring(Rect { x: r.x + by.0, y: r.y + by.1, ..r }, radius, RING, t.accent);
         }
+    }
+}
+
+/// A scene of which all parts that a picture shows are known.
+pub struct Parts<'a>(&'a Scene);
+
+impl Parts<'_> {
+    /// Draw one of them.
+    pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
+        canvas.clipped(area, |c| draw(&self.0.ops, c, fonts, area, (area.x, area.y - scroll)))
     }
 }
 

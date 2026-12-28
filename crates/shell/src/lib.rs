@@ -1949,11 +1949,11 @@ impl Shell {
         let wide = c.size.w;
         let cut = |r: Rect, (from, to, _): (i32, i32, i32)| r.intersect(&Rect::new(0, from, wide, to - from));
         let seen = [Some(page), its_foot].into_iter().flatten().map(|p| (cut(self.content, p), cut(self.content, p).y - p.2));
-        self.scene.look(c, fonts, &seen.collect::<Vec<_>>());
+        let parts = self.scene.parts(c, fonts, &seen.collect::<Vec<_>>());
         let mut part = |c: &mut Canvas, p: (i32, i32, i32)| {
             let (by, content, around) = ((self.content.x, p.2), cut(self.content, p), cut(self.around_content(), p));
             c.clipped(around, |c| self.scene.lift(c, by, t));
-            self.scene.draw_part(c, fonts, content, content.y - by.1);
+            parts.draw(c, fonts, content, content.y - by.1);
             c.clipped(around, |c| self.scene.draw_ring(c, by, t));
             c.clipped(content, |c| {
                 for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
@@ -1978,7 +1978,7 @@ impl Shell {
         }
         c.melt(top, &above, (top.y + 24, top.y));
         if self.to_end.w > 0 {
-            c.clipped(self.to_end, |c| self.end_button.draw_part(c, fonts, self.to_end, 0));
+            c.clipped(self.to_end, |c| self.end_button.draw(c, fonts, self.to_end, 0));
         }
         if bar > 0 {
             let side = Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP - covered);

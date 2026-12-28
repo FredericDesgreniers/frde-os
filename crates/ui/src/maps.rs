@@ -94,6 +94,11 @@ impl Maps {
     /// which is enough for any page that scrolls up and down. Who comes first stays, or a page
     /// with too many would draw them all again each time.
     pub(crate) fn picture<'a>(&mut self, maps: impl Iterator<Item = (&'a str, Rect)>, screen: Rect) {
+        let mut maps = maps.peekable();
+        if maps.peek().is_none() {
+            // Something small beside the page, such as a button. The maps on the page stay.
+            return;
+        }
         self.pictured.clear();
         let mut room = 2 * screen.w as i64 * screen.h as i64;
         for (name, r) in maps {
