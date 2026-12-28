@@ -2704,7 +2704,7 @@ fn enter_never_presses_another_one() {
 /// Whether the focus stayed.
 fn enter_after_changes(seed: u64) -> u32 {
     let mut rng = Rng::new(seed);
-    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box", "icons"]);
+    let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box", "icons", "slots"]);
     let mut next = 4;
     let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
     let now = |rows: &[(u64, u64)]| serde_json::to_string(rows).unwrap();
@@ -2727,6 +2727,12 @@ fn enter_after_changes(seed: u64) -> u32 {
             if (state.look === 'above') return [{{type: 'row', children: state.rows.map(([id]) => ({{type: 'text', text: names[id]}}))}},
                 {{type: 'row', children: state.rows.map(([id]) => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}))}}, {{type: 'text', text: 'All of them'}}];
             if (state.look === 'icons') return state.rows.map(([id]) => ({{type: 'row', children: [{{type: 'icon', name: icons[id]}}, {{type: 'button', label: 'Go', action: () => {{ state.pressed.push(id) }}}}]}}));
+            // Buttons that stay, under names that all move by one with the first one's number.
+            if (state.look === 'slots') {{
+                const of = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => state.rows[i - state.rows[0][1] % 2]);
+                return {{type: 'box', flow: 'grid', columns: of.map(() => 90), children: [...of.map(r => r ? {{type: 'text', text: names[r[0]]}} : {{type: 'box', height: 20}}),
+                    ...of.map(r => ({{type: 'button', label: 'Go', action: () => {{ state.pressed.push(r ? r[0] : -1) }}}}))]}};
+            }}
             const all = state.rows.map(row);
             if (state.look === 'box') return {{type: 'box', scroll: true, height: 90, children: all}};
             return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
@@ -2734,7 +2740,8 @@ fn enter_after_changes(seed: u64) -> u32 {
     let mut d = Desk::new("Rows", &code);
     d.draw();
     let on = rng.below(if look == "grouped" { 8 } else { 4 }) as usize;
-    (0..=on).for_each(|_| d.key(Key::Tab));
+    let moved = if look == "slots" { rows[0].1 as usize % 2 } else { 0 };
+    (0..=on + moved).for_each(|_| d.key(Key::Tab));
     let (was, before) = (if look == "grouped" { rows[on / 2].0 * 2 + on as u64 % 2 } else { rows[on].0 }, rows.clone());
     if look == "box" {
         // What has the focus can be out of sight by now.
@@ -3555,15 +3562,53 @@ fn the_focus_follows_what_it_is_on() {
         (days, 3, vec!["Tue", "Wed", "Thu"], None),
         (days, 3, vec!["Mon", "Tue", "Wed"], Some("Wed")),
     ] {
-        let mut d = Desk::new("All", code);
+        // The same goes with a clock on the page, and for every way to press it.
+        let clock = code.replace("state.all = w.all", "state.all = w.all; state.at++").replace("let state = {", "let state = {at: 1, ").replace("function view()", "function rest()")
+            + " function view() { return {type: 'box', children: [{type: 'text', text: 'Updated at 10:0' + state.at}].concat(rest())} }";
+        for (code, how) in [code, &clock].into_iter().flat_map(|c| ["key", "choose", "press", "tap"].map(|how| (c, how))) {
+            let mut d = Desk::new("All", code);
+            d.draw();
+            (0..tabs).for_each(|_| d.key(Key::Tab));
+            d.draw();
+            while d.shell.glide(100) {}
+            let (n, heard) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.here).unwrap();
+            let (x, y) = (heard.rect.x + 9, heard.rect.y + 9);
+            match how {
+                "press" => assert_eq!(d.shell.down(x, y, d.rt.state()), None),
+                "tap" => d.shell.finger(Some((x, y))),
+                _ => {}
+            }
+            d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+            d.pass(50);
+            d.draw();
+            let does = match how {
+                "key" => d.shell.key(Key::Enter, d.rt.state()),
+                "choose" => d.shell.choose(n, &heard.key, d.rt.state()),
+                "press" => d.shell.up(x, y, d.rt.state()),
+                _ => {
+                    d.shell.finger(None);
+                    d.shell.click(x, y, d.rt.state())
+                }
+            };
+            d.carry_out(does);
+            assert_eq!(d.data("All")["gone"], serde_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}, by {how}: {code}");
+        }
+    }
+
+    // It says something else, as a switch does, but the names above moved too.
+    let switch = "let state = {all: ['Tea', 'Milk', ''], on: ['On', 'Off', 'On', 'Off'], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all; state.on[1] = 'On' }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [200, 200, 200, 200], children: [...[...state.all, 'All'].map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+            ...state.on.map((s, i) => ({type: 'button', label: s, action: () => { state.gone.push(i) }}))]} }";
+    for (then, pressed) in [(["", "Tea", "Milk"], vec![]), (["Tea", "Milk", ""], vec![1])] {
+        let mut d = Desk::new("All", switch);
         d.draw();
-        (0..tabs).for_each(|_| d.key(Key::Tab));
+        (0..2).for_each(|_| d.key(Key::Tab));
         d.draw();
         d.rt.submit(d.now, Actor::User, serde_json::from_value(serde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
         d.pass(50);
         d.draw();
         d.key(Key::Enter);
-        assert_eq!(d.data("All")["gone"], serde_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}");
+        assert_eq!(d.data("All")["gone"], serde_json::json!(pressed), "{then:?}");
     }
 
     // One that is scrolled out of sight in a box has its name too, so it's still one of several.

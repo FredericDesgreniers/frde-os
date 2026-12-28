@@ -114,9 +114,10 @@ impl Shell {
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
             let mut last = Rect::default();
             let (top, mut inserted) = (out.len(), Vec::new());
-            for (n, (r, title, text)) in self.scene.words().into_iter().enumerate() {
+            for (n, said) in self.scene.says.iter().enumerate().filter(|(_, said)| !said.icon) {
+                let (r, text) = (said.rect, &said.text);
                 // What is on a button is its name.
-                if let Some(i) = hits.iter().rposition(|h| h.words.contains(&n)) {
+                if let Some(i) = hits.iter().rposition(|h| h.says.contains(&n)) {
                     if placed[i].is_none() {
                         placed[i] = Some(out.len());
                         let role = match hits[i].target {
@@ -129,20 +130,20 @@ impl Shell {
                     if !labels[i].is_empty() {
                         labels[i] += " ";
                     }
-                    labels[i] += &text;
+                    labels[i] += text;
                     continue;
                 }
-                let role = if title { Role::Heading } else { Role::Text };
+                let role = if said.title { Role::Heading } else { Role::Text };
                 // Lines of the same text belong together.
                 let goes_on = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
                 last = r;
                 match out.last_mut().filter(|(o, what)| goes_on && what.is_none() && o.role == role) {
                     Some((o, _)) => {
                         o.text += " ";
-                        o.text += &text;
+                        o.text += text;
                         o.rect = o.rect.around(&shift(r));
                     }
-                    None => out.push((Read { role, text, rect: shift(r), ..Default::default() }, None)),
+                    None => out.push((Read { role, text: text.clone(), rect: shift(r), ..Default::default() }, None)),
                 }
             }
             let things = Things::of(&self.scene);
@@ -153,7 +154,7 @@ impl Shell {
                     line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
-                    Target::Button { .. } if label.is_empty() => hit.sign.map_or("Button".into(), signed),
+                    Target::Button { .. } if label.is_empty() => self.scene.says[hit.says.clone()].iter().find(|s| s.icon).map_or("Button".into(), |s| signed(&s.text)),
                     _ => label,
                 };
                 let value = match &hit.target {

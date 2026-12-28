@@ -861,7 +861,7 @@ impl<'a> Ctx<'a> {
         let on = self.on;
         self.emit_inside(p, rect, bg, fg);
         if let Some(hit) = self.on.filter(|_| self.on != on).and_then(|i| self.scene.hits.get_mut(i)) {
-            hit.words.end = self.texts;
+            hit.says.end = self.scene.says.len();
         }
         self.on = on;
         if cut {
@@ -1019,10 +1019,9 @@ impl<'a> Ctx<'a> {
                 let color = self.color(&i.color, bg, fg);
                 let size = icon_size(i).min(r.w);
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
-                    if let Some(hit) = self.on.and_then(|i| self.scene.hits.get_mut(i)) {
-                        hit.sign.get_or_insert(name);
-                    }
-                    self.scene.ops.push(Op::Icon { rect: Rect::new(r.x, r.y, size, size), name, color });
+                    let rect = Rect::new(r.x, r.y, size, size);
+                    self.scene.ops.push(Op::Icon { rect, name, color });
+                    self.say(rect, name, None);
                 }
             }
             Kind::Input(n) => self.input(n, r.x, r.y, r.w),
@@ -1271,19 +1270,25 @@ mod tests {
     fn words_belong_to_what_they_are_on() {
         let go = |of: serde_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
         let text = |t: &str| json!({"type": "text", "text": t});
-        let s = show(json!({"type": "box", "children": [
+        let page = node(json!({"type": "box", "children": [
             text("before"),
             go(json!([text("a"), go(json!([{"type": "icon", "name": "x"}, text("b")])), text("c")])),
             {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
             {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
             text("after"),
-        ]}), 300);
-        let words = s.words();
-        let on: Vec<String> = s.hits.iter().map(|h| words[h.words.clone()].iter().map(|w| w.2.as_str()).collect()).collect();
-        assert_eq!(on, ["abc", "b", "d", "e", "f"]);
-        assert_eq!(s.hits.iter().map(|h| h.sign).collect::<Vec<_>>(), [None, Some("x"), None, None, None]);
+        ]}));
+        let s = layout(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None);
+        let on = |s: &Scene| s.hits.iter().map(|h| s.says[h.says.clone()].iter().map(|w| w.text.as_str()).collect()).collect::<Vec<String>>();
+        assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f"]);
         assert!(s.hits[4].rect.is_empty());
-        assert_eq!(s.says().iter().map(|s| s.1).collect::<String>(), "beforeaxbcdefafter");
+        assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefafter");
+        assert_eq!(s.says.iter().filter(|s| s.icon).count(), 1);
+        // Scrolled, it's drawn elsewhere, and still in the same place.
+        let far = layout_scrolled(&page, 300, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100))]));
+        assert_eq!(on(&far), on(&s));
+        let place = |s: &Scene| s.says.iter().map(|s| s.at).collect::<Vec<_>>();
+        assert_eq!(place(&far), place(&s));
+        assert_eq!(s.says[7].rect.y - far.says[7].rect.y, 100);
     }
 
     /// Pads that leave enough room for what is inside stay as they were asked for.

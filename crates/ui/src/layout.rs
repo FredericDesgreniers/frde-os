@@ -153,13 +153,23 @@ pub struct Hit {
     pub rect: Rect,
     /// The number of the box in which it scrolls, and where it is in there.
     pub inside: Option<(usize, Rect)>,
-    /// Which of `Scene::words` are on it, also those that can't be seen.
-    pub words: Range<usize>,
-    /// The first icon on it, for one that has no words.
-    pub sign: Option<&'static str>,
+    /// Which of `Scene::says` are on it, also those that can't be seen.
+    pub says: Range<usize>,
     /// How round its corners are.
     pub radius: i32,
     pub target: Target,
+}
+
+/// A text, or an icon by its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub text: String,
+    pub icon: bool,
+    pub title: bool,
+    /// Where it's drawn.
+    pub rect: Rect,
+    /// Where it is, however far the box is scrolled that it's in.
+    pub at: (i32, i32),
 }
 
 /// A laid-out view: what to draw, and what can be focused or clicked, in tab order.
@@ -167,6 +177,8 @@ pub struct Hit {
 pub struct Scene {
     pub ops: Vec<Op>,
     pub hits: Vec<Hit>,
+    /// All that says something, in the order it was drawn.
+    pub says: Vec<Said>,
     /// Where the cards are, in the order of `Node::walk`.
     cards: Vec<Rect>,
     /// What stands above the page and drops a shadow on it, and how round its corners are.
@@ -189,22 +201,6 @@ impl Scene {
         self.cards.iter().copied()
     }
 
-    /// What is written here, in the order it was drawn, and whether that is a title.
-    pub fn words(&self) -> Vec<(Rect, bool, String)> {
-        fn all(ops: &[Op], (x, y): (i32, i32), out: &mut Vec<(Rect, bool, String)>) {
-            for op in ops {
-                match op {
-                    Op::Text { rect, style, text, .. } => out.push((Rect { x: rect.x + x, y: rect.y + y, ..*rect }, style.size >= 18 && style.font == Font::Semibold, text.clone())),
-                    Op::Group { rect, ops, .. } => all(ops, (rect.x + x, rect.y + y), out),
-                    _ => {}
-                }
-            }
-        }
-        let mut out = Vec::new();
-        all(&self.ops, (0, 0), &mut out);
-        out
-    }
-
     /// Unless it's in one that already does. What is in a box comes right after it.
     pub(crate) fn lift_up(&mut self, r: Rect, radius: i32) {
         if self.lifted.last().is_none_or(|(l, _)| l.intersect(&r) != r) {
@@ -214,23 +210,6 @@ impl Scene {
 
     pub(crate) fn card(&mut self, r: Rect) {
         self.cards.push(r);
-    }
-
-    /// All that says something here and where, in the order it was drawn: texts, and icons by name.
-    pub fn says(&self) -> Vec<((i32, i32), &str)> {
-        fn all<'a>(ops: &'a [Op], (x, y): (i32, i32), out: &mut Vec<((i32, i32), &'a str)>) {
-            for op in ops {
-                match op {
-                    Op::Text { rect, text, .. } => out.push(((rect.x + x, rect.y + y), text)),
-                    Op::Icon { rect, name, .. } => out.push(((rect.x + x, rect.y + y), name)),
-                    Op::Group { rect, ops, .. } => all(ops, (rect.x + x, rect.y + y), out),
-                    _ => {}
-                }
-            }
-        }
-        let mut out = Vec::new();
-        all(&self.ops, (0, 0), &mut out);
-        out
     }
 
     /// It went into a group, together with everything from this op on.
@@ -575,8 +554,6 @@ pub(crate) struct Ctx<'a> {
     pub(crate) within: Option<Within>,
     /// What can be pressed and is being drawn, by its number.
     pub(crate) on: Option<usize>,
-    /// How many texts there are so far.
-    pub(crate) texts: usize,
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
     /// Whether the page has room to spare, as it hasn't on a phone.
     pub(crate) roomy: bool,
@@ -608,7 +585,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, texts: 0, scrolled, roomy: crate::roomy(width) };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, on: None, scrolled, roomy: crate::roomy(width) };
     let item = cx.page(node);
     let mut page = cx.solve(item, width.max(1));
     let h = page.height();
@@ -626,7 +603,7 @@ impl Ctx<'_> {
         let w = self.fonts.width(style, text);
         let rect = Rect::new(x, y, w, style.line_height());
         self.scene.ops.push(Op::Text { rect, style, color, text: text.to_string() });
-        self.texts += 1;
+        self.say(rect, text, Some(style));
         w
     }
 
@@ -654,6 +631,13 @@ impl Ctx<'_> {
         first.to_string()
     }
 
+    /// An icon has no style.
+    pub(crate) fn say(&mut self, rect: Rect, text: &str, style: Option<Style>) {
+        let by = self.within.map_or((0, 0), |w| self.scene.scrolls[w.n].at);
+        let title = style.is_some_and(|s| s.size >= 18 && s.font == Font::Semibold);
+        self.scene.says.push(Said { text: text.into(), icon: style.is_none(), title, rect, at: (rect.x + by.0, rect.y + by.1) });
+    }
+
     pub(crate) fn hit(&mut self, rect: Rect, radius: i32, target: Target) -> bool {
         let inside = self.within.filter(|w| !w.reach.intersect(&rect).is_empty());
         let inside = inside.map(|w| (w.n, Rect { x: rect.x - w.from.0, y: rect.y - w.from.1, ..rect }));
@@ -663,7 +647,7 @@ impl Ctx<'_> {
         }
         let focused = self.focus.is_some_and(|(i, _)| i == self.scene.hits.len());
         self.on = Some(self.scene.hits.len());
-        self.scene.hits.push(Hit { rect, inside, words: self.texts..self.texts, sign: None, radius, target });
+        self.scene.hits.push(Hit { rect, inside, says: self.scene.says.len()..self.scene.says.len(), radius, target });
         focused
     }
 
@@ -844,7 +828,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 ops.push(Op::Text { rect: at, style, color, text: text.clone() });
-                self.texts += 1;
+                self.say(Rect { x: at.x + rect.x, y: at.y + rect.y, ..at }, text, Some(style));
             }
         }
         self.scene.ops.push(Op::Group { rect, radius: 8, ops });

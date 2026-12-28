@@ -1,7 +1,7 @@
 //! Whether something to press is still the one it was, after the page was drawn anew.
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
-use core::cell::OnceCell;
-use fos_ui::{Scene, Target};
+use core::{cell::OnceCell, ops::Range};
+use fos_ui::{Said, Scene, Target};
 use serde_json::Value;
 
 /// Something to press, as someone saw, heard or held it.
@@ -10,11 +10,10 @@ pub(crate) struct Thing {
     does: Does,
     /// The words on it, or else its icon.
     name: String,
-    sign: &'static str,
-    /// All that its page says, line by line, with the names of its icons.
-    page: Rc<str>,
-    /// Where each of those is.
-    places: Rc<[(i32, i32)]>,
+    sign: String,
+    /// All that its page says and where, and which of that is on it.
+    page: Rc<[Said]>,
+    on: Range<usize>,
     at: (i32, i32),
     /// How many there were on the page.
     of: usize,
@@ -34,35 +33,28 @@ fn wordy(s: &str) -> String {
     s.chars().filter(|c| !c.is_ascii_digit()).collect()
 }
 
-/// A number for all that is on a page, but for what only counts.
-fn known(page: &str) -> u64 {
+/// A number for all that is on a page and where, but for what only counts.
+fn known(page: &[Said]) -> u64 {
     let mut seen = BTreeMap::<String, u32>::new();
-    page.lines().for_each(|l| *seen.entry(wordy(l)).or_default() += 1);
-    let by = |l: &str| Some(wordy(l)).filter(|w| seen[w] == 1).unwrap_or_else(|| l.into()) + "\n";
-    page.lines().flat_map(|l| by(l).into_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    page.iter().for_each(|s| *seen.entry(wordy(&s.text)).or_default() += 1);
+    let by = |s: &Said| {
+        let text = Some(wordy(&s.text)).filter(|w| seen[w] == 1).unwrap_or_else(|| s.text.clone());
+        format!("{text} {:?} {}\n", s.at, s.icon)
+    };
+    page.iter().flat_map(|s| by(s).into_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 /// What a scene says, to know its things by.
 pub(crate) struct Things<'a> {
     scene: &'a Scene,
-    words: Vec<String>,
-    page: Rc<str>,
-    places: Rc<[(i32, i32)]>,
+    page: Rc<[Said]>,
     known: OnceCell<u64>,
     all: OnceCell<Vec<Thing>>,
 }
 
 impl<'a> Things<'a> {
     pub fn of(scene: &'a Scene) -> Things<'a> {
-        let words: Vec<_> = scene.words().into_iter().map(|(_, _, text)| text).collect();
-        let mut page = String::new();
-        let mut places = Vec::new();
-        for (at, said) in scene.says() {
-            places.push(at);
-            page += said;
-            page.push('\n');
-        }
-        Things { scene, words, page: page.into(), places: places.into(), known: OnceCell::new(), all: OnceCell::new() }
+        Things { scene, page: scene.says.as_slice().into(), known: OnceCell::new(), all: OnceCell::new() }
     }
 
     pub fn get(&self, i: usize) -> Option<Thing> {
@@ -72,12 +64,13 @@ impl<'a> Things<'a> {
             Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL => Does::Call(action.clone()),
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
-        let words: Vec<&str> = self.words[hit.words.clone()].iter().map(|text| text.trim()).collect();
-        let sign = hit.sign.unwrap_or("");
-        let name = if words.is_empty() { sign.into() } else { words.join(" ") };
+        let on = || self.scene.says[hit.says.clone()].iter();
+        let words: Vec<&str> = on().filter(|s| !s.icon).map(|s| s.text.trim()).collect();
+        let sign = on().find(|s| s.icon).map_or(String::new(), |s| s.text.clone());
+        let name = if words.is_empty() { sign.clone() } else { words.join(" ") };
         // In a box, however far that is scrolled.
         let at = hit.inside.map_or((hit.rect.x, hit.rect.y), |(_, r)| (r.x, r.y));
-        Some(Thing { does, name, sign, page: self.page.clone(), places: self.places.clone(), at, of: self.scene.hits.len() })
+        Some(Thing { does, name, sign, page: self.page.clone(), on: hit.says.clone(), at, of: self.scene.hits.len() })
     }
 
     /// All that tells it from others, as one text. For what an app calls, that is another one as
@@ -119,9 +112,9 @@ impl<'a> Things<'a> {
         // The only one of its name stays the same, whatever the page around it says, such as "Next"
         // under a question. Of several, no guess at which one it was is always right.
         let named = |all: &[Thing]| (0..all.len()).filter(|i| all[*i].named() == was.named()).collect::<Vec<_>>();
-        let then_named = named(then);
-        if let ([_], [one]) = (&then_named[..], &named(now)[..]) {
-            return Some(*one);
+        let (then_named, now_named) = (named(then), named(now));
+        if then_named.len() == 1 && now_named.len() == 1 {
+            return Some(now_named[0]);
         }
         // One that stayed where it is can say something else now, such as a switch. But not if
         // others do too, or if it was one of several and its page isn't the same without it.
@@ -130,9 +123,7 @@ impl<'a> Things<'a> {
             return None;
         }
         let there = &now[i];
-        let rest = was.page.lines().count() == there.page.lines().count()
-            && was.page.lines().zip(there.page.lines()).all(|(a, b)| a == b || a.trim() == was.name && b.trim() == there.name || a == was.sign && b == there.sign);
-        (there.named() != was.named() && (rest || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1)).then_some(i)
+        (there.named() != was.named() && (was.around_is_still(there) || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1)).then_some(i)
     }
 
     /// Where to go on if what was at `i` is gone: after the nearest one before it that is still
@@ -141,9 +132,9 @@ impl<'a> Things<'a> {
         // What comes before it, and its name. That name is enough if no other has it.
         let only = |things: &Things, name| things.all().iter().filter(|t| t.named() == name).count() == 1;
         let like = |things: &Things, i: usize| {
-            let hits = &things.scene.hits;
-            let from = i.checked_sub(1).map_or(0, |i| hits[i].words.end).min(hits[i].words.start);
-            things.words[from..hits[i].words.end].join("\n")
+            let on = |i: usize| &things.scene.hits[i].says;
+            let from = i.checked_sub(1).map_or(0, |i| on(i).end).min(on(i).start);
+            things.page[from..on(i).end].iter().map(|s| s.text.clone()).collect::<Vec<_>>()
         };
         let there = |j: usize| {
             let (name, was) = (self.all()[j].named(), like(self, j));
@@ -152,6 +143,20 @@ impl<'a> Things<'a> {
         };
         (0..i).rev().take(8).find_map(there).map_or(i.saturating_sub(8), |n| n + 1)
     }
+}
+
+/// Whether nothing on a page changed or moved, but for numbers that went on, such as a clock.
+/// Something else on it is `wider` now by this much.
+fn same(old: &[Said], new: &[Said], wider: i32) -> bool {
+    let pairs = || old.iter().zip(new);
+    // What was elsewhere and isn't there now didn't go on. It moved.
+    let moved = |b: &Said| pairs().any(|(o, n)| o.text == b.text && n.text != b.text);
+    // A number that got wider only moves what is beside it, and by no more than that.
+    let wider = wider + pairs().map(|(a, b)| (a.rect.w - b.rect.w).abs()).sum::<i32>();
+    old.len() == new.len() && pairs().all(|(a, b)| {
+        let text = a.text == b.text || wordy(&a.text) == wordy(&b.text) && !moved(b);
+        text && a.icon == b.icon && a.at.1 == b.at.1 && (a.at.0 - b.at.0).abs() <= wider
+    })
 }
 
 impl Thing {
@@ -165,14 +170,14 @@ impl Thing {
     /// number may have gone on by itself, such as a clock.
     pub fn still(&self, now: &Thing) -> bool {
         let Does::Call(_) = self.does else { return self.does == now.does };
-        // What was elsewhere on the page and isn't there now didn't go on. It moved.
-        let moved = |b: &str| self.page.lines().zip(now.page.lines()).any(|(l, m)| l == b && m != b);
-        let went_on = |a: &str, b: &str| a == b || wordy(a) == wordy(b) && !moved(b);
-        self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign
-            // Another number can be wider, and move what is beside it.
-            && (self.page != now.page || self.places == now.places)
-            && self.page.lines().count() == now.page.lines().count()
-            && self.page.lines().zip(now.page.lines()).all(|(a, b)| went_on(a, b))
+        self.stayed(now) && self.does == now.does && wordy(&self.name) == wordy(&now.name) && self.sign == now.sign && same(&self.page, &now.page, 0)
+    }
+
+    /// Whether a page went on by itself all around this one.
+    fn around_is_still(&self, now: &Thing) -> bool {
+        let around = |t: &Thing| [&t.page[..t.on.start], &t.page[t.on.end..]].concat();
+        let own = |t: &Thing| t.page[t.on.clone()].iter().map(|s| s.rect.w).sum::<i32>();
+        self.on.start == now.on.start && same(&around(self), &around(now), (own(self) - own(now)).abs())
     }
 
     /// Whether a tap that began on this picture or text may end on it. Around those, anything can

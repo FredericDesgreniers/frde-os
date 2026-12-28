@@ -512,23 +512,30 @@ test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
 [[rule]]
 rule = "The focus never goes to another of several buttons with the same name"
 file = "crates/shell/src/thing.rs"
-code = "(there.named() != was.named() && (rest || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1))"
-without = "(there.named() == was.named() || rest || then_named.len() == 1)"
+code = "(there.named() != was.named() && (was.around_is_still(there) || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1))"
+without = "(there.named() == was.named() || was.around_is_still(there) || then_named.len() == 1)"
 test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 
 [[rule]]
 rule = "Of several with the same name, none is taken for the one that had the focus"
 file = "crates/shell/src/thing.rs"
-code = "([_], [one])"
-without = "([_, ..], [one, ..])"
+code = "then_named.len() == 1 && now_named.len() == 1"
+without = "!now_named.is_empty()"
 test = "crates/sim/tests/screen.rs enter_never_presses_another_one"
 
 [[rule]]
 rule = "An icon that changed beside a button counts as a change of the page"
 file = "crates/shell/src/thing.rs"
-code = "scene.says()"
-without = "words.iter().map(|w| ((0, 0), w.as_str()))"
+code = "a.text == b.text"
+without = "(a.text == b.text || a.icon)"
 test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
+
+[[rule]]
+rule = "What moved elsewhere on the page counts as a change, also while a clock goes on"
+file = "crates/shell/src/thing.rs"
+code = "(a.at.0 - b.at.0).abs() <= wider"
+without = "((a.at.0 - b.at.0).abs() <= wider || true)"
+test = "crates/sim/tests/screen.rs the_focus_follows_what_it_is_on"
 
 [[rule]]
 rule = "Enter twice on what leads to another page doesn't send what is still being written"
