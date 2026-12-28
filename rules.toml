@@ -633,15 +633,15 @@ test = "crates/ui/src/lib.rs maps::tests::a_picture_is_never_larger_than_the_scr
 [[rule]]
 rule = "The shapes on a map only take so much work to draw, whatever way they go"
 file = "crates/ui/src/geo.rs"
-code = "let fits = takes <= *left;"
-without = "let fits = true;"
+code = "if takes > *work {"
+without = "if false {"
 test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
 
 [[rule]]
 rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
 file = "crates/ui/src/geo.rs"
-code = "if takes > *work {"
-without = "if takes > *work && false {"
+code = "let takes = ((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS;"
+without = "let takes = 0.0;"
 test = "crates/ui/src/lib.rs geo::tests::shapes_only_take_so_much_work"
 
 [[rule]]

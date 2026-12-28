@@ -330,25 +330,22 @@ impl Ctx<'_> {
 }
 
 /// These lines without what nobody can see, and with fewer corners if they would take more work than
-/// there is left. `each` is what a point takes by itself.
+/// there is left. `each` is what a point takes by itself. Even straight lines can be too many: then
+/// less than nothing is left, and `push` leaves the shape out.
 fn simple(lines: Vec<Vec<(f64, f64)>>, least: f64, each: f64, left: &mut f64) -> Vec<Vec<(f64, f64)>> {
+    if *left <= 0.0 {
+        return vec![];
+    }
     let work = |line: &Vec<(f64, f64)>| line.windows(2).map(|p| (p[1].1 - p[0].1).abs() + each).sum::<f64>() + each;
     let mut least = least;
     loop {
-        let mut out: Vec<_> = lines.iter().map(|l| thin(l, least)).collect();
+        let out: Vec<_> = lines.iter().map(|l| thin(l, least)).collect();
         let all: f64 = out.iter().map(work).sum();
-        if all > *left && least < 2.0 * LARGEST as f64 {
-            least = (least * 4.0).max(1.0);
-            continue;
+        if all <= *left || least >= 2.0 * LARGEST as f64 {
+            *left -= all;
+            return out;
         }
-        // Even straight lines can be too many.
-        out.retain(|line| {
-            let takes = work(line);
-            let fits = takes <= *left;
-            *left -= if fits { takes } else { 0.0 };
-            fits
-        });
-        return out;
+        least = (least * 4.0).max(1.0);
     }
 }
 
@@ -438,13 +435,17 @@ mod tests {
     fn shapes_only_take_so_much_work() {
         let zigzag: Vec<_> = (0..20_000).map(|i| [if i % 2 == 0 { 8.0 } else { -8.0 }, i as f64 * 0.0005 - 5.0]).collect();
         let apart: Vec<_> = (0..9000).map(|i| json!({"path": [[-8, i as f64 * 0.001 - 5.0], [8, i as f64 * 0.001 - 5.0]], "width": 3})).collect();
-        // Each leaves a point in two corners, and nothing between them.
+        // One that crosses the map from edge to edge, each time in a line of its own, so that no corner can go.
+        let across: Vec<_> = (0..4000).map(|i| [if i % 2 == 0 { 12.0 } else { -12.0 }, i as f64 * 0.005 - 10.0]).collect();
+        // Each leaves a point in two corners of a map of 1000 by 1000, and nothing between them.
         let corners: Vec<_> = (0..6000).map(|_| json!({"path": [[2.74, -2.8], [2.8, 2.74], [-2.74, 2.8]], "width": 1})).collect();
         let circles: Vec<_> = (1..110).map(|i| json!({"circle": [0, 0, 500_000 + 1000 * i]})).collect();
-        for shapes in [json!([{"path": zigzag, "width": 6}]), json!([{"path": zigzag}]), json!(apart), json!(corners), json!(circles)] {
+        for shapes in [json!([{"path": zigzag, "width": 6}]), json!([{"path": zigzag}]), json!([{"path": across, "width": 1}]), json!(apart), json!(corners), json!(circles)] {
             // An edge on each side of a line, and a little for its ends.
-            let (rows, _) = rows(shapes, 4000, 4000);
-            assert!(rows < 2.5 * MOST_WORK, "{rows}");
+            for size in [1000, 4000] {
+                let (rows, _) = rows(shapes.clone(), size, size);
+                assert!(rows < 2.5 * MOST_WORK, "{rows}");
+            }
         }
         // One that is only long keeps all its corners.
         let route: Vec<_> = (0..3000).map(|i| [i as f64 * 0.002 - 3.0, (i % 7) as f64 * 0.01]).collect();

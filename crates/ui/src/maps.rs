@@ -2,7 +2,7 @@
 //! along, only the strip that comes into sight is drawn, and no more is kept of it than
 //! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::Canvas, draw::turn, ink::Ink, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::Canvas, draw::turn, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -13,6 +13,9 @@ const SPRITE_ROOM: usize = 16 << 20;
 /// No map needs more names, and no more are looked at to find them.
 const NAMES: usize = 160;
 const TRIED: usize = 3000;
+/// How much work all tiles in one picture may take together, as `Ink` counts it. A large screen full
+/// of the densest city takes less than half.
+const PICTURE_WORK: u32 = 64_000_000;
 /// Between two names.
 const APART: i32 = 5;
 
@@ -164,7 +167,7 @@ impl Maps {
                     let at = (at.0 as i32, at.1 as i32);
                     let dot = matches!(l.mark, Mark::City | Mark::Town) && zoom < 9.0 || matches!(l.mark, Mark::Place | Mark::Peak);
                     let below = if dot { style.line_height() / 2 + 3 } else { 0 };
-                    wanted.add((first, l.rank), Name { text: l.name.clone(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() });
+                    wanted.add((first, l.rank), Name { text: tile.text(l.name).into(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() });
                 }
             }
             for s in tile.streets.iter().filter(|s| zoom >= named_from(s.kind)) {
@@ -172,7 +175,7 @@ impl Maps {
                 let (dx, dy) = (to.0 - from.0, to.1 - from.1);
                 let long = fos_map::long(dx, dy);
                 // About what the shortest names need, before measuring any.
-                if long < 6.0 * s.name.chars().count() as f64 {
+                if long < 6.0 * tile.text(s.name).chars().count() as f64 {
                     continue;
                 }
                 let size = if s.kind >= Way::Secondary { 13 } else { 11 };
@@ -186,7 +189,7 @@ impl Maps {
                     let first = (40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8);
                     if on(at) && wanted.takes(first) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.add(first, Name { text: s.name.clone(), style, color: 1, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() });
+                        wanted.add(first, Name { text: tile.text(s.name).into(), style, color: 1, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() });
                     }
                 }
             }
@@ -428,8 +431,9 @@ impl Sheet {
             }
         }
         self.from = from;
+        let mut work = PICTURE_WORK;
         for r in stale.into_iter().filter(|r| !r.is_empty()) {
-            self.render(r, view.depth(), scale, atlas, look);
+            self.render(r, view.depth(), scale, atlas, look, &mut work);
         }
     }
 
@@ -455,7 +459,7 @@ impl Sheet {
         Rect::new(left, top, edge(x + 1, self.at.0) - left, edge(y + 1, self.at.1) - top)
     }
 
-    fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook) {
+    fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook, work: &mut u32) {
         let n = 1i64 << depth;
         let side = self.world / n as f64;
         let all = |from: i64, long: i32| (from as f64 / side) as i64 - 1..=((from + long as i64) as f64 / side) as i64 + 1;
@@ -480,16 +484,17 @@ impl Sheet {
                 let up = depth - source.z;
                 let long = side * (1u32 << up) as f64;
                 let (sx, sy) = ((x >> up) as f64 * long, (y >> up) as f64 * long);
+                let corner = |s: f64, at: i64, area: i32| (s * FINE as f64) as i64 - (at + area as i64) * FINE;
                 let to = Drawn {
-                    from: (sx - self.at.0 as f64 - area.x as f64, sy - self.at.1 as f64 - area.y as f64),
-                    size: long / SIDE as f64,
+                    from: (corner(sx, self.at.0, area.x), corner(sy, self.at.1, area.y)),
+                    size: (long / SIDE as f64 * (FINE << 20) as f64) as i64,
                     w: area.w,
                     h: area.h,
                     zoom: self.zoom,
                     scale: scale as f64,
                 };
                 let start = (area.y * self.w + area.x) as usize;
-                to.tile(tile, &mut self.px[start..], self.w as usize, look);
+                to.tile(tile, &mut self.px[start..], self.w as usize, look, work);
                 }
             }
         }
@@ -535,8 +540,10 @@ fn pieces(r: Rect) -> impl Iterator<Item = Rect> {
 
 /// Where the points of a tile are in a picture of this size.
 struct Drawn {
-    from: (f64, f64),
-    size: f64,
+    /// As `Ink` has them.
+    from: (i64, i64),
+    /// For each unit of the tile, a million times as fine.
+    size: i64,
     w: i32,
     h: i32,
     zoom: f64,
@@ -573,26 +580,30 @@ fn wide(way: Way, zoom: f64) -> f64 {
 }
 
 impl Drawn {
-    fn tile(&self, tile: &Tile, px: &mut [u32], stride: usize, look: &MapLook) {
-        let mut ink = Ink::new(self.w as usize, self.h as usize);
-        let at = |p: &[i16; 2]| (p[0] as f64 * self.size + self.from.0, p[1] as f64 * self.size + self.from.1);
-        let near = |r: &[i16; 4], by: f64| {
+    fn tile(&self, tile: &Tile, px: &mut [u32], stride: usize, look: &MapLook, work: &mut u32) {
+        let most = MOST_WORK.min(*work);
+        let mut ink = Ink::new(self.w as usize, self.h as usize, most);
+        let long = |n: i32| (n as i64 * self.size) >> 20;
+        let fine = |n: f64| (n * FINE as f64) as i64;
+        let at = |p: &[i16; 2]| (long(p[0] as i32) + self.from.0, long(p[1] as i32) + self.from.1);
+        let near = |r: &[i16; 4], by: i64| {
             let ((x1, y1), (x2, y2)) = (at(&[r[0], r[1]]), at(&[r[2], r[3]]));
-            x2 >= -by && y2 >= -by && x1 <= self.w as f64 + by && y1 <= self.h as f64 + by
+            x2 >= -by && y2 >= -by && x1 <= self.w as i64 * FINE + by && y1 <= self.h as i64 * FINE + by
         };
         for kind in tile.areas.chunk_by(|a, b| a.kind == b.kind) {
             let color = look.areas[kind[0].kind as usize];
-            for part in kind.iter().filter(|p| near(&p.reach, 0.0)) {
+            for part in kind.iter().filter(|p| near(&p.reach, 0)) {
                 // Too small to be more than dust.
-                if (part.reach[2] - part.reach[0]).max(part.reach[3] - part.reach[1]) as f64 * self.size < 0.7 {
+                let side = |a: i16, b: i16| b as i32 - a as i32;
+                if long(side(part.reach[0], part.reach[2]).max(side(part.reach[1], part.reach[3]))) < FINE * 7 / 10 {
                     continue;
                 }
                 tile.lines(part).for_each(|l| ink.outline(l.iter().map(at)));
             }
             ink.dry(color, 256, px, stride);
             if kind[0].kind == Area::Building && self.zoom > 16.0 {
-                for part in kind.iter().filter(|p| near(&p.reach, 2.0)) {
-                    tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), self.scale.min(1.5), None));
+                for part in kind.iter().filter(|p| near(&p.reach, 2 * FINE)) {
+                    tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), fine(self.scale.min(1.5)), None));
                 }
                 ink.dry(look.wall, 200, px, stride);
             }
@@ -601,9 +612,10 @@ impl Drawn {
             // Thinner than a pixel is a paler one.
             let width = width * self.scale;
             let strong = (width.min(1.0) * 256.0) as u32;
-            let dash = dash.map(|(on, off)| (on * self.scale, off * self.scale));
+            let dash = dash.map(|(on, off)| (fine(on * self.scale), fine(off * self.scale)));
+            let width = fine(width.max(1.0));
             for part in kind.iter().filter(|p| near(&p.reach, width)) {
-                tile.lines(part).for_each(|l| ink.line(l.iter().map(at), width.max(1.0), dash));
+                tile.lines(part).for_each(|l| ink.line(l.iter().map(at), width, dash));
             }
             ink.dry(color, strong, px, stride);
         };
@@ -652,6 +664,7 @@ impl Drawn {
             let dash = if kind[0].kind == Way::Region { Some((3.0, 3.0)) } else { None };
             line(kind, wide(kind[0].kind, self.zoom), dash, look.border, px);
         }
+        *work -= most - ink.work;
     }
 }
 

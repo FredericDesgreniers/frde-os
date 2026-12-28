@@ -44,7 +44,7 @@ function route(from, to, by) {
   const id = begin({ends: [null, null], by});
   ends.forEach((words, i) => {
     // Someone may know exactly where, as "48.86, 2.35".
-    const at = words.split(",").map(Number);
+    const at = words.split(",").map(n => n.trim() ? Number(n) : NaN);
     if (at.length === 2 && Math.abs(at[0]) <= 90 && Math.abs(at[1]) <= 180) jobs[id].ends[i] = {name: words, detail: "", at};
     else look(words, `end ${id} ${i}`, 1);
   });

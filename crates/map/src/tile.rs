@@ -95,14 +95,21 @@ pub struct Label {
     /// The lower, the more important among its kind.
     pub rank: u8,
     pub at: [i16; 2],
-    pub name: Box<str>,
+    pub name: Words,
+}
+
+/// A name in a tile. `Tile::text` says what it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Words {
+    from: u32,
+    len: u8,
 }
 
 /// The name of a street, to write along it where it's straight for longest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Street {
     pub kind: Way,
-    pub name: Box<str>,
+    pub name: Words,
     pub from: [i16; 2],
     pub to: [i16; 2],
 }
@@ -112,6 +119,8 @@ pub struct Tile {
     points: Vec<[i16; 2]>,
     /// Where each line ends in `points`.
     ends: Vec<u32>,
+    /// All names, one after the other. Each by itself would be thousands of little pieces of memory.
+    text: String,
     pub areas: Vec<Part<Area>>,
     pub ways: Vec<Part<Way>>,
     pub streets: Vec<Street>,
@@ -135,6 +144,10 @@ impl Tile {
         tile.labels.truncate(MOST_LABELS);
         tile.streets.sort_by_key(|s| core::cmp::Reverse(s.kind));
         tile.streets.truncate(MOST_LABELS);
+        let all = core::mem::take(&mut tile.text);
+        for name in tile.labels.iter_mut().map(|l| &mut l.name).chain(tile.streets.iter_mut().map(|s| &mut s.name)) {
+            *name = add(&mut tile.text, words(&all, *name));
+        }
         // What was left out still has its place until then, and that can be most of it.
         tile.labels.shrink_to_fit();
         tile.streets.shrink_to_fit();
@@ -142,7 +155,12 @@ impl Tile {
         tile.ways.shrink_to_fit();
         tile.ends.shrink_to_fit();
         tile.points.shrink_to_fit();
+        tile.text.shrink_to_fit();
         Ok(tile)
+    }
+
+    pub fn text(&self, name: Words) -> &str {
+        words(&self.text, name)
     }
 
     /// The lines or outlines of a part.
@@ -160,8 +178,7 @@ impl Tile {
         fn room<T>(list: &Vec<T>) -> usize {
             list.capacity() * size_of::<T>()
         }
-        let names: usize = self.streets.iter().map(|s| &s.name).chain(self.labels.iter().map(|l| &l.name)).map(|n| n.len().max(16)).sum();
-        room(&self.points) + room(&self.ends) + room(&self.areas) + room(&self.ways) + room(&self.streets) + room(&self.labels) + names + size_of::<Tile>()
+        room(&self.points) + room(&self.ends) + room(&self.areas) + room(&self.ways) + room(&self.streets) + room(&self.labels) + self.text.capacity() + size_of::<Tile>()
     }
 
     fn layer(&mut self, data: &[u8], count: &mut usize) -> Result<(), Damaged> {
@@ -267,6 +284,7 @@ impl Tile {
                 self.points.truncate(from.0);
                 self.ends.truncate(from.1);
                 if let Some((from, to)) = longest {
+                    let name = add(&mut self.text, &name);
                     self.streets.push(Street { kind, name, from, to });
                 }
             }
@@ -302,6 +320,7 @@ impl Tile {
                 self.ends.truncate(from.1);
                 let rank = says.number("rank").unwrap_or(200).min(255) as u8;
                 if let Some(at) = at.filter(|p| p.iter().all(|v| (0..SIDE as i16).contains(v))) {
+                    let name = add(&mut self.text, &name);
                     self.labels.push(Label { mark, rank, at, name });
                 }
             }
@@ -485,6 +504,17 @@ fn straight(line: &[[i16; 2]]) -> ([i16; 2], [i16; 2]) {
     best
 }
 
+fn words(all: &str, name: Words) -> &str {
+    all.get(name.from as usize..name.from as usize + name.len as usize).unwrap_or("")
+}
+
+/// Names are never longer than `LONGEST_NAME`.
+fn add(all: &mut String, name: &str) -> Words {
+    let from = all.len() as u32;
+    all.push_str(name);
+    Words { from, len: name.len() as u8 }
+}
+
 /// A name that is safe to draw: one line, and not too long.
 fn clean(name: &str) -> Option<Box<str>> {
     let mut out = String::new();
@@ -561,7 +591,7 @@ mod tests {
     fn the_world_is_there() {
         let world = Tile::read(crate::WORLD).unwrap();
         assert!(world.areas.iter().all(|a| a.kind == Area::Water) && world.ways.iter().all(|w| w.kind == Way::Country));
-        let names = |mark| world.labels.iter().filter(move |l| l.mark == mark).map(|l| &*l.name);
+        let names = |mark| world.labels.iter().filter(move |l| l.mark == mark).map(|l| world.text(l.name));
         assert!(names(Mark::Country).count() > 150 && names(Mark::City).any(|n| n == "Paris"));
         // A place that is on land is in none of the outlines that fill in the sea.
         assert!(world.weight() < 200_000);

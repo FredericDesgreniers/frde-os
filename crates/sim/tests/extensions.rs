@@ -486,7 +486,7 @@ fn maps_find_places_and_the_way() {
             vec![json!({"do": "app.install", "name": "Maps"})], run("find", json!({"words": "museum"})),
             run("route", json!({"from": "Eiffel Tower", "to": "48.8606, 2.3376", "by": "bike"})),
             run("route", json!({"from": "Eiffel Tower", "to": "Louvre", "by": "car"})), run("route", json!({"from": "Nowhere", "to": "Louvre"})),
-            run("route", json!({"from": "Louvre"})), run("find", json!({})),
+            run("route", json!({"from": "Louvre"})), run("find", json!({})), run("route", json!({"from": ",", "to": "Louvre"})),
         ],
         seen: vec![],
     };
@@ -497,7 +497,7 @@ fn maps_find_places_and_the_way() {
     assert!(seen[3].contains("\\\"km\\\":4,") || seen[3].contains("\"km\":4,"), "{}", seen[3]);
     // A model reads that, so it isn't all 200 points of it.
     assert!(seen[3].matches("[48.").count() < 70, "{}", seen[3]);
-    for (n, why) in [(4, "no way to go there"), (5, "can't find Nowhere"), (6, "needs a place"), (7, "say what to look for")] {
+    for (n, why) in [(4, "no way to go there"), (5, "can't find Nowhere"), (6, "needs a place"), (7, "say what to look for"), (8, "can't find ,")] {
         assert!(seen[n].contains(why), "{}", seen[n]);
     }
 

@@ -536,18 +536,12 @@ impl Node {
                     return err(format!("the paths of a canvas can have at most {MAX_SHAPES} points"));
                 }
                 count.points += shapes.iter().map(Shape::points).sum::<usize>();
-                if count.points > MAX_POINTS {
-                    return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc has up to 181, and a smooth path 8 for each of its own"));
-                }
                 shapes.iter().any(|s| s.text.as_ref().is_some_and(long))
             }
             Node::Map(m) => {
                 m.check(&|what, c| color(what, c).map_err(|e| e.0), action_ok).map_err(TreeError)?;
                 count.nodes += m.markers.len();
                 count.points += m.count();
-                if count.points > MAX_POINTS {
-                    return err(format!("the shapes of a view can have at most {MAX_POINTS} points together"));
-                }
                 if count.maps.iter().any(|n| n == m.id()) {
                     return err(format!("two maps are called \"{}\": give each a `name` of its own", m.id()));
                 }
@@ -560,6 +554,9 @@ impl Node {
             Node::File { path } => long(path),
             Node::Divider | Node::Files | Node::Timers => false,
         };
+        if count.points > MAX_POINTS {
+            return err(format!("the paths and arcs of a view can have at most {MAX_POINTS} points together. An arc or a circle on a map has up to 181, and a smooth path 8 for each of its own"));
+        }
         if too_long || count.nodes > MAX_NODES {
             return err("text or list too long".into());
         }

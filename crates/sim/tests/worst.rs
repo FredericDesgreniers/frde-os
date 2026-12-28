@@ -1,43 +1,79 @@
 //! The most memory that maps can take, whatever a view or a tile says. It has a program of its own,
-//! because it counts all that is allocated in it.
+//! because all of it runs on the kernel's own heap, as in a machine.
 use fos_harness::{Live, State};
 use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Rect, Theme};
 use serde_json::{json, Value};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
 };
 
-/// Counts like the heap of the kernel, where each block has a power of two as its size and is only
-/// used again for others of that size.
-struct Counting;
-static NOW: [AtomicUsize; 48] = [const { AtomicUsize::new(0) }; 48];
-static MOST: [AtomicUsize; 48] = [const { AtomicUsize::new(0) }; 48];
-
-fn class(l: Layout) -> usize {
-    l.size().max(l.align()).max(16).next_power_of_two().trailing_zeros() as usize
+mod cpu {
+    pub struct Racy<T>(std::cell::UnsafeCell<T>);
+    // SAFETY: `Machine` only lets one thread at a time use what is in it.
+    unsafe impl<T> Sync for Racy<T> {}
+    impl<T> Racy<T> {
+        pub const fn new(v: T) -> Self {
+            Racy(std::cell::UnsafeCell::new(v))
+        }
+        pub const fn get(&self) -> *mut T {
+            self.0.get()
+        }
+    }
 }
+#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, reason = "it's the kernel's own file")]
+#[path = "../../kernel/src/heap.rs"]
+mod heap;
 
-// SAFETY: the system's does all the work, and gets exactly what was asked for.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let n = NOW[class(l)].fetch_add(1, Relaxed) + 1;
-        MOST[class(l)].fetch_max(n, Relaxed);
-        // SAFETY: as above.
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        NOW[class(l)].fetch_sub(1, Relaxed);
-        // SAFETY: as above.
-        unsafe { System.dealloc(p, l) }
-    }
+/// The memory of a machine, with the heap that the kernel has, and how much of it was ever in use.
+struct Machine {
+    heap: heap::Heap,
+    busy: AtomicBool,
+    start: AtomicUsize,
+    most: AtomicUsize,
 }
 #[global_allocator]
-static HEAP: Counting = Counting;
+static MACHINE: Machine = Machine { heap: heap::Heap::new(), busy: AtomicBool::new(false), start: AtomicUsize::new(0), most: AtomicUsize::new(0) };
+const MEMORY: usize = 1 << 30;
 
-fn megabytes() -> usize {
-    MOST.iter().enumerate().map(|(i, n)| n.load(Relaxed) << i).sum::<usize>() >> 20
+impl Machine {
+    fn alone<R>(&self, f: impl FnOnce() -> R) -> R {
+        while self.busy.swap(true, Acquire) {
+            std::hint::spin_loop();
+        }
+        if self.start.load(Relaxed) == 0 {
+            // SAFETY: nobody else knows of this memory. What isn't used of it isn't real.
+            unsafe {
+                let p = System.alloc(Layout::from_size_align_unchecked(MEMORY, 1 << 16)) as usize;
+                self.heap.init(p, MEMORY);
+                self.start.store(p, Relaxed);
+            }
+        }
+        let out = f();
+        self.busy.store(false, Release);
+        out
+    }
+    fn used(&self, p: *mut u8, size: usize) -> *mut u8 {
+        self.most.fetch_max((p as usize + size).saturating_sub(self.start.load(Relaxed)), Relaxed);
+        p
+    }
+}
+
+// SAFETY: the kernel's heap does all the work, for one thread at a time.
+unsafe impl GlobalAlloc for Machine {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        // SAFETY: as above.
+        self.alone(|| self.used(unsafe { self.heap.alloc(l) }, l.size()))
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        // SAFETY: as above.
+        self.alone(|| unsafe { self.heap.dealloc(p, l) })
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        // SAFETY: as above.
+        self.alone(|| self.used(unsafe { self.heap.realloc(p, l, new) }, new))
+    }
 }
 
 fn field(n: u8, value: &[u8]) -> Vec<u8> {
@@ -107,7 +143,32 @@ fn maps_only_take_so_much_memory() {
             assert!(asked > 0 && asked < 400, "{asked} tiles");
         }
     }
-    let most = megabytes();
+    // Someone pulls a map along for long, and each city has tiles of another size, first ever smaller
+    // ones and then larger ones again.
+    let mut fonts = Fonts::new();
+    let sizes: Vec<usize> = (0..5).chain((0..5).rev()).map(|i| 520_000 >> i).collect();
+    for (i, points) in sizes.into_iter().enumerate() {
+        let mut line = vec![9, 0, 0];
+        let mut n = points << 3 | 2;
+        while n > 127 {
+            line.push(n as u8 | 128);
+            n >>= 7;
+        }
+        line.push(n as u8);
+        line.extend([2u8, 2, 1, 1].iter().cycle().take(2 * points));
+        let tile = tile("water", "lake", 3, &line, 1);
+        let mut came = 0;
+        for step in 0..60 {
+            let node: Node = serde_json::from_value(json!({"type": "map", "height": 900, "center": [i * 5, step], "zoom": 14})).unwrap();
+            layout_scrolled(&node, 900, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+            while let Some(id) = fonts.maps().wanted() {
+                fonts.maps().put(id, Some(&tile));
+                came += 1;
+            }
+        }
+        assert!(came * points * 4 > 40 << 20, "it fills the store with this size");
+    }
+    let most = MACHINE.most.load(Relaxed) >> 20;
     println!("{most} MB");
-    assert!(most < 220, "{most} MB");
+    assert!(most < 200, "{most} MB");
 }
