@@ -435,8 +435,8 @@ test = "crates/sim/tests/tabs.rs each_tab_has_its_own_screen"
 [[rule]]
 rule = "What is said above the pill leaves room for Undo, also on a phone"
 file = "crates/shell/src/agent.rs"
-code = "let side = if turn.is_some() { undo_w + 6 } else { 0 }"
-without = "let side = 0"
+code = "turn.map_or(0, |_| undo_w + 6)"
+without = "0"
 test = "crates/sim/tests/screen.rs random_input_a"
 
 [[rule]]

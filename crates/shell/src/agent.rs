@@ -536,7 +536,7 @@ impl Agent {
         let mut streams = false;
         // While it fades, it keeps what it had.
         if shown {
-            let side = if turn.is_some() { undo_w + 6 } else { 0 } + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
+            let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
             let mut lines = text.map_or(Vec::new(), |n| wrap(fonts, body, n, most - side));
             if lines.len() > SAID {
                 if self.saying.is_some() {
@@ -617,12 +617,12 @@ impl Agent {
             pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)),
         });
 
-
         // Clipping hides what sticks out, so the tests look for it here, at any size.
         let inside = |r: &Rect, of: &Rect| r.x >= of.x && r.x + r.w <= of.x + of.w;
         debug_assert!(inside(&panel, &full), "the pill sticks out: {panel:?}");
         if let Some(b) = &bubble {
-            debug_assert!(inside(&b.at, &full), "the bubble sticks out: {:?}", b.at);
+            // It's drawn no wider than the screen, but it shouldn't need to be more.
+            debug_assert!(inside(&b.at, &full) && (!shown || inside(&self.bubble_at, &full)), "the bubble sticks out: {:?}", self.bubble_at);
             debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &self.bubble_at)), "a button sticks out of the bubble");
         }
         debug_assert!(chips.iter().all(|(r, _, _)| inside(r, &full.inset(16))), "a page's name sticks out: {chips:?}");
