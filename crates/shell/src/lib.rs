@@ -521,6 +521,10 @@ impl Shell {
     pub fn key(&mut self, key: Key, state: &State) -> Option<Intent> {
         self.sync(state);
         self.caret_ms = 0;
+        // A button that is gone has no focus, but what was meant to press it isn't for the prompt.
+        if !matches!(key, Key::Enter | Key::Char(' ')) {
+            self.pick.take_if(|own| matches!(own, Own::Agent(touch) if self.agent.button(touch).is_none()));
+        }
         if let Some(i) = self.play(key) {
             return Some(i);
         }
@@ -1363,8 +1367,6 @@ impl Shell {
             self.stale = self.stale.around(&self.lights(old)).around(&self.lights(new));
         }
         self.lit = lit;
-        // One that is gone has no focus.
-        self.pick.take_if(|own| matches!(own, Own::Agent(touch) if self.agent.button(touch).is_none()));
         let ringed = self.pick.clone().filter(|own| !matches!(own, Own::Agent(_)));
         if self.ringed != ringed {
             self.ringed = ringed;
