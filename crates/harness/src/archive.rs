@@ -478,6 +478,43 @@ impl Erasing {
     }
 }
 
+/// The new form of a state in which some texts got shorter, with spaces after those, so that
+/// all else is where it was in the old one. `None` if there are other differences, as in a
+/// state that an older version wrote.
+fn in_place(old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
+    // How long the text in quotes is that starts here.
+    let quoted = |b: &[u8]| {
+        let mut at = 1;
+        while *b.get(at)? != b'"' {
+            at += if b[at] == b'\\' { 2 } else { 1 };
+        }
+        Some(at + 1)
+    };
+    let mut out = Vec::with_capacity(old.len());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() {
+        match (old[i], new.get(j)) {
+            // From an earlier time.
+            (b' ', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (b'"', Some(b'"')) => {
+                let (was, is) = (quoted(&old[i..])?, quoted(&new[j..])?);
+                out.extend_from_slice(&new[j..j + is]);
+                out.resize(out.len() + was.checked_sub(is)?, b' ');
+                (i, j) = (i + was, j + is);
+            }
+            (a, Some(b)) if a == *b => {
+                out.push(a);
+                (i, j) = (i + 1, j + 1);
+            }
+            _ => return None,
+        }
+    }
+    (j == new.len()).then_some(out)
+}
+
 /// Takes files out of the history that is already stored.
 struct Erase {
     what: Erasing,
@@ -533,14 +570,20 @@ impl Erase {
             let Some(raw) = log.content(p) else { return Ok(Step::More) };
             raws.push(raw);
         }
-        let Some(mut state) = read_state(&raws.concat()) else { return Ok(Step::More) };
+        let old = raws.concat();
+        let Some(mut state) = read_state(&old) else { return Ok(Step::More) };
         if self.what.state(&mut state, e.last + 1) {
+            // All else stays where it was, or a part could get what doesn't pack as well as
+            // what was there, and not fit any more.
             let new = write_state(&state);
+            let new = in_place(&old, &new).unwrap_or(new);
             let mut done = 0;
             for (i, (part, raw)) in parts.iter().zip(&raws).enumerate() {
                 // What is left over goes in the last part, which can't need more than all did.
                 let end = if i + 1 == parts.len() { new.len() } else { new.len().min(done + raw.len()) };
-                self.rewrite(log, part, Packed::of(&new[done..end]))?;
+                if new[done..end] != raw[..] {
+                    self.rewrite(log, part, Packed::of(&new[done..end]))?;
+                }
                 done = end;
             }
         }

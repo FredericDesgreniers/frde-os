@@ -473,6 +473,47 @@ impl BlockDevice for Loan<'_> {
     }
 }
 
+/// Erasing a large file leaves the past of all others, however well it was packed.
+#[test]
+fn erasing_leaves_the_past_of_others() {
+    let mut rng = Rng::new(1);
+    let mut noise = |n: usize| (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/");
+    let table = (0..12_000).map(|n| format!("2026-{:02}-{:02}, {}\n", n % 12, n % 28, n * 7)).collect::<String>();
+    for diary in ["a".repeat(200_000), table] {
+        let mut rt = Runtime::open(Runtime::format(SimDisk::new(8192, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+        let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
+            assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
+        };
+        write(&mut rt, "a-diary", diary.clone());
+        for n in 0..8 {
+            write(&mut rt, &format!("noise{n}"), noise(50_000));
+        }
+        let mut seen = vec![];
+        for n in 0..1500 {
+            write(&mut rt, "other", format!("{n} {}", noise(3000)));
+            seen.push((rt.state().events, rt.state().files["other"].content.clone()));
+            rt.pump(1000 + n).unwrap();
+        }
+        let count = |rt: &mut Runtime<SimDisk>| {
+            let same = |(n, was): &&(u64, _)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was);
+            seen.iter().step_by(25).filter(same).count()
+        };
+        let before = count(&mut rt);
+        assert!(before > 50 && rt.log().history().used()[0] > 0, "{before}, {:?}", rt.log().history().used());
+        println!("{before} moments, {:?}", rt.log().history().used());
+        assert!(matches!(rt.submit(2000, Actor::User, Command::FileErase { path: "a-diary".into() }).unwrap(), Outcome::Done(_)));
+        for n in 0..20_000 {
+            rt.pump(2000 + n).unwrap();
+            if rt.state().erasing.is_empty() && rt.tidy() {
+                break;
+            }
+        }
+        assert!(rt.state().erasing.is_empty());
+        assert_eq!(count(&mut rt), before);
+        assert!(!rt.device().holds(&diary[..60]));
+    }
+}
+
 /// An agent has read a file in every way there is. Erasing it takes those copies along,
 /// whether the agent is still at it or not.
 #[test]

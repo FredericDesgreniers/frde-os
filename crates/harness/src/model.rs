@@ -1,5 +1,5 @@
 use crate::{
-    state::{cut, EffectState, State, Turn},
+    state::{cut, EffectState, State, Turn, PREVIEWED},
     types::*,
 };
 use crate::library::Extension;
@@ -19,8 +19,6 @@ const RESULT: usize = crate::tools::PAGE + 1024;
 const RESULTS: usize = 48 << 10;
 const SHORT: usize = 200;
 const SHORTENED: usize = 60;
-/// Files whose first words are shown.
-const PREVIEWED: usize = 20;
 
 /// What a model needs to know to run this computer. Goes before every request.
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -75,11 +73,8 @@ fn results(t: &Turn) -> Vec<Value> {
 pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Option<Value>, actions: Value) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
-    let mut files: Vec<_> = state.files.iter().collect();
-    if files.len() > PREVIEWED {
-        files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
-        files.truncate(MAX_LISTED);
-    }
+    let mut files = state.latest_files();
+    files.truncate(MAX_LISTED);
     let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < PREVIEWED {
         true => json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)}),
         false => json!({"path": p, "bytes": f.content.len()}),

@@ -333,6 +333,20 @@ without = '''match &ev.body { Body::TurnEnded { error: Some(why), .. } => why.cl
 test = "crates/sim/tests/tools.rs errors_of_the_service_leave_with_the_file"
 
 [[rule]]
+rule = "What the model was shown of files counts as seen"
+file = "crates/harness/src/state.rs"
+code = 'shown.iter().for_each(|p| remember(&mut t.seen, p));'
+without = '_ = (t, &shown);'
+test = "crates/sim/tests/tools.rs code_may_have_words_of_files_that_were_shown"
+
+[[rule]]
+rule = "Erasing a file moves nothing else in a stored state, or that might not fit"
+file = "crates/harness/src/archive.rs"
+code = 'in_place(&old, &new).unwrap_or(new)'
+without = '{ let _ = in_place; new }'
+test = "crates/sim/tests/history.rs erasing_leaves_the_past_of_others"
+
+[[rule]]
 rule = "Apps don't hear what the model's service said"
 file = "crates/harness/src/state.rs"
 code = 'self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));'

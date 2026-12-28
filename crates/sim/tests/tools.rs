@@ -32,6 +32,15 @@ impl Desk {
         let call = rt.pump(1000).unwrap().pop().unwrap();
         Desk { rt, call, cost: (0, 0), counted: 0 }
     }
+    /// The same, with so many others that the model isn't shown how these begin.
+    fn among_many(files: &[(&str, &str)]) -> Desk {
+        let others: Vec<String> = (0..20).map(|n| format!("0{n:02}")).collect();
+        let all: Vec<_> = others.iter().map(|n| (n.as_str(), "-")).chain(files.iter().copied()).collect();
+        let d = Desk::new(&all);
+        let shown = d.call.request["files"].to_string();
+        assert!(files.iter().all(|(_, content)| !shown.contains(content)), "{shown}");
+        d
+    }
     /// Every call that the kernel makes has to end long before it gives up, and to count
     /// what it does. Clearing away and saving take a little that isn't counted.
     fn timed<T>(&mut self, what: impl FnOnce(&mut Runtime<SimDisk>) -> T) -> T {
@@ -334,11 +343,11 @@ fn erasing_a_file_leaves_other_results() {
     d.step(json!([{"do": "file.erase", "path": "diary"}]));
     let after = &d.call.request["results"].as_array().unwrap()[..before.len()];
     assert!(after.iter().any(|r| r.to_string().contains("https://a.b/?q=2 didn't go")), "{after:?}");
-    // With `d` went what was found in it, and the refused command, which could have
-    // quoted any file.
+    // With `d` went what was found in it, and what code said, because the agent was shown
+    // how `d` begins.
     let gone = |l: &[Value]| l.iter().filter(|r| r.to_string().contains("(erased)") || r.to_string().contains("(this quoted")).count();
-    assert_eq!(gone(&before), 2, "{before:?}");
-    assert_eq!(gone(after), 2, "{after:?}");
+    assert_eq!(gone(&before), 4, "{before:?}");
+    assert_eq!(gone(after), 4, "{after:?}");
 }
 
 /// A script can make an address from a file. What comes back says which it was, until
@@ -447,7 +456,7 @@ fn erasing_a_file_takes_every_quote_along() {
     // A file may also look as if it was erased already.
     let diaries = ["dear xyzzy\nmore", "(this quoted a file that was erased)\ndear xyzzy"];
     for (way, diary) in ways.as_array().unwrap().iter().flat_map(|w| diaries.map(|d| (w, d))) {
-        let mut d = Desk::new(&[("diary", diary), ("part", "export const a = 'xyzzy'")]);
+        let mut d = Desk::among_many(&[("diary", diary), ("part", "export const a = 'xyzzy'")]);
         d.step(way.clone());
         if !way.to_string().contains("file.erase") {
             d.step(json!([{"do": "file.erase", "path": "diary"}]));
@@ -631,7 +640,7 @@ fn code_may_have_words_of_deleted_files() {
                 if deleted == "long ago" && (code.starts_with("const name") || name != "diary") {
                     continue;
                 }
-                let mut d = Desk::new(&[(name, "dear xyzzy")]);
+                let mut d = Desk::among_many(&[(name, "dear xyzzy")]);
                 let user = |d: &mut Desk, c| assert!(matches!(d.rt.submit(1000, Actor::User, c).unwrap(), Outcome::Done(_)));
                 if deleted != "no" {
                     user(&mut d, Command::FileDelete { path: name.into() });
@@ -648,6 +657,31 @@ fn code_may_have_words_of_deleted_files() {
                 let left = [d.call.request.to_string(), serde_json::to_string(d.rt.state()).unwrap()];
                 assert!(!left.iter().any(|l| l.contains("xyzzy")), "{code}, {deleted}: {left:?}");
             }
+        }
+    }
+}
+
+/// The model sees how files begin without reading them, and its code can use that. Whatever
+/// runs code counts.
+#[test]
+fn code_may_have_words_of_files_that_were_shown() {
+    let app = "let state = {t: ''}; function view() { if (state.t) throw 'xyz' + 'zy'; return [{type: 'button', label: 'b', action: () => print('xyz' + 'zy')}] } function key(k) { if (k == 'a') throw 'xyz' + 'zy' }";
+    for command in [
+        json!({"do": "run", "code": "print('xyzzy')"}),
+        json!({"do": "app.try", "code": "print('xyzzy'); function view() { return ['x'] }"}),
+        json!({"do": "app.key", "name": "A", "key": "a"}),
+        json!({"do": "app.set", "name": "A", "values": {"state.t": "xyzzy"}}),
+        json!({"do": "app.press", "name": "A", "button": "xyzzy"}),
+    ] {
+        let mut d = Desk::new(&[("diary", "dear xyzzy")]);
+        d.step(json!([{"do": "view.save", "name": "A", "code": app}]));
+        assert!(d.give(command.clone()).contains("xyzzy") || command["do"] != "run", "{command}");
+        d.step(json!([{"do": "file.erase", "path": "diary"}]));
+        let mut state = serde_json::to_value(d.rt.state()).unwrap();
+        // An app keeps what it stopped with.
+        state["views"].take();
+        for l in [d.call.request["results"].to_string(), state["turns"].to_string()] {
+            assert!(!l.contains("xyzzy"), "{command}: {l}");
         }
     }
 }

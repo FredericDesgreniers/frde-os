@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const CHAT_KEPT: usize = 100;
+/// Files whose first words are shown.
+pub(crate) const PREVIEWED: usize = 20;
 const RECENT_KEPT: usize = 200;
 pub(crate) const DIARY_KEPT: usize = 40;
 const SIGNALS_KEPT: usize = 50;
@@ -523,6 +525,16 @@ impl State {
         }
     }
 
+    /// The files, with those that changed last first when there are many. The model sees how
+    /// the first `PREVIEWED` of them begin.
+    pub(crate) fn latest_files(&self) -> Vec<(&String, &File)> {
+        let mut files: Vec<_> = self.files.iter().collect();
+        if files.len() > PREVIEWED {
+            files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
+        }
+        files
+    }
+
     /// The view that is open on a screen.
     pub fn open_on(&self, screen: u64) -> Option<&str> {
         self.screens.get(&screen)?.open.as_deref()
@@ -919,6 +931,14 @@ impl State {
                 self.effects.insert(*id, e);
             }
             Body::EffectStarted { id } => {
+                if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
+                    // It gets to see how these begin.
+                    let turn = *turn;
+                    let shown: Vec<String> = self.latest_files().into_iter().take(PREVIEWED).map(|(p, _)| p.clone()).collect();
+                    if let Some(t) = self.turns.get_mut(&turn) {
+                        shown.iter().for_each(|p| remember(&mut t.seen, p));
+                    }
+                }
                 if let Some(e) = self.effects.get_mut(id) {
                     e.state = EffectState::Running { since: ev.at };
                     e.attempts = e.attempts.saturating_add(1);

@@ -240,7 +240,7 @@ fn tail(path: &str) -> &str {
 /// Whether what a command does comes from code. The names in that say which files it had
 /// in mind, but not always, so its result counts as about all that the agent has seen.
 pub fn has_code(command: &Value) -> bool {
-    matches!(command["do"].as_str(), Some("run" | "app.try" | "view.save" | "app.run"))
+    matches!(command["do"].as_str(), Some("run" | "app.try" | "view.save" | "app.run" | "app.key" | "app.press" | "app.set" | "app.restart"))
 }
 
 /// What can be around a name in code.
