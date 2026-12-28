@@ -472,6 +472,8 @@ impl<'h> Machine<'h> {
         }
         let mut out = Text::default();
         self.write(v, &mut out, 0)?;
+        // Whoever asked goes over it, as with one that was a text before.
+        self.work(out.0.len() / 16)?;
         Ok(out.0.into())
     }
 

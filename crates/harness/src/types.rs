@@ -19,8 +19,15 @@ pub const MAX_PROMPT: usize = 8 * 1024;
 pub const MAX_STEPS: u32 = 100;
 /// Work that one step may do, in steps of code, so that nothing else waits long.
 /// About 3 seconds on a slow machine. Even if each took as long as the tests allow,
-/// it would be done before the kernel gives up, which is after 15.
-pub const MAX_WORK: u64 = 60_000_000;
+/// and `LAST_WORK` came after it, it would be done before the kernel gives up, which
+/// is after 15.
+pub const MAX_WORK: u64 = 45_000_000;
+/// The most that a single command can do. One that starts below `MAX_WORK` is finished.
+pub const LAST_WORK: u64 = 28_000_000;
+/// Inputs for an app that is being tried out.
+pub const MAX_TRIALS: usize = 60;
+/// Objects in one answer of the model. In memory each takes hundreds of times its text.
+pub const MAX_PARTS: usize = 20_000;
 /// Commands in one answer of the model.
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_ATTEMPTS: u32 = 5;
@@ -203,7 +210,7 @@ pub enum Command {
         code: Option<String>,
         #[serde(default)]
         file: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "trials")]
         inputs: Vec<Trial>,
     },
     #[serde(rename = "view.open")]
@@ -280,6 +287,28 @@ pub struct Part {
     /// Characters to leave out of the first line, for lines that are too long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<usize>,
+}
+
+/// Refuses more than may be tried before they take any memory.
+fn trials<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Trial>, D::Error> {
+    struct Few;
+    impl<'de> serde::de::Visitor<'de> for Few {
+        type Value = Vec<Trial>;
+        fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            f.write_str("a list of inputs")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut all: A) -> Result<Vec<Trial>, A::Error> {
+            let mut out = vec![];
+            while let Some(one) = all.next_element()? {
+                if out.len() == MAX_TRIALS {
+                    return Err(serde::de::Error::custom(format!("there can be at most {MAX_TRIALS} inputs at once")));
+                }
+                out.push(one);
+            }
+            Ok(out)
+        }
+    }
+    from.deserialize_seq(Few)
 }
 
 /// One thing to do to an app that is being tried out.

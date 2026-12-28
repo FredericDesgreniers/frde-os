@@ -11,6 +11,8 @@ struct Desk {
     call: Start,
     /// Milliseconds of work and megabytes that the last step took.
     cost: (u64, isize),
+    /// The same work in counted steps.
+    counted: u64,
 }
 
 impl Desk {
@@ -25,7 +27,7 @@ impl Desk {
         }
         rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let call = rt.pump(1000).unwrap().pop().unwrap();
-        Desk { rt, call, cost: (0, 0) }
+        Desk { rt, call, cost: (0, 0), counted: 0 }
     }
     /// The agent gives these commands. Returns what it sees next about each.
     fn step(&mut self, commands: Value) -> Vec<Value> {
@@ -34,6 +36,7 @@ impl Desk {
         let start = worked();
         let most = used(|| self.rt.effect_done(1000, self.call.id, reply).map(|_| ()).unwrap());
         self.cost = ((worked() - start) / 1_000_000, most);
+        self.counted = self.rt.worked();
         // What apps ask of the web comes to nothing, until it's the model's turn.
         self.call = loop {
             let (mut asked, others): (Vec<_>, Vec<_>) = self.rt.pump(1000).unwrap().into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
@@ -368,6 +371,7 @@ fn no_step_takes_forever() {
         ("long texts", vec![json!({"do": "run", "code": "const c = 'é'.repeat(500000); for (let i = 0; i < 15000; i++) 'a'.localeCompare(c)"}); 32]),
     ];
     let chain = |command: &str| json!({"do": "run", "code": format!("let o = {{a: 0}}; for (let i = 0; i < 30; i++) o = {{a: o}}; const l = Array(1000).fill(o); for (const n of [24, 5, 4, 3, 2, 2, 2]) os({command})")});
+    let nest = |deep: usize| (0..deep).fold(json!(vec![0; 60_000]), |a, _| json!({"code": "x".repeat(241), "a": a}));
     let small = format!("{{\"l\": [{}0]}}", "{\"a\": 0}, ".repeat(25_000));
     let nested = format!("{}a{}{}", "`${".repeat(116), ";;".repeat(125_000), "}`".repeat(116));
     let more = [
@@ -392,17 +396,27 @@ fn no_step_takes_forever() {
         ("such code from a script", vec![json!({"do": "run", "code": "os({do: 'app.try', code: '//# file a\\nfunction f() { return\\n' + ';'.repeat(1000000) + '} function view() { return [] }'})"}); 32]),
         ("large commands again and again", vec![json!({"do": "app.try", "code": "const k = '\\u0001'.repeat(345000), c = {do: 'file.list', l: k}; function tick() { for (let i = 0; i < 11; i++) os(c) } function view() { return ['x'] }", "inputs": [{"ticks": 2000}]}); 32]),
         ("large apps from few letters", (0..32).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "code": "const s = 'x'.repeat(1000000); const l = Array(22).fill(s); function event() {} function view() { return ['x'] }"})).collect()),
+        ("a nested command", vec![json!({"do": "theme.set", "name": "dark", "l": nest(115)}); 32]),
+        ("a nested command in an app", vec![json!({"do": "app.try", "code": "var o = Array(60000).fill(0); for (let i = 0; i < 38; i++) o = {code: 'x'.repeat(241), a: o}; const p = {do: 'x', l: o}; function tick() { os(p) } function view() { return ['x'] }", "inputs": vec![json!({"ticks": 20}); 60]}); 32]),
+        ("texts in lists", vec![json!({"do": "app.try", "code": "const c = ['İ'.repeat(500000)]; function tick() { for (let i = 0; i < 40; i++) 'a'.localeCompare(c) } function view() { return ['x'] }", "inputs": [{"ticks": 2000}]}); 32]),
+        ("many inputs", vec![json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 600_000]})]),
+        ("inputs from a script", vec![script("{do: 'app.try', code: 'x', inputs: Array(20000).fill([])}"); 32]),
+        ("many small parts", vec![json!({"do": "file.list", "l": vec![json!({"": 0}); 270_000]})]),
+        ("large saves at the end", [vec![json!({"do": "run", "code": "while (true) {}"}); 8], vec![json!({"do": "view.save", "name": "Slow", "file": "app.js"}); 24]].concat()),
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
-    const { assert!((MAX_WORK + 10_000_000) * cost::STEP < 15_000_000_000) };
+    const { assert!((MAX_WORK + LAST_WORK) * cost::STEP < 15_000_000_000) };
     for (what, commands) in steps.into_iter().chain(more) {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(MAX_FILE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
         d.step(json!(commands));
         let (took, most) = d.cost;
-        println!("{what}: {took} ms, {most} MB");
+        println!("{what}: {took} ms, {most} MB, {} million steps", d.counted / 1_000_000);
+        assert!(d.counted < MAX_WORK + LAST_WORK, "{what}: {}", d.counted);
+        // What isn't counted at all is more than this. Clearing away and saving take a little.
+        assert!(took < 1000 + d.counted * cost::STEP / 1_000_000, "{what}: {took} ms for {} steps", d.counted);
         // Without optimization. The kernel gives up after 15 seconds.
         assert!(took < 15_000, "{what}: {took} ms");
         // The smallest machines that we start have 512.
@@ -430,6 +444,53 @@ fn an_error_is_short() {
     let before = d.rt.state().events;
     d.step(json!([{"do": "app.key", "name": "S", "key": "a"}, {"do": "view.read", "name": "S"}]));
     assert!(d.rt.state().events > before && d.call.request.to_string().len() < 60_000, "{}", d.call.request.to_string().len());
+}
+
+/// A few letters of an answer can take hundreds of bytes, so it's looked at before that.
+#[test]
+fn crowded_answers_are_small() {
+    let nested = (0..115).fold(json!(vec![0; 60_000]), |a, _| json!({"code": "x".repeat(241), "a": a}));
+    let empty = json!({"do": "app.try", "code": "function view() { return ['x'] }", "inputs": vec![json!({}); 15_000]});
+    for (command, says) in [
+        (json!({"do": "file.list", "l": vec![json!({"": 0}); 200_000]}), "too many parts"),
+        (empty, "at most 60 inputs"),
+        (json!({"do": "theme.set", "name": "dark", "l": nested}), "dark"),
+    ] {
+        let mut d = Desk::new(&[]);
+        let said = d.step(json!([command]))[0]["result"].as_str().unwrap().to_string();
+        assert!(said.contains(says) && said.len() < 2000, "{said}");
+        println!("{says}: {} MB", d.cost.1);
+        assert!(d.cost.1 < 100, "{says}: {} MB", d.cost.1);
+    }
+    // Signs inside texts are no parts of it.
+    let mut d = Desk::new(&[]);
+    d.step(json!([{"do": "file.write", "path": "x", "content": "\\\"{".repeat(50_000)}]));
+    assert_eq!(d.file("x").len(), 150_000);
+}
+
+/// When many apps hear of the same thing, they don't all do their work at once.
+#[test]
+fn apps_take_turns() {
+    let code = "let state = {n: 0}; function slow() { for (let i = 0; i < 150000; i++) {} }\nslow(); function event() { slow(); state.n++ } function view() { return ['x'] }";
+    let mut d = Desk::new(&[("a.js", code)]);
+    for _ in 0..8 {
+        let n = d.rt.state().views.len();
+        d.step(json!((n..n + 4).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
+    }
+    let mut rt = d.restart();
+    rt.pump(2000).unwrap();
+    let ran = |rt: &Runtime<SimDisk>| rt.state().views.values().map(|v| v.vars["state"]["n"].as_u64().unwrap()).collect::<Vec<_>>();
+    let before = ran(&rt);
+    rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
+    let mut most = rt.worked();
+    for _ in 0..20 {
+        rt.pump(2000).unwrap();
+        most = most.max(rt.worked());
+    }
+    println!("{most} steps");
+    // One more may run than there is room for, but not all of them.
+    assert!(most > MAX_WORK && most < MAX_WORK + 5_000_000);
+    assert!(ran(&rt).iter().zip(&before).all(|(now, before)| now > before), "{:?} {before:?}", ran(&rt));
 }
 
 /// With more large apps than stay in memory, there is still nothing to do when nothing

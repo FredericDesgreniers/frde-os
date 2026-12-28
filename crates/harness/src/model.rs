@@ -134,6 +134,19 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         (Some(a), Some(b)) if a < b => &text[a..=b],
         _ => return Err("the reply wasn't a JSON object".into()),
     };
+    let (mut inside, mut escaped, mut parts) = (false, false, 0);
+    for c in body.bytes() {
+        match c {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = inside,
+            b'"' => inside = !inside,
+            b'{' if !inside => parts += 1,
+            _ => {}
+        }
+    }
+    if parts > MAX_PARTS {
+        return Err("the reply has too many parts. Large data belongs in a file, or let a script make it".into());
+    }
     serde_json::from_str(body).map_err(|e| alloc::format!("the reply wasn't valid: {e}"))
 }
 

@@ -26,7 +26,6 @@ pub const PAGE: usize = 16 << 10;
 pub const TOO_LARGE: &str = "files can be at most 256 KiB";
 const FOUND: usize = 100;
 const LISTED: usize = 200;
-const TRIALS: usize = 60;
 /// Most to tell about all of that. The result keeps less of it.
 const TOLD: usize = 300_000;
 const MAX_TICKS: u32 = 2000;
@@ -208,22 +207,41 @@ pub fn edit(content: Option<&str>, old: &str, new: &str, all: bool) -> Result<(S
 
 /// A command as the model gave it, without its long parts: those are in files.
 pub fn brief(command: &Value) -> String {
-    fn short(v: &Value) -> Value {
+    // Written as it goes, so that how large the rest is doesn't matter.
+    fn short(v: &Value, out: &mut Start) -> core::fmt::Result {
+        let text = |out: &mut Start, s: &str| match s.len() > 240 {
+            true => write!(out, "{}", json!(format!("{} ({} bytes)", cut(s, 160), s.len()))),
+            false => write!(out, "{}", json!(s)),
+        };
         match v {
-            Value::String(s) if s.len() > 240 => format!("{} ({} bytes)", cut(s, 160), s.len()).into(),
-            Value::Array(a) => a.iter().map(short).collect(),
-            // Code can name a file far from what it's about to write there.
-            Value::Object(o) if o.get("code").and_then(Value::as_str).is_some_and(|c| c.len() > 240) => {
-                let mut o = o.clone();
-                let size = o["code"].as_str().map_or(0, str::len);
-                o.insert("code".into(), format!("({size} bytes)").into());
-                short(&Value::Object(o))
+            Value::String(s) => text(out, s),
+            Value::Array(a) => {
+                for (n, v) in a.iter().enumerate() {
+                    out.write_str(if n > 0 { "," } else { "[" })?;
+                    short(v, out)?;
+                }
+                out.write_str(if a.is_empty() { "[]" } else { "]" })
             }
-            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), short(v))).collect::<serde_json::Map<_, _>>().into(),
-            v => v.clone(),
+            Value::Object(o) => {
+                for (n, (k, v)) in o.iter().enumerate() {
+                    out.write_str(if n > 0 { "," } else { "{" })?;
+                    text(out, k)?;
+                    out.write_str(":")?;
+                    match v {
+                        // Code can name a file far from what it's about to write there.
+                        Value::String(c) if k == "code" && c.len() > 240 => write!(out, "\"({} bytes)\"", c.len())?,
+                        v => short(v, out)?,
+                    }
+                }
+                out.write_str(if o.is_empty() { "{}" } else { "}" })
+            }
+            v => write!(out, "{v}"),
         }
     }
-    cut(&short(command).to_string(), 1200)
+    let mut out = Start::new(1200);
+    // It only fails when there is no more room, and then it says so.
+    let _ = short(command, &mut out);
+    out.text()
 }
 
 /// Files that what is being done now may quote.
@@ -280,7 +298,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
     write!(out, "- it starts.").map_err(more)?;
     tell(&did.commands, &did.printed, out).map_err(more)?;
     let start = host.steps.get();
-    for trial in inputs.iter().take(TRIALS) {
+    for trial in inputs {
         let (input, times) = trial.input()?;
         let before = app.vars.clone();
         let (mut commands, mut printed, mut answer) = (Vec::new(), String::new(), None);
@@ -300,9 +318,6 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
             write!(out, " It answers {}.", fos_app::start(&answer, 4000)).map_err(more)?;
         }
         tell(&commands, &printed, out).map_err(more)?;
-    }
-    if inputs.len() > TRIALS {
-        write!(out, "\nOnly the first {TRIALS} inputs were tried.").map_err(more)?;
     }
     let shown = app.view(host)?;
     write!(out, "\nIts variables then: {}\nWhat it shows then: {}", app.vars, fos_app::start(&json!(shown), 100_000)).map_err(more)?;

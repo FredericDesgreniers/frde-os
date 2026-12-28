@@ -507,6 +507,18 @@ fn measuring_is_paid_for() {
     assert!(host.1.get() > 10 * 6 * 345_000 / 64, "{}", host.1.get());
 }
 
+/// A text inside a list becomes a text on the way, and costs as much as one that was.
+#[test]
+fn made_texts_are_paid_for() {
+    let steps = |of: &str| {
+        let host = files(vec![]);
+        let code = format!("const k = 'İ'.repeat(500000), l = [k]; for (let i = 0; i < 20; i++) 'a'.localeCompare({of})");
+        assert_eq!(fos_app::script(&code, &host).error, None);
+        host.1.get()
+    };
+    assert!(steps("l") > steps("k"));
+}
+
 /// Every kind of code, very long, and run again and again. Lists in code can only
 /// be read by paying for them, see `Many` in parse.rs: this checks the price.
 #[test]

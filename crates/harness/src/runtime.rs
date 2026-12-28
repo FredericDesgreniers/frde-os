@@ -216,6 +216,11 @@ impl<D: BlockDevice> Runtime<D> {
         self.log.into_device()
     }
 
+    /// How much work the last call was, in steps of code.
+    pub fn worked(&self) -> u64 {
+        self.steps.get()
+    }
+
     fn tick(&mut self, now: u64) {
         self.now = (now + self.skew).max(self.state.now);
         self.runs = 0;
@@ -853,12 +858,20 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(fos_app::diff(old, &new))
     }
 
+    /// Whether apps have done as much as they may at once. The others come next time.
+    fn busy(&self) -> bool {
+        self.runs >= MAX_RUNS || self.steps.get() > MAX_WORK
+    }
+
     /// Let apps hear what happened, and tick: slow ones always, fast ones on a screen.
     fn run_apps(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
         let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
         let names: Vec<String> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, _)| n.clone()).collect();
         for name in names {
+            if self.busy() {
+                return;
+            }
             if !self.hears(&name) {
                 continue;
             }
@@ -866,7 +879,7 @@ impl<D: BlockDevice> Runtime<D> {
             let news: Vec<_> = self.state.signals.iter().filter(|s| s.n > heard && s.n <= last).cloned().collect();
             for s in news {
                 // An earlier one may have stopped or deleted it.
-                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && self.runs < MAX_RUNS {
+                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && !self.busy() {
                     self.screen = self.home_of(&name);
                     self.drive(&Actor::View { name: name.clone() }, &name, Input::Event(s.event), Some(s.n));
                 }
@@ -876,10 +889,13 @@ impl<D: BlockDevice> Runtime<D> {
         let runs = |v: &crate::View| v.is_app() && v.error.is_none();
         let slow: Vec<String> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + BACKGROUND_MS).map(|(n, _)| n.clone()).collect();
         for name in slow {
+            if self.busy() {
+                return;
+            }
             let every = self.every(&name);
             // An earlier one may have stopped or deleted it.
             let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every));
-            if every >= BACKGROUND_MS && due && self.runs < MAX_RUNS {
+            if every >= BACKGROUND_MS && due {
                 self.screen = self.home_of(&name);
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
             }
@@ -891,6 +907,9 @@ impl<D: BlockDevice> Runtime<D> {
             if !self.state.views.get(&name).is_some_and(|v| runs(v)) {
                 self.ticking.remove(&name);
                 continue;
+            }
+            if self.busy() {
+                return;
             }
             let every = self.every(&name);
             let last = *self.ticking.entry(name.clone()).or_insert(self.now);

@@ -459,6 +459,34 @@ without = ""
 test = "crates/app/tests/language.rs measuring_is_paid_for"
 
 [[rule]]
+rule = "Apps that hear the same thing don't do all of their work at once"
+file = "crates/harness/src/runtime.rs"
+code = "self.runs >= MAX_RUNS || self.steps.get() > MAX_WORK"
+without = "self.runs >= MAX_RUNS"
+test = "crates/sim/tests/tools.rs apps_take_turns"
+
+[[rule]]
+rule = "What isn't a text yet is paid for like one once it's made"
+file = "crates/app/src/run.rs"
+code = "self.work(out.0.len() / 16)?;"
+without = ""
+test = "crates/app/tests/language.rs made_texts_are_paid_for"
+
+[[rule]]
+rule = "Too many inputs are refused before all of them are in memory"
+file = "crates/harness/src/types.rs"
+code = "out.len() == MAX_TRIALS"
+without = "false"
+test = "crates/sim/tests/tools.rs crowded_answers_are_small"
+
+[[rule]]
+rule = "An answer with too many parts is refused before it's read"
+file = "crates/harness/src/model.rs"
+code = "parts > MAX_PARTS"
+without = "false"
+test = "crates/sim/tests/tools.rs crowded_answers_are_small"
+
+[[rule]]
 rule = "What is too long isn't written out to find that out"
 file = "crates/app/src/lib.rs"
 code = "length(vars, MAX_DATA).is_none()"
