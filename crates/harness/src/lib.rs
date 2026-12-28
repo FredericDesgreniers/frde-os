@@ -40,7 +40,7 @@ mod tour;
 mod types;
 
 pub use convert::convert;
-pub use diary::Told;
+pub use diary::{Told, Who};
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use past::{Hit, Past};

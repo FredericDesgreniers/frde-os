@@ -65,7 +65,7 @@ impl Aim {
     /// Whether it's the one that this began on.
     fn still(&self, began: &Aim) -> bool {
         match (self, began) {
-            (Aim::Page(a), Aim::Page(b)) => a.still(b),
+            (Aim::Page(now), Aim::Page(began)) => began.still(now),
             _ => self == began,
         }
     }

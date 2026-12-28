@@ -215,7 +215,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
 - What you press lights up at once, and it counts when you let go on the same thing. Let go
-  elsewhere to change your mind. A finger on a page that still moves only stops it.
+  elsewhere to change your mind. In an app it also doesn't count if the page changed by more
+  than a number in the meantime, since the button may be for something else by then. A finger on a page that still moves only stops it.
 - Space and Enter press what has the focus. Other letters go to the agent, unless you are in an input.
 - Tab goes along everything you can press: first the page, then the way back, then the agent's layer.
   Enter in an input goes to the next one, and from the last one it presses the main button.
@@ -439,7 +440,8 @@ any moment in it can be looked at and brought back:
 
 - The **History** page (F3) has a line to drag, arrow keys to step through time,
   the app that was open as it looked then, search, and buttons that bring back a
-  file, an app or everything.
+  file, an app or everything. It says who did what: you, the agent, an app or the system,
+  and never takes an app's own name for who it was.
 - `/undo` takes back what the agent changed in its last request, and again the one
   before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
   `history.read` and `history.find`.

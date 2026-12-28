@@ -1307,6 +1307,11 @@ fn old_logs_still_open() {
     ];
     log.append(&old.map(|e| e.to_string())).unwrap();
     let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    // What was kept as lines stays as it was, and what comes after it is told by who did it.
+    let old = Told { who: None, what: "user      view Walk saved".into() };
+    assert_eq!(rt.state().diary.iter().filter(|t| **t == old).count(), 1);
+    assert_eq!(rt.state().diary[0], old);
+    assert!(rt.state().diary.contains(&Told { who: Some(Who::You), what: "Saved the screen Two".into() }), "{:?}", rt.state().diary);
     let key = |name: &str| Command::AppKey { name: name.into(), key: "ArrowRight".into() };
     rt.submit(1000, Actor::User, key("Walk")).unwrap();
     rt.submit(1000, Actor::User, key("Two")).unwrap();
@@ -3292,7 +3297,11 @@ fn a_press_is_for_the_button_that_was_there() {
             {type: 'button', label: 'New', action: () => { state.rows = ['new', ...state.rows] }},
             {type: 'button', label: 'Swap', action: () => { state.rows = [...state.rows].reverse() }},
             {type: 'button', label: 'Tick', action: () => { state.secs++ }}] }";
-    for (between, gone) in [("Tick", 1), ("New", 0), ("Swap", 0)] {
+    // Cards that only differ in a number, and whose button is on a line of its own.
+    let cards = code.replace("'a', 'b', 'c', 'd', 'e', 'f'", "'1', '2', '3', '4', '5', '6'").replace("'new'", "'0'").replace("{type: 'row', children", "{type: 'card', children").replace("', width: 90}", "'}");
+    assert_ne!(cards, code);
+    let columns = cards.replace("{type: 'card', children", "{type: 'column', children");
+    for (code, (between, gone)) in [code, &cards, &columns].into_iter().flat_map(|c| [("Tick", 1), ("New", 0), ("Swap", 0)].map(|b| (c, b))) {
         let find = |d: &mut Desk| {
             d.draw();
             while d.shell.glide(100) {}
@@ -3322,5 +3331,18 @@ fn a_press_is_for_the_button_that_was_there() {
         let (n, heard) = find(&mut d);
         let chosen = d.shell.choose(n, &heard.key, d.rt.state());
         assert!(chosen.is_some());
+    }
+
+    // Two beside each other share all that is on their line.
+    let mut d = Desk::new("Ask", "let state = {said: []}; function view() { return {type: 'row', children: [{type: 'button', label: 'Yes', action: () => { state.said.push('yes') }}, {type: 'button', label: 'No', action: () => { state.said.push('no') }}]} }");
+    d.draw();
+    let at = |d: &Desk, text: &str| d.shell.read().into_iter().find(|r| r.text == text).map(|r| (r.rect.x + 9, r.rect.y + 9)).unwrap();
+    for (from, to, said) in [("Yes", "No", 0), ("No", "Yes", 0), ("No", "No", 1)] {
+        let (from, to) = (at(&d, from), at(&d, to));
+        assert_eq!(d.shell.down(from.0, from.1, d.rt.state()), None);
+        d.shell.drag(to.0, to.1);
+        let up = d.shell.up(to.0, to.1, d.rt.state());
+        d.carry_out(up);
+        assert_eq!(d.data("Ask")["said"].as_array().unwrap().len(), said);
     }
 }

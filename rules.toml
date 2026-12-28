@@ -496,6 +496,13 @@ without = "true || now.still(&aim)"
 test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
 
 [[rule]]
+rule = "What an app moved during a press isn't what the press began on"
+file = "crates/shell/src/thing.rs"
+code = "self.page.lines().all(|l| l != b)"
+without = "true"
+test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
+
+[[rule]]
 rule = "Who hears the screen presses what was read to them, or nothing"
 file = "crates/shell/src/words.rs"
 code = "read.key == key"

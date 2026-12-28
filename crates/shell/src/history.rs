@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Program;
-use fos_harness::{date, Hit, Live, Moment, Past, State, Told};
+use fos_harness::{date, Hit, Live, Moment, Past, State, Told, Who};
 use fos_ui::{Flow, Frame, Gap, Node, Pad, Shape, Size, Tone, Tracks};
 use serde_json::{json, Value};
 
@@ -215,7 +215,7 @@ impl History {
         children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
         let mut search = vec![];
         for h in self.found.iter().flatten() {
-            search.push(found(&format!("{}: {}", h.told.who, h.told.what), &date(h.at), json!({"see": h.event})));
+            search.push(found(&format!("{}: {}", h.told.who.map_or("", Who::name), h.told.what), &date(h.at), json!({"see": h.event})));
         }
         if self.found.as_ref().is_some_and(Vec::is_empty) {
             search.push(text("Nothing found.", Tone::Muted));
@@ -269,10 +269,10 @@ fn found(what: &str, when: &str, action: Value) -> Node {
 /// What happened last, newest first, with who did it.
 fn happened(s: &State) -> Vec<Node> {
     let mut out: Vec<Node> = vec![];
-    let mut last = "";
+    let mut last = None;
     for Told { who: by, what } in s.diary.iter().rev() {
         // Said once for all that it did in a row.
-        let who = if by == core::mem::replace(&mut last, by) { "" } else { by };
+        let who = by.filter(|_| core::mem::replace(&mut last, *by) != *by).map_or("", Who::name);
         let who = Node::Text(alloc::boxed::Box::new(fos_ui::Text { text: who.into(), bold: Some(true), lines: 1, ..Default::default() }));
         out.extend([who, text(what.as_str(), Tone::Normal)]);
     }

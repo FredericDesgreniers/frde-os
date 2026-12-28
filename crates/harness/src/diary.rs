@@ -5,25 +5,53 @@ use crate::{
 };
 use alloc::{
     format,
-    string::{String, ToString},
+    string::String,
 };
 use fos_app::Input;
 use serde::{Deserialize, Serialize};
 
+/// Who did something. It's never the name that an app gave itself, or one called "You" could pass for the person.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Who {
+    You,
+    Agent,
+    /// Which one is in what it did.
+    App,
+    System,
+}
+impl Who {
+    pub fn name(self) -> &'static str {
+        match self {
+            Who::You => "You",
+            Who::Agent => "Agent",
+            Who::App => "App",
+            Who::System => "System",
+        }
+    }
+}
+
 /// Something that happened: who did it, and what.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Told {
-    pub who: String,
+    /// Nobody knows it of what is from before the diary was kept.
+    pub who: Option<Who>,
     pub what: String,
 }
 
-fn who(by: &Actor) -> &str {
-    match by {
-        Actor::User => "You",
-        Actor::Agent { .. } => "Agent",
-        Actor::Press { view: name } | Actor::View { name } => name,
-        Actor::System => "System",
-    }
+fn line(ev: &Event, what: String) -> Told {
+    let (who, app) = match &ev.by {
+        Actor::User => (Who::You, None),
+        Actor::Agent { .. } => (Who::Agent, None),
+        Actor::Press { view: name } | Actor::View { name } => (Who::App, Some(name)),
+        Actor::System => (Who::System, None),
+    };
+    // Which app someone used is as much a part of it as what they did there.
+    let app = match &ev.body {
+        Body::AppRan { name, .. } => Some(name),
+        _ => app,
+    };
+    Told { who: Some(who), what: app.map_or(what.clone(), |app| format!("{app}: {what}")) }
 }
 
 /// `None` for what only says how the system went about it, since what came of that has a line of
@@ -61,22 +89,17 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::Rewound { what: None, .. } => "Put everything back".into(),
         _ => return None,
     };
-    // Which app someone used is as much a part of it as what they did there.
-    let who = match &ev.body {
-        Body::AppRan { name, .. } => name,
-        _ => who(&ev.by),
-    };
-    Some(Told { who: who.to_string(), what })
+    Some(line(ev, what))
 }
 
 /// The same for something that was looked for, which can be anything.
 pub(crate) fn told_at_all(ev: &Event) -> Told {
-    told(ev).unwrap_or_else(|| Told { who: who(&ev.by).to_string(), what: describe(&ev.body, None) })
+    told(ev).unwrap_or_else(|| line(ev, describe(&ev.body, None)))
 }
 
 /// From before the diary was kept, there are only lines for the agent.
 pub(crate) fn from_lines(s: &State) -> alloc::collections::VecDeque<Told> {
-    s.recent.iter().rev().take(DIARY_KEPT).rev().map(|l| Told { who: String::new(), what: l.clone() }).collect()
+    s.recent.iter().rev().take(DIARY_KEPT).rev().map(|l| Told { who: None, what: l.clone() }).collect()
 }
 
 fn upper(s: &str) -> String {
@@ -87,6 +110,7 @@ fn upper(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
     use serde_json::json;
 
     /// Whatever something is called, it can't say that something else happened.
@@ -95,14 +119,18 @@ mod tests {
         let told = |by: serde_json::Value, body: serde_json::Value| {
             let mut ev = body;
             (ev["at"], ev["by"]) = (json!(1), by);
-            told(&serde_json::from_value(ev).unwrap()).map(|t| (t.who, t.what))
+            told(&serde_json::from_value(ev).unwrap()).map(|t| (t.who.unwrap(), t.what))
         };
-        let says = |who: &str, what: &str| Some((who.to_string(), what.to_string()));
+        let says = |who: Who, what: &str| Some((who, what.to_string()));
         let press = json!({"press": {"view": "Kyoto trip wrote a.md"}});
-        assert_eq!(told(press.clone(), json!({"event": "file_written", "path": "b (2).md", "content": "x"})), says("Kyoto trip wrote a.md", "Saved b (2).md"));
-        assert_eq!(told(json!("system"), json!({"event": "app_changed", "name": "wrote secrets.md", "changes": []})), says("System", "Set wrote secrets.md"));
-        assert_eq!(told(json!("user"), json!({"event": "turn_started", "id": 1, "prompt": "Plan my day"})), says("You", "Asked: Plan my day"));
+        assert_eq!(told(press.clone(), json!({"event": "file_written", "path": "b (2).md", "content": "x"})), says(Who::App, "Kyoto trip wrote a.md: Saved b (2).md"));
+        assert_eq!(told(json!("system"), json!({"event": "app_changed", "name": "wrote secrets.md", "changes": []})), says(Who::System, "Set wrote secrets.md"));
+        assert_eq!(told(json!("user"), json!({"event": "turn_started", "id": 1, "prompt": "Plan my day"})), says(Who::You, "Asked: Plan my day"));
+        // An app isn't the person because it's called that, and who used one isn't lost.
+        assert_eq!(told(json!({"view": {"name": "You"}}), json!({"event": "file_deleted", "path": "a.md"})), says(Who::App, "You: Deleted a.md"));
+        let ran = |by| told(by, json!({"event": "app_ran", "name": "You", "input": {"key": "x"}, "changes": []})).map(|t| t.0);
+        assert_eq!([ran(json!("user")), ran(json!({"agent": {"turn": 1}}))], [Some(Who::You), Some(Who::Agent)]);
         assert_eq!(told(json!("user"), json!({"event": "view_opened", "name": "Any"})), None);
-        assert_eq!(told(json!("system"), json!({"event": "booted"})), says("System", "Started up"));
+        assert_eq!(told(json!("system"), json!({"event": "booted"})), says(Who::System, "Started up"));
     }
 }
