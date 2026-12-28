@@ -84,6 +84,12 @@ pub struct View {
     /// When it last ticked.
     #[json(default)]
     pub ticked: u64,
+    /// The version that the build offered last, if this came with one. Changes to its code don't change it.
+    #[json(default)]
+    pub offered: u64,
+    /// That one is newer than this, and nobody has installed it yet.
+    #[json(default)]
+    pub newer: bool,
     /// Bytes it takes to keep. Only `kept_view` says how many of them make way for something else.
     #[json(default)]
     size: usize,
@@ -1041,6 +1047,8 @@ impl State {
                     touched: 0,
                     event: self.events,
                     ticked: ev.at,
+                    offered: self.views.get(name).map_or(0, |v| v.offered),
+                    newer: self.views.get(name).is_some_and(|v| v.newer),
                     size: 0,
                     maps: self.views.get(name).map(|v| v.maps.clone()).unwrap_or_default(),
                     data: Value::Null,
@@ -1103,6 +1111,7 @@ impl State {
                     v.measure();
                 });
             }
+            Body::AppOffered { name, version, newer } => self.change_view(name, |v| (v.offered, v.newer) = (*version, *newer)),
             Body::ViewOpened { name } => {
                 self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
                 self.signal(json!({"type": "open", "name": name}));
@@ -1701,6 +1710,8 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::AppChanged { name, changes } => format!("{name} was set{}", changed(changes)),
         Body::AppFailed { name, error, .. } => format!("{name} stopped: {}", clip(error)),
         Body::AppRestarted { name, .. } => format!("{name} started again"),
+        Body::AppOffered { name, newer: true, .. } => format!("there's a newer version of {name}"),
+        Body::AppOffered { name, .. } => format!("{name} is the version that comes with the system"),
         Body::Noticed { text } => format!("said: {}", clip(text)),
         Body::ViewClosed => "view closed".to_string(),
         Body::ScreenOpened => "screen opened".to_string(),

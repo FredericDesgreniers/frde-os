@@ -1178,3 +1178,53 @@ const actions = {go: {about: 'go', run() { ask() }}};";
         assert!(goes_on, "the agent never hears anything: {code}");
     }
 }
+
+/// A build with a newer version of an app says so until it's installed, also to the agent, and
+/// changes nothing by itself. What someone changed or made themselves isn't an old version.
+#[test]
+fn a_newer_version_is_offered() {
+    const OLD: Extension = Extension::new("// Lamp: the light\nlet state = {on: false};\nconst actions = {press: {about: 'press', run() { state.on = true }}};\nfunction view() { return {type: 'text', text: 'old'} }\n");
+    const NEW: Extension = Extension::new("// Lamp: the light\nlet state = {on: false};\nfunction view() { return {type: 'text', text: 'new'} }\n");
+    let now = NOW;
+    let done = |rt: &mut Runtime<SimDisk>, c: Value| assert!(matches!(user(rt, now, c.clone()), Outcome::Done(_)), "{c}");
+    let boot = |rt: Runtime<SimDisk>, list: &'static [Extension]| Runtime::open(rt.into_device(), now, list).ok().unwrap().0;
+    let newer = |rt: &Runtime<SimDisk>| rt.state().views["Lamp"].newer;
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[OLD]).ok().unwrap().0;
+    // People don't type the capitals.
+    done(&mut rt, json!({"do": "app.install", "name": "lamp"}));
+    done(&mut rt, json!({"do": "app.run", "name": "Lamp", "action": "press"}));
+    let rt = boot(rt, &[OLD]);
+    assert!(!newer(&rt));
+
+    let mut rt = boot(rt, &[NEW]);
+    assert!(newer(&rt) && rt.state().views["Lamp"].code == OLD.code, "it's offered, and not put there");
+    let told = model_request(rt.state(), &[NEW], 0, None, Value::Null)["can_install"].to_string();
+    assert!(told.contains("newer version"), "{told}");
+    // Once is enough, and a change to the old one doesn't make it new.
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": format!("{}// mine", OLD.code)}));
+    let before = rt.state().events;
+    let mut rt = boot(rt, &[NEW]);
+    assert!(newer(&rt) && rt.state().events == before + 1);
+    done(&mut rt, json!({"do": "app.install", "name": "Lamp"}));
+    assert!(!newer(&rt) && rt.state().views["Lamp"].code == NEW.code);
+    assert_eq!(rt.state().views["Lamp"].vars["state"]["on"], true, "what it holds stays");
+    // Its person's own version of the newest isn't old.
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": format!("{}// mine", NEW.code)}));
+    let rt = boot(rt, &[NEW]);
+    assert!(!newer(&rt));
+    // A build without it can't give it.
+    let rt = boot(rt, &[OLD]);
+    assert!(newer(&rt));
+    let rt = boot(rt, &[]);
+    assert!(!newer(&rt));
+
+    // Something of their own with the same name.
+    let mut rt = runtime();
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": "let state = 1; function view() { return [] }"}));
+    let mut rt = boot(rt, &[NEW]);
+    assert!(!newer(&rt));
+    // One from before versions were kept has only its first line.
+    done(&mut rt, json!({"do": "view.save", "name": "Lamp", "code": OLD.code}));
+    assert!(!newer(&rt));
+    assert!(newer(&boot(rt, &[NEW])));
+}
