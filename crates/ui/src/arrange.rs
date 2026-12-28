@@ -1281,7 +1281,7 @@ mod tests {
             {"type": "canvas", "width": 90, "height": 40, "action": {"do": "turn.stop"}, "shapes": [{"text": "d", "at": [0, 0]}]},
             {"type": "box", "scroll": true, "height": 40, "children": [go(json!([text("e")])), {"type": "box", "height": 200}, go(json!([text("f")]))]},
             {"type": "box", "scroll": true, "height": 30, "children": [{"type": "box", "action": {"do": "turn.stop"}, "label": "h", "height": 50, "children": []}]},
-            {"type": "box", "action": {"do": "turn.stop"}, "flow": "grid", "rows": [24], "height": 24, "children": [text("i"), text("j")]},
+            {"type": "grid", "columns": 1, "rows": {"count": 1, "size": 28}, "children": [{"type": "box", "gap": 8, "action": {"do": "turn.stop"}, "children": [text("i"), text("j")]}]},
             text("after"),
             {"type": "box", "action": {"do": "turn.stop"}, "label": "g", "height": 20, "fill": "accent", "children": []},
             {"type": "text", "text": "One that is much too long for its line, and then says more", "lines": 1},
@@ -1290,6 +1290,7 @@ mod tests {
         let on = |s: &Scene| s.hits.iter().map(|h| s.says[h.says.clone()].iter().map(|w| w.text.as_str()).collect()).collect::<Vec<String>>();
         assert_eq!(on(&s), ["axbc", "xb", "d", "e", "f", "h", "ij", "g"]);
         assert!(s.hits[4].rect.is_empty());
+        assert!(!texts(&s).contains(&"j".to_string()));
         assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefhijaftergOne that is much too long for its line, and then says more");
         assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
         // Scrolled, it's drawn elsewhere, and still in the same place.

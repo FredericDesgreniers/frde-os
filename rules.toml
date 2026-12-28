@@ -456,7 +456,7 @@ test = "crates/sim/tests/screen.rs fuzz_trees_a"
 [[rule]]
 rule = "What is out of sight in a box that scrolls can still be reached with the keyboard"
 file = "crates/ui/src/layout.rs"
-code = "rect.is_empty() && inside.is_none()"
+code = "!rect.is_empty() || inside.is_some()"
 without = "rect.is_empty()"
 test = "crates/sim/tests/screen.rs a_box_that_scrolls_can_be_moved_by_everything"
 
@@ -561,7 +561,7 @@ test = "crates/sim/tests/screen.rs fuzz_trees_a"
 [[rule]]
 rule = "An input is known by all that is typed in it"
 file = "crates/ui/src/layout.rs"
-code = "self.say(rect, if typed.is_empty() { placeholder } else { &typed }, What::Text)"
+code = "self.say(r, &text, What::Text)"
 without = "()"
 test = "crates/sim/tests/screen.rs fuzz_trees_a"
 

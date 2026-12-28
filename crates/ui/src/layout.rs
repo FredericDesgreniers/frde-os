@@ -678,15 +678,21 @@ impl Ctx<'_> {
             Kind::Icon(i) => self.say(r, &i.name, What::Icon),
             Kind::Input(n) => {
                 self.say(r, called(n), What::Label);
-                let Node::Input { name, value, .. } = n else { return };
-                let typed = self.fields.get(name).unwrap_or(value).clone();
-                self.say(r, &typed, What::Text);
+                self.say_typed(n, r);
             }
             Kind::Canvas(n) => {
                 let Node::Canvas { shapes, .. } = n else { return };
                 shapes.iter().filter_map(|s| s.text.as_ref()).for_each(|t| self.say(r, t, What::Text));
             }
         }
+    }
+
+    /// What is typed in an input, or else what it asks for.
+    fn say_typed(&mut self, n: &Node, r: Rect) {
+        let Node::Input { name, value, placeholder, .. } = n else { return };
+        let typed = self.fields.get(name).unwrap_or(value);
+        let text = if typed.is_empty() { placeholder } else { typed }.clone();
+        self.say(r, &text, What::Text);
     }
 
     pub(crate) fn say(&mut self, rect: Rect, text: &str, what: What) {
@@ -748,7 +754,7 @@ impl Ctx<'_> {
         let called = called(n);
         let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), called: called.to_string(), value: typed.clone(), lines: shown.clone() }, Called::Name(called));
         // All of it, whichever part shows.
-        self.say(rect, if typed.is_empty() { placeholder } else { &typed }, What::Text);
+        self.say_typed(n, rect);
         // White in a white card is only seen by its edge.
         let border = if focused { t.accent } else if t.light { see_through(0x0c2a34, 74) } else { t.edge };
         if focused {

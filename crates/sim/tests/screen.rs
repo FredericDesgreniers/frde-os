@@ -40,11 +40,17 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
                 Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
                 Node::Heading { text } | Node::Badge { text, .. } => vec![text],
                 Node::Button { label, .. } => vec![label],
-                Node::Input { label, value, .. } => vec![label, value],
+                Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],
                 Node::Icon(i) => vec![&i.name],
                 Node::Frame(f) if !f.action.is_null() => vec![&f.label],
                 Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
-                _ => vec![],
+                Node::Card { title, .. } => vec![title],
+                Node::Stat { label, value, detail, .. } => vec![label, value, detail],
+                Node::Progress { label, .. } => vec![label],
+                Node::Chart { label, points } => points.iter().map(|p| p.label.as_str()).chain([label.as_str()]).collect(),
+                Node::List { items } => items.iter().flat_map(|i| [i.title.as_str(), &i.detail, &i.badge]).collect(),
+                // A box says what is in it, and the system's own lists come from its state.
+                Node::Frame(_) | Node::Column { .. } | Node::Row { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => vec![],
             };
             all.into_iter().for_each(|text| assert!(says.contains(&plain(text)), "seed {seed}, {} wide: {text:?} isn't in {says}", area.w));
         });
@@ -3575,7 +3581,9 @@ fn the_focus_follows_what_it_is_on() {
     let cut = called("{type: 'row', children: [{type: 'box', height: 20, children: [{type: 'text', lines: 1, width: 90, text: 'An appointment to ' + t}]}, {type: 'button', label: 'Go', action: () => { state.gone.push(t) }}]}");
     let (other, same) = (vec!["Pick red", "Pick green", "Pick gold"], vec!["Pick red", "Pick blue", "Pick green"]);
     let inputs = called("{type: 'row', children: [{type: 'input', name: 'f' + state.all.indexOf(t), placeholder: 'How much of ' + t, value: '1'}, {type: 'button', label: 'Save', action: () => { state.gone.push(t) }}]}");
-    let hidden = called("{type: 'box', flow: 'grid', rows: [24], height: 40, action: () => { state.gone.push(t) }, children: [{type: 'text', text: 'Meeting'}, {type: 'text', text: t}]}");
+    // Rows that are too low for the second text.
+    let hidden = called("{type: 'box', gap: 8, action: () => { state.gone.push(t) }, children: [{type: 'text', text: 'Meeting'}, {type: 'text', text: t}]}")
+        .replace("return ", "return {type: 'box', flow: 'grid', columns: 1, rows: {count: 3, size: 28}, children: ").replace("})) }", "}))} }");
     for (code, tabs, then, pressed) in [
         (inputs.as_str(), 4, other.clone(), None),
         (&inputs, 4, same.clone(), Some("Pick blue")),
