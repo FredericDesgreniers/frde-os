@@ -595,10 +595,12 @@ fn erasing_empties_what_nobody_can_read() {
     let half = |b: Vec<u8>| b[..b.len() - 9].to_vec();
     let mut cut = 0;
     loop {
-        if key.kind == Kind::Key {
-            let content = half(log.content(&key).unwrap());
+        if let Some(mut parts) = log.key(&key) {
+            let last = parts.last_mut().unwrap();
+            let content = half(last.1.open().unwrap());
             cut += content.windows(10).any(|w| w == b"dear diary") as u32;
-            assert!(log.rewrite_history(&[(key, Packed::of(&content))]).unwrap());
+            last.1 = Packed::of(&content);
+            assert!(log.rewrite_history(&parts).unwrap());
         }
         let Some(next) = log.history_from(0, key.end()) else { break };
         key = next;
@@ -643,7 +645,8 @@ fn erasing_clears_what_nobody_can_find() {
 /// erased. Once the system says that it's gone, no block on the disk has any of it.
 fn erasing_is_for_good(part: u64) {
     let mut rng = Rng::new(1);
-    let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
+    // A state of three parts, and the file is in the last two.
+    let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
     let diary = noise(&mut rng, 60_000);
     files.extend([("diary", diary.clone()), ("e", noise(&mut rng, 55_000)), ("f", noise(&mut rng, 55_000))]);
     let pieces: Vec<&str> = (0..59).map(|n| &diary[n * 1000..n * 1000 + 20]).collect();
@@ -683,18 +686,24 @@ fn erasing_is_for_good(part: u64) {
     };
     // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
     // are dangerous, so it's all of them.
-    for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(2) {
+    for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(4) {
         let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().crash_in = Some(cut);
         assert!(!erase(&mut rt));
         let mut disk = rt.into_device();
-        disk.power_cycle();
+        disk.cut_in_order(cut / 2 % 2 == 0);
         disk.rot_at(at as u64, 0);
         check(disk, &format!("cut {cut}, damage at {at}"));
     }
+    // The beginning of any record, in both mirrors.
+    for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(4) {
+        let mut disk = disk.clone();
+        (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
+        check(disk, &format!("no beginning at {pos}"));
+    }
     // And anything else.
     let (mut cuts, mut damaged) = (0, 0);
-    for seed in part * 20..part * 20 + 20 {
+    for seed in part * 12..part * 12 + 12 {
         let mut rng = Rng::new(seed);
         let mut disk = disk.clone();
         disk.rng = Rng::new(seed);
@@ -719,10 +728,12 @@ fn erasing_is_for_good(part: u64) {
         check(disk, &format!("seed {seed}"));
     }
     println!("{cuts} cuts, {damaged} damaged");
-    assert!(cuts > 10 && damaged > 20);
+    assert!(cuts > 5 && damaged > 10);
 }
 #[test] fn erasing_is_for_good_a() { erasing_is_for_good(0) }
 #[test] fn erasing_is_for_good_b() { erasing_is_for_good(1) }
+#[test] fn erasing_is_for_good_c() { erasing_is_for_good(2) }
+#[test] fn erasing_is_for_good_d() { erasing_is_for_good(3) }
 
 /// An agent has read a file in every way there is. Erasing it takes those copies along,
 /// whether the agent is still at it or not.

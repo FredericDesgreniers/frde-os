@@ -105,15 +105,10 @@ impl Loaded {
 }
 
 fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> {
-    let mut key = vec![];
-    let mut at = log.entry(found.tier, found.chapter).filter(|e| e.kind == Kind::Key)?;
-    loop {
-        key.extend_from_slice(&log.content(&at)?);
-        if at.ends {
-            break;
-        }
-        at = log.history_from(at.tier, at.end()).filter(|e| e.kind == Kind::Key && e.chapter == found.chapter)?;
-    }
+    let first = log.entry(found.tier, found.chapter)?;
+    let parts = log.key(&first)?;
+    let mut at = parts.last()?.0;
+    let key = parts.iter().map(|(_, p)| p.open()).collect::<Option<Vec<_>>>()?.concat();
     let mut out = Loaded::new(Place::Ring(found.tier, found.chapter), read_state(&key)?);
     let mut next = out.start().events + 1;
     while let Some(e) = log.history_from(at.tier, at.end()).filter(|e| e.chapter == found.chapter && e.first == next) {

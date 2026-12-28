@@ -544,56 +544,113 @@ fn rewriting_history_survives_anything() {
     assert!(old > 20 && new > 60);
 }
 
+/// A log with a state in three records, and where they are.
+fn with_state(seed: u64) -> (Log<SimDisk>, Vec<u64>) {
+    let mut log = Log::format(SimDisk::new(BLOCKS, seed), 1, &[]).unwrap();
+    let mut places = vec![];
+    for n in 0..3 {
+        let chapter = places.first().copied();
+        let note = Note { kind: Kind::Key, first: 1, last: 1, from: 1, to: 1, chapter, ends: n == 2, marks: [0; MARKS] };
+        places.push(log.put_history(0, note, &Packed::of(&part("first", n))).unwrap().unwrap());
+    }
+    log.commit_history().unwrap();
+    (log, places)
+}
+fn part(word: &str, n: usize) -> Vec<u8> {
+    (0..500).map(|i| format!("{word} {n} {i} ")).collect::<String>().into_bytes()
+}
+/// Which of these words the state has. It must be the same in all its parts.
+fn word(log: &mut Log<SimDisk>, first: u64, what: &str) -> Option<&'static str> {
+    let first = log.entry(0, first)?;
+    let parts: Vec<_> = log.key(&first)?.iter().map(|(_, p)| p.open().unwrap()).collect();
+    let is = ["first", "second", "third"].into_iter().find(|w| parts.iter().enumerate().all(|(n, p)| *p == part(w, n)));
+    assert!(is.is_some() && parts.len() == 3, "{what}: some parts are old and some are new");
+    is
+}
+/// Write another word, after reading what is there, and what an erase does if that can't be.
+fn rewrite(log: &mut Log<SimDisk>, places: &[u64], word: &str) -> bool {
+    let first = log.entry(0, places[0]);
+    let whole = first.and_then(|e| log.key(&e));
+    let entries: Vec<Entry> = match whole {
+        Some(parts) => parts.into_iter().map(|(e, _)| e).collect(),
+        None => places.iter().filter_map(|p| log.entry(0, *p)).collect(),
+    };
+    let records: Vec<_> = entries.iter().enumerate().map(|(n, e)| (*e, Packed::of(&part(word, n)))).collect();
+    log.rewrite_history(&records).is_ok_and(|fits| fits)
+}
+
 /// The same for a state in several records. Some old and some new ones are no state at all.
 #[test]
 fn rewriting_a_state_survives_anything() {
-    let (mut old, mut new) = (0, 0);
-    let long = |word: &str, n: usize| (0..500).map(|i| format!("{word} {n} {i} ")).collect::<String>().into_bytes();
-    let content = |log: &mut Log<SimDisk>, at: &[u64], n: usize| {
-        let e = log.entry(0, at[n]).expect("a record");
-        log.content(&e)
-    };
-    for seed in 0..40 {
+    let mut count = std::collections::BTreeMap::new();
+    for seed in 0..60 {
         for at in 0.. {
-            let mut log = Log::format(SimDisk::new(BLOCKS, seed * 100 + at), 1, &[]).unwrap();
-            let mut places = vec![];
-            for n in 0..3 {
-                let chapter = places.first().copied();
-                let note = Note { kind: Kind::Key, first: 1, last: 1, from: 1, to: 1, chapter, ends: n == 2, marks: [0; MARKS] };
-                places.push(log.put_history(0, note, &Packed::of(&long("secret", n))).unwrap().unwrap());
-            }
-            log.commit_history().unwrap();
-            let entries = |log: &mut Log<SimDisk>, word: &str| -> Vec<_> {
-                (0..3).map(|n| (log.entry(0, places[n]).unwrap(), Packed::of(&long(word, n)))).collect()
-            };
-            // It was done before, so that not only one of them has a version.
-            let first = entries(&mut log, "Secret");
-            assert!(log.rewrite_history(&first).unwrap());
-            let records = entries(&mut log, "public");
+            let what = format!("seed {seed}, cut {at}");
+            let (mut log, places) = with_state(seed * 100 + at);
+            assert!(rewrite(&mut log, &places, "second"));
             log.device().crash_in = Some(at);
-            let done = log.rewrite_history(&records).is_ok();
+            let done = rewrite(&mut log, &places, "third");
             let mut disk = log.into_device();
             disk.power_cycle();
             let mut log = Log::open(disk).unwrap().log;
-            // In any order: whichever is read first, they stay together.
-            let order = [[0, 1, 2], [2, 1, 0], [1, 0, 2]][seed as usize % 3];
-            let is: Vec<bool> = order.map(|n| match content(&mut log, &places, n) {
-                Some(is) if is == long("public", n) => true,
-                Some(is) if is == long("Secret", n) => false,
-                _ => panic!("seed {seed}, cut {at}: part {n} is neither the old nor the new one"),
-            }).to_vec();
-            assert!(is.iter().all(|new| *new == is[0]) && (is[0] || !done), "seed {seed}, cut {at}: {is:?}");
-            if is[0] { new += 1 } else { old += 1 }
-            let again = entries(&mut log, "public");
-            assert!(is[0] || log.rewrite_history(&again).unwrap());
-            assert!(!log.device().holds("ecret"), "seed {seed}, cut {at}: a copy is out of date");
+            let is = word(&mut log, places[0], &what).unwrap_or_else(|| panic!("{what}: neither the old nor the new one"));
+            assert!(is == "third" || is == "second" && !done, "{what}: {is}");
+            *count.entry(is).or_insert(0) += 1;
+            assert!(rewrite(&mut log, &places, "third"));
+            assert!(!log.device().holds("second"), "{what}: a copy is out of date");
             if done {
                 break;
             }
         }
     }
-    println!("{old} old, {new} new");
-    assert!(old > 100 && new > 100);
+    println!("{count:?}");
+    assert!(count.len() == 2 && count.values().all(|n| *n > 60));
+}
+
+/// Two rewrites, each with a cut anywhere, and damage to any copy between them, after them,
+/// or both. What can be read is one state, or nothing. That is also so when a part is lost.
+#[test]
+fn a_state_is_whole_or_nothing() {
+    let ring = blocks(BLOCKS).unwrap().start;
+    let mut count = std::collections::BTreeMap::new();
+    // All that was written before the cut has landed, or all but the last write.
+    let cut = |log: Log<SimDisk>, lost: bool| {
+        let mut disk = log.into_device();
+        disk.cut_in_order(lost);
+        Log::open(disk).unwrap().log
+    };
+    for (first, second) in (0..9).flat_map(|a| (0..9).map(move |b| (a, b))) {
+        for (damaged, lost) in (0..49).map(|n| (n, (first + second + n) % 2 == 1)) {
+            let (mut log, places) = with_state(1);
+            let what = format!("cuts {first} and {second}, damage {damaged}");
+            let rot = |log: &mut Log<SimDisk>, n: u64| {
+                if let Some(pos) = places.get(n as usize / 2) {
+                    log.device().rot_at(ring + pos + n % 2 * BLOCKS / 2, [0, 300][(first + second) as usize % 2]);
+                }
+            };
+            log.device().crash_in = Some(first);
+            rewrite(&mut log, &places, "second");
+            let mut log = cut(log, lost);
+            rot(&mut log, damaged % 7);
+            log.device().crash_in = Some(second);
+            rewrite(&mut log, &places, "third");
+            let mut log = cut(log, lost);
+            rot(&mut log, damaged / 7);
+            let is = word(&mut log, places[0], &what);
+            *count.entry(is).or_insert(0) += 1;
+            // What was read once stays that way.
+            assert!(is.is_none() || is == word(&mut log, places[0], &what), "{what}");
+        }
+    }
+    println!("{count:?}");
+    assert!(count.len() == 4);
+    for lost in 0..3 {
+        let (mut log, places) = with_state(1);
+        for m in 0..2 {
+            log.device().rot_at(ring + places[lost] + m * BLOCKS / 2, 0);
+        }
+        assert_eq!(word(&mut log, places[0], "a part is lost"), None);
+    }
 }
 
 /// A record is whole when its last sector is still the old one, if the record

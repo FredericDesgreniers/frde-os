@@ -83,12 +83,12 @@ test = "crates/sim/tests/log_chaos.rs a_map_goes_by_what_is_on_the_disk"
 rule = "History is rewritten one mirror at a time"
 file = "crates/log/src/history.rs"
 code = '''
-for (e, content) in records.get(range).unwrap_or_default() {
+for (e, content) in records {
                 self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
             }
             self.flush()?;'''
 without = '''
-for (e, content) in records.get(range).unwrap_or_default() {
+for (e, content) in records {
                 self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
             }'''
 test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
@@ -96,9 +96,16 @@ test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 [[rule]]
 rule = "The parts of a state that was rewritten are all old or all new, or it can't be read"
 file = "crates/log/src/history.rs"
-code = "versions.iter().position(|v| *v == Some(first.version))?"
-without = "{ let _ = first; good }"
+code = "copies.iter().flatten().find(|c| c.entry.version == v).cloned()"
+without = "{ let _ = v; copies.iter().flatten().next().cloned() }"
 test = "crates/sim/tests/log_chaos.rs rewriting_a_state_survives_anything"
+
+[[rule]]
+rule = "A state that has lost a part can't be read, or it could look like one that never was"
+file = "crates/log/src/history.rs"
+code = "next.n != last.n + 1"
+without = "false"
+test = "crates/sim/tests/log_chaos.rs a_state_is_whole_or_nothing"
 
 [[rule]]
 rule = "Repetition is found however far back, or what is left when a file is erased doesn't fit"
@@ -110,18 +117,8 @@ test = "crates/sim/tests/history.rs erasing_leaves_the_past_of_others"
 [[rule]]
 rule = "A copy that can't be read now is written again, or it could come back with what was erased"
 file = "crates/log/src/history.rs"
-code = '''
-match copies[m].take() {
-                Some((bytes, _)) if bytes == whole => continue,
-                Some((_, was)) => was,
-                None => None,
-            }'''
-without = '''
-match copies[m].take() {
-                Some((bytes, _)) if bytes == whole => continue,
-                Some((_, was)) => was,
-                None => continue,
-            }'''
+code = "alike && copy.as_ref().is_some_and(|c| c.clean)"
+without = "copy.as_ref().is_none_or(|c| alike && c.clean)"
 test = "crates/sim/tests/log_chaos.rs rewriting_history_survives_anything"
 
 [[rule]]

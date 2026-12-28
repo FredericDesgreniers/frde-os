@@ -12,6 +12,8 @@ pub struct SimDisk {
     media: BTreeMap<u64, [u8; SECTOR]>,
     /// Writes since the last flush, in order.
     cache: Vec<(u64, [u8; SECTOR])>,
+    /// Sectors in the last write.
+    latest: usize,
     /// Cut power when this many more write/flush operations have started.
     pub crash_in: Option<u64>,
     pub crashed: bool,
@@ -31,6 +33,7 @@ impl SimDisk {
             blocks,
             media: BTreeMap::new(),
             cache: Vec::new(),
+            latest: 0,
             crash_in: None,
             crashed: false,
             io_error_permille: 0,
@@ -39,6 +42,14 @@ impl SimDisk {
             torn: BTreeSet::new(),
             rng: Rng::new(seed),
         }
+    }
+
+    /// Cut the power. All writes landed, or all except the last one.
+    pub fn cut_in_order(&mut self, lost: bool) {
+        let landed = self.cache.len() - if lost { self.latest.min(self.cache.len()) } else { 0 };
+        self.media.extend(self.cache.drain(..).take(landed));
+        self.crashed = false;
+        self.crash_in = None;
     }
 
     /// Cut the power. Each unflushed sector independently survives, is lost, or
@@ -145,6 +156,7 @@ impl BlockDevice for SimDisk {
         let result = self.op();
         // Power can fail partway through a write, so the sectors are in flight either way.
         if was_up {
+            self.latest = buf.len() / SECTOR;
             let first = block * (BLOCK / SECTOR) as u64;
             for (i, c) in buf.chunks(SECTOR).enumerate() {
                 self.cache.push((first + i as u64, c.try_into().unwrap()));

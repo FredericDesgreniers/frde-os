@@ -14,7 +14,7 @@
 //!
 //! Nothing here counts until [`Log::commit_history`]. Until then, only space
 //! that was already free is written to, so a crash leaves the old history whole.
-use crate::{clear_rest, crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
+use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
@@ -83,7 +83,7 @@ pub struct Entry {
     pub ends: bool,
     /// Which words are inside, see [`mark`].
     pub marks: [u64; MARKS],
-    /// How often it was rewritten. All parts of a key say the same.
+    /// Which rewrite it's from, or 0. All parts of a key say the same, and no two rewrites do.
     version: u64,
     n: u64,
     prev: u64,
@@ -99,6 +99,15 @@ struct Jump {
     n: u64,
     first: u64,
     from: u64,
+}
+
+/// A record as one mirror has it.
+#[derive(Clone, Debug)]
+struct Copy {
+    entry: Entry,
+    content: Packed,
+    /// Nothing else is in its blocks.
+    clean: bool,
 }
 
 /// What the writer of a record says about it.
@@ -415,62 +424,89 @@ impl<D: BlockDevice> Log<D> {
         })
     }
 
-    /// A record's content.
+    /// The content of a record of events. Those of a key only come together, see `key`.
     pub fn content(&mut self, e: &Entry) -> Option<Vec<u8>> {
         self.packed(e)?.open()
     }
 
-    /// A record's content as it is stored, to put it elsewhere. If one mirror's
-    /// copy is bad, it is repaired.
+    /// The same as it is stored, to put it elsewhere. If one mirror's copy is bad, it is
+    /// repaired.
     ///
     /// When the power fails while a record is rewritten, one copy can be new and
     /// the other old, or one can be broken. So each is judged by its own header,
-    /// and the first good one wins, which either finishes or undoes the rewrite. The parts
-    /// of a key do the same as its first one, or they wouldn't belong together.
+    /// and the first good one wins, which either finishes or undoes the rewrite.
     pub fn packed(&mut self, e: &Entry) -> Option<Packed> {
-        let r = self.history.now.rings[e.tier];
-        if e.pos < r.tail || e.kind == Kind::Pad {
+        if e.kind != Kind::Events {
             return None;
         }
-        let place = self.place(e.tier, e.pos);
-        let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
-        let mut copies = [None, None];
-        let mut versions = [None, None];
-        for m in 0..2 {
+        let copies = self.copies(e);
+        let good = copies.iter().flatten().next()?.clone();
+        self.settle(&good, &copies)?;
+        Some(good.content)
+    }
+
+    /// All parts of the key that starts here, or `None` if one of them is missing or they
+    /// don't belong together. Some old and some new ones could look like a state that never
+    /// was, so nothing else gives out a part.
+    pub fn key(&mut self, first: &Entry) -> Option<Vec<(Entry, Packed)>> {
+        if first.kind != Kind::Key || first.chapter != first.pos {
+            return None;
+        }
+        let mut last = *first;
+        let mut parts = vec![self.copies(first)];
+        while !last.ends {
+            let next = self.history_from(last.tier, last.end())?;
+            if next.kind != Kind::Key || next.chapter != first.pos || next.n != last.n + 1 {
+                return None;
+            }
+            parts.push(self.copies(&next));
+            last = next;
+        }
+        // The first version that all of them have. While a key is rewritten, one mirror
+        // always has all of one.
+        let of = |copies: &[Option<Copy>; 2], v: u64| copies.iter().flatten().find(|c| c.entry.version == v).cloned();
+        let versions = parts[0].each_ref().map(|c| c.as_ref().map(|c| c.entry.version));
+        let whole: Vec<Copy> = versions.into_iter().flatten().find_map(|v| parts.iter().map(|copies| of(copies, v)).collect())?;
+        for (good, copies) in whole.iter().zip(&parts) {
+            self.settle(good, copies)?;
+        }
+        Some(whole.into_iter().map(|c| (c.entry, c.content)).collect())
+    }
+
+    /// The good copies of a record.
+    fn copies(&mut self, e: &Entry) -> [Option<Copy>; 2] {
+        let r = self.history.now.rings[e.tier];
+        [0, 1].map(|m| {
             let mut b = vec![0u8; e.bytes()];
-            if self.read_again(place + m * self.layout.mirror, &mut b).is_ok() {
-                let found = Entry::decode(&b, self.salt).filter(same);
-                let packed = found.and_then(|f| f.packed(&b).filter(|p| crc32c(0, &p.bytes) == f.crc));
-                versions[m as usize] = found.filter(|_| packed.is_some()).map(|f| f.version);
-                copies[m as usize] = Some((b, packed));
+            self.read_again(self.place(e.tier, e.pos) + m * self.layout.mirror, &mut b).ok().filter(|()| e.pos >= r.tail)?;
+            let same = |found: &Entry| (found.tier, found.pos, found.n, found.blocks) == (e.tier, e.pos, e.n, e.blocks);
+            let entry = Entry::decode(&b, self.salt).filter(same)?;
+            let content = entry.packed(&b).filter(|p| crc32c(0, &p.bytes) == entry.crc)?;
+            // There can be something old behind it.
+            let clean = b[ENTRY + content.bytes.len()..].iter().all(|b| *b == 0);
+            Some(Copy { entry, content, clean })
+        })
+    }
+
+    /// Make both copies of a record like the good one.
+    fn settle(&mut self, good: &Copy, copies: &[Option<Copy>; 2]) -> Option<()> {
+        // What can't be read now may be an old copy, which could come back later. Those that
+        // aren't like it come first, so that there is always one that is.
+        let like = |c: &Option<Copy>| c.as_ref().is_some_and(|c| c.entry == good.entry && c.content.bytes == good.content.bytes);
+        for alike in [false, true] {
+            for (m, copy) in copies.iter().enumerate().filter(|(_, c)| like(c) == alike) {
+                if alike && copy.as_ref().is_some_and(|c| c.clean) {
+                    continue;
+                }
+                let written = self.put_again(m as u64, &good.entry, &good.content);
+                // Failing to repair a broken copy is no reason to fail: the good one is
+                // still there. But a whole one that is out of date must not stay.
+                self.failed |= copy.is_some() && written.is_err();
+                // One copy at a time, also when the caller goes on to rewrite this record.
+                self.flush().ok()?;
             }
         }
-        let mut good = versions.iter().position(Option::is_some)?;
-        if e.kind == Kind::Key && e.chapter != e.pos && versions[0] != versions[1] {
-            let first = self.entry(e.tier, e.chapter).filter(|f| f.chapter == f.pos);
-            // Reading it settles which one it is.
-            if let Some(first) = first.filter(|f| self.packed(f).is_some()).and_then(|f| self.entry(f.tier, f.pos)) {
-                good = versions.iter().position(|v| *v == Some(first.version))?;
-            }
-        }
-        let packed = copies[good].as_mut()?.1.take()?;
-        let mut whole = copies[good].as_ref()?.0.clone();
-        clear_rest(&mut whole, ENTRY + packed.bytes.len());
-        for m in [1 - good, good] {
-            // What can't be read now may be an old copy, which could come back later.
-            let was = match copies[m].take() {
-                Some((bytes, _)) if bytes == whole => continue,
-                Some((_, was)) => was,
-                None => None,
-            };
-            let written = self.dev.write(place + m as u64 * self.layout.mirror, &whole);
-            // Failing to repair a broken copy is no reason to fail: the good one is
-            // still there. But a whole one that is out of date must not stay.
-            self.failed |= (m == good || was.is_some()) && written.is_err();
-            // One copy at a time, also when the caller goes on to rewrite this record.
-            self.flush().ok()?;
-        }
-        Some(packed)
+        Some(())
     }
 
     /// Where the chapter that starts with this record ends.
@@ -578,7 +614,7 @@ impl<D: BlockDevice> Log<D> {
 
     /// Replace the content of a record, or of all parts of a key, where it is. False if it
     /// doesn't fit there. One mirror at a time, so that there is a good copy of all of it at
-    /// every moment. Read them first, which settles what an earlier try has left.
+    /// every moment. Read it first, which settles what an earlier try has left.
     pub fn rewrite_history(&mut self, records: &[(Entry, Packed)]) -> Result<bool, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
@@ -586,11 +622,12 @@ impl<D: BlockDevice> Log<D> {
         if !records.iter().all(|(e, content)| e.fits(content)) {
             return Ok(false);
         }
-        let version = records.iter().map(|(e, _)| e.version).max().unwrap_or(0) + 1;
-        // The first part says which copy counts, and it's the first one that can be read. So
-        // the second mirror comes first, then that part, and then the others.
-        for (m, range) in [(1, 0..records.len()), (0, 0..1), (0, 1..records.len())] {
-            for (e, content) in records.get(range).unwrap_or_default() {
+        // Made from all that is in it, so only the same content has the same version.
+        let sum = records.iter().fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.raw.to_le_bytes()), &p.bytes));
+        let version = 1 << 32 | sum as u64;
+        // Reading looks at the first mirror first.
+        for m in [1, 0] {
+            for (e, content) in records {
                 self.failed |= self.put_again(m, &Entry { version, ..*e }, content).is_err();
             }
             self.flush()?;

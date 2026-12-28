@@ -293,6 +293,8 @@ struct Thin {
     /// Whether the other ring needs this chapter's key.
     keep_key: bool,
     key: Vec<u8>,
+    /// Its parts that are still to be moved.
+    parts: vec::IntoIter<(Entry, Packed)>,
     state: Option<State>,
     /// Lines of the record at hand, and how far we are.
     lines: Vec<u8>,
@@ -310,7 +312,7 @@ impl Thin {
         let keep_key = needs_key(log, to, start.last + 1);
         let chapter = if keep_key { None } else { log.history_end(to).map(|e| e.chapter) };
         Thin {
-            tier: start.tier, start: start.pos, next: start.pos, keep_key, key: vec![], state: None, lines: vec![], done: 0,
+            tier: start.tier, start: start.pos, next: start.pos, keep_key, key: vec![], parts: vec![].into_iter(), state: None, lines: vec![], done: 0,
             run: None, pack: Pack::new(), chapter, broken: false,
         }
     }
@@ -328,6 +330,23 @@ impl Thin {
             self.events(log)?;
             return Ok(Step::More);
         }
+        if let Some((e, packed)) = self.parts.next().filter(|_| !self.broken) {
+            self.next = e.end();
+            let Some(raw) = packed.open() else {
+                self.broken = true;
+                return Ok(Step::More);
+            };
+            if self.keep_key {
+                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, ..BLANK };
+                self.put(log, note, &packed)?;
+            }
+            self.key.extend_from_slice(&raw);
+            if e.ends {
+                self.state = read_state(&core::mem::take(&mut self.key));
+                self.broken |= self.state.is_none();
+            }
+            return Ok(Step::More);
+        }
         let entry = log.history_from(self.tier, self.next).filter(|e| !self.broken && e.chapter == self.start);
         let Some(e) = entry else {
             self.end_run();
@@ -343,25 +362,16 @@ impl Thin {
             };
         };
         self.next = e.end();
-        let packed = log.packed(&e);
-        let Some((packed, raw)) = packed.and_then(|p| Some((p.open()?, p))).map(|(raw, p)| (p, raw)) else {
-            self.broken = true;
-            return Ok(Step::More);
-        };
         if e.kind == Kind::Key {
-            if self.keep_key {
-                let note = Note { kind: Kind::Key, first: e.first, last: e.last, from: e.from, to: e.to, ends: e.ends, ..BLANK };
-                self.put(log, note, &packed)?;
-            }
-            self.key.extend_from_slice(&raw);
-            if e.ends {
-                self.state = read_state(&core::mem::take(&mut self.key));
-                self.broken |= self.state.is_none();
-            }
-        } else {
+            let parts = log.key(&e);
+            self.broken |= parts.is_none();
+            self.parts = parts.unwrap_or_default().into_iter();
+        } else if let Some(raw) = log.content(&e) {
             // Without what came before it, this means nothing.
             self.broken |= self.state.as_ref().is_none_or(|s| s.events + 1 != e.first);
             (self.lines, self.done) = (raw, 0);
+        } else {
+            self.broken = true;
         }
         Ok(Step::More)
     }
@@ -563,14 +573,18 @@ impl Erase {
             }
             return Ok(Step::More);
         }
-        // A key: put its parts together, and cut the same places out of each.
+        // A key: put its parts together, and cut the same places out of each. What is
+        // between them is cleared.
         let mut parts = vec![e];
-        while let Some(more) = log.clear_history_to(self.tier, self.next)?.filter(|m| m.kind == Kind::Key && m.chapter == e.pos) {
+        while let Some(more) = log.clear_history_to(self.tier, self.next)?.filter(|m| m.kind == Kind::Key && m.chapter == e.chapter) {
             self.next = more.end();
             parts.push(more);
         }
-        let raws: Option<Vec<Vec<u8>>> = parts.iter().map(|p| log.content(p)).collect();
-        let Some((mut state, raws)) = raws.and_then(|r| Some((read_state(&r.concat())?, r))) else { return self.empty(log, &parts) };
+        let whole = log.key(&e).and_then(|key| {
+            let raws = key.iter().map(|(_, p)| p.open()).collect::<Option<Vec<_>>>()?;
+            Some((read_state(&raws.concat())?, raws))
+        });
+        let Some((mut state, raws)) = whole else { return self.empty(log, &parts) };
         if self.what.state(&mut state, e.last + 1) {
             let new = write_state(&state);
             let old: Vec<(Entry, usize)> = parts.iter().copied().zip(raws.iter().map(Vec::len)).collect();
@@ -699,6 +713,7 @@ impl Keeper {
             self.scrub = match log.history_from(tier, pos) {
                 Some(e) => {
                     log.content(&e);
+                    log.key(&e);
                     (tier, e.end(), now)
                 }
                 None => ((tier + 1) % TIERS, 0, now),
