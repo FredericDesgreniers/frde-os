@@ -219,15 +219,18 @@ fn drawn(scene: &Scene, w: i32, h: i32, fonts: &mut Fonts) -> Vec<u32> {
 fn a_picture_is_never_larger_than_the_screen() {
     let _alone = alone();
     let mut fonts = Fonts::new();
-    let map = |height: i32| json!({"type": "map", "center": [0, -30], "zoom": 5, "height": height});
+    let map = |height: i32| json!({"type": "map", "center": [54, 8], "zoom": 6, "height": height});
     // What else there is after a first picture stays.
     let scene = page(&map(200), 400, &mut fonts, None);
     drawn(&scene, 400, 200, &mut fonts);
     let before = MACHINE.live.load(Relaxed);
     let scene = page(&map(4000), 400, &mut fonts, None);
     MACHINE.peak.store(0, Relaxed);
-    drawn(&scene, 400, 200, &mut fonts);
+    let mut px = vec![0u32; 4 * 400 * 200];
+    // The middle of it, where there is a coast.
+    scene.draw(&mut Canvas::sharp(&mut px, 400, 200, 800, 2), &mut fonts, Rect::new(0, 0, 400, 200), 1900);
     let more = MACHINE.peak.load(Relaxed).saturating_sub(before);
+    assert!(px.iter().any(|p| *p != px[0]), "it's there");
     assert!(more < 6 << 20, "{more} bytes, and all of it would take 25 MB");
 }
 
@@ -237,12 +240,12 @@ fn only_the_first_names_are_kept() {
     let _alone = alone();
     let mut fonts = Fonts::new();
     let tile = tile("place", "city", 1, &[9, 16, 16], 6000);
-    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14.4, "height": 1000}), 1500, &mut fonts, Some(&tile));
+    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14, "height": 3000}), 1500, &mut fonts, Some(&tile));
     let before = MACHINE.live.load(Relaxed);
     MACHINE.peak.store(0, Relaxed);
-    drawn(&scene, 1500, 200, &mut fonts);
+    drawn(&scene, 1500, 40, &mut fonts);
     let more = MACHINE.peak.load(Relaxed) - before;
-    assert!(more < 14 << 20, "{more} bytes");
+    assert!(more < 6 << 20, "{more} bytes");
 }
 
 /// A street with a long name at a slant takes a large picture, and there is no end to such streets.
