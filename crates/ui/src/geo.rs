@@ -8,7 +8,7 @@ use crate::{
     see_through, icon_names, Hit, Op, Rect, Style, Target, Theme, What,
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
-use fos_map::{clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
+use fos_map::{apart, clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
 use fos_json::{FromJson, ToJson, Value};
 
 pub const MAX_MARKERS: usize = 300;
@@ -127,6 +127,14 @@ impl Map {
     /// The same for any size. Where someone moved the map to holds for as long as this stays the same.
     pub fn says(&self) -> Spot {
         self.home(640, 400)
+    }
+
+    /// How many kilometres each marker is from here, the closest first. Which of them are in sight
+    /// depends on the page and the screen, so this doesn't say that.
+    pub fn from(&self, at: Spot) -> Vec<(f64, &Marker)> {
+        let mut markers: Vec<_> = self.markers.iter().map(|m| (apart((at.lat, at.lon), (m.at[0], m.at[1])), m)).collect();
+        markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        markers
     }
 
     pub(crate) fn count(&self) -> usize {
