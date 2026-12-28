@@ -753,7 +753,7 @@ function composer(o, h, title, inside, going) {
     ...(asks ? [card(ask(asks), {border: "warn", fill: "surface", gap: 10})] : [
       row([
         {type: "input", name: "text", lines: 8, send: true, focus: true, width: "fill", value: state.drafts[id] || "", placeholder: going ? "Say something while it works" : on ? "Say something, or let it go on" : "What should it do next?"},
-        going && round(full, "Stop", () => tell(id, "stop", {})), round(icon(on ? "play" : "arrow-up", "text", 18), on ? "Go on" : "Send", () => send("auto"), true)
+        going && round(full, "Stop", () => tell(id, "stop", {})), round(icon(o.edits || !on ? "arrow-up" : "play", "text", 18), o.edits || !on ? "Send" : "Go on", () => send("auto"), true)
       ], {gap: 8, align: "end"}),
       row([
         opens([w.model || "Model", w.effort].filter(x => x).join(", "), "model", "cpu", models), opens(access(h.access), "access", "shield"),
