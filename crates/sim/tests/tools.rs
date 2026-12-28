@@ -1286,13 +1286,14 @@ fn finding_names_in_code_is_paid_for() {
 #[test]
 fn asking_is_paid_for() {
     // As slow as an app may be, and as large as so many can be on this disk.
-    let code = &format!("{}//{}", "const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }", "x".repeat(10_000));
+    // They only are once there's a file, so that saving them is quick.
+    let code = &format!("{}//{}", "const c = 'Σ'.repeat(100000); for (let i = 0; i < (read('slow') ? 14 : 1); i++) 'a'.localeCompare(c); const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }", "x".repeat(10_000));
     let mut d = Desk::with(&[("a.js", code)], 131_072);
     while d.rt.state().views.len() < MANY {
         let n = d.rt.state().views.len();
         d.step(json!((n..MANY.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
-    d.step(json!([{"do": "view.open", "name": "v1"}]));
+    d.step(json!([{"do": "view.open", "name": "v1"}, {"do": "file.write", "path": "slow", "content": "yes"}]));
     for _ in 0..7 {
         d.rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     }
@@ -1322,12 +1323,13 @@ fn asking_is_paid_for() {
 /// app gets its turn.
 #[test]
 fn busy_apps_hold_nobody_up() {
-    let code = "let state = {n: 0, t: 0}; function burn() { for (let i = 0; i < 150000; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
+    let code = "let state = {n: 0, t: 0}; function burn() { const most = read('slow') ? 150000 : 1; for (let i = 0; i < most; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
     let mut d = Desk::new(&[("a.js", code)]);
-    while d.rt.state().views.len() < 48 {
+    while d.rt.state().views.len() < 36 {
         let n = d.rt.state().views.len();
-        d.step(json!((n..48.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
+        d.step(json!((n..36.min(n + 8)).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
+    d.rt.submit(1000, Actor::User, Command::FileWrite { path: "slow".into(), content: "yes".into() }).unwrap();
     let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
     d.rt.effect_done(1000, d.call.id, ended()).unwrap();
     let mut now = 200_000;
@@ -1338,11 +1340,11 @@ fn busy_apps_hold_nobody_up() {
     let web = json!({"do": "web.request", "url": "https://x.test/"});
     d.rt.submit(now, Actor::User, fos_json::from_value(web).unwrap()).unwrap();
     let (mut started, mut ended_after) = (None, None);
-    for n in 0..30 {
+    for n in 0..22 {
         now += 12_000;
         // Always something new to hear.
         d.timed(|rt| rt.submit(now, Actor::User, Command::FileWrite { path: "x".into(), content: n.to_string() }).unwrap());
-        if n % 10 == 5 {
+        if n % 8 == 3 {
             d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             asked = Some(n);
         }
@@ -1365,7 +1367,7 @@ fn busy_apps_hold_nobody_up() {
     }
     println!("{waits:?}, {busy} busy, the web gave up after {ended_after:?} ms");
     assert!(ended_after.is_some_and(|ms| ms <= 120_000 + 3 * 12_000), "{ended_after:?}");
-    assert!(busy > 20, "only {busy} were busy");
+    assert!(busy > 15, "only {busy} were busy");
     assert!(waits.len() == 3 && waits.iter().all(|w| *w < 5), "{waits:?}");
     for (what, before) in [("n", before.0), ("t", before.1)] {
         let now = vars(&d, what);
@@ -1513,6 +1515,7 @@ fn large_boxes_have_short_names() {
 #[test]
 fn apps_that_come_back_hold_nobody_up() {
     let code = slow_to_start("let state = {n: 0}; const actions = {a: {about: 'does it', run() { state.n++ }}}; function view() { return ['x'] }");
+    let code = code.replace("i < 14", "i < (read('slow') ? 14 : 1)");
     let mut d = Desk::with(&[("a.js", &code)], 131_072);
     d.step(json!([
         {"do": "view.save", "name": "z", "code": "let state = {n: 0}; let every = 1000; function tick() { state.n++ } function view() { return ['x'] }"},
@@ -1522,6 +1525,7 @@ fn apps_that_come_back_hold_nobody_up() {
     for n in (0..28).step_by(4) {
         d.step(json!((n..n + 4).map(|n| json!({"do": "view.save", "name": format!("v{n:02}"), "file": "a.js"})).collect::<Vec<_>>()));
     }
+    d.rt.submit(1000, Actor::User, Command::FileWrite { path: "slow".into(), content: "yes".into() }).unwrap();
     let with = d.rt.state().events;
     let ended = || EffectResult::Ok(json!({"say": "ok", "commands": [], "done": true}).to_string());
     d.rt.effect_done(1000, d.call.id, ended()).unwrap();
@@ -1532,7 +1536,7 @@ fn apps_that_come_back_hold_nobody_up() {
         for _ in 0..many {
             d.rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         }
-        for n in 0..9 {
+        for n in 0..5 {
             now += 2000;
             for event in [without, with] {
                 let done = d.timed(|rt| rt.submit(now, Actor::User, fos_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());

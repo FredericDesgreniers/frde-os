@@ -148,7 +148,7 @@ pub(crate) const ERROR_KEPT: usize = 1000;
 
 /// Bytes it takes to keep a file with a name and a content of so many bytes, made from these.
 pub(crate) fn file_size(name: usize, content: usize, of: &[String]) -> usize {
-    AROUND_FILE + name + content + list_size(of)
+    list_size(of) + AROUND_FILE + name + content
 }
 /// The same for a list of files.
 fn list_size(of: &[String]) -> usize {
