@@ -144,7 +144,7 @@ fn counted(what: &impl Serialize, size: usize) {
 
 /// Bytes of a text as it's written down, where some characters take six.
 fn written(text: &str) -> usize {
-    text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, 0..32 => 6, _ => 1 }).sum()
+    text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, _ if b < 32 => 6, _ => 1 }).sum()
 }
 
 /// Tells variables apart without keeping them (FNV-1a).
