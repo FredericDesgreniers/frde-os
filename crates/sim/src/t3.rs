@@ -180,7 +180,7 @@ impl T3 {
     pub fn begin(&mut self, id: &str, status: &str) {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
-        let n = t.runs.len() + 1;
+        let n = t.runs.iter().filter_map(|r| r["ordinal"].as_u64()).max().unwrap_or(0) as usize + 1;
         if n == 1 {
             self.point(id, 0);
         }
@@ -211,8 +211,12 @@ impl T3 {
     /// What waited is next. First its message becomes an item, and then its run begins.
     fn next(&mut self, id: &str) {
         let now = self.time();
-        let next = self.threads.get_mut(id).unwrap().runs.iter_mut().find(|r| r["status"] == "queued" && r["queueHeld"] != true).map(|r| {
+        let runs = &mut self.threads.get_mut(id).unwrap().runs;
+        let last = runs.iter().filter(|r| r["status"] != "queued").filter_map(|r| r["ordinal"].as_u64()).max();
+        let next = runs.iter_mut().find(|r| r["status"] == "queued" && r["queueHeld"] != true).map(|r| {
             (r["status"], r["startedAt"]) = (json!("running"), json!(now));
+            // Something else can have come before it, and then it gets another number.
+            r["ordinal"] = json!(r["ordinal"].as_u64().max(last.map(|n| n + 1)));
             r.clone()
         });
         if let Some(run) = next {

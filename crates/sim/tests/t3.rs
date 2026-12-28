@@ -988,6 +988,8 @@ fn after_a_stop() {
     d.w.t3.end(THREAD, "completed");
     d.pass(500);
     assert_eq!(runs(&d), ["interrupted", "running", "completed"], "what waited came after it");
+    let shows = d.shows();
+    assert!(shows.find("Continue where you left off.").unwrap() < shows.find("And then that").unwrap(), "and is shown there: {shows}");
 }
 
 /// A conversation can go back to before a message, go on in two ways from an answer, and be deleted.

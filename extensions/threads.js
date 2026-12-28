@@ -487,9 +487,11 @@ function grouped(items, past) {
       out.push({id: i.id, item: i}, {id, over});
       continue;
     }
+    // The line above says that already.
+    if (over && cutOff(over[1]) && i.k === "note" && i.text === "Stopped.") continue;
     if (over && inside(i) && !shows(id, over)) continue;
     const work = i.k === "did" || i.k === "thought", before = out[out.length - 1];
-    if (i.k === "says" && past && past[i.t] && last[i.t] === i.id) i = {...i, end: "yes"};
+    if (i.k === "says" && over && !cutOff(over[1]) && last[i.t] === i.id) i = {...i, end: "yes"};
     if (work && before && before.work) before.work.push(i);
     else out.push(work ? {id: i.id, work: [i]} : {id: i.id, item: over && i.k === "todo" ? {...i, over: true} : i});
   }
@@ -757,7 +759,7 @@ function composer(o, h, title, inside, going) {
         opens([w.model || "Model", w.effort].filter(x => x).join(", "), "model", "cpu", models), opens(access(h.access), "access", "shield"),
         h.plan && chip("Plans first", true, () => plan(id, h)),
         going && row([sign("clock", "Queue", () => send("queue"))], {width: "fill", justify: "end"})
-      ], {gap: 0})
+      ], {gap: 0, height: 34})
     ])
   ], {foot: true, gap: 8, pad: [4, 0, 0, 0]});
 }

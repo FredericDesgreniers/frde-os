@@ -240,10 +240,11 @@ impl Bridge {
                 open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
                 let mut items: Vec<Item> = raw.filter_map(|i| Item::new(&i["item"], version)).collect();
+                let was = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
                 let old = core::mem::take(&mut open.items);
+                let before = was(&old);
                 // Keep what didn't change as it was, so that nobody is told about it again.
                 let mut kept: BTreeMap<String, Item> = old.into_iter().map(|i| (i.id.clone(), i)).collect();
-                let was = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
                 items = items.into_iter().map(|i| match kept.remove(&i.id) {
                     Some(mut old) => {
                         old.take(i, version);
@@ -255,6 +256,11 @@ impl Bridge {
                     open.gone.push((gone, version));
                 }
                 let ids = was(&items);
+                // In another order, the news alone wouldn't make sense.
+                let both = |of: &[String], other: &[String]| of.iter().filter(|id| other.contains(id)).cloned().collect::<Vec<_>>();
+                if both(&before, &ids) != both(&ids, &before) {
+                    open.since = version;
+                }
                 open.gone.retain(|(id, _)| !ids.contains(id));
                 open.items = items;
                 open.synced = true;
@@ -395,7 +401,21 @@ impl Open {
     fn item(&mut self, raw: &Value, version: u64) -> bool {
         let at = self.items.iter().position(|i| raw["id"] == *i.real);
         match (at, Item::new(raw, version)) {
-            (Some(at), Some(i)) => self.items[at].take(i, version),
+            (Some(at), Some(i)) => {
+                let new = self.items[at].take(i, version);
+                // What waits gets another number when something else comes first. To whoever has it
+                // in its old place, it's gone from there and comes anew.
+                let mut i = self.items.remove(at);
+                let to = self.items.iter().rposition(|o| o.ordinal <= i.ordinal).map_or(0, |n| n + 1);
+                let moves = to != at;
+                if moves {
+                    i.born = version;
+                    self.gone.retain(|(id, _)| *id != i.id);
+                    self.gone.push((i.id.clone(), version));
+                }
+                self.items.insert(to, i);
+                new | moves
+            }
             (Some(at), None) => {
                 let old = self.items.remove(at);
                 self.gone.push((old.id, version));
@@ -418,10 +438,10 @@ impl Open {
         let mut raw = Vec::new();
         for (id, m) in &self.early {
             let Some((run, r)) = self.queued(id) else { continue };
-            // It's the same item that T3 Code makes of it later.
+            // It's the same item that T3 Code makes of it later. Until then nobody knows what comes before it.
             raw.push(json!({
                 "id": alloc::format!("turn-item:message:{id}"), "type": "user_message", "messageId": id, "runId": run, "text": m["text"], "createdBy": m["createdBy"],
-                "attachments": m["attachments"], "ordinal": r["ordinal"].as_u64().unwrap_or(0).saturating_mul(rows::TURN), "status": "completed",
+                "attachments": m["attachments"], "ordinal": r["ordinal"].as_u64().unwrap_or(0).saturating_add(LATER).saturating_mul(rows::TURN), "status": "completed",
             }));
         }
         for r in &raw {
@@ -495,6 +515,8 @@ fn project(p: &Value) -> Value {
     json!({"id": p["id"], "title": p["title"], "workspaceRoot": p["workspaceRoot"], "archivedAt": p["archivedAt"]})
 }
 
+/// More turns than any thread has.
+const LATER: u64 = 1_000_000_000;
 /// Turns whose time is told.
 const MAX_TURNS: usize = 40;
 
