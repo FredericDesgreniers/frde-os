@@ -672,7 +672,10 @@ t3 pair                                    # on the computer that runs T3 Code. 
   conversation, and gets the rest when you ask for it.
 - It speaks the protocol of T3 Code 0.1.18, which isn't a public one, so an update there can break it. It then
   says so, and skips what it doesn't know.
-- Not there: pictures and other attachments, the browser preview, voice, suggestions for a next message,
+- Files go with a message: press the paperclip, paste a picture, or drop files on the page, up to 50 MB each. The page that
+  shows the screen sends them to T3 Code through the computer that runs the system. The system only gets their names, so
+  what is in them is never in its log. It takes them while a thread or a new one is open. T3 Code keeps what wasn't sent for a day.
+- Not there: showing pictures, the browser preview, voice, suggestions for a next message,
   and moving a thread to another project.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.
@@ -686,6 +689,7 @@ For other apps, the addresses are:
 | `GET t3://threads/ID/terminal/NAME` | What a terminal shows, with `?after=<cursor>` as above, or `?words=1` for plain text. |
 | `PUT t3://threads/ID/terminal/NAME/open`, `…/write`, `…/close` | `write` needs an `id`, and as `seen` the cursor of what you saw. |
 | `PUT t3://projects` | Add a `folder` as a project. |
+| `PUT t3://files`, `t3://files/ID` | Ask the person to choose files. A list that is watched tells of each in `files`: `new` until an app says with `to` or `project` what it's for, then `coming`, and `here` or `failed`. Send `files` along with a message when they're `here`. |
 | `PUT t3://pairing` | Ask the person for a pairing link. The answer only says that they were asked. |
 | `GET t3://threads/ID/before/ITEM`, `…/items/ITEM?from=N`, `…/changes` | What came before, all of one item, and the files that changed. |
 | `GET t3://search?q=`, `t3://agents?on=`, `t3://branches?project=` | Searching, and what a new thread can be started with. |

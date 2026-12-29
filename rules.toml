@@ -1631,6 +1631,13 @@ without = 'Some(body["id"].as_str().unwrap_or("nameless"))'
 test = "crates/sim/tests/t3.rs asks_that_make_no_sense"
 
 [[rule]]
+rule = "A file only goes to where T3 Code takes files, whatever its server says"
+file = "crates/t3/src/files.rs"
+code = 'v["relativeUrl"].as_str().filter(|p| is_path(p))'
+without = 'v["relativeUrl"].as_str().filter(|p| is_path(p) || true)'
+test = "crates/sim/tests/t3.rs hostile_answers"
+
+[[rule]]
 rule = "Only what T3 Code does once is sent again by itself"
 file = "crates/harness/src/types.rs"
 code = "self.url.starts_with(T3)"
