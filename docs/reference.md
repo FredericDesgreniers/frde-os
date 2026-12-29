@@ -204,7 +204,7 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `fir/` has a language of our own in the family of Rust, and its compiler. The aim is that it replaces Rust here, except in
 the cryptography. It already builds the kernel and passes the tests of the layers, of simulated machines and of real boots,
-but what `./os` builds and puts online still comes from rustc.
+except the two of `picture` that go through a folder of files. What `./os` builds and puts online still comes from rustc.
 
 - Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both. There are four:
   what only a processor or Rust's own libraries can say.
