@@ -6,6 +6,7 @@
 
 frde_os is an operating system written from scratch, including the kernel. You
 and an LLM agent use it at the same time, both interacting within the same harness.
+
 [Try it in your browser](https://frde.me/os).
 
 ![Connect Four, just won by the agent with yellow. Above the prompt it says "Playing yellow in column 4 to complete the diagonal from the bottom-left corner", with a button to undo that](docs/pictures/hero.webp)
