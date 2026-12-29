@@ -300,7 +300,11 @@ impl<'a> Ctx<'a> {
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
             Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
-            Node::Picture(p) => Item::new(Kind::Picture(p), p.place.clone()),
+            // Only a height is the most that it gets. With a width too, it's a place that stays as it is.
+            Node::Picture(p) => {
+                let height = p.place.height.filter(|h| p.place.width.is_some() || !matches!(h, Size::Px(_)));
+                Item::new(Kind::Picture(p), Place { height, ..p.place.clone() })
+            }
 
             Node::Column { children } => stack(GAP, all(children)),
             Node::Row { children } => {

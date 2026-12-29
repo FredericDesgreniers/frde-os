@@ -413,7 +413,7 @@ impl<'a> Ctx<'a> {
             Kind::Input(_) => (120, 240),
             Kind::Map(_) => (160, 640),
             Kind::Picture(p) => {
-                let best = p.sized(self.fonts, None, px(item.place.height)).0;
+                let best = p.sized(self.fonts, None, px(p.place.height)).0;
                 (best.min(40), best)
             }
             Kind::Canvas(Node::Canvas { width, stretch, wide, .. }) => (if *stretch || *wide { 120 } else { *width }.min(*width).min(160), *width),
@@ -604,7 +604,7 @@ impl<'a> Ctx<'a> {
                 Kind::Map(m)
             }
             Kind::Picture(p) => {
-                let high = px(place.height);
+                let high = px(p.place.height);
                 h = p.sized(self.fonts, Some(w), high).1;
                 // A place that has both sizes keeps them, whatever comes.
                 if let (Some(high), Some(_)) = (high, place.width) {

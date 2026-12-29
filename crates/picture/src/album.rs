@@ -1,5 +1,5 @@
 //! The pictures that were read, and which ones to ask for.
-use crate::{kept, shrink::sized, Picture, MOST_KEPT};
+use crate::{fit, shrink::sized, Picture, MOST_KEPT};
 use alloc::{collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
 
 /// How many are asked for at the same time.
@@ -18,6 +18,8 @@ const KNOWN: usize = 2000;
 
 struct Kept {
     picture: Picture,
+    /// What it was read for. For less than that, there is no better one in the file.
+    room: (i32, i32),
     /// The same in the size that it was last drawn at.
     drawn: Option<Picture>,
     used: u64,
@@ -99,15 +101,15 @@ impl Album {
 
     /// It's in sight or close to that, and this large. Asks for it, unless it's there or was asked for.
     pub fn want(&mut self, from: &str, room: (i32, i32)) {
-        let sharp = |p: &Picture| {
-            let (w, h) = kept(p.size, room);
-            p.w + 1 >= w && p.h + 1 >= h
+        let sharp = |k: &Kept| room.0 <= k.room.0 && room.1 <= k.room.1 || {
+            let (p, (w, h)) = (&k.picture, fit(k.picture.size, room));
+            p.w >= w && p.h >= h
         };
         let same = |(name, _): &(String, (i32, i32))| name == from;
         let there = match self.kept.get_mut(from) {
             Some(k) => {
                 k.seen = self.now;
-                sharp(&k.picture)
+                sharp(k)
             }
             None => false,
         };
@@ -151,7 +153,7 @@ impl Album {
             Some(Ok(picture)) => {
                 self.failed.remove(&name);
                 self.sizes.insert(name.clone(), picture.size);
-                if !self.keep(name.clone(), picture) {
+                if !self.keep(name.clone(), picture, room) {
                     // Asking for it again at once would never end.
                     self.failed.insert(name, Failed { times: 1, again: self.now + 15 * WAIT });
                 }
@@ -166,9 +168,9 @@ impl Album {
     }
 
     /// False if there is no room for it beside all that is in sight.
-    fn keep(&mut self, name: String, picture: Picture) -> bool {
+    fn keep(&mut self, name: String, picture: Picture, room: (i32, i32)) -> bool {
         self.uses += 1;
-        let kept = Kept { picture, drawn: None, used: self.uses, seen: self.now };
+        let kept = Kept { picture, room, drawn: None, used: self.uses, seen: self.now };
         self.weight += kept.weight();
         if let Some(old) = self.kept.insert(name.clone(), kept) {
             self.weight -= old.weight();
@@ -238,7 +240,7 @@ mod tests {
         let mut a = Album::default();
         let large = |n: usize| Picture { size: (9999, 9999), w: 1024, h: n as i32, px: vec![0; 1024 * n], solid: true };
         for i in 0..40 {
-            assert!(a.keep(format!("{i}"), large(1024)));
+            assert!(a.keep(format!("{i}"), large(1024), (1024, 1024)));
             a.pass(IN_SIGHT + 1);
             a.want("0", (1, 1));
             assert!(a.weight <= ROOM);
@@ -246,8 +248,11 @@ mod tests {
         assert!(a.look("0", (1, 1)).is_some() && a.look("1", (1, 1)).is_none() && a.look("39", (1, 1)).is_some());
         // Too much at once, so the last one has no place.
         let mut b = Album::default();
-        let kept = (0..20).filter(|i| b.keep(format!("{i}"), large(1024))).count();
+        let kept = (0..20).filter(|i| b.keep(format!("{i}"), large(1024), (1024, 1024))).count();
         assert_eq!((kept, b.kept.len(), b.weight), (12, 12, ROOM));
+        // One that came smaller than its place won't be larger another time.
+        b.want("3", (1024, 1024));
+        assert_eq!(b.wanted(), None);
         // One that is wanted larger is asked for again, and seen meanwhile.
         b.want("3", (2000, 2000));
         assert_eq!(b.wanted().as_deref(), Some("3"));

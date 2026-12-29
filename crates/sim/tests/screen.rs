@@ -5542,6 +5542,7 @@ fn a_picture_on_a_page() {
         let (scene, px) = see(&cat, &mut fonts, scale);
         let r = scene.pictures()[0].1;
         assert_eq!((r.w, r.h), (60, 40), "never larger than it is");
+        assert_eq!(scene.height, 40, "nor is its place");
         let at = |x: i32, y: i32| px[(((r.y + y) * 400 * scale + r.x + x) * scale) as usize];
         assert_eq!((at(20, 20), at(45, 20), at(0, 0)), (0xff0000, 0, 0), "the half that isn't there shows what is behind, and its corners are round");
     }

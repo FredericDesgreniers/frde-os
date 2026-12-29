@@ -398,7 +398,8 @@ fn shapes_only_take_so_much_work() {
 #[test]
 fn pictures_only_take_so_much_memory() {
     let _alone = alone();
-    MACHINE.most.store(0, Relaxed);
+    let before = MACHINE.live.load(Relaxed);
+    MACHINE.peak.store(0, Relaxed);
     let state = State::default();
     let rows = |w: usize, h: usize| vec![0u8; (w.div_ceil(8) + 1) * h];
     let whole = |file: &[u8], w: u16, h: u16| {
@@ -445,10 +446,10 @@ fn pictures_only_take_so_much_memory() {
                 }
                 fonts.pictures().pass(1000);
             }
-            println!("view {i}, file {j}: {asked} asked, {} MB so far", MACHINE.most.load(Relaxed) >> 20);
-            assert!(asked > 0 && asked < 400, "{asked} asked");
+            println!("view {i}, file {j}: {asked} asked, {} MB so far", (MACHINE.peak.load(Relaxed) - before) >> 20);
+            assert!(asked > 0 && asked <= [9, 20, 1][i], "view {i}, file {j}: {asked} asked, some of them again and again");
         }
     }
-    let most = MACHINE.most.load(Relaxed) >> 20;
-    assert!(most < 230, "{most} MB");
+    let most = (MACHINE.peak.load(Relaxed) - before) >> 20;
+    assert!(most < 200, "{most} MB");
 }
