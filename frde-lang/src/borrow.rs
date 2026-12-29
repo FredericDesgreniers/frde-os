@@ -84,14 +84,11 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
     // What it returns, where that can only be seen from its body.
     let mut ret = None;
     let (mut itself, mut holds) = (0, 0);
-    // What an impl is for is known to exist.
-    if let Owner::Impl(i) = func(around.f).owner {
-        let it = lives::impl_in(i);
-        for t in it.of.map_or(&[][..], |o| o.1).iter().chain([&it.ty]) {
-            let t = net.own_put(*t);
-            let t = net.norm(t);
-            net.implied(t, &mut |n, t, l| n.know(t, l));
-        }
+    // What this function counts on, also in a closure in it. Whoever calls it shows that.
+    for t in lives::relies(around.f) {
+        let t = net.own_put(t);
+        let t = net.norm(t);
+        net.implied(t, &mut |n, t, l| n.know(t, l));
     }
     match of {
         Of::Fn(f) => {
@@ -102,7 +99,6 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
             for (i, t) in all.into_iter().enumerate() {
                 let t = net.own_put(t);
                 let t = net.norm(t);
-                net.implied(t, &mut |n, t, l| n.know(t, l));
                 let plain = b.vars[i].ty;
                 if t.erase() == plain && !(i == 0 && net.hides.is_some()) {
                     tys.push(t);
@@ -223,6 +219,19 @@ pub fn check_impl(i: u32) {
         let asks = lives::Bounds { types: b.types, lives: vec![], preds: lives::supers(t).to_vec(), outlives: b.outlives.clone() };
         net.need(&asks, &args);
         for (x, ..) in &impl_(i).types {
+            // Whoever is given one counts on it that it can exist, for any lifetimes of its own that the trait allows.
+            if let Some(ty) = lives::impl_type(i, *x) {
+                let own: Vec<Ty> = tr.types.iter().find(|y| y.name == *x).map_or(&[][..], |y| y.ast.generics.lives).iter().map(|_| net.fresh_own()).collect();
+                let inside: Vec<Ty> = args.iter().copied().chain(own.iter().copied()).collect();
+                for (a, l) in lives::type_asks(t, *x) {
+                    net.know(a.put(&inside, n), l.put(&inside, n));
+                }
+                let mut all = impl_(i).generics.identity().to_vec();
+                all.extend((0..it.bounds.lives.len()).map(|k| mk(Kind::Life(1 + k as u32))));
+                all.extend(own);
+                let ty = net.norm(ty.put(&all, it.bounds.types));
+                net.exist(&[ty]);
+            }
             // Those with lifetimes of their own have more to say than fits in here.
             if tr.types.iter().any(|y| y.name == *x && y.ast.generics.lives.is_empty()) {
                 net.need(lives::type_bounds(t, *x), &args);
@@ -456,7 +465,13 @@ impl Check<'_, '_> {
                 };
                 all.extend((0..lives).map(|_| self.net.fresh()));
                 let t = lives::const_ty(*c).put(&all, n);
-                Some(self.net.norm(t))
+                let t = self.net.norm(t);
+                self.net.exist(&all);
+                for t in lives::relies_impl(it.owner).into_iter().map(|t| t.put(&all, n)).chain([t]) {
+                    let t = self.net.norm(t);
+                    self.net.exist(&[t]);
+                }
+                Some(t)
             }
             Val::Con(Con::Static(c), t) => {
                 let of = lives::const_ty(*c);

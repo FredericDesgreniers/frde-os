@@ -47,6 +47,6 @@ impl<T: Ord> Ord for BTreeSet<T> { fn cmp(&self, o: &Self) -> Ordering { self.m.
 impl<T: Hash> Hash for BTreeSet<T> { fn hash<H: Hasher>(&self, h: &mut H) { self.m.hash(h) } }
 impl<T: fmt::Debug> fmt::Debug for BTreeSet<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_set().entries(self.iter()).finish() } }
 impl<T: Ord> Extend<T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { for v in i { self.insert(v); } } }
-impl<T: Ord + Copy> Extend<&T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = &T>>(&mut self, i: I) { for v in i { self.insert(*v); } } }
+impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, i: I) { for v in i { self.insert(*v); } } }
 impl<T: Ord> FromIterator<T> for BTreeSet<T> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { let mut s = BTreeSet::new(); s.extend(i); s } }
 impl<T: Ord, const N: usize> From<[T; N]> for BTreeSet<T> { fn from(a: [T; N]) -> Self { a.into_iter().collect() } }

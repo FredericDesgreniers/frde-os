@@ -1327,7 +1327,7 @@ impl Lives {
         names.push(kw::Under);
         mk(Kind::Param(LIVES + names.len() as u32 - 1, kw::Under))
     }
-    fn life(&self, name: Option<Sym>, at: Span) -> Ty {
+    pub fn life(&self, name: Option<Sym>, at: Span) -> Ty {
         let t = self.find(name, at);
         // What can be any says nothing about for how long the rest lasts.
         if !matches!(*t, Kind::Life(n) if n > 0) && !self.seen.borrow().contains(&t) {

@@ -264,6 +264,24 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
         ALL.put((t, name), keep(bounds(it.generics.names.len(), l, out)))
     })
 }
+/// What a trait asks of the lifetimes of one of its types, such as `where Self: 'a`: what the first is outlives the second.
+pub fn type_asks(t: u32, name: Sym) -> &'static [(Ty, Ty)] {
+    static ALL: Memo<(u32, Sym), &'static [(Ty, Ty)]> = Memo::new();
+    ALL.get(&(t, name)).unwrap_or_else(|| {
+        let it = trait_(t);
+        let l = with_own(t, name);
+        let mut s = Scope::of(it.module, &it.generics, Owner::Trait(t));
+        s.lives = Some(&l);
+        let all = it.types.iter().find(|a| a.name == name).map_or(&[][..], |a| a.ast.generics.outlives).iter().map(|(what, life)| {
+            let what = match what {
+                crate::ast::Lived::Life(n) => l.life(Some(*n), it.name.span),
+                crate::ast::Lived::Ty(t) => s.ty(t),
+            };
+            (what, l.life(Some(*life), it.name.span))
+        }).collect();
+        ALL.put((t, name), keep_all(all))
+    })
+}
 pub struct ImplIn {
     pub ty: Ty,
     pub of: Option<(u32, Tys)>,
@@ -346,6 +364,17 @@ pub struct SigIn {
     pub opaque: Vec<Vec<Pred>>,
     /// Which of the lifetimes each `impl Trait` that it returns can hold.
     pub held: Vec<Vec<Ty>>,
+}
+/// The types that a function can count on to exist: what it takes and returns, and what its impl is for. So whatever
+/// follows from that holds inside of it, and whoever uses it has to show it.
+pub fn relies(f: u32) -> Vec<Ty> {
+    let s = sig(f);
+    s.params.iter().chain([&s.ret]).copied().chain(relies_impl(func(f).owner)).collect()
+}
+pub fn relies_impl(owner: Owner) -> Vec<Ty> {
+    let Owner::Impl(i) = owner else { return vec![] };
+    let it = impl_in(i);
+    it.of.map_or(&[][..], |o| o.1).iter().chain([&it.ty]).copied().collect()
 }
 pub fn sig(f: u32) -> &'static SigIn {
     static ALL: Memo<u32, &'static SigIn> = Memo::new();

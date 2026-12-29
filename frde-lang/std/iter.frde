@@ -237,14 +237,14 @@ impl<I: ExactSizeIterator + DoubleEndedIterator> ExactSizeIterator for Rev<I> {}
 
 #[derive(Clone)]
 pub struct Copied<I> { of: I }
-impl<T: Copy, I: Iterator<Item = &T>> Iterator for Copied<I> { type Item = T; #[inline] fn fold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.fold(start, |a, v| g(a, *v)) } #[inline] fn count(self) -> usize { self.of.count() } #[inline] fn nth(&mut self, n: usize) -> Option<T> { match self.of.nth(n) { Some(v) => Some(*v), None => None } } #[inline] fn next(&mut self) -> Option<T> { match self.of.next() { Some(v) => Some(*v), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl<T: Copy, I: DoubleEndedIterator<Item = &T>> DoubleEndedIterator for Copied<I> { #[inline] fn rfold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.rfold(start, |a, v| g(a, *v)) } #[inline] fn nth_back(&mut self, n: usize) -> Option<T> { match self.of.nth_back(n) { Some(v) => Some(*v), None => None } } #[inline] fn next_back(&mut self) -> Option<T> { match self.of.next_back() { Some(v) => Some(*v), None => None } } }
-impl<T: Copy, I: ExactSizeIterator<Item = &T>> ExactSizeIterator for Copied<I> {}
+impl<'a, T: Copy + 'a, I: Iterator<Item = &'a T>> Iterator for Copied<I> { type Item = T; #[inline] fn fold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.fold(start, |a, v| g(a, *v)) } #[inline] fn count(self) -> usize { self.of.count() } #[inline] fn nth(&mut self, n: usize) -> Option<T> { match self.of.nth(n) { Some(v) => Some(*v), None => None } } #[inline] fn next(&mut self) -> Option<T> { match self.of.next() { Some(v) => Some(*v), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
+impl<'a, T: Copy + 'a, I: DoubleEndedIterator<Item = &'a T>> DoubleEndedIterator for Copied<I> { #[inline] fn rfold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.rfold(start, |a, v| g(a, *v)) } #[inline] fn nth_back(&mut self, n: usize) -> Option<T> { match self.of.nth_back(n) { Some(v) => Some(*v), None => None } } #[inline] fn next_back(&mut self) -> Option<T> { match self.of.next_back() { Some(v) => Some(*v), None => None } } }
+impl<'a, T: Copy + 'a, I: ExactSizeIterator<Item = &'a T>> ExactSizeIterator for Copied<I> {}
 #[derive(Clone)]
 pub struct Cloned<I> { of: I }
-impl<T: Clone, I: Iterator<Item = &T>> Iterator for Cloned<I> { type Item = T; #[inline] fn fold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.fold(start, |a, v| g(a, v.clone())) } #[inline] fn next(&mut self) -> Option<T> { match self.of.next() { Some(v) => Some(v.clone()), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl<T: Clone, I: DoubleEndedIterator<Item = &T>> DoubleEndedIterator for Cloned<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.of.next_back() { Some(v) => Some(v.clone()), None => None } } }
-impl<T: Clone, I: ExactSizeIterator<Item = &T>> ExactSizeIterator for Cloned<I> {}
+impl<'a, T: Clone + 'a, I: Iterator<Item = &'a T>> Iterator for Cloned<I> { type Item = T; #[inline] fn fold<A, G: FnMut(A, Self::Item) -> A>(self, start: A, mut g: G) -> A { self.of.fold(start, |a, v| g(a, v.clone())) } #[inline] fn next(&mut self) -> Option<T> { match self.of.next() { Some(v) => Some(v.clone()), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
+impl<'a, T: Clone + 'a, I: DoubleEndedIterator<Item = &'a T>> DoubleEndedIterator for Cloned<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.of.next_back() { Some(v) => Some(v.clone()), None => None } } }
+impl<'a, T: Clone + 'a, I: ExactSizeIterator<Item = &'a T>> ExactSizeIterator for Cloned<I> {}
 
 #[derive(Clone)]
 pub struct Zip<A, B> { a: A, b: B }

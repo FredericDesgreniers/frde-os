@@ -62,7 +62,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 366 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
+- **As safe as Rust.** `w.sh` has 451 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
   A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py` makes random programs and compares what they say, also when each thing goes away. `less.py` makes
   one that differs as small as possible.

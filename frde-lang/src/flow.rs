@@ -264,6 +264,8 @@ impl<'a> Net<'a> {
             Kind::Life(n) if n >= ANY => {}
             Kind::Life(n) => f(self, n),
             Kind::Param(i, _) if i < self.types => f(self, 1 + self.lives + i),
+            // How many there are is only a number.
+            Kind::Array(x, _) => self.regions(x, f),
             Kind::Closure(c, args) => {
                 let c = held(c);
                 c.held.iter().for_each(|h| self.regions(h.put(args, c.types), f));
@@ -426,7 +428,7 @@ impl<'a> Net<'a> {
         NEAR.with(|n| n.borrow_mut().insert(t, b));
         ALL.put(t, b)
     }
-    /// What can be any lifetime becomes a new one, or if it has to hold for all, one of its own.
+    /// What can be any lifetime becomes a new one, or with `all` one that stands for all.
     pub fn choose(&mut self, l: &[Ty], all: bool) -> Vec<Ty> {
         let mut any = vec![];
         anys(l, &mut any);
@@ -434,7 +436,11 @@ impl<'a> Net<'a> {
             return l.to_vec();
         }
         let new: Vec<Ty> = any.iter().map(|_| if all { self.fresh_all() } else { self.fresh() }).collect();
-        l.iter().map(|t| t.fold(&mut |t| any.iter().position(|a| *a == t).map(|i| new[i]))).collect()
+        let l: Vec<Ty> = l.iter().map(|t| t.fold(&mut |t| any.iter().position(|a| *a == t).map(|i| new[i]))).collect();
+        if all {
+            self.any_exist(&l);
+        }
+        l
     }
 
     /// A value of the first type goes where the second is.
@@ -665,11 +671,22 @@ impl<'a> Net<'a> {
     pub fn call(&mut self, t: Ty) -> Option<(Vec<Ty>, Ty)> {
         let (params, ret) = self.call_as(t, false)?;
         self.exist(&params);
+        self.exist(&[ret]);
         Some((params, ret))
     }
-    /// What is called relies on it that the types of what it takes can exist, so whoever calls it has to see to that.
-    fn exist(&mut self, params: &[Ty]) {
-        params.iter().for_each(|t| self.implied(*t, &mut |s, t, l| s.outlives(t, l)));
+    /// What is used relies on it that these types can exist, so whoever uses it has to see to that.
+    pub fn exist(&mut self, all: &[Ty]) {
+        all.iter().for_each(|t| self.implied(*t, &mut |s, t, l| s.outlives(t, l)));
+    }
+    /// What has to hold for any lifetime only has to for those with which these can exist, because whoever calls it
+    /// shows that. Of the others nothing is known by this.
+    fn any_exist(&mut self, all: &[Ty]) {
+        all.iter().for_each(|t| self.implied(*t, &mut |s, t, l| {
+            let n = s.number(l);
+            if s.all[n as usize] {
+                s.know(t, l)
+            }
+        }));
     }
     /// With `any`, what it can take with any lifetime stays like that.
     pub fn call_as(&mut self, t: Ty, any: bool) -> Option<(Vec<Ty>, Ty)> {
@@ -770,7 +787,11 @@ impl<'a> Net<'a> {
         }
         let l: Vec<Ty> = s.params.iter().map(|t| self.norm(t.put(&all, s.bounds.types))).collect();
         if !any {
-            self.exist(&l);
+            self.exist(args);
+            for t in relies(f) {
+                let t = self.norm(t.put(&all, s.bounds.types));
+                self.exist(&[t]);
+            }
         }
         (l, self.norm(s.ret.put(&all, s.bounds.types)))
     }
@@ -811,11 +832,10 @@ impl<'a> Net<'a> {
             }
         }
         let p = p.fold(&mut |t| chosen.get(&t).copied());
-        // It only has to hold for those with which its types can exist.
-        if let Pred::Trait(t, l) = p {
-            if is_call(t) {
-                self.implied(l[1], &mut |n, t, l| n.know(t, l));
-            }
+        match p {
+            Pred::Trait(t, l) if is_call(t) => self.any_exist(&l[1..]),
+            Pred::Proj(t, _, l, ret) if is_call(t) => self.any_exist(&[l[1], ret]),
+            _ => {}
         }
         p
     }
@@ -890,6 +910,12 @@ impl<'a> Net<'a> {
     }
     fn project(&mut self, t: u32, name: Sym, args: Tys) -> Ty {
         let same = mk(Kind::Proj(t, name, args));
+        for (a, l) in type_asks(t, name) {
+            let l = l.put(args, trait_(t).generics.names.len());
+            if !matches!(*l, Kind::Life(n) if n >= ANY) {
+                self.outlives(a.put(args, trait_(t).generics.names.len()), l);
+            }
+        }
         if let Some(p) = self.given(|p| if let Pred::Proj(u, n, w, _) = p { (*u == t && *n == name).then_some(*w) } else { None }, args) {
             let Pred::Proj(_, _, with, _) = p else { return same };
             let Pred::Proj(_, _, _, ty) = self.fit(p, with, args) else { return same };
@@ -942,14 +968,17 @@ impl<'a> Net<'a> {
                 self.outlives(a, l);
                 let own = self.choose(&d.parts(), true);
                 let mut own = own.into_iter();
+                let mut chosen = Map::default();
                 for b in bounds {
                     let args: Vec<Ty> = std::iter::once(a).chain(own.by_ref().take(b.args.len())).collect();
                     let args = list(&args);
-                    self.prove(Pred::Trait(b.of, args));
+                    let p = self.for_all(Pred::Trait(b.of, args), &mut chosen);
+                    self.prove(p);
                     for (n, _) in b.binds {
                         let ty = own.next().unwrap();
                         if let Some((owner, args)) = owner_of_type_in(b.of, args, *n, true) {
-                            self.prove(Pred::Proj(owner, *n, args, ty));
+                            let p = self.for_all(Pred::Proj(owner, *n, args, ty), &mut chosen);
+                            self.prove(p);
                         }
                     }
                 }

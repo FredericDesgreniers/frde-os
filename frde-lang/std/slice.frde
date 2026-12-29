@@ -1,8 +1,8 @@
 use crate::{borrow::Borrow, intrinsics as i, marker::PhantomData, cmp::Ordering::{self, Less, Greater, Equal}, fmt, hash::Hash, ops::*, mem};
 #[inline]
-pub const unsafe fn from_raw_parts<T>(p: *const T, n: usize) -> &static [T] { &*i::slice_parts(p, n) }
+pub const unsafe fn from_raw_parts<'a, T>(p: *const T, n: usize) -> &'a [T] { &*i::slice_parts(p, n) }
 #[inline]
-pub const unsafe fn from_raw_parts_mut<T>(p: *mut T, n: usize) -> &static mut [T] { &mut *(i::slice_parts(p, n) as *mut [T]) }
+pub const unsafe fn from_raw_parts_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] { &mut *(i::slice_parts(p, n) as *mut [T]) }
 #[inline]
 pub fn from_ref<T>(v: &T) -> &[T] { unsafe { from_raw_parts(v, 1) } }
 #[inline]

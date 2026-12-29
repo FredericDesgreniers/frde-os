@@ -49,7 +49,7 @@ macro_rules! pointer {
             #[inline] pub fn addr(self) -> usize { self as *const u8 as usize }
             #[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T }
             #[inline] pub const fn cast_const(self) -> *const T { self as *const T }
-            #[inline] pub unsafe fn as_ref(self) -> Option<&static T> { if self.is_null() { None } else { Some(&*self) } }
+            #[inline] pub unsafe fn as_ref<'a>(self) -> Option<&'a T> where T: 'a { if self.is_null() { None } else { Some(&*self) } }
         }
         impl<T> $($p)* T {
             #[inline] pub const unsafe fn add(self, n: usize) -> Self { i::offset(self as *const T, n as isize) as Self }
@@ -68,7 +68,7 @@ macro_rules! pointer {
 }
 pointer!(*const);
 pointer!(*mut);
-impl<T: ?Sized> *mut T { #[inline] pub unsafe fn as_mut(self) -> Option<&static mut T> { if self.is_null() { None } else { Some(&mut *self) } } #[inline] pub unsafe fn drop_in_place(self) { i::drop_in_place(self) } }
+impl<T: ?Sized> *mut T { #[inline] pub unsafe fn as_mut<'a>(self) -> Option<&'a mut T> where T: 'a { if self.is_null() { None } else { Some(&mut *self) } } #[inline] pub unsafe fn drop_in_place(self) { i::drop_in_place(self) } }
 impl<T> *mut T {
     #[inline] pub unsafe fn write(self, v: T) { i::write(self, v) }
     #[inline] pub unsafe fn write_volatile(self, v: T) { i::volatile_write(self, v) }
