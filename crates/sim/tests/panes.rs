@@ -318,6 +318,26 @@ fn it_is_kept_and_comes_back() {
     assert_eq!(from_value::<State>(state).unwrap().layout_on(0), rt.state().layout_on(0));
 }
 
+/// A snapshot can come from another version, so what it says is only used if it fits together.
+#[test]
+fn an_odd_snapshot_shows_what_is_open() {
+    let d = Desk::with((1280, 800), json!({"row": ["A", "B"]}));
+    let read = |layout: Value| {
+        let mut all = to_value(d.rt.state());
+        all["screens"]["0"]["layout"] = layout;
+        let mut state: State = from_value(all).unwrap();
+        state.modernize();
+        state.screens[&0].clone()
+    };
+    let good = read(json!({"row": ["A", "B"]}));
+    assert_eq!(good, d.rt.state().screens[&0], "a good one stays");
+    assert!(good.layout().is_split());
+    for odd in [json!("A"), json!({"row": ["Game", null]})] {
+        let screen = read(odd);
+        assert_eq!(screen.layout(), Layout::one(good.open.clone()));
+    }
+}
+
 /// Over a slow connection, what someone did shows at once, and the answers to it that come later change nothing.
 #[test]
 fn far_from_the_machine() {
