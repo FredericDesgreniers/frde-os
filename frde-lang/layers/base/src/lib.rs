@@ -1,8 +1,8 @@
 //! What every layer uses: memory that is never freed, names as numbers, places in the source, errors, and threads.
 //!
-//! Owns: numbers for names, files and places in them, the list of mistakes, and how work is shared among threads.
-//! Never: knows what a program is.
-//! Instead: what the numbers mean is in the layer that hands them out.
+//! Owns: numbers for names, where those that the language itself uses have the same one each time, files and places in them, the list of mistakes, and how work is shared among threads.
+//! Never: knows what a name, a place or a number means, or how a program is written.
+//! Instead: that is in the layer that made it.
 //! Distrusts: nothing. What is read from files is for `syntax` to look at.
 //!
 //! A compiler lives for a fraction of a second, so it takes memory in big pieces and gives nothing back.

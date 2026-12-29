@@ -334,6 +334,10 @@ fn main() {
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
             let g = optimise(&f, &Others(&fast, d.next() & d.next()));
             sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
+            // And what is done last, when nothing else is put into it any more.
+            let mut last = g.clone();
+            settle(&mut last, &Others(&fast, 0));
+            sound(&last).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\nbecame at the end\n{last}"));
             before += f.steps();
             after += g.steps();
             calls += g.blocks.iter().flat_map(|b| &b.all).filter(|i| matches!(g.op(**i), Op::Call(_))).count();
@@ -341,15 +345,23 @@ fn main() {
             fast.push(Box::leak(Box::new(g)));
             for _ in 0..6 {
                 let (args, same) = ([d.number(), d.number()], d.chance(30));
-                let (want, is) = (try_out(&raw, raw[k as usize], args, same), try_out(&fast, fast[k as usize], args, same));
+                let want = try_out(&raw, raw[k as usize], args, same);
                 match want.0 {
                     Err(Stop::Long) => long += 1,
                     Err(Stop::Wrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}\n{}", raw[k as usize]),
+                    Err(_) => stopped += 1,
+                    Ok(_) => returned += 1,
+                }
+                for f in [fast[k as usize], &last] {
+                    let is = try_out(&fast, f, args, same);
                     // What it wrote before it stopped can be anything: nobody goes on after that.
-                    Err(Stop::Check) if is.0 == Err(Stop::Check) => stopped += 1,
-                    Ok(_) if want == is => returned += 1,
-                    _ => {
-                        eprintln!("seed {seed}, function {k} with {args:?}: {:?} became {:?}\n{}\nbecame\n{}", want.0, is.0, raw[k as usize], fast[k as usize]);
+                    let right = match want.0 {
+                        Err(Stop::Long) => true,
+                        Err(_) => is.0 == Err(Stop::Check),
+                        Ok(_) => want == is,
+                    };
+                    if !right {
+                        eprintln!("seed {seed}, function {k} with {args:?}: {:?} became {:?}\n{}\nbecame\n{f}", want.0, is.0, raw[k as usize]);
                         std::process::exit(1);
                     }
                 }

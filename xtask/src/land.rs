@@ -122,7 +122,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 /// what a layer is for, and how that is enforced.
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
-        "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
+        "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
         "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
     // All scripts next to the compiler, so that no list of them can fall behind.
@@ -406,7 +406,7 @@ fn only_reviewed_and_current_work_lands() {
     assert!(main.join("layers.toml").exists());
     // So are the scripts next to the compiler, also new ones, but not what it's made of.
     fs::create_dir_all(dir.join("frde-lang/src")).unwrap();
-    for (file, owner) in [("frde-lang/src/a.rs", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true)] {
+    for (file, owner) in [("frde-lang/src/a.rs", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
         commit(file, "");
         pass();
         assert_eq!(prepare(&dir, false).is_err(), owner, "{file}");

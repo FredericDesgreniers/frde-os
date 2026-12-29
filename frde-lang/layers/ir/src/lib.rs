@@ -2,7 +2,7 @@
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
 //!
 //! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
-//! Never: knows a type of the language, where a function came from, or on what it will run.
+//! Never: knows a type of the language, or where a function came from. It has names for what only one processor can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
 //! Distrusts: whoever made or changed a function: `sound` looks it over.
 mod eval;
@@ -642,22 +642,4 @@ impl std::fmt::Display for Func {
         }
         Ok(())
     }
-}
-
-/// What a function is besides its code, for those who change others that call it.
-pub enum Means {
-    /// What it's asked is so. Nobody has to look.
-    Assume,
-    /// What something was before.
-    Old,
-    /// The outside of a function with a contract, as it was written.
-    Door(&'static Func),
-    Other,
-}
-/// What a program has functions for when there is no instruction for it.
-#[derive(Clone, Copy, Debug)]
-pub enum Help {
-    Move,
-    Fill,
-    Compare,
 }
