@@ -152,7 +152,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 64 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -357,17 +357,20 @@ kernel from 1600 lines on, if the firmware starts the screen that way. Everythin
 
 ### Layouts
 
-What is beside what is a small language of its own, in `crates/layout`. A layout is the name of a view, `null` for
-an empty pane, or a row or a column of layouts:
+What is beside what is a small language of its own, in `crates/layout`. A layout is the name of a view, or a row
+or a column of layouts. An empty pane is `"Home"`, which older layouts call `null`:
 
 ```json
-{"do": "layout.set", "layout": {"row": ["Maps", {"column": ["Threads", null]}], "sizes": [2, 1]}, "focus": "Maps"}
+{"do": "layout.set", "layout": {"row": ["Maps", {"column": ["Threads", "Home"]}], "sizes": [2, 1]}, "focus": "Maps"}
 ```
 
 - People, agents and apps use the same command, and it always replaces the whole layout. Each screen has its own. It's in
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
-  because an app has only one set of variables, and there is one empty pane at most: the system's own pages are in that one.
+  because an app has only one set of variables.
+- Home, Files, History and Help come with the system. They have names like any other view, for `view.open`, `view.close`
+  and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
+  names, or delete them. A view that had one before is called "Files 2" since.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
 - `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens

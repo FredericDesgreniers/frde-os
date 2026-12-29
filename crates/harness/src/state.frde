@@ -1,4 +1,4 @@
-use crate::{diary::{self, Told}, tour::Tour, types::*};
+use crate::{diary::{self, Told}, system::SYSTEM, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -697,6 +697,11 @@ impl State {
     }
 
     /// Bytes of a view that make way for a new version of it. Where its maps are stays.
+    /// Whether there is something with this name to open: a view, or an app that comes with the system.
+    pub fn can_open(&self, name: &str) -> bool {
+        self.views.contains_key(name) || SYSTEM.contains(&name)
+    }
+
     pub(crate) fn kept_view(&self, name: &str) -> usize {
         self.views.get(name).map_or(0, |v| v.size - v.maps_size())
     }
@@ -799,6 +804,7 @@ impl State {
     }
 
     /// The view that is open on a screen.
+    /// `None` is Home.
     pub fn open_on(&self, screen: u64) -> Option<&str> {
         self.screens.get(&screen)?.open.as_deref()
     }
@@ -1274,6 +1280,15 @@ impl State {
                     let first = || left.leaves()[0].map(String::from);
                     let open = if left.has(open.as_deref()) { open } else { first() };
                     s.lay_out(left, open, events);
+                }
+            }
+            Body::ViewRenamed { name, to } => {
+                let view = self.views.get(name).map(|v| (**v).clone());
+                self.set_view(name, None);
+                self.set_view(to, view);
+                for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+                    let open = if s.open.as_ref() == Some(name) { Some(to.clone()) } else { s.open.clone() };
+                    s.lay_out(s.layout().put(Some(name), Some(to.clone())), open, self.events);
                 }
             }
             Body::MapMoved { name, map, to, home } => {
@@ -1880,6 +1895,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&json!(layout).to_string())),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::ViewRenamed { name, to } => format!("view {name} renamed to {to}"),
         Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),

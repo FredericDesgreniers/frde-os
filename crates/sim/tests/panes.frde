@@ -164,9 +164,9 @@ fn a_press_goes_to_the_pane_it_is_in() {
     d.click(x + (BIG.0 + 12) / 2, y);
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Game"]}), Some("Game")));
     // So does what is chosen on the page of the system there.
-    d.does(json!({"do": "layout.set", "layout": {"row": [null, "A"]}, "focus": ""}));
+    d.does(json!({"do": "layout.set", "layout": {"row": ["Home", "A"]}, "focus": ""}));
     let (x, y) = d.at("B");
-    d.does(json!({"do": "layout.set", "layout": {"row": [null, "A"]}, "focus": "A"}));
+    d.does(json!({"do": "layout.set", "layout": {"row": ["Home", "A"]}, "focus": "A"}));
     d.click(x, y);
     assert_eq!((d.layout(), d.open()), (json!({"row": ["B", "A"]}), Some("B")));
     d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Game"]}, "focus": "Game"}));
@@ -185,14 +185,13 @@ fn splits_and_closes_by_hand() {
     d.typed("A");
     assert_eq!(d.shell.depth(), 1);
     d.press("Show something beside this");
-    assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!({"row": ["A", null]}), None, "Home"));
+    assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!({"row": ["A", "Home"]}), None, "Home"));
     assert!(d.shell.read().iter().all(|w| w.text != "Show something beside this"), "there is one empty pane already");
-    // The system's own pages are in there, and leave the rest alone.
+    // What someone opens there leaves the rest alone.
     d.key(Key::F(2));
-    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", null]}), "Files"));
-    d.key(Key::F(6));
-    d.key(Key::F(4));
-    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", null]}), "Help"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files"]}), "Files"));
+    d.typed("/help");
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Help"]}), "Help"));
     d.typed("B");
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "B"]}), Some("B")));
     d.typed("/split Game");
@@ -213,7 +212,7 @@ fn splits_and_closes_by_hand() {
         steps -= 1;
         assert_eq!(d.shell.depth(), steps, "{}", d.layout());
     }
-    assert_eq!((d.layout(), d.page().as_str()), (json!(null), "Home"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!("Home"), "Home"));
 }
 
 #[test]
@@ -287,7 +286,7 @@ fn a_small_screen_shows_one_at_a_time() {
     // Below each other, two are as wide as they need to be.
     let mut d = Desk::with((390, 844), json!("A"));
     d.press("Show something beside this");
-    assert_eq!((d.layout(), d.page().as_str()), (json!({"column": ["A", null]}), "Home"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"column": ["A", "Home"]}), "Home"));
     let d = Desk::with((390, 480), json!("A"));
     assert!(d.shell.read().iter().all(|w| w.text != "Show something beside this"));
 }
@@ -303,7 +302,7 @@ fn apps_keep_to_their_own_pane() {
     d.does(json!({"do": "view.delete", "name": "A"}));
     assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!("B"), Some("B"), "B"));
     d.does(json!({"do": "view.delete", "name": "B"}));
-    assert_eq!((d.layout(), d.page().as_str()), (json!(null), "Home"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!("Home"), "Home"));
 }
 
 #[test]
@@ -339,7 +338,7 @@ fn an_odd_snapshot_shows_what_is_open() {
     let good = read(json!({"row": ["A", "B"]}));
     assert_eq!(good, d.rt.state().screens[&0], "a good one stays");
     assert!(good.layout().is_split());
-    for odd in [json!("A"), json!({"row": ["Game", null]})] {
+    for odd in [json!("A"), json!({"row": ["Game", "Home"]})] {
         let screen = read(odd);
         assert_eq!(screen.layout(), Layout::one(good.open.clone()));
     }
@@ -480,4 +479,32 @@ fn random_c() {
 #[test]
 fn random_d() {
     random(120..160);
+}
+
+/// The apps of the system are opened and laid out like any other, by anyone.
+#[test]
+fn the_systems_apps_are_like_any_other() {
+    let mut d = Desk::with(BIG, json!({"row": ["A", "History"]}));
+    let beside = |d: &Desk, name: &str| d.shell.read().iter().any(|w| w.text == format!("Go to {name}, which is beside this"));
+    assert!(beside(&d, "History"));
+    d.does(json!({"do": "layout.set", "layout": {"column": ["A", "History"]}}));
+    assert!(beside(&d, "History"));
+    assert_eq!(d.layout(), json!({"column": ["A", "History"]}));
+    // Each keeps to its own pane, also when several of them are there.
+    d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Files", "Help"]}, "focus": "Files"}));
+    d.does(json!({"do": "file.write", "path": "a.md", "content": "x"}));
+    let row = d.shell.read().into_iter().find(|w| w.text.starts_with("a.md")).unwrap().rect;
+    d.click(row.x + 20, row.y + 20);
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files", "Help"]}), "a.md"));
+    let back = d.shell.back();
+    d.carry_out(back);
+    d.pass(20);
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files", "Help"]}), "Files"));
+    // Closing one shows Home there, by whatever name.
+    d.does(json!({"do": "view.open", "name": "Home"}));
+    assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Home", "Help"]}), None));
+    // They can't be mistaken for something that someone made, or lost.
+    for wrong in [json!({"do": "view.save", "name": "files", "tree": {"type": "divider"}}), json!({"do": "view.delete", "name": "History"}), json!({"do": "view.open", "name": "Nope"})] {
+        assert!(matches!(d.tries(wrong.clone()), Outcome::Rejected(_)), "{wrong}");
+    }
 }

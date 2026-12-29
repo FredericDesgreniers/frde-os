@@ -303,6 +303,12 @@ impl Shell {
         self.on.travel.late = travel.late;
     }
 
+    /// The same, for what has to be said before anything else.
+    pub(crate) fn settle_maps(&mut self) -> Vec<Command> {
+        self.leaves_maps();
+        core::mem::take(&mut self.on.travel.late)
+    }
+
     /// Tell the system where a map came to rest, and let go of those that it has there.
     pub(crate) fn rested(&mut self, state: &State) -> Option<Command> {
         if let Some(late) = self.on.travel.late.pop() {

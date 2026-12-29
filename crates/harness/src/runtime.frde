@@ -3,6 +3,7 @@ use crate::{
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
+    system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
@@ -224,10 +225,20 @@ impl<D: BlockDevice> Runtime<D> {
         if new {
             rt.emit(&Actor::System, Body::Tour { on: true });
         }
+        rt.make_room_for_ours();
         rt.look_for_newer();
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
+        }
+    }
+
+    /// Someone may have named a view like an app of the system before that had a name.
+    fn make_room_for_ours(&mut self) {
+        let taken: Vec<String> = self.state.views.keys().filter(|v| system_app(v).is_some()).cloned().collect();
+        for name in taken {
+            let to = (2..).map(|n| format!("{name} {n}")).find(|to| !self.state.views.contains_key(to)).unwrap_or_default();
+            self.emit(&Actor::System, Body::ViewRenamed { name, to });
         }
     }
 
@@ -1277,6 +1288,9 @@ impl<D: BlockDevice> Runtime<D> {
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
                 check_name(name)?;
+                if let Some(ours) = system_app(name) {
+                    return Err(format!("{ours} comes with the system: open it with view.open, or give yours another name"));
+                }
                 let old = s.kept_view(name);
                 let tree = match tree {
                     Some(tree) if code.is_none() && file.is_none() => tree,
@@ -1325,13 +1339,17 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewClose { .. } | Command::Tour { .. } => Ok(()),
             Command::LayoutSet { layout, focus, .. } => {
-                if let Some(name) = layout.views().find(|v| !s.views.contains_key(*v)) {
+                if let Some(name) = layout.views().find(|v| !s.can_open(v)) {
                     return Err(format!("there's no view called {}", clip(name)));
                 }
-                let there = focus.as_deref().is_none_or(|f| layout.has(Some(f).filter(|f| !f.is_empty())));
+                let there = focus.as_deref().is_none_or(|f| layout.has(leaf(f)));
                 need(there, "the focus has to be on something that is in the layout")
             }
-            Command::ViewOpen { name, .. } | Command::ViewDelete { name } => {
+            Command::ViewOpen { name, .. } => need(s.can_open(name), &format!("there's no view called {}", clip(name))),
+            Command::ViewDelete { name } | Command::ViewRead { name, .. } if SYSTEM.contains(&name.as_str()) => {
+                Err(format!("{name} comes with the system: it can be opened, but not read or deleted"))
+            }
+            Command::ViewDelete { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
             Command::ViewRead { name, save, .. } => {
@@ -1639,11 +1657,11 @@ impl<D: BlockDevice> Runtime<D> {
                     Err(e) => return self.reject(by, &done, e),
                 }
             }
-            Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
+            Command::ViewOpen { name, screen } => self.emit_on(screen, by, leaf(&name).map_or(Body::ViewClosed, |n| Body::ViewOpened { name: n.into() })),
             Command::LayoutSet { layout, focus, screen } => {
                 let open = self.state.open_on(screen.unwrap_or(self.screen));
                 let open = match focus {
-                    Some(name) => Some(name).filter(|n| !n.is_empty()),
+                    Some(name) => leaf(&name).map(String::from),
                     None if layout.has(open) => open.map(String::from),
                     None => layout.views().next().map(String::from),
                 };
@@ -2198,6 +2216,11 @@ fn clean(s: &str) -> bool {
     s.chars().all(printable)
 }
 
+/// How a layout has this one. In older versions, "" was the empty pane.
+fn leaf(name: &str) -> Option<&str> {
+    Some(name).filter(|n| !n.is_empty() && *n != HOME)
+}
+
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.trim().is_empty() && name.len() <= MAX_PATH && !name.chars().any(char::is_control);
     if ok { Ok(()) } else { Err("names must be 1 to 120 visible characters".into()) }
@@ -2298,5 +2321,24 @@ mod tests {
         let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         assert_eq!(&*rt.state.files["a"].content, "mine");
+    }
+
+    /// Before the system's apps had names, anyone could take those.
+    #[test]
+    fn a_view_makes_room_for_the_systems() {
+        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
+        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        for name in ["Files", "Files 2", "history"] {
+            rt.emit(&Actor::User, Body::ViewSaved { name: name.into(), tree: Node::text(name, fos_ui::Tone::Normal), code: String::new(), vars: Value::Null, data: Value::Null, source: None });
+        }
+        let layout = fos_json::from_str(r#"{"row": ["Files", "history"]}"#).unwrap();
+        rt.emit(&Actor::User, Body::LaidOut { layout, open: Some("Files".into()) });
+        rt.commit().unwrap();
+        for _ in 0..2 {
+            rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0;
+            assert_eq!(rt.state.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "history 2"]);
+            assert_eq!(rt.state.views["Files 3"].tree, Node::text("Files", fos_ui::Tone::Normal));
+            assert_eq!((rt.state.open_on(0), rt.state.layout_on(0).views().collect::<Vec<_>>()), (Some("Files 3"), vec!["Files 3", "history 2"]));
+        }
     }
 }

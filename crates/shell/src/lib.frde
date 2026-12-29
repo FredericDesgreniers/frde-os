@@ -38,7 +38,7 @@ use pane::{Pane, Panes};
 pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM};
+use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM, system_app, FILES, HELP, HISTORY, SYSTEM};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, TURNS, Canvas, Fonts, Hit, InputLine, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use history::{History, Look};
@@ -143,9 +143,6 @@ pub struct Status<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
     Home,
-    Files,
-    History,
-    Help,
     /// About the demo that this machine is.
     About,
     /// One file's contents.
@@ -209,12 +206,14 @@ impl Seat {
 }
 
 impl Page {
+    /// Whether it's this app of the system.
+    fn is(&self, name: &str) -> bool {
+        matches!(self, Page::View(v) if v == name)
+    }
+
     fn name(&self) -> &str {
         match self {
             Page::Home => "Home",
-            Page::Files => "Files",
-            Page::History => "History",
-            Page::Help => "Help",
             Page::About => "About this demo",
             Page::Show(name) | Page::View(name) => name,
         }
@@ -483,7 +482,7 @@ impl Shell {
     }
 
     fn show(&mut self, page: Page) {
-        if page == Page::History || self.on.page == Page::History {
+        if page.is(HISTORY) || self.on.page.is(HISTORY) {
             self.history.see(Look::Now);
         }
         self.on.scroll.arrive();
@@ -533,7 +532,7 @@ impl Shell {
     fn sync(&mut self, state: &State) {
         self.agent.listen(state);
         self.follow_layout(state);
-        if matches!(&self.on.page, Page::View(v) if !state.views.contains_key(v)) {
+        if matches!(&self.on.page, Page::View(v) if !state.can_open(v)) {
             self.led_to(Page::Home);
         }
         self.sync_app(state);
@@ -614,9 +613,12 @@ impl Shell {
         self.agent.set_open(false);
         if let Page::View(name) = page {
             self.led = Some(Page::View(name.clone()));
+            // Where a hand left the maps here comes first, or it would only be known once this is gone.
+            let moved = self.settle_maps();
+            self.panes.then.extend(moved.into_iter().map(Intent::User));
             return Some(Intent::User(Command::ViewOpen { name, screen: None }));
         }
-        // The system's own pages are all in one pane, so that is where to go.
+        // Home can be on the screen once, so if it's there, that is where to go.
         if self.on.leaf.is_some() && self.turn_to_leaf(None) {
             self.keys = Keys::Prompt;
         }
@@ -633,7 +635,7 @@ impl Shell {
         match self.on.page {
             Page::Home if self.panes.layout.is_split() => Some((Page::Home, "Close")),
             Page::Home => None,
-            Page::Show(_) => Some((Page::Files, "Files")),
+            Page::Show(_) => Some((Page::View(FILES.into()), FILES)),
             _ => Some((Page::Home, "Home")),
         }
     }
@@ -670,7 +672,12 @@ impl Shell {
         if rested.is_some() {
             return rested;
         }
-        let away = state.open_on(self.screen).is_some() && !matches!(self.on.page, Page::View(_));
+        // One of its files is a part of Files.
+        let away = state.open_on(self.screen).is_some_and(|open| match self.on.page {
+            Page::View(_) => false,
+            Page::Show(_) => open != FILES,
+            _ => true,
+        });
         if !away || !self.is_laid_out() || self.left == Some(self.seen_open) {
             return None;
         }
@@ -781,9 +788,9 @@ impl Shell {
             Key::Edit(Edit::Move(To::Start)) if self.nothing_to_edit() => self.scroll_by(i32::MIN / 2, How::Glide),
             Key::Edit(Edit::Move(To::End)) if self.nothing_to_edit() => self.scroll_by(i32::MAX / 2, How::Glide),
             Key::F(1) => return self.go(Page::Home),
-            Key::F(2) => return self.go(Page::Files),
-            Key::F(3) => return self.go(Page::History),
-            Key::F(4) => return self.go(Page::Help),
+            Key::F(2) => return self.go(Page::View(FILES.into())),
+            Key::F(3) => return self.go(Page::View(HISTORY.into())),
+            Key::F(4) => return self.go(Page::View(HELP.into())),
             Key::F(6) if !self.agent.is_open() => self.next_pane(),
             Key::F(_) => {}
             Key::Left if self.walks_through_time() => self.history.see(Look::Earlier),
@@ -841,7 +848,7 @@ impl Shell {
             Some(hit) => matches!(hit.target, Target::Input { .. }),
             None => !self.prompt.is_empty(),
         };
-        self.on.page == Page::History && !self.agent.is_open() && !typing
+        self.on.page.is(HISTORY) && !self.agent.is_open() && !typing
     }
 
     /// As much as can be seen at once, less a little to go on from.
@@ -982,11 +989,9 @@ impl Shell {
         let view = state.views.keys().find(|v| v.eq_ignore_ascii_case(name));
         view.map(|v| Page::View(v.clone())).or(match name.to_ascii_lowercase().as_str() {
             "home" => Some(Page::Home),
-            "files" => Some(Page::Files),
-            "history" | "events" => Some(Page::History),
-            "help" => Some(Page::Help),
+            "events" => Some(Page::View(HISTORY.into())),
             "about" if self.demo.is_some() => Some(Page::About),
-            _ => None,
+            name => system_app(name).map(|n| Page::View(n.into())),
         })
     }
 
@@ -1023,15 +1028,7 @@ impl Shell {
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         let command = match word {
-            "home" | "files" | "history" | "events" | "help" => {
-                let page = match word {
-                    "home" => Page::Home,
-                    "files" => Page::Files,
-                    "history" | "events" => Page::History,
-                    _ => Page::Help,
-                };
-                return self.go(page);
-            }
+            "home" | "files" | "history" | "events" | "help" => return self.named(word, state).and_then(|p| self.go(p)),
             "tour" => return self.tour(),
             "split" => {
                 match self.named(rest, state) {
@@ -1039,8 +1036,8 @@ impl Shell {
                     None if !rest.is_empty() => self.notify(format!("There's no screen called \"{rest}\".")),
                     page => {
                         self.split(None, state);
-                        if let Some(page) = page.filter(|_| self.on.leaf.is_none()) {
-                            return self.go(page);
+                        if page == Some(Page::About) && self.on.leaf.is_none() {
+                            return self.go(Page::About);
                         }
                     }
                 }
@@ -1151,7 +1148,7 @@ impl Shell {
                         return Some(Intent::User(c));
                     }
                 }
-                if self.on.scene_page == Page::History {
+                if self.on.scene_page.is(HISTORY) {
                     let field = |name: &str| self.on.fields.get(name).cloned().unwrap_or_default();
                     if self.history.action(action, field) {
                         return None;
@@ -1165,8 +1162,7 @@ impl Shell {
                     return None;
                 }
                 match self.on.scene_page {
-                    Page::Home | Page::Files if action["show"].is_string() => return self.go(Page::Show(action["show"].as_str()?.into())),
-                    Page::Home if action["go"].is_string() => return self.named(action["go"].as_str()?, &State::default()).and_then(|p| self.go(p)),
+                    _ if action["show"].is_string() && (self.on.scene_page == Page::Home || self.on.scene_page.is(FILES)) => return self.go(Page::Show(action["show"].as_str()?.into())),
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
                     Page::About => {
@@ -1292,7 +1288,7 @@ impl Shell {
 
     /// Whether this is History's timeline. A view can have a canvas that calls itself that, but not there.
     pub(crate) fn is_timeline(&self, target: &Target) -> bool {
-        self.on.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
+        self.on.scene_page.is(HISTORY) && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
     }
 
     /// Where a hand here is on the page, unless the agent has something in front of it.
@@ -1701,7 +1697,7 @@ impl Shell {
             if !stays {
                 self.on.scroll.aim(end);
             }
-        } else if self.on.scene_page == self.on.page && matches!(self.on.page, Page::View(_)) && (*old != self.on.tree || self.on.scene.pictures_turned_out(before)) {
+        } else if self.on.scene_page == self.on.page && matches!(self.on.page, Page::View(ref v) if !SYSTEM.contains(&&v[..])) && (*old != self.on.tree || self.on.scene.pictures_turned_out(before)) {
             self.hold_still(before);
         }
         // It comes a moment after the rest of its page.
@@ -1990,7 +1986,7 @@ impl Shell {
         let open = match &self.on.page {
             // It's there to be read.
             Page::About => return None,
-            Page::View(name) => Some(name.as_str()),
+            Page::View(name) => Some(name.as_str()).filter(|n| !SYSTEM.contains(n)),
             _ => None,
         };
         // On a low screen, such as a phone's on its side, a page would be hidden behind it.
@@ -2032,30 +2028,31 @@ impl Shell {
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
-                _ => Node::Column { children: Vec::new() },
+                _ if name == HISTORY => {
+                    self.history.now = state.events;
+                    self.history.page(state, widest.min(READING))
+                }
+                _ => built_in_page(&self.on.page, &live, None, widest.min(PAGE)),
             },
-            Page::History => {
-                self.history.now = state.events;
-                self.history.page(state, widest.min(READING))
-            }
             page => built_in_page(page, &live, self.demo.as_ref(), widest.min(PAGE)),
         };
         // The past shows its own files and timers.
-        let live = match self.history.state().filter(|_| self.on.page == Page::History) {
+        let live = match self.history.state().filter(|_| self.on.page.is(HISTORY)) {
             Some(then) => Live(then, then.now),
             None => live,
         };
         let shown = match &self.on.page {
+            Page::View(name) if name == HISTORY => self.history.view(),
             Page::View(name) => state.views.get(name).map(|v| &**v),
-            Page::History => self.history.view(),
             _ => None,
         };
         let live = Here { live: &live, view: shown, travel: &self.on.travel };
         let old = core::mem::replace(&mut self.on.tree, tree);
         let most = match self.on.page {
-            Page::Home | Page::View(_) => self.on.tree.page(),
             // Lines of text shouldn't get longer than eyes can follow.
-            _ => READING,
+            Page::About | Page::Show(_) => READING,
+            Page::View(ref name) if SYSTEM.contains(&&name[..]) => READING,
+            _ => self.on.tree.page(),
         };
         let w = if self.on.tree.beside(widest) { widest } else { widest.min(most) };
         let before = (self.on.content, self.on.around_content());
@@ -2275,7 +2272,7 @@ impl Shell {
 
 /// On our own pages, a suggestion goes to the prompt first, where everything is asked.
 fn suggested<'a>(on: &Pane, action: &'a Value) -> Option<&'a str> {
-    action["suggest"].as_str().filter(|_| matches!(on.scene_page, Page::Home | Page::Help))
+    action["suggest"].as_str().filter(|_| on.scene_page == Page::Home || on.scene_page.is(HELP))
 }
 
 fn opened_at(state: &State, screen: u64) -> u64 {

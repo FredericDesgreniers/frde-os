@@ -12,7 +12,7 @@ const SCREEN: Area = Area { x: 0, y: 48, w: 1600, h: 900 };
 
 #[test]
 fn reads_and_writes_the_same() {
-    for v in [json!("Maps"), json!(null), json!({"row": ["a", null]}), json!({"column": [{"row": ["a", "b"]}, "c"], "sizes": [700, 300]}), json!({"row": ["a", "b", "c"]})] {
+    for v in [json!("Maps"), json!("Home"), json!({"row": ["a", "Home"]}), json!({"column": [{"row": ["a", "b"]}, "c"], "sizes": [700, 300]}), json!({"row": ["a", "b", "c"]})] {
         assert_eq!(to_value(of(v.clone())), v);
     }
     // Shares, however someone likes to write them.
@@ -26,7 +26,7 @@ fn reads_and_writes_the_same() {
 fn says_what_is_wrong() {
     for (v, why) in [
         (json!({"row": ["a", {"column": ["b", "a"]}]}), "twice"),
-        (json!({"row": [null, null]}), "one empty pane"),
+        (json!({"row": [null, "Home"]}), "\"Home\" is in the layout twice"),
         (json!({"row": []}), "something in it"),
         (json!({"row": ["a", "b"], "column": ["c"]}), "either a row or a column"),
         (json!({"row": "a"}), "either a row or a column"),

@@ -2,7 +2,7 @@ use crate::{
     state::{cut, dollars, EffectState, State, Turn, PREVIEWED},
     types::*,
 };
-use crate::library::Extension;
+use crate::{library::Extension, system::HOME};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
@@ -125,7 +125,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             Some(v) if v.newer => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
             Some(_) => None,
         }).collect::<Vec<_>>(),
-        "open_view": open_view,
+        "open_view": open_view.unwrap_or(HOME),
         "open_app": app,
         "open_view_tree": tree.map(|t| match t.to_string().len() {
             0..=MAX_TREE => t,
@@ -161,7 +161,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
     if state.screens.len() > 1 {
         shown["screens"] = state.screens.iter()
             .map(|(n, s)| {
-                let mut one = json!({"screen": n, "open_view": s.open, "asked_here": *n == here});
+                let mut one = json!({"screen": n, "open_view": s.open.as_deref().unwrap_or(HOME), "asked_here": *n == here});
                 let layout = s.layout();
                 if layout.is_split() {
                     one["layout"] = json!(layout);

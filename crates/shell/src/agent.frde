@@ -3,7 +3,7 @@
 use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
-use fos_harness::{Chat, ChatItem, Did, State, THE_SYSTEM};
+use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, HISTORY, THE_SYSTEM};
 use fos_ui::{breaks, span, stops, unfocus, wrap, wrap_well, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
@@ -1280,7 +1280,7 @@ impl Agent {
         let mut views: Vec<_> = state.views.iter().collect();
         views.sort_by_key(|(_, v)| core::cmp::Reverse(v.touched));
         let views = views.into_iter().take(NAMED).map(|(name, _)| Page::View(name.clone()));
-        for p in core::iter::once(page.clone()).chain(views).chain([Page::Files, Page::History, Page::Help]) {
+        for p in core::iter::once(page.clone()).chain(views).chain([FILES, HISTORY, HELP].map(|n| Page::View(n.into()))) {
             if !pages.contains(&p) {
                 pages.push(p);
             }

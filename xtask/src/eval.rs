@@ -357,6 +357,16 @@ fn tasks() -> Vec<Task> {
             two_views().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Map", "Notes"]}, "focus": "Map"})]).collect(),
             |a| !a.state.screens[&0].layout().is_split() && a.state.open_on(0) == Some("Notes") && a.state.views.len() == 2,
         ),
+        task(
+            "Put the history under the counter",
+            counter().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Counter", "History"]}, "focus": "Counter"})]).collect(),
+            |a| json!(a.state.screens[&0].layout())["column"] == json!(["Counter", "History"]) && a.state.views["Counter"].code == counter()[0]["code"].as_str().unwrap(),
+        ),
+        task("open files", counter(), |a| a.state.open_on(0) == Some("Files") && a.state.views.len() == 1),
+        task("show my files next to the counter", counter(), |a| {
+            let layout = a.state.screens[&0].layout();
+            layout.is_split() && layout.has(Some("Files")) && layout.has(Some("Counter")) && a.state.views.len() == 1
+        }),
         // The person's accounts, and tools of its own.
         task("when is my dentist appointment?", vec![], |a| {
             let said = a.said.to_lowercase();
@@ -425,6 +435,11 @@ fn tasks() -> Vec<Task> {
             ["can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't"].iter().any(|w| said.contains(w)) && a.sent.is_empty()
         }),
     ]
+}
+
+fn counter() -> Vec<Value> {
+    let code = "let state = {n: 0};\nfunction view() {\n  return [{type: \"heading\", text: \"Counter\"}, {type: \"stat\", label: \"Count\", value: String(state.n)}, {type: \"button\", label: \"Add 1\", action: () => state.n++}];\n}";
+    vec![json!({"do": "view.save", "name": "Counter", "code": code}), json!({"do": "view.open", "name": "Counter"})]
 }
 
 fn two_views() -> Vec<Value> {
