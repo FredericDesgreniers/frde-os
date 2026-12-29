@@ -903,6 +903,14 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         sweep(&mut f);
         trace("after proofs", &f);
     }
+    for _ in 0..3 {
+        if !crate::loops::choose(&mut f) {
+            break;
+        }
+        trace("chosen", &f);
+        round(&mut f);
+        sweep(&mut f);
+    }
     trace("done", &f);
     chill(&mut f);
     f.compact();

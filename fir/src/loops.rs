@@ -547,3 +547,53 @@ pub fn hold(f: &mut Func) {
         }
     }
 }
+
+/// Where two ways meet again soon and only little is done on each, both are done, and then one result is taken.
+/// That takes less time than guessing wrongly which way it goes. Only for what is kept between two limits: a choice
+/// that can mostly be foreseen costs nothing, and waiting for both sides of it does.
+pub fn choose(f: &mut Func) -> bool {
+    let mut ins = vec![0u32; f.blocks.len()];
+    let order = f.order();
+    for b in &order {
+        f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
+    }
+    let mut more = false;
+    for b in order.into_iter().rev() {
+        let End::If(_, x, y) = &f.blocks[b as usize].end else { continue };
+        let (x, y) = (x.clone(), y.clone());
+        if x.b == y.b || f.blocks[b as usize].cold {
+            continue;
+        }
+        // What is done on the way, and where it leads with what.
+        let way = |f: &Func, t: &To| -> Option<(Vec<V>, To)> {
+            let n = &f.blocks[t.b as usize];
+            let End::Goto(to) = &n.end else { return None };
+            let cheap = |i: &V| !f.t(*i).is_float() && match f.op(*i) {
+                Op::Bin(b, ..) => !matches!(b, Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU),
+                Op::Conv(_, x) => !f.t(x).is_float(),
+                Op::Cmp(_, x, _) => !f.t(x).is_float(),
+                Op::Select(..) => true,
+                _ => false,
+            };
+            (ins[t.b as usize] == 1 && t.b != b && n.params.is_empty() && !n.cold && n.all.len() <= 2 && n.all.iter().all(cheap)).then(|| (n.all.clone(), to.clone()))
+        };
+        let (p, q) = (way(f, &x), way(f, &y));
+        let (all, u, w) = match (p, q) {
+            (Some((a, u)), Some((c, w))) if u.b == w.b => (a.into_iter().chain(c).collect::<Vec<V>>(), u, w),
+            (Some((a, u)), _) if u.b == y.b => (a, u, y),
+            (_, Some((c, w))) if w.b == x.b => (c, x, w),
+            _ => continue,
+        };
+        let differ: Vec<V> = u.args.iter().zip(&w.args).filter(|(a, b)| a != b).map(|(a, _)| *a).collect();
+        // A loop that is left or goes on stays one.
+        if all.len() > 2 || !all.iter().any(|i| matches!(f.op(*i), Op::Select(..))) || differ.is_empty() || differ.len() > 2 || differ.iter().any(|v| f.t(*v).is_float()) || u.b == b {
+            continue;
+        }
+        let n = &mut f.blocks[b as usize];
+        n.all.extend(all);
+        let End::If(c, ..) = n.end else { unreachable!() };
+        n.end = End::If(c, u, w);
+        more = true;
+    }
+    more
+}

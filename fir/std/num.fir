@@ -73,7 +73,7 @@ macro_rules! ints {
             pub const fn ilog10(self) -> u32 { assert!(self > 0); let (mut n, mut v) = (0, self); while v >= 10 { v /= 10; n += 1; } n }
             pub const fn checked_ilog2(self) -> Option<u32> { if self > 0 { Some(self.ilog2()) } else { None } }
             pub const fn checked_ilog10(self) -> Option<u32> { if self > 0 { Some(self.ilog10()) } else { None } }
-            pub const fn isqrt(self) -> $t { assert!(self >= 0); if self < 2 { return self } let mut x = (1 as $t) << (self.ilog2() / 2 + 1).min($bits - 2); loop { let y = (x + self / x) / 2; if y >= x { return x } x = y; } }
+            pub const fn isqrt(self) -> $t { assert!(self >= 0); if $bits <= 64 { return crate::num::root(self as u64) as $t } if self < 2 { return self } let mut x = (1 as $t) << (self.ilog2() / 2 + 1).min($bits - 2); loop { let y = (x + self / x) / 2; if y >= x { return x } x = y; } }
             #[inline] pub const fn abs_diff(self, o: $t) -> $u { if self < o { (o as $u).wrapping_sub(self as $u) } else { (self as $u).wrapping_sub(o as $u) } }
             pub const fn midpoint(self, o: $t) -> $t { (self & o) + ((self ^ o) >> 1) }
             #[inline] pub const fn min_value() -> $t { $t::MIN }
@@ -220,3 +220,9 @@ impl<T: fmt::Debug> fmt::Debug for NonZero<T> { fn fmt(&self, f: &mut fmt::Forma
 impl<T: fmt::Display> fmt::Display for NonZero<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.v.fmt(f) } }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FpCategory { Nan, Infinite, Zero, Subnormal, Normal }
+/// The processor finds the root of a fraction, which can be off by one for what doesn't fit in one exactly.
+pub(crate) const fn root(n: u64) -> u64 {
+    let r = unsafe { crate::intrinsics::sqrt64(n as f64) } as u64;
+    let r = if r > 0xffff_ffff { 0xffff_ffff } else { r };
+    if r.wrapping_mul(r) > n { r.wrapping_sub(1) } else { r }
+}
