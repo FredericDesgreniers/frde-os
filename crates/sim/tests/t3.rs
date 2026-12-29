@@ -1062,6 +1062,11 @@ impl Desk {
     }
     /// Press the first button that says this, with what is typed.
     fn press(&mut self, label: &str, form: Value) {
+        self.push(label, form);
+        self.pass(500);
+    }
+    /// The same, and T3 Code hasn't heard of it yet.
+    fn push(&mut self, label: &str, form: Value) {
         let mut all = fos_app::buttons(&self.tree());
         // The page itself comes before the list beside it.
         let beside = self.side().map_or(0, |s| fos_app::buttons(&s).len());
@@ -1069,7 +1074,6 @@ impl Desk {
         let (name, action) = all.iter().find(|(l, _)| l.contains(label)).unwrap_or_else(|| panic!("no {label} in {all:?}"));
         let n = action["n"].clone();
         self.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": n, "form": form}));
-        self.pass(500);
     }
     fn chat(&self) -> Vec<&str> {
         self.rt.state().chat.iter().map(|c| c.text.as_str()).collect()
@@ -1766,6 +1770,122 @@ fn other_ways_on() {
     assert!(!d.shows().contains("fork fork") && d.shows().contains("Fix the login page fork"), "{}", d.shows());
 }
 
+/// A question on the side goes to a chat of its own, that knows the conversation. It's listed
+/// with its thread and nowhere else, unless it needs the person, and leads back there.
+#[test]
+fn a_question_on_the_side() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.w.t3.begin(THREAD, "running");
+    d.pass(500);
+    let (sent, many) = (d.w.t3.messages.len(), d.w.t3.threads.len());
+    // Without a question, it asks for one, and nothing is made yet.
+    d.press("Send", json!({"text": "/side"}));
+    assert!(d.shows().contains("Ask something on the side") && d.w.t3.threads.len() == many, "{}", d.shows());
+    d.press("Cancel", json!({}));
+    // This one is a message like any other.
+    d.press("Send", json!({"text": "/sidebar is broken"}));
+    assert_eq!(d.w.t3.messages.last().unwrap(), &(THREAD.to_string(), "/sidebar is broken".to_string()));
+    d.press("Send", json!({"text": "/btw /btw what is\na token?"}));
+    d.pass(1000);
+    let fork = d.w.t3.done.iter().find(|c| c["type"] == "thread.fork").unwrap().clone();
+    assert_eq!((&fork["sideChat"], &fork["sourcePoint"]), (&json!(true), &json!({"type": "latest_stable"})));
+    let side = fork["targetThreadId"].as_str().unwrap().to_string();
+    assert_eq!(d.w.t3.messages[sent + 1..], [(side.clone(), "what is\na token?".to_string())]);
+    assert_eq!(d.w.t3.done.last().unwrap()["titleSeed"], "what is");
+    assert_eq!(d.state()["on"]["id"], side.as_str());
+    assert!(d.shows().contains("Side chat of") && d.state()["drafts"] == json!({}), "{}", d.shows());
+
+    // From its thread one gets there and back, and the list has only the thread.
+    d.press("Back to its thread", json!({}));
+    assert_eq!(d.state()["on"]["id"], THREAD);
+    d.w.t3.item(&side, json!({"type": "assistant_message", "text": "A sign that you signed in.", "streaming": false}));
+    d.w.t3.end(&side, "completed");
+    d.pass(500);
+    assert!(d.shows().contains("1 side chat, 1 new"), "{}", d.shows());
+    d.press("1 side chat", json!({}));
+    assert!(d.shows().contains(&format!("open {side}")), "{}", d.shows());
+    d.press("All threads", json!({}));
+    assert!(!d.shows().contains(&side), "{}", d.shows());
+    // Unless it needs the person.
+    d.w.t3.begin(&side, "running");
+    d.w.t3.asks(&side, false);
+    d.pass(500);
+    assert!(d.shows().contains("For you") && d.shows().contains("A side chat needs your approval"), "{}", d.shows());
+
+    // One can't have others, and whoever tries gets their words back.
+    d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
+    d.pass(500);
+    d.press("Allow", json!({}));
+    let file = |d: &mut Desk, name: &str| {
+        d.w.bridge.offer(d.w.now, name, "image/png", 5000).unwrap();
+        d.pass(500);
+    };
+    file(&mut d, "red.png");
+    d.press("Send", json!({"text": "/side and why?"}));
+    assert!(d.shows().contains("A side chat cannot start another side chat."), "{}", d.shows());
+    // What is being written meanwhile stays, too.
+    d.press("Leave it", json!({"text": "something else"}));
+    assert!(d.shows().contains("\"value\":\"and why?\"") && d.state()["drafts"][&*side] == "something else", "{}", d.shows());
+    // Its file is with it, and with nothing else.
+    assert!(d.shows().contains("With red.png") && !d.shows().contains("Take off red.png"), "{}", d.shows());
+    d.press("Ask", json!({"aside": "and why?", "text": ""}));
+    d.press("Leave it", json!({}));
+    assert!(d.shows().contains("With red.png"), "{}", d.shows());
+    // Another question doesn't take its place.
+    d.press("Send", json!({"text": "/side or not?"}));
+    d.press("Leave it", json!({}));
+    assert!(d.shows().contains("\"value\":\"and why?\\nor not?\"") && d.shows().contains("With red.png"), "{}", d.shows());
+    d.press("Cancel", json!({"text": ""}));
+    d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": THREAD}}));
+    d.pass(500);
+
+    // The page goes with the press, so that no half-typed message ends up in the other chat.
+    // A file of that message stays too.
+    file(&mut d, "blue.png");
+    let messages = d.w.t3.messages.len();
+    d.press("More", json!({}));
+    d.press("Side chat", json!({"text": "the next thing"}));
+    d.push("Ask", json!({"aside": "how so?", "text": "the next thing"}));
+    assert!(d.shows().contains("Starting a side chat") && d.shows().contains("how so?") && !d.shows().contains("\"type\":\"input\""), "{}", d.shows());
+    // Whoever doesn't wait stays where they went.
+    d.push("Back to its thread", json!({}));
+    d.pass(1000);
+    assert_eq!((&d.state()["on"]["id"], &d.state()["drafts"][THREAD]), (&json!(THREAD), &json!("the next thing")));
+    assert_eq!(d.w.t3.messages[messages..].iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["how so?"]);
+    assert_eq!(d.w.t3.done.last().unwrap()["attachments"], json!([]));
+    assert!(d.shows().contains("Take off blue.png"), "{}", d.shows());
+    d.press("More", json!({}));
+    d.press("Delete", json!({}));
+    assert!(d.shows().contains("Any side chats of it go too."), "{}", d.shows());
+    d.press("Cancel", json!({}));
+    d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
+    d.pass(500);
+
+    // The system's agent can ask on the side too, and it stays where the person is.
+    let ask = json!({"do": "app.run", "name": "Threads", "action": "change", "with": {"id": THREAD, "do": "side", "text": "is it safe?"}});
+    d.tell(ask);
+    d.pass(1000);
+    assert_eq!(d.w.t3.messages.last().unwrap().1, "is it safe?");
+    assert_eq!(d.state()["on"]["id"], side.as_str());
+
+    // After it's deleted, its thread is there again.
+    d.press("More", json!({}));
+    assert!(!d.shows().contains("\"Settle\""), "{}", d.shows());
+    d.press("Delete", json!({}));
+    d.press("Delete it", json!({}));
+    d.pass(500);
+    assert!(!d.w.t3.threads.contains_key(&side) && d.state()["on"]["id"] == THREAD, "{}", d.shows());
+    // The others go from there.
+    for (left, title) in [(2, "is it safe?"), (1, "how so?")] {
+        d.press(&format!("{left} side chat"), json!({}));
+        d.press(&format!("Delete {title}"), json!({}));
+        d.press("Delete it", json!({}));
+        d.pass(500);
+    }
+    assert!(d.w.t3.threads.len() == many && !d.shows().contains(" side chat"), "{}", d.shows());
+}
+
 /// Whoever refuses can say what to do instead, in the same breath.
 #[test]
 fn a_refusal_with_advice() {
@@ -2147,6 +2267,20 @@ fn the_list_says_what_it_leaves_out() {
     d.pass(3000);
     let told = d.seen.last().unwrap().to_string().replace('\\', "");
     assert!(told.contains("\"older\":{\"open\":21,\"settled\":46}"), "{told}");
+
+    // Side chats take nobody's place. The newest come along, and any that needs the person.
+    let sides = |d: &Desk| d.state()["threads"].as_object().unwrap().values().filter(|t| t["side"] == THREAD).count();
+    for n in 0..25 {
+        let id = format!("e{n:03}0000-0000-4000-8000-000000000001");
+        d.w.t3.add(&id, &format!("Aside {n}"));
+        d.w.t3.threads.get_mut(&id).unwrap().side = Some(THREAD.into());
+        d.w.t3.begin(&id, "running");
+        if n == 0 { d.w.t3.asks(&id, false) } else { d.w.t3.end(&id, "completed") }
+        d.pass(100);
+    }
+    d.pass(500);
+    assert_eq!((sides(&d), &d.state()["older"]), (20, &json!({"open": 21, "settled": 46})));
+    assert!(d.state()["threads"]["e0000000-0000-4000-8000-000000000001"].is_object(), "the oldest one needs the person");
 
     // An app that was open before it was updated knows no such number, and learns it with the next news.
     d.tell(json!({"do": "app.set", "name": "Threads", "values": {"state.older": null}}));

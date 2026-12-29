@@ -11,7 +11,10 @@ const H: i32 = 800;
 const STATUS: Status = Status { durable: true, saying: None, asks: false };
 
 fn runtime() -> Runtime<SimDisk> {
-    let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
+    runtime_on(1024)
+}
+fn runtime_on(blocks: u64) -> Runtime<SimDisk> {
+    let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
     let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     rt
@@ -203,7 +206,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
     let (mut w, mut h) = (W, H);
     for seed in seeds {
         let mut rng = Rng::new(seed);
-        let mut rt = runtime();
+        // With room for the largest extension, and for what happens beside it.
+        let mut rt = runtime_on(2048);
         let mut now = 1000;
         // The model seldom gets to install one, so some runs start with it on screen.
         if let Some(e) = fos_sim::EXTENSIONS.get(rng.below(6) as usize) {

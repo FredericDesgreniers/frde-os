@@ -5,8 +5,7 @@
 **One computer, for you and your agent.**
 
 frde_os is an operating system written from scratch, including the kernel. You
-and an LLM agent use it at the same time, with the same files, the same apps and the same
-undo history. It comes with very few apps, because the agent writes them when you ask.
+and an LLM agent use it at the same time, both interacting within the same harness.
 
 [Try it in your browser](https://frde.me/os).
 

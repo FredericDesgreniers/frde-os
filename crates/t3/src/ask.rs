@@ -241,6 +241,10 @@ impl Bridge {
                     how @ ("auto" | "steer" | "restart") => v["deliveryIntent"] = json!(how),
                     _ => return no(400, "`how` is auto, queue, steer or restart"),
                 }
+                // The first words of a side chat give it its name.
+                if body["names"] == true {
+                    v["titleSeed"] = json!(clip(text(&v["text"]).trim().lines().next().filter(|l| !l.is_empty()).unwrap_or("Side chat"), 80));
+                }
                 v
             }
             "stop" => match running {
@@ -280,13 +284,19 @@ impl Bridge {
             }
             "delete" => json!({"type": "thread.delete"}),
             "retitle" => json!({"type": "thread.metadata.update", "regenerateTitle": true}),
-            "fork" => {
-                let run = item()?.run.clone().ok_or((400, "that isn't an answer".to_string()))?;
-                let (new, title) = (uuid(&command), self.open.get(*thread).map_or("", |o| text(&o.thread["title"])));
-                let payload = json!({
+            "fork" | "side" => {
+                let new = uuid(&command);
+                let mut payload = json!({
                     "type": "thread.fork", "commandId": command, "createdBy": "user", "creationSource": "web", "sourceThreadId": thread, "targetThreadId": new,
-                    "sourcePoint": {"type": "run", "runId": run}, "title": format!("{} fork", clip(title, 190)).trim(),
                 });
+                if *what == "side" {
+                    // It knows what was said so far, also while the thread works.
+                    (payload["sourcePoint"], payload["sideChat"], payload["title"]) = (json!({"type": "latest_stable"}), json!(true), json!("Side chat"));
+                } else {
+                    let run = item()?.run.clone().ok_or((400, "that isn't an answer".to_string()))?;
+                    let title = self.open.get(*thread).map_or("", |o| text(&o.thread["title"]));
+                    (payload["sourcePoint"], payload["title"]) = (json!({"type": "run", "runId": run}), json!(format!("{} fork", clip(title, 190)).trim()));
+                }
                 self.found.insert(new.clone(), machine);
                 return Ok(self.wait(now, machine, "orchestration.dispatchCommand", payload, Reading::Done(json!({"thread": new}))));
             }

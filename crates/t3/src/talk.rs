@@ -544,7 +544,7 @@ impl Open {
         let past: Map = ended.into_iter().map(|(turn, v)| (turn.to_string(), v)).collect();
         let head = json!({
             "past": past, "with": rows::called(config, &rows::model(&t["modelSelection"])),
-            "title": clip(text(&t["title"]), 200), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
+            "title": clip(text(&t["title"]), 200), "side": rows::beside(&t["lineage"]), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
             "access": word(&t["runtimeMode"]), "plan": t["interactionMode"] == "plan", "branch": t["branch"].as_str().map(|s| clip(s, 400)), "folder": t["worktreePath"].as_str().map(|s| clip(s, 400)),
             "settled": t["settledOverride"] == "settled", "pinned": !t["pinnedAt"].is_null(),
             "run": run, "stopped": self.stopped().0.is_some(), "held": self.stopped().1, "last": last.map(|r| word(&r["status"])), "turns": turns,
