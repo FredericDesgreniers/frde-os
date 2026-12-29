@@ -30,27 +30,25 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a program does, as one name: without the information for debuggers. That also says in
-/// which folder it was built, so it's never the same in two checkouts.
-pub fn code(program: &Path) -> String {
+/// The hash of this whole program, and one of only what it does: without the information for
+/// debuggers. That also says in which folder it was built, so it's never the same in two checkouts.
+pub fn built(program: &Path) -> (String, String) {
     static N: AtomicUsize = AtomicUsize::new(0);
     let to = std::env::temp_dir().join(format!("fos-code-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+    // A copy, because someone can build another one meanwhile. And `/proc/self` is someone else to `objcopy`.
+    fs::copy(program, &to).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
+    let whole = hash(&[&to]);
     // The build id is a hash of everything, also of what is left out here.
-    let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).args([program, &to]).output();
+    let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).arg(&to).output();
     // What isn't a program has only itself.
-    let name = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { hash(&[program]) };
-    let _ = fs::remove_file(&to);
-    name
+    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { whole.clone() };
+    fs::remove_file(&to).unwrap();
+    (whole, code)
 }
 
-/// The hash of this whole program, and its `code`, both of the same build.
-pub fn built(program: &Path) -> (String, String) {
-    loop {
-        let (before, code) = (hash(&[program]), code(program));
-        if hash(&[program]) == before {
-            return (before, code);
-        }
-    }
+/// What this program does. It's still itself when someone has built another one in its place.
+pub fn ours() -> String {
+    built("/proc/self/exe".as_ref()).1
 }
 
 /// What passed, each with the hash of all that decides whether it does.
@@ -238,8 +236,10 @@ mod tests {
         let same = build("two/deeper", "fn main() { println!(\"{}\", 1) }");
         let other = build("three", "fn main() { println!(\"{}\", 2) }");
         assert_ne!(hash(&[&one]), hash(&[&same]), "then this test shows nothing");
+        let code = |program: &Path| built(program).1;
         assert_eq!(code(&one), code(&same));
         assert_ne!(code(&one), code(&other));
+        assert_eq!(ours(), code(&std::env::current_exe().unwrap()), "and not of whoever looks at it");
         // Something else than a program is compared as it is.
         assert_ne!(code(&dir.join("one/a.rs")), code(&dir.join("three/a.rs")));
         fs::remove_dir_all(&dir).unwrap();

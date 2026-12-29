@@ -20,11 +20,11 @@ pub const TARGET: &str = "x86_64-unknown-uefi";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 
-/// Found when it runs and not built in, so that this program is the same in every checkout,
+/// The checkout that we're in, or else the one that has this program. Found when it runs and not built in, so that this program is the same in every checkout,
 /// and what passed in one counts in the others.
 pub fn root() -> PathBuf {
     let has = |from: std::io::Result<PathBuf>| from.ok()?.ancestors().find(|d| d.join("layers.toml").is_file()).map(PathBuf::from);
-    has(std::env::current_exe()).or_else(|| has(std::env::current_dir())).expect("run this in a checkout of frde_os")
+    has(std::env::current_dir()).or_else(|| has(std::env::current_exe())).expect("run this in a checkout of frde_os")
 }
 
 /// The kernel, with the extensions in this list, or else those that everyone gets.

@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, migrate::Image, passed::{code, each, hash_with, turn, Passed}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -54,7 +54,7 @@ pub fn run(only: &[String], landing: bool) {
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    let hash = hash_with(&[&efi], &code("/proc/self/exe".as_ref()));
+    let hash = hash_with(&[&efi], &ours());
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
         some => some.iter().any(|o| name.starts_with(o.as_str())),

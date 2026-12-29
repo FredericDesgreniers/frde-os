@@ -161,16 +161,23 @@ fn looks_outside(code: &str) -> bool {
 /// Whether this program encrypts, for which both sides choose new keys in every run. The
 /// names of its functions say so: what it never calls isn't in it.
 fn encrypts(program: &[u8]) -> bool {
-    let has = |name: &str| program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes());
     // Every program has the first one, unless the names were left out. Then nobody knows.
-    !has("4main") || ["7fos_net3tls", "7fos_net7quantum", "6rustls6client"].iter().any(|name| has(name))
+    !names(program, "4main") || ENCRYPTION.iter().any(|name| names(program, name))
+}
+const ENCRYPTION: [&str; 3] = ["7fos_net3tls", "7fos_net7quantum", "6rustls6client"];
+
+fn names(program: &[u8], name: &str) -> bool {
+    program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
 }
 
-/// Tests that surely encrypt. If that can't be seen in them, it can't be in others either.
+/// Tests that surely encrypt. If one of the names isn't in them, it wouldn't be found in others either.
 fn unseen(programs: &[Program]) -> Vec<String> {
     let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.rs"));
-    let seen = |file: &String| programs.iter().any(|p| p.file == *file && encrypts(&fs::read(&p.path).unwrap()));
-    known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but `encrypts` in check.rs doesn't see it. Correct the names there.")).collect()
+    let seen = |file: &String| programs.iter().any(|p| p.file == *file && {
+        let program = fs::read(&p.path).unwrap();
+        ENCRYPTION.iter().all(|name| names(&program, name))
+    });
+    known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there.")).collect()
 }
 
 fn code(folder: &Path) -> String {
