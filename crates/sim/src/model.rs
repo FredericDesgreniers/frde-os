@@ -453,7 +453,16 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
         }
         0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
-        3 => match rng.below(4) {
+        3 => match rng.below(5) {
+            4 => {
+                // One bad address spoils the whole page, so there are few.
+                let bad = (rng.below(20) == 0).then(|| *rng.pick(&["", "http://a.test/x", "https://a b", "file:///x"]));
+                let mut p = json!({"type": "picture", "src": bad.map_or_else(|| format!("https://a.test/{}", rng.below(9)), String::from), "label": w(rng)});
+                if rng.below(2) == 0 {
+                    p["action"] = json!({"do": "timer.set", "secs": 5, "label": "x"});
+                }
+                p
+            }
             2 => map(rng, w),
             0 => json!({"type": "icon", "name": (*rng.pick(&["check", "sun"])), "size": rng.below(200), "spin": rng.below(2) == 0}),
             1 => json!({"type": "input", "name": "c", "label": w(rng), "value": w(rng), "lines": rng.below(5), "send": rng.below(2) == 0, "focus": rng.below(3) == 0}),

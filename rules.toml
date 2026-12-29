@@ -1926,8 +1926,8 @@ test = "crates/picture/tests/files.rs enormous_ones_are_refused"
 [[rule]]
 rule = "No more is kept of a picture than a screen can show"
 file = "crates/picture/src/lib.rs"
-code = "while w as i64 * h as i64 > MOST_KEPT"
-without = "while false"
+code = "w as i64 * h as i64 > MOST_KEPT"
+without = "false"
 test = "crates/sim/tests/worst.rs pictures_only_take_so_much_memory"
 
 [[rule]]

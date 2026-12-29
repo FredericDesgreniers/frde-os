@@ -451,5 +451,5 @@ fn pictures_only_take_so_much_memory() {
         }
     }
     let most = (MACHINE.peak.load(Relaxed) - before) >> 20;
-    assert!(most < 200, "{most} MB");
+    assert!(most < 194, "{most} MB");
 }
