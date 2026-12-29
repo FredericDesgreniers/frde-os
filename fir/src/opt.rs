@@ -738,7 +738,8 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         trace("a round", &f);
         sweep(&mut f);
         trace("swept", &f);
-        if !more {
+        // An address that went through something else on the stack is known to be one now.
+        if !(crate::promote::promote(&mut f) | more) {
             break;
         }
     }

@@ -115,9 +115,10 @@ fn range(f: &Func, s: usize, o: i64, n: u32) -> Option<u32> {
     (o >= 0 && o + n as i64 <= f.slots[s].size as i64).then_some(o as u32)
 }
 
-pub fn promote(f: &mut Func) {
+/// Whether anything was.
+pub fn promote(f: &mut Func) -> bool {
     if f.slots.is_empty() {
-        return;
+        return false;
     }
     let order = f.order();
     let mut uses: Vec<Uses> = vec![Uses::default(); f.slots.len()];
@@ -335,8 +336,8 @@ pub fn promote(f: &mut Func) {
         }
     }
     let vars = count as usize;
-    if uses.iter().all(|u| u.escapes) {
-        return;
+    if vars == 0 {
+        return false;
     }
     // A block that nothing leads to doesn't count.
     let mut there = vec![false; f.blocks.len()];
@@ -367,6 +368,7 @@ pub fn promote(f: &mut Func) {
             s.seal(b as B);
         }
     }
+    true
 }
 fn put(s: &mut Ssa, new: &mut Vec<V>, mut op: Op, t: T) -> V {
     if let Some(v) = s.f.simple(&mut op, t) {
