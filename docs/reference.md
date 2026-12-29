@@ -175,7 +175,7 @@ wait, and say so. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. What `check` builds and runs goes behind everything else on the computer, except
 for the tests of the rules, which have a time limit. Three test programs run at a time, and
-those that measure time run alone after them.
+those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
 ## Layers
 

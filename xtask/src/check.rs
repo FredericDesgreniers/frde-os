@@ -220,6 +220,12 @@ fn measures_time(file: &str) -> bool {
     ["mod cost", "worked()", "Instant::now", "elapsed()", "schedstat"].iter().any(|word| own.contains(word))
 }
 
+/// The cores for those, where a processor has fast and slow ones: the same work takes a slow
+/// one up to twice the time, and which one it gets is luck.
+fn fast_cores() -> Option<String> {
+    Some(fs::read_to_string("/sys/devices/cpu_core/cpus").ok()?.trim().into())
+}
+
 /// They start first, so that none of them is left to run alone at the end. Of those that need
 /// much memory, only two start together. If this is out of date, it only takes longer.
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
@@ -241,7 +247,15 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
         }
         // Also when someone stops us, an earlier pass says nothing any more.
         passed.remove(&name, code);
-        let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
+        let mut run = match fast_cores().filter(|_| measures_time(&p.file)) {
+            Some(cores) => {
+                let mut run = nice("taskset");
+                run.args(["-c", &cores, &p.path]);
+                run
+            }
+            None => nice(&p.path),
+        };
+        let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
             return Some(false);
