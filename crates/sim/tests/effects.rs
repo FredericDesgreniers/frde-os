@@ -426,3 +426,61 @@ fn replay() {
         chaos(seed.parse().unwrap(), &mut BTreeMap::new());
     }
 }
+
+/// Answer the one question about versions, and return what it says we have seen.
+fn say_versions(net: &mut Post, c: &mut Carrier, now: u64, status: u16, body: &[u8]) -> String {
+    c.ask_versions(net, now);
+    let [(id, to, r)] = &std::mem::take(&mut net.asked)[..] else { panic!("one question") };
+    assert!(*to == To::Service && *id >= STREETS && r.only_here && r.url == format!("{SERVICES}/versions"), "{r:?}");
+    net.came.push((*id, Ok(Response { status, headers: vec![], body: body.into(), truncated: false })));
+    c.finished(net, now);
+    let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
+    asked["seen"].as_str().unwrap().into()
+}
+
+/// The computer that runs us tells which versions there are, once for each change.
+#[test]
+fn hearing_of_versions() {
+    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let one = r#"{"now":{"name":"one"}}"#;
+    assert_eq!(say_versions(&mut net, &mut c, 0, 200, one.as_bytes()), "");
+    assert_eq!(c.versions().flatten().unwrap().now.name, "one");
+    assert!(c.versions().is_none());
+    // Not all the time, also if it always answers at once.
+    c.ask_versions(&mut net, 500);
+    assert!(net.asked.is_empty());
+    assert_eq!(say_versions(&mut net, &mut c, 1000, 204, b""), one);
+    assert!(c.versions().is_none());
+    // What makes no sense says nothing, and doesn't count as seen.
+    let long = format!(r#"{{"now":{{"name":"{}"}}}}"#, "x".repeat(70_000));
+    for (n, (status, bad)) in [(200, "junk"), (200, "{}"), (200, r#"{"now":{"name":7}}"#), (200, &long), (500, "no")].into_iter().enumerate() {
+        assert_eq!(say_versions(&mut net, &mut c, 100_000 * (n as u64 + 1), status, bad.as_bytes()), one, "{status}");
+        assert!(c.versions().is_none(), "{status}");
+    }
+    say_versions(&mut net, &mut c, 900_000, 404, b"");
+    assert_eq!(c.versions(), Some(None));
+    c.ask_versions(&mut net, 900_000_000);
+    assert!(net.asked.is_empty(), "nobody there knows");
+}
+
+/// It can't fill the storage or the screen, nor ask for anything in our name.
+#[test]
+fn hostile_versions() {
+    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rng = Rng::new(7);
+    let text = |rng: &mut Rng| {
+        let bits = ["two\nlines", "\u{1b}[2J", "\u{202e}", "🙂", "\0", "word ", "\"\\", "{{x}}"];
+        (0..rng.below(2000)).map(|_| *rng.pick(&bits)).collect::<String>()
+    };
+    let releases = |rng: &mut Rng| Release { name: text(rng), news: (0..rng.below(60)).map(|_| text(rng)).collect(), more: rng.next() };
+    for n in 0..200 {
+        let (now, ready) = (releases(&mut rng), Some(releases(&mut rng)).filter(|_| n % 3 > 0));
+        let last = (n % 5 == 0).then(|| Attempt { at: n, failed: Some("\n".repeat(5000) + &"x".repeat(5000)) });
+        rt.versions(WALL + n, Some(Versions { now, ready, last })).unwrap();
+        let s = rt.state();
+        assert!(fos_json::to_string(&s.versions).len() < 40_000);
+        assert_eq!(s.chat.len(), (n > 0) as usize, "it only has one line in the conversation");
+        assert!(s.chat.iter().all(|c| c.text.len() < 3000 && !c.text.contains(['\n', '\0', '\u{1b}'])), "{:?}", s.chat);
+        assert!(s.effects.is_empty() && s.turns.is_empty() && !s.updating);
+    }
+}

@@ -216,6 +216,10 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             for (id, result) in n.finished(cpu::uptime()) {
                 must(rt.effect_done(now, id, result));
             }
+            // Without an address, it could only fail.
+            if let Some(v) = n.address().and_then(|_| n.versions(cpu::uptime())) {
+                must(rt.versions(now, v));
+            }
             n.keep(cpu::uptime(), |id| rt.state().awaited(id));
         }
         if let Some((wire, door)) = &mut wire {

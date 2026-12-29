@@ -82,6 +82,10 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::BudgetChanged { millionths } => format!("Let each request cost up to {}", crate::state::dollars(*millionths)),
         Body::NetworkChanged { address: Some(_) } => "Connected".into(),
         Body::NetworkChanged { address: None } => "Lost the network".into(),
+        Body::VersionsChanged { versions: Some(v) } => match &v.ready {
+            Some(_) => "An update was ready".into(),
+            None => format!("Ran version {}", v.now.name),
+        },
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),
         Body::EffectFinished { result, of, .. } => match result {
             EffectResult::Failed(_) if !of.is_empty() => "Didn't go through".into(),

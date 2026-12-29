@@ -131,6 +131,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             0..=MAX_TREE => t,
             n => alloc::format!("({n} bytes, view.read shows them)").into(),
         }),
+        "version": state.versions.as_ref().map(|v| json!({"now": v.now, "ready": v.ready, "updating": state.updating})),
         "theme": state.theme,
         "tour": state.tour.map(|t| t.says(state, open_view).0),
         "online": state.network.is_some(),

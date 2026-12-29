@@ -1357,6 +1357,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let already = s.effects.values().any(|e| matches!(e.kind, EffectKind::Power { .. }));
                 need(!already, "already shutting down")
             }
+            Command::Update => need(s.versions.is_some(), "this system can't update itself here: whoever runs the computer that it's on does that"),
             Command::Resolve { id, .. } => need(
                 s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown),
                 "there's nothing to settle",
@@ -1651,6 +1652,13 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
+            Command::Update => {
+                let from = self.state.versions.as_ref().map_or(String::new(), |v| v.now.name.clone());
+                // One is enough, and asking twice does no harm.
+                if !self.state.effects.values().any(|e| matches!(e.kind, EffectKind::Update { .. })) {
+                    self.request(by, EffectKind::Update { from });
+                }
+            }
             Command::Web(w) => {
                 let kind = EffectKind::Web(w.clone());
                 // Whoever watches something else now has no use for what it watched before.
@@ -1699,7 +1707,7 @@ impl<D: BlockDevice> Runtime<D> {
         // Where it goes may be from a file that was read, and what comes back says that too.
         let of = match effect {
             EffectKind::Web(_) | EffectKind::Send { .. } => self.quotes(false),
-            EffectKind::Model { .. } | EffectKind::Power { .. } => vec![],
+            EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } => vec![],
         };
         self.emit(by, Body::EffectRequested { id, effect, turn, of });
     }
@@ -1986,6 +1994,17 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(())
     }
 
+    /// The computer that runs this one said which versions of the system there are, or that it doesn't know of any.
+    pub fn versions(&mut self, now: u64, versions: Option<Versions>) -> Result<(), Fatal> {
+        let versions = versions.map(Versions::tidy);
+        if self.state.versions != versions {
+            self.tick(now);
+            self.emit(&Actor::System, Body::VersionsChanged { versions });
+            self.commit()?;
+        }
+        Ok(())
+    }
+
     /// Someone looks at the machine from this screen, or no longer does. False if there are too many.
     pub fn screen(&mut self, now: u64, screen: u64, there: bool) -> Result<bool, Fatal> {
         let screens = &self.state.screens;
@@ -2064,7 +2083,7 @@ impl<D: BlockDevice> Runtime<D> {
                 continue;
             }
             // The agent never waits for what others get from the web.
-            let place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. });
+            let place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. });
             if due && place && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
                 free = free.saturating_sub(1);

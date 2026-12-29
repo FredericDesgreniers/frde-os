@@ -33,6 +33,8 @@ pub const MAX_ATTEMPTS: u32 = 5;
 pub const EFFECT_TIMEOUT_MS: u64 = 120_000;
 /// Addresses of the person's threads in T3 Code. Our services know them, and no website is behind them.
 pub const T3: &str = "t3://";
+/// In the conversation, whose news it is when that is about the system itself. No app can be called this.
+pub const THE_SYSTEM: &str = "";
 /// How long a request that watches waits before it leaves, so that news comes at most this often.
 pub const WATCH_GAP_MS: u64 = 250;
 /// Bytes of results that a request keeps, to show and to read again. The oldest are shortened first.
@@ -309,6 +311,9 @@ pub enum Command {
     Web(Web),
     #[json(rename = "power")]
     Power { reboot: bool },
+    /// Move to the newest version of the system. Which one that is, isn't ours to say.
+    #[json(rename = "system.update")]
+    Update,
     /// Settle an effect whose outcome was lost in a crash.
     #[json(rename = "effect.resolve")]
     Resolve { id: u64, again: bool },
@@ -442,6 +447,7 @@ impl Command {
             Web(w) => w.describe(),
             Power { reboot: true } => "Restart the computer".into(),
             Power { reboot: false } => "Shut the computer down".into(),
+            Update => "Update the system".into(),
             AccountSkip { account } => format!("Go on without {account}"),
             Resolve { id, again } => format!("{} effect {id}", if *again { "Repeat" } else { "Drop" }),
         }
@@ -482,12 +488,15 @@ pub enum EffectKind {
     /// Like `Send`, unless it only asks for something.
     Web(Web),
     Power { reboot: bool },
+    /// Ask the computer that runs this one for a newer version than `from`. Once that is there, it
+    /// ignores this, so it's harmless to repeat.
+    Update { from: String },
 }
 
 impl EffectKind {
     pub fn repeatable(&self) -> bool {
         match self {
-            EffectKind::Model { .. } => true,
+            EffectKind::Model { .. } | EffectKind::Update { .. } => true,
             EffectKind::Web(w) => w.repeatable(),
             _ => false,
         }
@@ -498,6 +507,73 @@ impl EffectKind {
     }
     pub fn needs_network(&self) -> bool {
         !matches!(self, EffectKind::Power { .. })
+    }
+}
+
+/// What the computer that runs this one says about versions of the system. It gets, tests and
+/// installs them, and we only say when.
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Versions {
+    /// The one that runs here, and what came with it.
+    pub now: Release,
+    /// A newer one that passed its tests.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<Release>,
+    /// How it ended when it last tried to update, or was asked to.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Attempt>,
+}
+
+/// One version of the system.
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Release {
+    /// No other has the same.
+    pub name: String,
+    /// What is new in it, the latest first.
+    #[json(default)]
+    pub news: Vec<String>,
+    /// How many more things are.
+    #[json(default, skip_serializing_if = "is_zero")]
+    pub more: u64,
+}
+
+/// An update that changed nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Attempt {
+    /// Tells it from others, such as when it was.
+    pub at: u64,
+    /// What went wrong. Without it, there was nothing newer.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+impl Versions {
+    /// The same, with no more than we keep and show.
+    pub(crate) fn tidy(self) -> Versions {
+        let line = |s: String, most| crate::state::kept(&s.split_whitespace().collect::<Vec<_>>().join(" "), most);
+        let release = |r: Release| {
+            let more = r.more.saturating_add(r.news.len().saturating_sub(MAX_NEWS) as u64);
+            Release { name: line(r.name, 80), news: r.news.into_iter().take(MAX_NEWS).map(|n| line(n, 200)).collect(), more }
+        };
+        let last = self.last.map(|a| Attempt { at: a.at, failed: a.failed.map(|why| line(why, 300)) });
+        Versions { now: release(self.now), ready: self.ready.map(release), last }
+    }
+}
+
+/// How much of what is new in a version is kept.
+const MAX_NEWS: usize = 20;
+
+impl Release {
+    /// What people hear once this one runs.
+    pub(crate) fn arrived(&self) -> String {
+        let shown = self.news.len().min(3);
+        let rest = self.more.saturating_add((self.news.len() - shown) as u64);
+        let news = self.news[..shown].join("; ");
+        match (shown, rest) {
+            (0, _) => "The system was updated.".into(),
+            (_, 0) => format!("The system was updated. New: {news}."),
+            _ => format!("The system was updated. New: {news}; and {rest} more."),
+        }
     }
 }
 
@@ -635,6 +711,8 @@ pub enum Body {
     Tour { on: bool },
     /// We got an address on the network, or lost it.
     NetworkChanged { address: Option<String> },
+    /// The computer that runs this one said something else about versions of the system, or no longer does.
+    VersionsChanged { versions: Option<Versions> },
     /// The command may have been malformed, so it is kept as raw data.
     CommandRejected { command: Value, reason: String },
     EffectRequested {

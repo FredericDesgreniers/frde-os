@@ -1,6 +1,6 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless]   boot it
+//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless]   boot it
 //!   cargo xtask connect google [file]        let the system read your calendar and mail
 //!   cargo xtask connect t3 [link]            pair with T3 Code on one of your computers
 //!   cargo xtask eval [model...]              score real models on everyday requests
@@ -15,7 +15,7 @@
 //!   cargo xtask publish                      put main on the website, if landing couldn't
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
-//! and what the machine asks of the outside: the model, signing in, the files of pictures, and the connections to T3 Code with their keys.
+//! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
 //! Never: holds behaviour of the system itself.
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
 //! Distrusts: whoever connects to the viewer, what the machine asks, and what the servers it talks to answer.
@@ -37,6 +37,7 @@ mod pictures;
 mod relay;
 mod site;
 mod t3;
+mod updates;
 mod viewer;
 mod vm;
 mod web;
@@ -74,7 +75,9 @@ fn main() {
                 })
             });
             let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::Any };
-            run(name, edition, model, has("--fresh"), screen)
+            // Where something else says which versions there are, and hears when to install one.
+            let updates = args.iter().find_map(|a| a.strip_prefix("--updates="));
+            run(name, edition, model, updates, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
@@ -89,7 +92,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
             std::process::exit(2);
         }
     }
@@ -103,7 +106,7 @@ enum Screen {
     Nowhere,
 }
 
-fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, screen: Screen) {
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, updates: Option<&str>, fresh: bool, screen: Screen) {
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
         std::process::exit(2);
@@ -141,6 +144,9 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, fresh: bool, scre
         let _ = m.outside.google.set(google);
     }
     m.outside.t3.paired_in(t3::file());
+    if let Some(folder) = updates {
+        m.outside.updates.are_in(folder.into());
+    }
     m.share_memory = port.is_some();
     // Before the machine is on, because building can take a while.
     let page = port.map(|_| land::or_stop(site::linked()));

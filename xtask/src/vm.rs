@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, model::Model, passed::hash_with, t3::T3, web};
+use crate::{connect::Google, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -86,6 +86,8 @@ pub struct Outside {
     pub google: Arc<OnceLock<Google>>,
     /// Their T3 Code, if it's paired.
     pub t3: Arc<T3>,
+    /// Whoever updates the machine, if someone does.
+    pub updates: Arc<Updates>,
 }
 
 /// QEMU's control connection.
@@ -528,6 +530,14 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
         "/t3" => {
             let (status, text) = outside.t3.answer(&v);
             web::answer(&s, &format!("{status} -"), "text/plain", text.as_bytes());
+        }
+        "/versions" => {
+            let (status, text) = outside.updates.versions(v["seen"].as_str().unwrap_or(""));
+            web::answer(&s, status, "application/json", text.as_bytes());
+        }
+        "/update" => {
+            let (status, text) = outside.updates.want(v["from"].as_str().unwrap_or(""));
+            web::answer(&s, status, "text/plain", text.as_bytes());
         }
         "/send" => {
             let text = format!("{}: {}", v["to"].as_str().unwrap_or("?"), v["body"].as_str().unwrap_or("?"));
