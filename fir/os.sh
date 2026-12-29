@@ -12,8 +12,8 @@ FIR_MAP=$o/steps.map ./target/release/fir $all steps=$o/steps.rs:test -o $o/step
 [ -n "$BUILD" ] && exit
 rm -f $o/os.1 $o/os.2
 for i in 1 2 3; do
-  taskset -c 2 target/speed/release/os >> $o/os.1; taskset -c 2 $o/os.f >> $o/os.2
-  taskset -c 2 $o/steps.r nothing_runs_away --nocapture --test-threads=1 | grep '| ' >> $o/os.1; taskset -c 2 $o/steps.f --one nothing_runs_away | grep '| ' >> $o/os.2
+  ./alone.sh target/speed/release/os >> $o/os.1; ./alone.sh $o/os.f >> $o/os.2
+  ./alone.sh $o/steps.r nothing_runs_away --nocapture --test-threads=1 | grep '| ' >> $o/os.1; ./alone.sh $o/steps.f --one nothing_runs_away | grep '| ' >> $o/os.2
 done
 python3 -I - $o/os.1 $o/os.2 <<'P'
 import re, sys, math

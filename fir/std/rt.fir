@@ -36,12 +36,15 @@ pub struct System;
 #[repr(C)]
 struct Free { next: *mut Free }
 /// What each thread keeps for itself, so that it only has to ask the others now and then.
-pub(crate) struct Pool { lists: [*mut Free; 12], counts: [u32; 12] }
+pub(crate) struct Pool { lists: [*mut Free; SIZES], counts: [u32; SIZES] }
+/// So many sizes of small blocks: every 16 bytes up to 128, and then four for every doubling, up to 32 kB.
+const SIZES: usize = 40;
+const fn size(c: usize) -> usize requires c < SIZES { if c < 8 { (c + 1) * 16 } else { (32 << (c - 8 >> 2)) * (5 + (c & 3)) } }
 impl Pool {
-    pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; 12], counts: [0; 12] } }
+    pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; SIZES], counts: [0; SIZES] } }
     /// Gives some back to all.
     #[cold]
-    unsafe fn give(&mut self, c: usize, n: u32) requires c < 12 {
+    unsafe fn give(&mut self, c: usize, n: u32) requires c < SIZES {
         let first = self.lists[c];
         if first.is_null() || n == 0 { return }
         let mut last = first;
@@ -54,35 +57,45 @@ impl Pool {
         LISTS[c] = first;
         unlock();
     }
-    pub(crate) unsafe fn end(&mut self) { for c in 0..12 { let n = self.counts[c]; self.give(c, n); } }
+    pub(crate) unsafe fn end(&mut self) { for c in 0..SIZES { let n = self.counts[c]; self.give(c, n); } }
     /// One to use, and some more to keep.
     #[cold]
-    unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < 12 {
-        let n = 16usize << c;
+    unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < SIZES {
+        let n = size(c);
         lock();
         let mut out = 0 as *mut u8;
-        for _ in 0..(4096 >> c).clamp(1, 32) {
+        // In the order in which they are in memory, because what is made together is mostly read together.
+        let mut last = 0 as *mut Free;
+        for _ in 0..(65536 / n).clamp(1, 32) {
             let mut p = LISTS[c] as *mut u8;
             if !p.is_null() { LISTS[c] = (*(p as *mut Free)).next; } else {
-                // Every block starts at a multiple of its own size.
-                let at = AT.wrapping_add(n.wrapping_sub(1)) & n.wrapping_neg();
+                // Every block starts at a multiple of its own size, if that is a power of two.
+                let step = n & n.wrapping_neg();
+                let at = AT.wrapping_add(step.wrapping_sub(1)) & step.wrapping_neg();
                 if at.wrapping_add(n) > END { let m = map(1 << 22); if m.is_null() { break } AT = m as usize; END = AT.wrapping_add(1 << 22); p = m; } else { p = at as *mut u8; }
                 AT = (p as usize).wrapping_add(n);
             }
-            if out.is_null() { out = p; } else { (*(p as *mut Free)).next = self.lists[c]; self.lists[c] = p as *mut Free; self.counts[c] = self.counts[c].wrapping_add(1); }
+            if out.is_null() { out = p; } else { let p = p as *mut Free; (*p).next = 0 as *mut Free; if last.is_null() { self.lists[c] = p; } else { (*last).next = p; } last = p; self.counts[c] = self.counts[c].wrapping_add(1); }
         }
         unlock();
         out
     }
 }
-static mut LISTS: [*mut Free; 12] = [0 as *mut Free; 12];
+static mut LISTS: [*mut Free; SIZES] = [0 as *mut Free; SIZES];
 static mut AT: usize = 0;
 static mut END: usize = 0;
 static LOCK: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::new(false);
 fn lock() { while LOCK.swap(true, crate::sync::atomic::Ordering::Acquire) { crate::arch::pause() } }
 fn unlock() { LOCK.store(false, crate::sync::atomic::Ordering::Release); }
+/// Which of the sizes is enough for this, or more than there are.
 #[inline]
-fn class(l: Layout) -> usize { let n = if l.size() > l.align() { l.size() } else { l.align() }.max(16); 60 - (n - 1).leading_zeros() as usize }
+fn class(l: Layout) -> usize {
+    let n = if l.align() > 16 { l.size().max(l.align()).next_power_of_two() } else { l.size() };
+    if n <= 128 { return n.max(1) - 1 >> 4 }
+    let n = n - 1;
+    let b = 63 - n.leading_zeros() as usize;
+    b * 4 - 20 + (n >> (b - 2) & 3)
+}
 unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 /// How much is asked of Linux for this much: one of a few sizes, so that what is given back fits the next one.
 fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
@@ -122,7 +135,7 @@ unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = class(l);
-        if c >= 12 { return take_large(l.size()) }
+        if c >= SIZES { return take_large(l.size()) }
         let pool = crate::thread::pool();
         let p = pool.lists[c];
         if p.is_null() { return pool.fill(c) }
@@ -133,7 +146,7 @@ unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let c = class(l);
-        if c >= 12 { return give_large(p, l.size()) }
+        if c >= SIZES { return give_large(p, l.size()) }
         let pool = crate::thread::pool();
         (*(p as *mut Free)).next = pool.lists[c];
         pool.lists[c] = p as *mut Free;
@@ -142,8 +155,8 @@ unsafe impl GlobalAlloc for System {
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
-        if class(l) == class(new) && class(l) < 12 { return p }
-        if class(l) >= 12 && class(new) >= 12 { 
+        if class(l) == class(new) && class(l) < SIZES { return p }
+        if class(l) >= SIZES && class(new) >= SIZES { 
             let (had, new) = (large(l.size()), large(n));
             if had == new { return p }
             // Copying what isn't much is quicker than asking Linux to move it.
@@ -153,7 +166,7 @@ unsafe impl GlobalAlloc for System {
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= 12 { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= SIZES { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
 fn on_panic(i: &PanicInfo) -> ! { crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
