@@ -170,6 +170,9 @@ struct Homes {
     lone: Vec<bool>,
     /// Numbers of 64 bits of which nobody needs more than the lowest 32, such as most addresses.
     slim: Vec<bool>,
+    /// The other way around: numbers of 32 bits that are mostly needed with their sign in 64, as all that is added up and
+    /// looked at is. Never in what is made where it's used.
+    long: Vec<bool>,
     local: Vec<u32>,
     locals: Vec<u8>,
 }
@@ -295,6 +298,20 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
         }
     }
 
+    // For each number of 32 bits, how often it's wanted with 64.
+    let mut signs = vec![0u32; n];
+    for b in order {
+        for i in &f.blocks[*b as usize].all {
+            match f.op(*i) {
+                Op::Over(_, true, x, y, _) | Op::Spills(_, true, x, y) => [x, y].iter().for_each(|v| signs[*v as usize] += 1),
+                Op::Conv(Conv::Sign, x) if !slim[*i as usize] && f.t(*i) == T::I64 => signs[x as usize] += 1,
+                _ => {}
+            }
+        }
+    }
+    let mut long: Vec<bool> = (0..n).map(|v| f.t(v as V) == T::I32 && !fold[v] && !f.op(v as V).floats() && signs[v] > 0 && signs[v] * 2 >= uses[v]).collect();
+    f.blocks[0].params.iter().for_each(|p| long[*p as usize] = false);
+
     // From where to where each value is needed, in one piece.
     let mut names = vec![NONE; n];
     let mut all: Vec<V> = vec![];
@@ -407,7 +424,7 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
     let (mut local, mut locals) = (vec![NONE; n], vec![]);
     let mut free: Map<u8, std::collections::BTreeSet<u32>> = Map::default();
     let mut busy = std::collections::BinaryHeap::new();
-    let kind_of = |v: V| if slim[v as usize] { I32 } else { kind(f.t(v)) };
+    let kind_of = |v: V| if slim[v as usize] { I32 } else if long[v as usize] { I64 } else { kind(f.t(v)) };
     for v in &f.blocks[0].params {
         // Those that come from outside are in order.
         local[*v as usize] = locals.len() as u32;
@@ -452,7 +469,7 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
     let old = std::mem::take(&mut locals);
     locals.extend(&old[..params]);
     locals.extend(sorted.iter().map(|l| old[*l]));
-    Homes { fold, lone, slim, local, locals }
+    Homes { fold, lone, slim, long, local, locals }
 }
 struct Emit<'a> {
     a: Asm,
@@ -461,6 +478,7 @@ struct Emit<'a> {
     fold: Vec<bool>,
     lone: Vec<bool>,
     slim: Vec<bool>,
+    long: Vec<bool>,
     /// The block that comes next without going anywhere.
     falls: Option<B>,
     local: Vec<u32>,
@@ -526,9 +544,9 @@ pub fn emit(mut f: Func) -> Code {
     }
     let (slots, room) = crate::regs::places(&f, &over.order);
     let sig = (kinds(f.blocks[0].params.iter().map(|v| f.t(*v))), kinds([f.rets.0, f.rets.1].into_iter()));
-    let Homes { fold, lone, slim, local, locals } = homes(&f, &over.order, &second);
+    let Homes { fold, lone, slim, long, local, locals } = homes(&f, &over.order, &second);
     let mut e = Emit {
-        a: Asm::default(), f: &f, slots: &slots, fold, lone, slim, falls: None, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![],
+        a: Asm::default(), f: &f, slots: &slots, fold, lone, slim, long, falls: None, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![],
         over: &over, at, meets, heads, kids, next: None, second, spare: Map::default(),
     };
     if e.room > 0 {
@@ -642,26 +660,20 @@ impl Emit<'_> {
             End::Goto(t) => self.go(b, t),
             End::If(c, x, y) => {
                 let (p, q) = (self.straight(b, x), self.straight(b, y));
-                let falls = |s: &Self, w: Option<Way>| w.is_some() && s.falls.is_some_and(|b| w == Some(Way::To(b)));
-                if falls(self, p) || p.is_none() && !falls(self, q) && q.is_some() {
-                    self.test_not(*c);
-                } else {
-                    self.test(*c);
-                }
-                let (yes, no) = if falls(self, p) { (Some(y), None) } else if falls(self, q) { (Some(x), None) } else { (None, p.or(q)) };
-                if let Some(w) = no {
+                let falls = p.is_some() && self.falls.is_some_and(|b| p == Some(Way::To(b)));
+                let (first, way) = if falls && q.is_some() { (false, q) } else { (p.is_some() || q.is_none(), p.or(q)) };
+                if first { self.test(*c) } else { self.test_not(*c) }
+                if let Some(w) = way {
                     self.a.op(0x0d);
                     let d = self.depth(w);
                     leb(&mut self.a.b, d);
-                    return self.go(b, if p.is_some() { y } else { x });
+                    return self.go(b, if first { y } else { x });
                 }
                 self.a.b.extend([0x04, VOID]);
                 self.ways.push(Way::Other);
-                self.go(b, yes.unwrap_or(x));
-                if yes.is_none() {
-                    self.a.op(0x05);
-                    self.go(b, y);
-                }
+                self.go(b, x);
+                self.a.op(0x05);
+                self.go(b, y);
                 self.a.op(0x0b);
                 self.ways.pop();
             }
@@ -688,14 +700,23 @@ impl Emit<'_> {
     }
     /// Where it goes, if there is nothing to do on the way.
     fn straight(&self, from: B, t: &To) -> Option<Way> {
+        if self.next.is_some() || !self.moves(t).is_empty() {
+            return None;
+        }
         let back = self.at[t.b as usize] <= self.at[from as usize];
-        (self.next.is_none() && (back || self.meets[t.b as usize]) && self.moves(t).is_empty()).then_some(if back { Way::Again(t.b) } else { Way::To(t.b) })
+        if back || self.meets[t.b as usize] {
+            return Some(if back { Way::Again(t.b) } else { Way::To(t.b) });
+        }
+        match &self.f.blocks[t.b as usize] {
+            Block { all, end: End::Goto(next), .. } if all.is_empty() && self.kids[t.b as usize].is_empty() => self.straight(t.b, next),
+            _ => None,
+        }
     }
     fn go(&mut self, from: B, t: &To) {
         let moves = self.moves(t);
         // All of them are read before any is written.
         for (p, a) in &moves {
-            if self.slim[*p as usize] { self.narrow(*a) } else { self.get_as(*a, self.f.t(*p)) }
+            if self.slim[*p as usize] { self.narrow(*a) } else if self.long[*p as usize] { self.get_long(*a) } else { self.get_as(*a, self.f.t(*p)) }
         }
         for (p, _) in moves.iter().rev() {
             let l = self.home(*p);
@@ -823,6 +844,39 @@ impl Emit<'_> {
             _ => {
                 assert!(!self.slim[v as usize], "half of this number is missing");
                 self.held(v);
+                if self.long[v as usize] {
+                    self.a.op(0xa7);
+                }
+            }
+        }
+    }
+    /// One of 32 bits as one of 64, with its sign.
+    fn get_long(&mut self, v: V) {
+        match self.f.as_int(v) {
+            Some(n) => self.a.i64(sign(n, T::I32)),
+            _ if self.fold[v as usize] => self.make_long(v),
+            _ if self.long[v as usize] => self.held(v),
+            _ => {
+                self.get_as(v, T::I32);
+                self.a.op(0xac);
+            }
+        }
+    }
+    fn make_long(&mut self, v: V) {
+        match self.f.op(v) {
+            Op::Load(p, o) => {
+                let o = self.address(p, o);
+                self.a.mem(0x34, 0, o);
+            }
+            Op::Select(c, x, y) => {
+                self.get_long(x);
+                self.get_long(y);
+                self.test(c);
+                self.a.op(0x1b);
+            }
+            _ => {
+                self.make(v);
+                self.a.op(0xac);
             }
         }
     }
@@ -1061,10 +1115,13 @@ impl Emit<'_> {
             let first = if t == T::F32 { 0x5b } else { 0x61 };
             return self.a.op(first + match c { Eq => 0, Ne => 1, LtS | LtU => 2, GtS | GtU => 3, LeS | LeU => 4, GeS | GeU => 5 });
         }
+        // With their signs above them, they are in the same order in both ways.
+        let at_hand = |v: V| self.f.as_int(v).is_some() || self.long[v as usize];
+        let long = t == T::I32 && at_hand(x) && at_hand(y);
         for v in [x, y] {
-            if matches!(c, LtS | LeS | GtS | GeS) { self.signed_as(v, t) } else { self.low_as(v, t) }
+            if long { self.get_long(v) } else if matches!(c, LtS | LeS | GtS | GeS) { self.signed_as(v, t) } else { self.low_as(v, t) }
         }
-        let first = if t == T::I64 { 0x51 } else { 0x46 };
+        let first = if t == T::I64 || long { 0x51 } else { 0x46 };
         if c == Eq && self.f.as_int(y) == Some(0) {
             // Is it 0?
             self.a.b.truncate(self.a.b.len() - 2);
@@ -1076,6 +1133,9 @@ impl Emit<'_> {
         let l = self.home(v);
         if self.slim[v as usize] {
             self.a.op(0xa7);
+        }
+        if self.long[v as usize] {
+            self.a.op(0xac);
         }
         self.a.set(l);
     }
@@ -1109,6 +1169,9 @@ impl Emit<'_> {
             Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => {
                 if self.slim[v as usize] && !self.fold[v as usize] {
                     self.make_narrow(v);
+                    self.a.set(self.home(v));
+                } else if self.long[v as usize] {
+                    self.make_long(v);
                     self.a.set(self.home(v));
                 } else if !self.fold[v as usize] {
                     self.make(v);
@@ -1308,6 +1371,9 @@ impl Emit<'_> {
     /// Leaves whether it doesn't fit, and puts the result in its place if there is one.
     fn over(&mut self, b: Bin, signed: bool, x: V, y: V, to: Option<V>) {
         let t = self.t(together(self.f, x, y));
+        // What is known comes second.
+        let turn = b != Bin::Sub && self.f.as_int(x).is_some() && self.f.as_int(y).is_none();
+        let (x, y) = if turn { (y, x) } else { (x, y) };
         let o = match b { Bin::Add => 0x6a, Bin::Sub => 0x6b, _ => 0x6c };
         if t.size() < 4 {
             for v in [x, y] {
@@ -1331,66 +1397,116 @@ impl Emit<'_> {
             return;
         }
         let wide = t == T::I64;
-        if b != Bin::Mul && !signed {
+        let more = if wide { 0x12 } else { 0 };
+        let long = to.is_some_and(|v| self.long[v as usize]);
+        let known = self.f.as_int(y).map(|n| sign(n, t));
+        if wide || !signed && b != Bin::Mul || !long && known.is_some_and(|n| b != Bin::Mul || n > 0) {
+            // What is looked at doesn't need the result with more bits.
+            let r = match to { Some(v) if !long => self.home(v), _ => self.spare(kind(t), 1) };
             self.get_as(x, t);
             self.get_as(y, t);
-            self.a.op(o + if wide { 0x12 } else { 0 });
-            let r = match to { Some(v) => self.home(v), None => self.spare(kind(t), 1) };
+            self.a.op(o + more);
             self.a.set(r);
-            if b == Bin::Add {
+            if long {
                 self.a.get(r);
-                self.get_as(x, t);
-            } else {
-                self.get_as(x, t);
-                self.get_as(y, t);
+                self.a.op(0xac);
+                self.a.set(self.home(to.unwrap()));
             }
-            return self.a.op(if wide { 0x54 } else { 0x49 });
+            let less = if wide { 0x53 } else { 0x48 };
+            return match (b, signed, known) {
+                (Bin::Mul, ..) => self.spills(signed, x, y, t),
+                // It has to become more, or less.
+                (_, true, Some(n)) => {
+                    self.a.get(r);
+                    self.get_as(x, t);
+                    self.a.op(less + if (n < 0) == (b == Bin::Add) { 2 } else { 0 });
+                }
+                (_, true, None) => {
+                    // It has another sign than the first, which has that of the second when adding, and not when taking away.
+                    self.get_as(x, t);
+                    self.a.get(r);
+                    self.a.op(0x85);
+                    self.get_as(y, t);
+                    if b == Bin::Add { self.a.get(r) } else { self.get_as(x, t) }
+                    self.a.op(0x85);
+                    self.a.op(0x83);
+                    self.a.i64(0);
+                    self.a.op(0x53);
+                }
+                (_, false, _) => {
+                    if b == Bin::Add { self.a.get(r) } else { self.get_as(x, t) }
+                    self.get_as(if b == Bin::Add { x } else { y }, t);
+                    self.a.op(less + 1);
+                }
+            };
         }
-        if !wide {
-            for v in [x, y] {
+        for v in [x, y] {
+            if signed { self.get_long(v) } else {
                 self.get_as(v, t);
-                self.a.op(if signed { 0xac } else { 0xad });
+                self.a.op(0xad);
             }
-            self.a.op(o + 0x12);
-            let r = self.spare(I64, 1);
-            self.a.tee(r);
-            if signed {
-                self.a.get(r);
-                self.a.op(0xc4);
-                self.a.op(0x52);
-            } else {
+        }
+        self.a.op(o + 0x12);
+        let r = if long && signed { self.home(to.unwrap()) } else { self.spare(I64, 1) };
+        self.a.set(r);
+        if let (Some(v), false) = (to, long && signed) {
+            self.a.get(r);
+            self.a.op(0xa7);
+            self.keep(v);
+        }
+        self.a.get(r);
+        if signed {
+            self.a.get(r);
+            self.a.op(0xc4);
+            self.a.op(0x52);
+        } else {
+            self.a.i64(0xffff_ffff);
+            self.a.op(0x56);
+        }
+    }
+    /// Whether the product has more bits: two of 64, or one that is known and above zero.
+    fn spills(&mut self, signed: bool, x: V, y: V, t: T) {
+        let wide = t == T::I64;
+        let above = if wide { 0x56 } else { 0x4b };
+        self.get_as(x, t);
+        match self.f.as_int(y).map(|n| sign(n, t)) {
+            Some(n) if n > 0 && signed => {
+                let end = i64::MAX >> (64 - t.size() * 8);
+                let (least, most) = ((-end - 1) / n, end / n);
+                self.a.int(wide, least);
+                self.a.op(if wide { 0x7d } else { 0x6b });
+                self.a.int(wide, most.wrapping_sub(least));
+                self.a.op(above);
+            }
+            Some(n) if n != 0 && !signed => {
+                self.a.int(wide, (cut(-1, t) / cut(n, t)) as i64);
+                self.a.op(above);
+            }
+            _ => {
+                // Mostly both have at most 32 bits. A call for that would take the registers from all that is around it.
+                if signed {
+                    self.a.i64(1 << 31);
+                    self.a.op(0x7c);
+                }
+                self.get_as(y, T::I64);
+                if signed {
+                    self.a.i64(1 << 31);
+                    self.a.op(0x7c);
+                }
+                self.a.op(0x84);
                 self.a.i64(32);
                 self.a.op(0x88);
                 self.a.i64(0);
                 self.a.op(0x52);
+                self.a.b.extend([0x04, I32]);
+                self.get_as(x, T::I64);
+                self.get_as(y, T::I64);
+                self.a.call(Need::Own(if signed { Help::SpillsS } else { Help::SpillsU }));
+                self.a.op(0x05);
+                self.a.i32(0);
+                self.a.op(0x0b);
             }
-            if let Some(v) = to {
-                self.a.get(r);
-                self.a.op(0xa7);
-                self.keep(v);
-            }
-            return;
         }
-        self.get_as(x, t);
-        self.get_as(y, t);
-        self.a.op(o + 0x12);
-        let r = match to { Some(v) => self.home(v), None => self.spare(I64, 1) };
-        self.a.set(r);
-        if b == Bin::Mul {
-            self.get_as(x, t);
-            self.get_as(y, t);
-            return self.a.call(Need::Own(if signed { Help::SpillsS } else { Help::SpillsU }));
-        }
-        // The result has another sign than the first, which has that of the second when adding, and not when taking away.
-        self.get_as(x, t);
-        self.a.get(r);
-        self.a.op(0x85);
-        self.get_as(y, t);
-        if b == Bin::Add { self.a.get(r) } else { self.get_as(x, t) }
-        self.a.op(0x85);
-        self.a.op(0x83);
-        self.a.i64(0);
-        self.a.op(0x53);
     }
     fn un(&mut self, u: Un, x: V, t: T) {
         let from = self.t(x);
@@ -1464,6 +1580,9 @@ impl Emit<'_> {
         match c {
             Conv::Zero | Conv::Sign => {
                 let signed = c == Conv::Sign;
+                if signed && from == T::I32 && t == T::I64 {
+                    return self.get_long(x);
+                }
                 if signed { self.signed_as(x, from) } else { self.low(x) }
                 if t == T::I64 && from != T::I64 {
                     self.a.op(if signed { 0xac } else { 0xad });
@@ -1621,7 +1740,7 @@ fn outside(s: &Sig) -> Sig {
     let cut = |l: &Vec<u8>| l.iter().map(|k| if *k == I64 { I32 } else { *k }).collect();
     (cut(&s.0), cut(&s.1))
 }
-fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
+fn help(h: Help, failed: Gid) -> (Sig, Vec<u8>, Asm) {
     let mut a = Asm::default();
     let (x, y) = (0, 1);
     let two = |r| (vec![I64, I64], vec![r]);
@@ -1673,17 +1792,6 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
             (two(I64), vec![I64, I64])
         }
         Help::SpillsU => {
-            // Mostly both are short.
-            a.get(x);
-            a.get(y);
-            a.op(0x84);
-            a.i64(32);
-            a.op(0x88);
-            a.op(0x50);
-            a.b.extend([0x04, VOID]);
-            a.i32(0);
-            a.op(0x0f);
-            a.op(0x0b);
             a.get(x);
             a.get(y);
             a.call(Need::Own(Help::HighU));
@@ -1692,19 +1800,6 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
             (two(I32), vec![])
         }
         Help::SpillsS => {
-            a.get(x);
-            a.op(0xc4);
-            a.get(x);
-            a.op(0x51);
-            a.get(y);
-            a.op(0xc4);
-            a.get(y);
-            a.op(0x51);
-            a.op(0x71);
-            a.b.extend([0x04, VOID]);
-            a.i32(0);
-            a.op(0x0f);
-            a.op(0x0b);
             // What is above has to be nothing but the sign of what is below.
             a.get(x);
             a.get(y);
@@ -1765,7 +1860,7 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
             field(&mut a, 8);
             a.op(0xad);
             field(&mut a, 12);
-            a.call(Need::Fn(code(Inst::Fn(lang_fn("check_failed"), &[]))));
+            a.call(Need::Fn(failed));
             a.op(0);
             ((if more { vec![I32, I64, I64] } else { vec![I32] }, vec![]), vec![])
         }
@@ -1824,6 +1919,28 @@ fn words(o: &mut Vec<u8>, s: &str) {
 
 pub fn link(roots: &[Gid]) -> Vec<u8> {
     let (order, codes) = link::gather(roots, |f, _| emit(f), |c| c.leads().collect());
+    let own = |f| code(Inst::Fn(f, &[]));
+    let borders = whole::exports().into_iter().map(|(f, n)| {
+        check_border(f);
+        (own(f), n)
+    }).collect();
+    let main = whole::main_fn().map(|m| [lang_fn("begin"), m, lang_fn("end")].map(own));
+    put_together(&order, &codes, own(lang_fn("check_failed")), borders, main)
+}
+/// A program of nothing but these, for tests: each is found by its place in the list, by the others, and by the page if it gives nothing back.
+pub fn alone(all: Vec<Func>) -> Vec<u8> {
+    let n = all.len() as u32;
+    let order: Vec<Gid> = (0..n + 1).map(|k| global(Global::Static(k))).collect();
+    assert!(order.iter().copied().eq(0..n + 1), "they are the first that have an address");
+    let mut codes: Map<Gid, Code> = all.into_iter().map(emit).enumerate().map(|(k, c)| (k as Gid, c)).collect();
+    // What is called when a check fails.
+    let sig = (vec![I32, I64, I64, I64, I64, I32], vec![]);
+    codes.insert(n, Code { sig, locals: vec![], bytes: vec![0, 0x0b], needs: vec![], sites: vec![], imports: vec![] });
+    let borders = (0..n).filter(|k| codes[k].sig.1.is_empty()).map(|k| (k, sym(&k.to_string()))).collect();
+    put_together(&order, &codes, n, borders, None)
+}
+/// `failed` is called when a check fails, `borders` are for the page, and `main` runs one after the other.
+fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec<(Gid, Sym)>, main: Option<[Gid; 3]>) -> Vec<u8> {
     let mut types: Vec<Sig> = vec![];
     let mut type_of = |s: &Sig| types.iter().position(|t| t == s).unwrap_or_else(|| {
         types.push(s.clone());
@@ -1839,7 +1956,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
             imports.push((*g, type_of(s)));
         }
     }
-    for g in &order {
+    for g in order {
         let Global::Foreign(s) = get(*g) else { continue };
         (0..funcs()).filter(|f| func(*f).foreign && func(*f).abi != Abi::Own && func(*f).name.sym == s).for_each(check_border);
         if !number.contains_key(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::At(a, _) if a == *g))) {
@@ -1849,12 +1966,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
     let first = imports.len() as u64;
     fns.iter().enumerate().for_each(|(i, g)| { number.insert(*g, first + i as u64); });
     let own = first + fns.len() as u64;
-    let helps: Vec<(Sig, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h)).collect();
-    let borders: Vec<(u32, Sym)> = whole::exports();
-    let borders: Vec<(Gid, Sym)> = borders.into_iter().map(|(f, n)| {
-        check_border(f);
-        (code(Inst::Fn(f, &[])), n)
-    }).collect();
+    let helps: Vec<(Sig, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed)).collect();
 
     // The addresses of everything.
     let mut at: Map<Gid, u64> = Map::default();
@@ -1869,7 +1981,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
     let mut blobs: Vec<(u64, &Blob)> = vec![];
     let mut empty = vec![];
     next += image.len() as u64;
-    for g in &order {
+    for g in order.iter().filter(|g| !codes.contains_key(g)) {
         let (b, size, align) = match get(*g) {
             Global::Data(b) => (b, b.bytes.len() as u64, b.align as u64),
             Global::Static(s) => {
@@ -1971,11 +2083,11 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         a.op(0x0b);
         fill(&outside(s), &[], &a.b, &a.needs, 0);
     }
-    if let Some(m) = whole::main_fn() {
+    if let Some(all) = main {
         let mut a = Asm::default();
         a.i64(0);
-        for f in [lang_fn("begin"), m, lang_fn("end")] {
-            a.call(Need::Fn(code(Inst::Fn(f, &[]))));
+        for f in all {
+            a.call(Need::Fn(f));
         }
         a.op(0);
         a.op(0x0b);
@@ -2023,13 +2135,12 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         b.push(0);
         leb(&mut b, own + (HELP.len() + i) as u64);
     }
-    let main = whole::main_fn().is_some();
-    if main {
+    if main.is_some() {
         words(&mut b, "main");
         b.push(0);
         leb(&mut b, first + count as u64 - 1);
     }
-    section(&mut o, 7, Some(borders.len() + 1 + main as usize), b);
+    section(&mut o, 7, Some(borders.len() + 1 + main.is_some() as usize), b);
     if !placed.is_empty() {
         let mut b = vec![0, 0x41, 1, 0x0b];
         leb(&mut b, placed.len() as u64);
