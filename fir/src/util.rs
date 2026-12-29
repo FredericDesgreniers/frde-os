@@ -13,61 +13,100 @@ use std::{
     },
 };
 
+/// Memory for a program that ends soon: cut from large chunks, and what is given back is used again
+/// by the same thread for something as large.
 pub struct Bump;
 const CHUNK: usize = 1 << 20;
-thread_local! {
-    static AT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+const LARGE: usize = CHUNK / 4;
+const SORTS: usize = 64 + 33;
+struct Heap {
+    at: Cell<usize>,
+    end: Cell<usize>,
+    /// Those that were given back, by size, each with the address of the next one in it.
+    free: [Cell<usize>; SORTS],
 }
-// SAFETY: each thread cuts pieces from chunks of its own, and none is ever given out twice.
+thread_local! {
+    static HEAP_: Heap = const { Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(0) }; SORTS] } };
+}
+/// Which sizes go together, and the largest of them.
+#[inline]
+fn sort(n: usize) -> (usize, usize) {
+    if n <= 1024 {
+        let k = n.div_ceil(16).max(1);
+        return (k - 1, k * 16);
+    }
+    // Four steps between one power of two and the next.
+    let top = (n - 1).ilog2() as usize;
+    let step = 1 << (top - 2);
+    let k = (n - 1 - (1 << top)) / step;
+    (64 + (top - 10) * 4 + k, (1 << top) + (k + 1) * step)
+}
+// SAFETY: each thread cuts pieces from chunks of its own, and gives one out again only after it came back.
+// A piece is always at least as large as the sort of what is in it.
 unsafe impl GlobalAlloc for Bump {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if l.size() > CHUNK / 4 {
+        if l.size() > LARGE {
             return System.alloc(l);
         }
-        AT.with(|c| {
-            let (at, end) = c.get();
-            let p = (at + l.align() - 1) & !(l.align() - 1);
-            if p + l.size() <= end {
-                c.set((p + l.size(), end));
+        let (k, n) = sort(l.size());
+        HEAP_.with(|h| {
+            let old = h.free[k].get();
+            if old != 0 && l.align() <= 16 {
+                h.free[k].set(*(old as *const usize));
+                return old as *mut u8;
+            }
+            let align = l.align().max(16);
+            let p = (h.at.get() + align - 1) & !(align - 1);
+            if p + n <= h.end.get() {
+                h.at.set(p + n);
                 return p as *mut u8;
             }
             let base = System.alloc(Layout::from_size_align_unchecked(CHUNK, 4096)) as usize;
             if base == 0 {
                 return std::ptr::null_mut();
             }
-            let p = (base + l.align() - 1) & !(l.align() - 1);
-            c.set((p + l.size(), base + CHUNK));
-            p as *mut u8
+            h.at.set(base + n);
+            h.end.set(base + CHUNK);
+            base as *mut u8
         })
     }
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if l.size() > CHUNK / 4 {
-            System.dealloc(p, l)
+        if l.size() > LARGE {
+            return System.dealloc(p, l);
         }
+        let (k, _) = sort(l.size());
+        // At the end of a thread there may be no list any more.
+        let _ = HEAP_.try_with(|h| {
+            *(p as *mut usize) = h.free[k].get();
+            h.free[k].set(p as usize);
+        });
     }
     #[inline]
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        if l.size() > CHUNK / 4 && new > CHUNK / 4 {
+        if l.size() > LARGE && new > LARGE {
             return System.realloc(p, l, new);
         }
-        // The last piece can grow where it is.
-        let grown = AT.with(|c| {
-            let (at, end) = c.get();
-            let p = p as usize;
-            if p + l.size() == at && p + new <= end && new <= CHUNK / 4 {
-                c.set((p + new, end));
-                return true;
+        if l.size() <= LARGE && new <= LARGE {
+            let (n, m) = (sort(l.size()).1, sort(new).1);
+            // The last piece can grow where it is.
+            let grown = m <= n || HEAP_.with(|h| {
+                let fits = p as usize + n == h.at.get() && p as usize + m <= h.end.get();
+                if fits {
+                    h.at.set(p as usize + m);
+                }
+                fits
+            });
+            if grown {
+                return p;
             }
-            false
-        });
-        if grown || new <= l.size() && l.size() <= CHUNK / 4 {
-            return p;
         }
         let q = self.alloc(Layout::from_size_align_unchecked(new, l.align()));
-        std::ptr::copy_nonoverlapping(p, q, l.size().min(new));
-        self.dealloc(p, l);
+        if !q.is_null() {
+            std::ptr::copy_nonoverlapping(p, q, l.size().min(new));
+            self.dealloc(p, l);
+        }
         q
     }
 }
