@@ -728,7 +728,7 @@ impl State {
         self.files.iter().filter(|(_, f)| matches!(f, File { fetched: true, .. }))
     }
 
-    fn set_file(&mut self, path: &str, file: Option<File>) {
+    pub(crate) fn set_file(&mut self, path: &str, file: Option<File>) {
         let size = |f: &File| file_size(path.len(), f.content.len(), &f.of);
         let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
         file.iter().for_each(|f| counted(&(path, f), size(f)));
@@ -758,7 +758,7 @@ impl State {
         old
     }
 
-    fn set_view(&mut self, name: &str, view: Option<View>) {
+    pub(crate) fn set_view(&mut self, name: &str, view: Option<View>) {
         view.iter().for_each(|v| counted(&(name, v), v.size));
         self.bytes += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
@@ -1592,8 +1592,10 @@ impl State {
     }
 
     /// Whether this is still as the request left it, so that it can be undone.
+    /// A view from before the system had an app of that name can't come back in its place.
     pub fn as_left(&self, c: &Changed) -> bool {
-        !c.over && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
+        let taken = c.view && system_app(&c.name).is_some();
+        !c.over && !taken && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
     }
 
     /// What a request has changed, also while it's still being worked on.

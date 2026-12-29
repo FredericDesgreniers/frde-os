@@ -586,7 +586,7 @@ impl<D: BlockDevice> Runtime<D> {
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
         for c in &its {
-            if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
+            if c.view { then.set_view(&c.name, None) } else { then.set_file(&c.name, None) }
         }
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
         let mut gone = Vec::new();
@@ -598,9 +598,9 @@ impl<D: BlockDevice> Runtime<D> {
                     continue;
                 };
                 if *view {
-                    then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
+                    then.set_view(name, old.views.get(name).map(|v| (**v).clone()));
                 } else {
-                    then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
+                    then.set_file(name, old.files.get(name).cloned());
                 }
             }
         }

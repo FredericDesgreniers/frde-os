@@ -1064,3 +1064,27 @@ fn a_view_makes_room_for_the_systems() {
         }
     }
 }
+
+/// The agent deleted someone's own "Files" before the system had an app of that name. Undoing
+/// that leaves the name alone, takes back the rest, and goes on to the request before it.
+#[test]
+fn undo_leaves_the_names_of_the_system_alone() {
+    let file = |turn: u32, path: &str| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "file_written", "path": "{path}", "content": "x"}}"#);
+    let starts = |turn: u32| format!(r#"{{"at": 1000, "by": "user", "event": "turn_started", "id": {turn}, "prompt": "Do it"}}"#);
+    let ends = |turn: u32| format!(r#"{{"at": 1000, "by": "system", "event": "turn_ended", "turn": {turn}, "error": null}}"#);
+    let deletes = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_deleted", "name": "Files"}}"#);
+    let saves = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_saved", "name": "Files", "tree": {{"type": "divider"}}}}"#);
+    let events = [starts(1), saves(1), file(1, "a"), ends(1), starts(2), deletes(2), file(2, "b"), ends(2), starts(3), saves(3), ends(3), starts(4), deletes(4), ends(4)];
+    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let mut log = Log::open(disk).ok().unwrap().log;
+    log.append(&events).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let undo = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
+    for (says, left) in [("Undid request 2. As before: b. Left alone, because it changed since: Files.", 1), ("Undid request 1. As before: a. Left alone", 0)] {
+        let done = undo(&mut rt);
+        assert!(matches!(&done, Outcome::Done(s) if s.starts_with(says)), "{done:?}");
+        assert_eq!((rt.state().files.len(), rt.state().files.contains_key("b"), rt.state().views.len()), (left, false, 0));
+    }
+    let done = undo(&mut rt);
+    assert!(matches!(&done, Outcome::Rejected(s) if s.contains("nothing left to undo")), "{done:?}");
+}
