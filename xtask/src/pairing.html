@@ -21,6 +21,8 @@
   #pairing output { display: block; margin: 12px 0; }
   #pairing output:empty { display: none; }
   #pairing output.bad { color: #ff9a8a; }
+  #unadded { position: fixed; z-index: 2; top: 16px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 10px 16px; border-radius: 12px; background: #1b1d22; color: #ff9a8a; }
+  #unadded:empty { display: none; }
 </style>
 <!-- Drawn here and not by the machine, because the link is a key: it goes to the computer that runs the machine, and never into it. -->
 <dialog id="pairing" aria-labelledby="pair">
@@ -42,6 +44,9 @@
     <div class="row"><button type="button" value="close">Close</button><button value="go">Connect</button></div>
   </form>
 </dialog>
+<!-- Files for a message in T3 Code go the same way. The machine only hears their names. -->
+<input id="chooser" type="file" multiple hidden>
+<output id="unadded"></output>
 <script>
 // Connecting a computer with T3 Code. Every page that shows the machine has this. It has a
 // connection of its own, and hears what is pasted before the page does. A function, so that the page's own names stay its own.
@@ -51,8 +56,36 @@ let socket;
 function connect() {
   socket = new WebSocket(new URL("pairing", location.href).href.replace(/^http/, "ws"));
   socket.onmessage = e => pairing(JSON.parse(e.data));
-  socket.onclose = () => { isPrivate = false; setTimeout(connect, 1000); };
+  socket.onclose = () => { isPrivate = sending = false; files.length = 0; setTimeout(connect, 1000); };
 }
+// Files on their way to a message, one after another. The machine shows how each is doing.
+const chooser = document.querySelector("#chooser"), unadded = document.querySelector("#unadded"), files = [];
+let sending = false, quiet;
+function add(some) { files.push(...some); next(); }
+function next() {
+  if (sending || !files.length) return;
+  if (socket.readyState !== 1) { files.length = 0; return refused("This page isn't connected right now. Try again in a moment."); }
+  sending = true;
+  const { name, type, size } = files[0];
+  socket.send(JSON.stringify({ file: { name, type, size } }));
+}
+async function send(file) {
+  const to = socket;
+  try {
+    for (let at = 0; at < file.size; at += 32768) {
+      // Not all of a large one at once into memory.
+      while (to.bufferedAmount > 1 << 20) await new Promise(done => setTimeout(done, 20));
+      if (to.readyState !== 1) return;
+      to.send(await file.slice(at, at + 32768).arrayBuffer());
+    }
+  } catch { to.close(); refused(`${file.name} can't be read.`); }
+}
+function refused(why) {
+  unadded.textContent = why;
+  clearTimeout(quiet);
+  quiet = setTimeout(() => { unadded.textContent = ""; }, 6000);
+}
+chooser.onchange = () => { add(chooser.files); chooser.value = ""; };
 const say = (text, bad) => { said.textContent = text; said.className = bad ? "bad" : ""; };
 const change = what => {
   if (socket.readyState !== 1) return say("This page isn't connected right now. Try again in a moment.", true);
@@ -63,6 +96,10 @@ const change = what => {
 // Whether nobody can read along on the way to here.
 let isPrivate = false;
 function pairing(news) {
+  // Only where someone just pressed something may a browser open its box for files. The other pages stay as they are.
+  if (news.choose) { if (navigator.userActivation?.isActive) chooser.click(); return; }
+  if (news.send) return void send(files[0]);
+  if ("added" in news) { sending = false; files.shift(); if (news.why) refused(`${news.why}.`); return next(); }
   if ("private" in news) { isPrivate = news.private; dialog.className = isPrivate ? "" : "overheard"; return; }
   if (news.ask && !dialog.open) { document.activeElement?.blur(); say(""); link.value = at.value = ""; ask(); go.disabled = false; dialog.showModal(); }
   if (news.said) { say(news.said, news.bad); go.disabled = false; if (!news.bad) { link.value = at.value = ""; ask(); } }
@@ -104,7 +141,15 @@ const inside = e => dialog.open && dialog.contains(e.target);
 addEventListener("keydown", e => { if (dialog.open) e.stopImmediatePropagation(); }, true);
 addEventListener("paste", e => {
   if (inside(e)) return e.stopImmediatePropagation();
-  if (dialog.open || kept(e.clipboardData.getData("text"))) { e.preventDefault(); e.stopImmediatePropagation(); }
+  const text = e.clipboardData.getData("text");
+  // A picture that was copied. With words beside it, the words are what was meant.
+  if (!dialog.open && !text && e.clipboardData.files.length) { add([...e.clipboardData.files]); e.preventDefault(); return e.stopImmediatePropagation(); }
+  if (dialog.open || kept(text)) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+for (const type of ["dragover", "drop"]) addEventListener(type, e => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  if (type === "drop" && !dialog.open) add([...e.dataTransfer.files]);
 }, true);
 // Keyboards on phones can put it in the page's field by themselves. That field holds a space when it's empty.
 for (const type of ["input", "compositionend"]) addEventListener(type, e => {

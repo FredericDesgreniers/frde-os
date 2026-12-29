@@ -515,7 +515,7 @@ impl<'a> Player<'a> {
         if action["do"] == fos_app::CALL {
             let at = |i: usize| args.get(i).and_then(Value::as_i64).map(|v| v as i32);
             let form = args.first().and_then(Value::as_object).cloned().unwrap_or_default();
-            let press = Press { button: None, n: action["n"].as_u64().map(|n| n as usize), at: at(0).zip(at(1)), place: None, form };
+            let press = Press { n: action["n"].as_u64().map(|n| n as usize), at: at(0).zip(at(1)), form, ..Default::default() };
             let r = self.app.input(&self.world, Input::Press(press));
             self.did(r);
         } else {

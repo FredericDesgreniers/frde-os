@@ -13,6 +13,8 @@ let state = {
   on: null,
   // What was typed and not sent yet, by thread.
   drafts: {},
+  // Files for what was not sent yet, by thread: {id, name, mime, size, state, place, why}. What is in them never comes here.
+  files: {},
   // What is on its way to T3 Code, by the id that keeps it from happening twice.
   sent: {},
   // The terminal that shows: {thread, name, cursor, lines, from, end, pen, about, error, line, queue}.
@@ -37,6 +39,8 @@ let waiting = null;
 let drives = {};
 // Why nobody could be asked for a pairing link.
 let byHand = "";
+// Why no file can be chosen, and the message that waits for its files.
+let cant = "", holds = "";
 // The terminal is being asked for its news.
 let asking = false;
 let fresh = {access: "", plan: false, where: "folder", branch: "", model: null, mine: {}};
@@ -109,6 +113,7 @@ function event(e) {
   if (what === "thread") return heardThread(answer, e.status, why);
   if (what === "shell") return heardShell(answer, e.status, why);
   if (what === "drive") return drive(of, answer, e.status, why);
+  if (what === "choose") { cant = e.status === 200 ? "" : why; return }
   if (what === "connect") { byHand = e.status === 200 ? "" : why; return }
   if (what === "put") return heardPut(of, e.status, answer, why);
   if (what === "agent") return forAgent(of, more, answer, why);
@@ -152,6 +157,7 @@ function heardList(status, a, why) {
   }
   for (const id of a.gone) delete state.threads[id];
   if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects; state.older = a.about.older || {} }
+  heardFiles(a.files || [], a.all);
   // The first project can come while someone is writing what to do in it.
   if (page === "new" && !state.project && state.projects.length) { const was = menu; compose(state.projects[0].id, true); menu = was }
   state.cursor = a.cursor;
@@ -166,6 +172,51 @@ function heardList(status, a, why) {
   // From before the list said what it leaves out: ask for all of it once.
   if (!state.older) { if (a.all) state.older = {}; else state.cursor = "" }
   list();
+}
+
+// ---- Files for a message
+
+// They're chosen, pasted or dropped in the page that shows this screen, which sends them to T3 Code.
+// Here they only have a name, how it goes, and what T3 Code calls them.
+function filesOf(key) { return (state.files && state.files[key]) || [] }
+function setFiles(key, all) {
+  if (!state.files) state.files = {};
+  if (all.length) state.files[key] = all; else delete state.files[key];
+  const keys = Object.keys(state.files);
+  if (keys.length > 6) delete state.files[keys[0]];
+}
+function heardFiles(news, all) {
+  for (const key of Object.keys(state.files || {})) setFiles(key, filesOf(key).map(f => {
+    const now = news.find(n => n.id === f.id);
+    if (now && now.state !== "new") return now;
+    return all && !now && f.state === "coming" ? {...f, state: "failed", why: "The connection to T3 Code began again. Add it once more"} : f;
+  }));
+  const key = !here() ? "" : page === "new" && state.project ? "new" : page === "thread" && state.on ? state.on.id : "";
+  for (const f of news) {
+    if (f.state !== "new" || Object.values(state.files || {}).some(all => all.some(x => x.id === f.id))) continue;
+    if (key) setFiles(key, [...filesOf(key), {...f, state: "coming"}]);
+    put(`files/${encodeURIComponent(f.id)}`, !key ? {} : key === "new" ? {project: state.project} : {to: key}, "file");
+  }
+}
+// The files to send along, or nothing if one isn't there yet.
+function ready(key) {
+  const all = filesOf(key);
+  holds = all.some(f => f.state !== "here") ? key : "";
+  return holds ? null : all.map(({name, mime, size, place}) => ({name, mime, size, place}));
+}
+function choosing() { os({do: "web.request", method: "PUT", url: "t3://files", body: "{}", tag: "choose"}) }
+function attached(key) {
+  const all = filesOf(key);
+  return [
+    all.length > 0 && chips(all.map(f => row([
+      f.state === "coming" ? works(14) : icon(f.state === "failed" ? "circle-alert" : f.mime.startsWith("image/") ? "image" : "file-text", f.state === "failed" ? "bad" : "muted", 14),
+      text(f.name, {size: 13, lines: 1, color: f.state === "failed" ? "bad" : "text"}),
+      row([icon("x", "muted", 12)], {pad: 6, radius: 999, width: "fit", label: `Take off ${f.name}`, key: `off ${f.id}`, action: act(() => setFiles(key, filesOf(key).filter(x => x.id !== f.id)))})
+    ], {gap: 6, pad: [2, 4, 2, 10], radius: 999, width: "fit", fill: "control"}))),
+    ...all.filter(f => f.state === "failed").map(f => text(`${f.name}: ${f.why}.`, {size: 13, color: "bad", pad: [0, 8]})),
+    holds === key && all.some(f => f.state !== "here") && text("Wait until every file is there, or take it off.", {size: 13, color: "warn", pad: [0, 8]}),
+    cant && text(`No file can be added: ${cant}.`, {size: 13, color: "bad", pad: [0, 8]})
+  ];
 }
 
 // ---- A conversation
@@ -230,6 +281,11 @@ function heardPut(id, status, a, why) {
   if (s.what === "type" || s.what === "open") { delete state.sent[id]; return typed(s, a, why) }
   if (!a) {
     if (s.what === "visit") { delete state.sent[id]; return }
+    if (s.what === "file") {
+      delete state.sent[id];
+      for (const key of Object.keys(state.files || {})) setFiles(key, filesOf(key).map(f => s.path === `files/${encodeURIComponent(f.id)}` && f.state === "coming" ? {...f, state: "failed", why} : f));
+      return;
+    }
     s.error = status === 422 || status === 400 || status === 404 || status === 409 ? why : `It didn't get there: ${why}`;
     return s.asked ? {error: s.error} : undefined;
   }
@@ -238,6 +294,7 @@ function heardPut(id, status, a, why) {
   if (s.what === "send" && o) s.done = true; else delete state.sent[id];
   if (s.what === "start") {
     delete state.drafts.new;
+    if (!s.asked) setFiles("new", []);
     if (!s.asked) open(a.thread);
   }
   if (s.what === "add") {
@@ -254,7 +311,7 @@ function heardPut(id, status, a, why) {
 }
 function send(how) {
   const o = state.on, text = (state.drafts[o.id] || "").trim(), h = o.head || {};
-  if (!text) {
+  if (!text && !(filesOf(o.id).length && !o.edits)) {
     // Nothing to say after a stop means: go on.
     if (how === "auto" && !h.run && h.stopped) tell(o.id, "resume", {}, "resume", h.held ? ["release", {}] : null);
     else if (how === "auto" && !h.run && h.held) tell(o.id, "release", {});
@@ -265,7 +322,10 @@ function send(how) {
     edited(o);
     return;
   }
-  tell(o.id, "send", {text, how}, "send");
+  const files = ready(o.id);
+  if (!files) return;
+  tell(o.id, "send", {text, how, files}, "send");
+  setFiles(o.id, []);
   delete state.drafts[o.id];
 }
 function back() {
@@ -592,7 +652,7 @@ function listPage() {
     settled && done.length > 0 && rows(done, true),
     settled && notHere(older("settled"), "older"),
     section("Working", busy, null, true),
-    row([button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
+    row([button(state.quiet ? "Notify me" : "Don't notify me", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()
   ];
 }
@@ -895,7 +955,8 @@ function outgoing(id) {
     const s = state.sent[k], lost = s.error || !s.done && now() - s.at > 2 * MINUTE;
     return bubble([
       ...wrote(s.body.text, lost ? null : {color: "muted"}),
-      lost ? col([text(s.error || "There was no answer to this.", {size: 13, color: "bad"}), row([button("Try again", () => carry(k), false, k), button("Take it back", () => { state.drafts[id] = s.body.text; delete state.sent[k] }, false, k)])], {gap: 6}) : muted("Sending")
+      s.body.files && s.body.files.length > 0 && muted(`With ${s.body.files.map(f => f.name).join(", ")}`),
+      lost ? col([text(s.error || "There was no answer to this.", {size: 13, color: "bad"}), row([button("Try again", () => carry(k), false, k), button("Take it back", () => { state.drafts[id] = s.body.text; setFiles(id, [...(s.body.files || []).map(f => ({...f, id: f.place, state: "here"})), ...filesOf(id)]); delete state.sent[k] }, false, k)])], {gap: 6}) : muted("Sending")
     ]);
   });
 }
@@ -961,12 +1022,14 @@ function composer(o, h, title, inside, going) {
       asks && going && small("Stop", () => tell(id, "stop", {})),
       sign("terminal", "Terminal", () => openShell("term-1")), sign("file-text", "What changed", () => changes("")), sign("ellipsis", "More", () => { menu = menu === "more" ? "" : "more" })
     ], {gap: 6}),
+    ...(asks || o.edits ? [] : attached(o.id)),
     ...(asks ? [card(ask(asks), {border: "warn", fill: "surface", gap: 10})] : [
       row([
         {type: "input", name: "text", lines: 8, send: true, focus: true, width: "fill", value: state.drafts[id] || "", placeholder: going ? "Say something while it works" : on ? "Say something, or let it go on" : "What should it do next?"},
-        going && round(full, "Stop", () => tell(id, "stop", {})), round(icon(o.edits || !on ? "arrow-up" : "play", "text", 18), o.edits || !on ? "Send" : "Go on", () => send("auto"), true)
+        going && round(full, "Stop", () => tell(id, "stop", {})), round(icon(o.edits || !on || filesOf(id).length ? "arrow-up" : "play", "text", 18), o.edits || !on || filesOf(id).length ? "Send" : "Go on", () => send("auto"), true)
       ], {gap: 8, align: "end"}),
       row([
+        !o.edits && sign("paperclip", "Add files", choosing),
         opens([w.model || "Model", w.effort].filter(x => x).join(", "), "model", "cpu", models), opens(access(h.access), "access", "shield"),
         h.plan && chip("Plans first", true, () => plan(id, h)),
         going && row([sign("clock", "Queue", () => send("queue"))], {width: "fill", justify: "end"})
@@ -1132,7 +1195,10 @@ function compose(id, on) {
   page = "new"; state.on = null; hears = ""; menu = "";
   const u = state.usual[state.project] || state.usual.any || {};
   // Another computer may not have that model.
-  if (machine(state.project) !== before) delete mine.model;
+  if (machine(state.project) !== before) {
+    delete mine.model;
+    setFiles("new", filesOf("new").map(f => ({...f, state: "failed", why: `It went to ${before}. Add it once more`})));
+  }
   fresh = {access: u.access || "", plan: false, where: u.where || "folder", model: u.model || null, ...mine, mine, branch: "", branches: null};
   models();
   if (fresh.where === "worktree") branches();
@@ -1164,9 +1230,11 @@ function picker(got, now, choose) {
 function start() {
   const words = (state.drafts.new || "").trim(), got = extra && extra.got;
   const model = fresh.model || (got && usualModel(got));
-  if (!words) return;
+  if (!words && !filesOf("new").length) return;
   if (!model || !state.project) { fresh.tried = true; return }
-  const body = {project: state.project, text: words, model, access: fresh.access || (got && got.access) || "approval-required", plan: fresh.plan, where: fresh.where};
+  const files = ready("new");
+  if (!files) return;
+  const body = {project: state.project, text: words, files, model, access: fresh.access || (got && got.access) || "approval-required", plan: fresh.plan, where: fresh.where};
   if (fresh.where === "worktree" && fresh.branch) body.branch = fresh.branch;
   state.usual[state.project] = state.usual.any = {model, access: body.access, where: body.where};
   put("threads", body, "start");
@@ -1198,6 +1266,7 @@ function newPage() {
     fresh.tried && !model && !got && row([icon("circle-alert", "warn"), text((extra && extra.error) || "Still asking that computer which agents there are.", {color: "warn", width: "fill"}), button("Ask again", models)]),
     fresh.tried && !state.project && muted("It needs a project to work in."),
     s && !s.error ? muted("Starting it.") : col([
+      ...attached("new"),
       row([
         {type: "input", name: "text", lines: 16, height: 106, send: true, focus: true, width: "fill", value: state.drafts.new || "", placeholder: `What should be done${p ? ` in ${p.title}` : ""}?`},
         round(icon("arrow-up", "text", 18), "Start", start, true)
@@ -1206,6 +1275,7 @@ function newPage() {
         p && opens(p ? p.title : "Project", "project", "folder"),
         opens(got && model ? calls(got, model) : "Model", "model", "cpu"), opens(access(may), "access", "shield"),
         opens(copy ? `Own copy${fresh.branch ? ` of ${fresh.branch}` : ""}` : "Project's folder", "where", copy ? "copy" : "house"),
+        sign("paperclip", "Add files", choosing),
         chip("Plan first", fresh.plan, () => choose({plan: !fresh.plan}), "list", true)
       ]},
       choices[menu] && card(choices[menu](), {gap: 12})

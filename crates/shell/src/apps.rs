@@ -93,9 +93,9 @@ impl Shown {
         let form = typed.map(|(k, v)| (k.to_string(), Value::from(v.as_str()))).collect();
         let mut press = Press { button: button.filter(|_| at.is_none()), n: action["n"].as_u64().map(|n| n as usize), form, ..Default::default() };
         match at {
+            None => press.key = action["key"].as_str().filter(|k| !k.is_empty()).map(String::from),
             Some(At::Canvas(x, y)) => press.at = Some((x, y)),
             Some(At::Map(lat, lon)) => press.place = Some((lat, lon)),
-            None => {}
         }
         Some(Command::AppPress { name: self.name.clone(), press })
     }

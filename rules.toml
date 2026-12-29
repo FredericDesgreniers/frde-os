@@ -1389,6 +1389,13 @@ without = "true || now.still(&aim)"
 test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
 
 [[rule]]
+rule = "A press is for what its app named, never for another one that is called the same"
+file = "crates/app/src/lib.rs"
+code = "action[\"key\"] == key.as_str()"
+without = "(action[\"key\"] == key.as_str() || true)"
+test = "crates/sim/tests/screen.rs a_press_counts_when_the_clocks_differ"
+
+[[rule]]
 rule = "What an app moved during a press isn't what the press began on"
 file = "crates/shell/src/thing.rs"
 code = "!moved(b)"
@@ -1629,6 +1636,13 @@ file = "crates/t3/src/ask.rs"
 code = 'body["id"].as_str().filter(plain)'
 without = 'Some(body["id"].as_str().unwrap_or("nameless"))'
 test = "crates/sim/tests/t3.rs asks_that_make_no_sense"
+
+[[rule]]
+rule = "A file only goes to where T3 Code takes files, whatever its server says"
+file = "crates/t3/src/files.rs"
+code = 'v["relativeUrl"].as_str().filter(|p| is_path(p))'
+without = 'v["relativeUrl"].as_str().filter(|p| is_path(p) || true)'
+test = "crates/sim/tests/t3.rs hostile_answers"
 
 [[rule]]
 rule = "Only what T3 Code does once is sent again by itself"

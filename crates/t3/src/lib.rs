@@ -19,6 +19,7 @@
 extern crate alloc;
 
 mod ask;
+mod files;
 mod rows;
 mod shells;
 mod talk;
@@ -26,6 +27,7 @@ pub mod trust;
 mod vt;
 
 pub use ask::Ask;
+pub use files::{Upload, MAX_FILE};
 
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -146,6 +148,8 @@ enum Reading {
     /// The same, to look for words, on until some are found.
     Seek { thread: String, words: String, pages: usize },
     Folders,
+    /// Where this file can go.
+    Upload { file: String },
 }
 
 enum Ticket {
@@ -186,6 +190,8 @@ pub struct Bridge {
     /// What was typed in terminals, by its name, and in which order.
     typed: BTreeMap<String, shells::Typed>,
     typed_order: VecDeque<String>,
+    /// Files that someone adds to a message.
+    files: Vec<files::File>,
     /// When the news so far would have been told, at `NEWS_RATE`.
     told: u64,
 }
@@ -224,6 +230,7 @@ impl Bridge {
             shells: BTreeMap::new(),
             typed: BTreeMap::new(),
             typed_order: VecDeque::new(),
+            files: Vec::new(),
             told: 0,
         }
     }
@@ -295,6 +302,7 @@ impl Bridge {
             self.close(&id);
         }
         self.tidy_shells(now);
+        self.tidy_files(now);
     }
 
     fn close(&mut self, id: &str) {
@@ -379,12 +387,16 @@ impl Bridge {
         let threads: Vec<&Value> = self.rows.values().filter(|r| r.version > since).map(|r| &r.value).collect();
         let gone: Vec<&String> = self.gone.iter().filter(|(_, v)| *v > since && after.is_some()).map(|(id, _)| id).collect();
         let about = self.about.version > since;
-        if threads.is_empty() && gone.is_empty() && !about && after.is_some() {
+        let files: Vec<Value> = self.files.iter().filter(|f| f.version > since).map(files::File::news).collect();
+        if threads.is_empty() && gone.is_empty() && !about && files.is_empty() && after.is_some() {
             return (!watch || late).then(|| (204, String::new()));
         }
         let mut out = json!({"cursor": self.cursor(), "from": from, "all": after.is_none(), "threads": threads, "gone": gone});
         if about {
             out["about"] = self.about.value.clone();
+        }
+        if !files.is_empty() {
+            out["files"] = json!(files);
         }
         Some((200, out.to_string()))
     }

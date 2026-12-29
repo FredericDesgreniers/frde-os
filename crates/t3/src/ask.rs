@@ -2,7 +2,7 @@
 //!
 //! Everything that changes something carries an `id` that the app chose, and T3
 //! Code ignores one that it has seen. So asking again never does it twice.
-use crate::{clip, id_text, rows, text, window, word, Bridge, Reading, Ticket, OURS, WATCH_MS};
+use crate::{clip, files::attached, id_text, rows, text, window, word, Bridge, Reading, Ticket, OURS, WATCH_MS};
 use alloc::{
     format,
     string::{String, ToString},
@@ -59,9 +59,14 @@ impl Ask {
     pub fn wants_pairing(&self) -> bool {
         self.method == "PUT" && self.url == "t3://pairing"
     }
+
+    /// Whether it wants the person to choose files, which the page that shows the machine does.
+    pub fn wants_files(&self) -> bool {
+        self.method == "PUT" && self.url == "t3://files"
+    }
 }
 
-type No = (u16, String);
+pub(crate) type No = (u16, String);
 
 fn no<T>(status: u16, why: &str) -> Result<T, No> {
     Err((status, why.into()))
@@ -194,8 +199,14 @@ impl Bridge {
             let s = text(&body[name]).trim();
             if s.is_empty() || s.len() > MAX_TEXT { no(400, &format!("`{name}` is missing or too long")) } else { Ok(s.into()) }
         };
+        // A picture can say it all.
+        let message = |files: &[Value]| if files.is_empty() || !text(&body["text"]).trim().is_empty() { words("text") } else { Ok(String::new()) };
         if let ["threads"] = steps {
-            return self.launch(now, body, &command, &words("text")?);
+            let files = attached(body)?;
+            return self.launch(now, body, &command, &message(&files)?, files);
+        }
+        if let ["files", file] = steps {
+            return self.take(now, file, body);
         }
         if let ["threads", thread, "terminal", name, what] = steps {
             return self.change_shell(now, (thread.to_string(), terminal(name)?), what, id, body);
@@ -220,9 +231,10 @@ impl Bridge {
         let run = || item()?.run.clone().ok_or((400, "that isn't a message that waits".to_string()));
         let more = match *what {
             "send" => {
+                let files = attached(body)?;
                 let mut v = json!({
-                    "type": "message.dispatch", "creationSource": "web", "createdBy": "user", "messageId": command, "text": words("text")?,
-                    "attachments": [], "dispatchMode": {"type": "start_immediately"},
+                    "type": "message.dispatch", "creationSource": "web", "createdBy": "user", "messageId": command, "text": message(&files)?,
+                    "attachments": files, "dispatchMode": {"type": "start_immediately"},
                 });
                 match body["how"].as_str().unwrap_or("auto") {
                     "queue" => v["dispatchMode"] = json!({"type": "queue_after_active"}),
@@ -301,7 +313,7 @@ impl Bridge {
     }
 
     /// Begin a new thread.
-    fn launch(&mut self, now: u64, body: &Value, command: &str, words: &str) -> Result<Ticket, No> {
+    fn launch(&mut self, now: u64, body: &Value, command: &str, words: &str, files: Vec<Value>) -> Result<Ticket, No> {
         let (machine, project) = self.project(text(&body["project"]))?;
         let place = match body["where"].as_str().unwrap_or("folder") {
             "folder" => json!({"type": "root"}),
@@ -312,15 +324,15 @@ impl Bridge {
         let thread = uuid(command);
         let payload = json!({
             "commandId": command, "creationSource": "web", "threadId": thread, "projectId": project["id"],
-            "title": clip(words.lines().next().unwrap_or("New thread"), 80), "generateTitle": true, "modelSelection": model(&body["model"])?,
+            "title": clip(words.lines().next().or(files.first().and_then(|f| f["name"].as_str())).unwrap_or("New thread"), 80), "generateTitle": true, "modelSelection": model(&body["model"])?,
             "runtimeMode": access(&body["access"])?, "interactionMode": if body["plan"] == true { "plan" } else { "default" },
-            "workspaceStrategy": place, "initialMessage": {"messageId": format!("{command}-1"), "text": words, "attachments": []},
+            "workspaceStrategy": place, "initialMessage": {"messageId": format!("{command}-1"), "text": words, "attachments": files},
         });
         self.found.insert(thread.clone(), machine);
         Ok(self.wait(now, machine, "orchestration.launchThread", payload, Reading::Done(json!({"thread": thread}))))
     }
 
-    fn place(&self, thread: &str) -> Result<usize, No> {
+    pub(crate) fn place(&self, thread: &str) -> Result<usize, No> {
         self.home(thread).ok_or((404, "there's no such thread".into()))
     }
 
@@ -335,7 +347,7 @@ impl Bridge {
         at.filter(|n| *n < self.machines.len()).ok_or((404, "there's no such computer".into()))
     }
 
-    fn project(&self, id: &str) -> Result<(usize, &Value), No> {
+    pub(crate) fn project(&self, id: &str) -> Result<(usize, &Value), No> {
         let found = self.machines.iter().enumerate().find_map(|(n, m)| Some((n, m.projects.get(id)?)));
         found.ok_or((404, "there's no such project".into()))
     }
@@ -554,7 +566,7 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
             let all: Vec<Value> = all.into_iter().map(|e| json!({"name": clip(text(&e["name"]), 200), "path": word(&e["fullPath"])})).collect();
             json!({"in": word(&value["parentPath"]), "folders": all, "more": more})
         }
-        Reading::History { .. } | Reading::Seek { .. } => Value::Null,
+        Reading::History { .. } | Reading::Seek { .. } | Reading::Upload { .. } => Value::Null,
     };
     (200, out.to_string())
 }

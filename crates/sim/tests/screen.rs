@@ -2867,7 +2867,7 @@ fn a_click_on_what_the_tour_suggests() {
     rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
     let id = rt.pump(1000).unwrap()[0].id;
     rt.effect_done(1000, id, EffectResult::Ok(saved.into())).unwrap();
-    let press = Press { button: Some("Milk".into()), n: Some(0), at: None, place: None, form: Default::default() };
+    let press = Press { button: Some("Milk".into()), n: Some(0), ..Default::default() };
     rt.submit(1000, Actor::User, Command::AppPress { name: "Groceries".into(), press }).unwrap();
     assert_eq!(rt.state().tour, Some(Tour::Share));
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
@@ -5343,6 +5343,36 @@ fn a_press_counts_for_what_an_app_named() {
             d.carry_out(up);
             d.pass(20);
             assert_eq!(d.data("Talk")["got"].as_array().unwrap().len() > before, counts, "named: {named}, {what}");
+        }
+    }
+}
+
+/// The clock of a screen elsewhere is never quite that of the computer, so what a button says about
+/// the time can be another thing there. What its app named is still pressed, and only that.
+#[test]
+fn a_press_counts_when_the_clocks_differ() {
+    for key in ["open ${i}", "open", ""] {
+        let code = "let state = {on: [0, 1], got: []}; function view() { return state.on.map(i => ({type: 'button', label: `Row ${state.same ? '' : i}, ${state.same ? 0 : Math.floor(now() / 1000)} s ago`, KEY action: () => { state.got = [...state.got, i] }})) }"
+            .replace("KEY", &if key.is_empty() { String::new() } else { format!("key: `{key}`,") });
+        let mut d = Desk::new("Rows", &code);
+        let press = |d: &mut Desk, set: fos_json::Value| {
+            d.draw();
+            let r = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 1") || r.text.starts_with("Row ,")).unwrap().rect;
+            let press = d.shell.click(r.x + 9, r.y + 9, d.rt.state());
+            // It's on its way while the app goes on.
+            d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Rows".into(), values: fos_json::from_value(set).unwrap() }).unwrap();
+            d.carry_out(press);
+            d.data("Rows")["got"].clone()
+        };
+        // This is drawn as it was at one second.
+        d.now = 60_000;
+        let named = key == "open ${i}";
+        assert_eq!(press(&mut d, fos_json::json!({"state.on": [0, 1]})), if named { fos_json::json!([1]) } else { fos_json::json!([]) }, "{key}");
+        if named {
+            assert_eq!(press(&mut d, fos_json::json!({"state.on": [5, 1]})), fos_json::json!([1, 1]), "beside another one");
+            // Now all say the same, the time too, and another one is where it was.
+            d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Rows".into(), values: fos_json::from_value(fos_json::json!({"state.same": true, "state.on": [1, 2]})).unwrap() }).unwrap();
+            assert_eq!(press(&mut d, fos_json::json!({"state.on": [3, 2]})), fos_json::json!([1, 1]), "it's gone, so nothing is pressed");
         }
     }
 }

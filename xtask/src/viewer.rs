@@ -11,7 +11,7 @@ use crate::{
     site::Page,
     t3::T3,
     vm::{Machine, Picture, Qmp},
-    web,
+    web::{self, Said},
 };
 use fos_json::{json, Value};
 use fos_t3::trust;
@@ -117,6 +117,26 @@ fn host() -> String {
     }
 }
 
+/// What is in a file, in as many messages as the page likes. Nothing if there's more or less than it said.
+/// What the page tells meanwhile, such as a pairing link, is no part of that: it's for `told`.
+fn read_file(from: &mut impl Read, size: usize, told: impl Fn(&[u8])) -> Option<Vec<u8>> {
+    let mut all = vec![];
+    while all.len() < size {
+        let part = match web::read_any(from, 1 << 16)? {
+            Said::Bytes(part) => part,
+            Said::Text(m) => {
+                told(&m);
+                continue;
+            }
+        };
+        if part.is_empty() || part.len() > size - all.len() {
+            return None;
+        }
+        all.extend(part);
+    }
+    Some(all)
+}
+
 fn with_pairing(page: &str) -> String {
     page.replace("</html>", &format!("{PAIRING}</html>"))
 }
@@ -165,7 +185,7 @@ impl Viewer {
         }
     }
 
-    /// What a page tells and asks about computers with T3 Code.
+    /// What a page tells and asks about computers with T3 Code, and files for a message there.
     fn pairing(&self, s: &TcpStream, private: bool) {
         let news: Mutex<Vec<Value>> = Mutex::new(vec![json!({"private": private})]);
         let closed = AtomicBool::new(false);
@@ -173,11 +193,14 @@ impl Viewer {
         thread::scope(|t| {
             t.spawn(|| {
                 let mut to = s;
-                let mut page = private.then(|| self.t3.page());
+                let mut page = self.t3.page(private);
                 while !closed.load(SeqCst) {
                     let mut tell = std::mem::take(&mut *news.lock().unwrap());
-                    if page.as_mut().is_some_and(|p| p.wanted()) {
+                    if page.wanted() {
                         tell.push(json!({"ask": true, "computers": computers()}));
+                    }
+                    if page.files_wanted() {
+                        tell.push(json!({"choose": true}));
                     }
                     if tell.iter().any(|v| to.write_all(&web::text(&v.to_string())).is_err()) {
                         break;
@@ -187,8 +210,11 @@ impl Viewer {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
-            while let Some(m) = web::read_message(&mut from, 1 << 16) {
-                let Some(v) = fos_json::from_slice::<Value>(&m).ok().filter(|v| private && v.is_object()) else { continue };
+            let object = |m: &[u8]| fos_json::from_slice::<Value>(m).ok().filter(Value::is_object);
+            let told = |v: Value| {
+                if !private {
+                    return;
+                }
                 // It asks another computer, which can take a while.
                 let (news, computers) = (&news, &computers);
                 t.spawn(move || {
@@ -198,6 +224,21 @@ impl Viewer {
                     let (said, bad) = match self.t3.change(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
                     news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
                 });
+            };
+            while let Some(m) = web::read_any(&mut from, 1 << 16) {
+                // Bytes are what is left of a file that went wrong.
+                let Said::Text(m) = m else { continue };
+                let Some(v) = object(&m) else { continue };
+                // A file is no more secret than the screen, which this page shows as well.
+                if v["file"].is_object() {
+                    let done = self.t3.add(&v["file"], |size| {
+                        news.lock().unwrap().push(json!({"send": true}));
+                        read_file(&mut from, size, |m| object(m).into_iter().for_each(told))
+                    });
+                    news.lock().unwrap().push(json!({"added": done.is_ok(), "why": done.err()}));
+                    continue;
+                }
+                told(v);
             }
             closed.store(true, SeqCst);
         });
@@ -403,8 +444,16 @@ fn links_only_from_where_nobody_reads_along() {
         let said = page.read().ok().map(|m| m.to_string());
         assert_eq!(said.is_some(), private);
         assert!(!said.unwrap_or_default().contains("CODE"));
+        // A file may come from anywhere that the screen goes, and is only read once an app took it. Here is none.
+        for junk in ["{\"file\": {}}", "{\"file\": {\"name\": 5, \"size\": -1}}"] {
+            page.send(tungstenite::Message::text(junk)).unwrap();
+            assert!(page.read().unwrap().to_string().contains("\"added\":false"));
+        }
+        // What is left of a file that went wrong tells nothing, although the same words would.
+        page.send(tungstenite::Message::binary("{}")).unwrap();
+        assert!(page.read().is_err());
         // Nonsense does no harm either.
-        for junk in ["{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
+        for junk in ["{\"file\": 7}", "{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
             page.send(tungstenite::Message::text(junk)).unwrap();
         }
         page.send(tungstenite::Message::text("{}")).unwrap();
@@ -415,6 +464,32 @@ fn links_only_from_where_nobody_reads_along() {
         assert_eq!(last.is_some(), private, "{last:?}");
     }
     fs::remove_file(&memory).unwrap();
+
+    // One that is pasted while a file is on its way is told apart from it, or the key would go where the file goes. And
+    // what is in a file tells nothing, whatever it looks like.
+    let sent = |kind: u8, body: &str| [&[kind, 128 | body.len() as u8, 0, 0, 0, 0], body.as_bytes()].concat();
+    let (link, forget) = (r#"{"link": "https://CODE"}"#, r#"{"forget": "workbench"}"#);
+    let all = [sent(0x82, forget), sent(0x81, link), sent(0x82, "end")].concat();
+    let told = std::cell::RefCell::new(vec![]);
+    let file = read_file(&mut all.as_slice(), forget.len() + 3, |m| told.borrow_mut().push(m.to_vec())).unwrap();
+    assert_eq!((file, told.into_inner()), (format!("{forget}end").into_bytes(), vec![link.as_bytes().to_vec()]));
+}
+
+/// What a page sends of a file is as long as it said, or it's nothing.
+#[cfg(test)]
+#[test]
+fn files_are_as_long_as_was_said() {
+    let sent = |parts: &[usize]| parts.iter().flat_map(|n| {
+        let mut m = web::message(&vec![7; *n]);
+        // From a browser, everything is masked.
+        let mask = if *n < 126 { 2 } else { 4 };
+        m[1] |= 128;
+        m.splice(mask..mask, [0; 4]);
+        m
+    }).collect::<Vec<u8>>();
+    let read = |parts: &[usize], size| read_file(&mut sent(parts).as_slice(), size, |_| panic!("it told nothing")).map(|b| b.len());
+    assert_eq!((read(&[5], 5), read(&[30_000, 20_000], 50_000), read(&[5, 3], 5)), (Some(5), Some(50_000), Some(5)));
+    assert_eq!((read(&[5], 6), read(&[5, 5], 7), read(&[0, 5], 5), read(&[], 1)), (None, None, None, None));
 }
 
 /// A pasted link would end up in the machine if one page went without.

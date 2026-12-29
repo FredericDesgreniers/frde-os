@@ -29,6 +29,8 @@ struct World {
     unpaired: bool,
     /// Whether the person can be asked for a pairing link, and how often they were.
     asked: Option<u32>,
+    /// No file reaches T3 Code.
+    loses: bool,
 }
 
 /// The way from the machine to the program next to it, as `xtask` answers there.
@@ -50,6 +52,7 @@ impl Wire for World {
             let answer = match ticket {
                 None => Err(Failure { reason: "the connection broke".into(), maybe: true }),
                 // Whoever watches waits until someone pairs.
+                Some(_) if ask.wants_files() => Ok((409, "nobody has this screen open in a browser".into())),
                 Some(_) if ask.wants_pairing() => Ok(match &mut self.asked {
                     Some(n) => { *n += 1; (200, "{}".into()) }
                     None => (409, "nobody has this screen open in a browser".into()),
@@ -71,7 +74,7 @@ impl Wire for World {
 
 impl World {
     fn new() -> World {
-        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0, waits: vec![], unpaired: false, asked: None };
+        let mut w = World { t3: T3::default(), bridge: Bridge::new("one", &["laptop".into()]), up: false, now: 0, waits: vec![], unpaired: false, asked: None, loses: false };
         w.connect();
         w
     }
@@ -98,7 +101,13 @@ impl World {
             let page = self.t3.history(&p.path);
             self.bridge.fetched(p.ticket, Ok(&page));
         }
-        !(there.is_empty() && back.is_empty() && pages.is_empty())
+        let files = self.bridge.uploads(0);
+        for f in &files {
+            let size = self.t3.places.iter().find(|p| p.0 == f.path).unwrap().1["sizeBytes"].as_u64().unwrap();
+            assert!(self.t3.uploaded(&f.path, size as usize));
+            self.bridge.uploaded(&f.file, if self.loses { Err("the connection was lost on the way") } else { Ok(()) });
+        }
+        !(there.is_empty() && back.is_empty() && pages.is_empty() && files.is_empty())
     }
     fn settle(&mut self) {
         while self.step() {}
@@ -471,6 +480,8 @@ fn asks_that_make_no_sense() {
         (put(&send, json!({"text": "no id"})), 400), (put(&send, json!({"id": "a b c d e f", "text": "x"})), 400), (put(&send, json!({"id": "send-1", "text": " "})), 400),
         (put(&send, json!({"id": "send-1", "text": "x", "how": "now"})), 400), (put(&format!("t3://threads/{THREAD}/explode"), json!({"id": "explode-1"})), 404), (put(&format!("t3://threads/{THREAD}/resume"), json!({"id": "resume-1"})), 409), (put(&format!("t3://threads/{THREAD}/back"), json!({"id": "back-12", "item": "none"})), 409),
         (put("t3://threads", json!({"id": "new-1234", "text": "x", "project": "none"})), 404), (put(&format!("t3://threads/{THREAD}/access"), json!({"id": "access-1", "access": "root"})), 400),
+        (put("t3://files/none", json!({"id": "file-12", "to": THREAD})), 404), (put(&send, json!({"id": "send-1", "text": "x", "files": "all"})), 400),
+        (put(&send, json!({"id": "send-1", "text": "x", "files": [{"name": "a", "size": 5, "place": "../a"}]})), 400), (put(&send, json!({"id": "send-1", "text": "x", "files": [{"name": "a", "size": 0, "place": "a"}]})), 400),
         (Ask { method: "POST".into(), ..put(&send, json!({"id": "send-1", "text": "x"})) }, 404),
     ] {
         assert_eq!(w.ask(&ask).0, status, "{ask:?}");
@@ -832,6 +843,31 @@ fn finding_words_in_a_thread() {
 /// Neither can what it answers to a question, of any kind that there is.
 #[test]
 fn hostile_answers() {
+    // A file only goes to where T3 Code takes files, whatever its server says, or it could be sent anywhere.
+    for (id, path, fine) in [
+        ("pending-1", "/api/attachments/upload/a_B-1.x", true), ("../a", "/api/attachments/upload/a.x", false), ("", "/api/attachments/upload/a.x", false), ("a", "", false),
+        ("a", "@elsewhere.test/x", false), ("a", ".elsewhere.test/api/attachments/upload/a.x", false), ("a", "https://elsewhere.test/api/attachments/upload/a.x", false),
+        ("a", "/api/attachments/upload/../../auth/x", false), ("a", "/api/attachments/upload/..", false), ("a", "/api/attachments/upload/", false),
+        ("a", "/api/attachments/upload/a?x=1", false), ("a", "/api/attachments/upload/a\r\nx: y", false), ("a", "/api/attachments/upload/a b", false),
+    ] {
+        let mut w = World::new();
+        w.good(&get("t3://threads"));
+        let file = w.bridge.offer(w.now, "a.png", "image/png", 9).unwrap();
+        w.bridge.ask(w.now, &put(&format!("t3://files/{file}"), json!({"id": "file-12", "to": THREAD})));
+        let asked: Value = fos_json::from_str(&w.bridge.say(0)[0]).unwrap();
+        w.bridge.heard(0, &json!({"_tag": "Exit", "requestId": asked["id"], "exit": {"_tag": "Success", "value": {"attachmentId": id, "relativeUrl": path}}}).to_string()).unwrap();
+        assert_eq!(w.bridge.uploads(0).len(), fine as usize, "{id} {path:?}");
+        assert_eq!(w.bridge.waits(&file), fine);
+    }
+    // So can the page say anything about a file.
+    let mut b = Bridge::new("w", &["laptop".into()]);
+    assert!(b.offer(0, "a", "b", 0).is_err() && b.offer(0, "a", "b", u64::MAX).is_err());
+    for n in 0..100 {
+        let odd = ["", "..", "/", "\u{0}\n", "a\"b", &"é".repeat(5000), &format!("{}.png", "x".repeat(5000))][n % 7].to_string();
+        let before = b.offer(0, &odd, &odd, 1).is_ok();
+        assert_eq!(before, n < 24, "only so many wait at once");
+    }
+
     let mut rng = Rng::new(6);
     let huge = "é".repeat(200_000);
     let project = World::new().good(&get("t3://threads"))["about"]["projects"][0]["id"].as_str().unwrap().to_string();
@@ -849,6 +885,7 @@ fn hostile_answers() {
         w.t3.says(THREAD, None, &format!("{}\u{3000}{} basket", "日本".repeat(12), "語".repeat(1 + round as usize % 24)));
         let t = w.good(&get(&format!("t3://threads/{THREAD}")));
         let (first, last) = (t["items"][0]["id"].as_str().unwrap(), t["items"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap());
+        let file = w.bridge.offer(w.now, "a.png", "image/png", 9).unwrap();
         // Each way to read an answer, and a question that leads to it.
         let all = [
             ("Done", put(&format!("t3://threads/{THREAD}/send"), json!({"id": "send-1", "text": "x"}))),
@@ -859,6 +896,7 @@ fn hostile_answers() {
             ("Found", get("t3://search?q=login")),
             ("Seek", get(&format!("t3://threads/{THREAD}/find?q=basket"))),
             ("Folders", get("t3://folders?path=~/")),
+            ("Upload", put(&format!("t3://files/{file}"), json!({"id": "file-12", "to": THREAD}))),
             ("Branches", get(&format!("t3://branches?project={project}"))),
             ("History", get(&format!("t3://threads/{THREAD}/before/{first}"))),
         ];
@@ -2087,6 +2125,98 @@ fn the_list_says_what_it_leaves_out() {
     d.w.t3.add("d0000000-0000-4000-8000-000000000001", "Another name");
     d.pass(500);
     assert_eq!(d.state()["older"], json!({"open": 21, "settled": 46}));
+}
+
+/// A file goes with the message that was being written when it was added, and what is in it never comes here.
+#[test]
+fn files_go_with_a_message() {
+    let mut d = Desk::new();
+    let add = |d: &mut Desk, name: &str, mime: &str| {
+        let file = d.w.bridge.offer(d.w.now, name, mime, 5000).unwrap();
+        d.pass(500);
+        file
+    };
+    // On the list, it isn't for anything.
+    let lost = add(&mut d, "lost.png", "image/png");
+    assert_eq!(d.w.bridge.taken(&lost), Some(false));
+    assert!(d.w.t3.places.is_empty());
+
+    d.press("Fix the login page", json!({}));
+    let file = add(&mut d, "C:\\shots\\Screen\n shot.PNG", "image/png");
+    assert_eq!(d.w.bridge.taken(&file), Some(true));
+    assert!(d.shows().contains("Screen shot.PNG"), "{}", d.shows());
+    add(&mut d, "notes.txt", "text/plain");
+    d.press("Take off notes.txt", json!({}));
+    // Without words too.
+    d.press("Send", json!({"text": ""}));
+    let sent = d.w.t3.done.last().unwrap();
+    assert_eq!((&sent["text"], &sent["attachments"]), (&json!(""), &json!([{"type": "image", "id": "pending-0", "name": "Screen shot.PNG", "mimeType": "image/png", "sizeBytes": 5000}])));
+    assert!(d.shows().contains("With Screen shot.PNG") && !d.shows().contains("Take off"), "{}", d.shows());
+
+    // What doesn't get there says so, and isn't left out of a message without a word.
+    d.w.loses = true;
+    add(&mut d, "plan.pdf", "application/pdf");
+    assert!(d.shows().contains("plan.pdf: the connection was lost on the way."), "{}", d.shows());
+    let before = d.w.t3.messages.len();
+    d.press("Send", json!({"text": "Read this"}));
+    assert_eq!(d.w.t3.messages.len(), before);
+    assert!(d.shows().contains("Wait until every file is there"));
+    d.press("Take off plan.pdf", json!({}));
+    d.press("Send", json!({"text": "Read this"}));
+    assert_eq!(d.w.t3.messages.len(), before + 1);
+
+    // One for a new thread goes to the computer that it will be on.
+    d.w.loses = false;
+    d.press("New thread", json!({}));
+    add(&mut d, "logo.svg", "image/svg+xml");
+    d.press("Start", json!({"text": "Use this logo"}));
+    let begun = &d.w.t3.done.last().unwrap()["initialMessage"];
+    assert_eq!((&begun["attachments"][0]["type"], &begun["attachments"][0]["name"]), (&json!("file"), &json!("logo.svg")), "{begun}");
+    assert!(d.state()["files"].as_object().unwrap().is_empty());
+    assert!(!fos_json::to_string(d.state()).contains("upload/"), "the address lets anyone in");
+}
+
+/// T3 Code made a place for a file, and then its computer is gone: that it can't go there is said, and it isn't kept.
+#[test]
+fn a_file_without_a_way() {
+    let mut w = World::new();
+    w.good(&get("t3://threads"));
+    let file = w.bridge.offer(w.now, "a.png", "image/png", 9).unwrap();
+    w.bridge.ask(w.now, &put(&format!("t3://files/{file}"), json!({"id": "file-12", "to": THREAD})));
+    w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
+    w.t3.say().iter().for_each(|f| w.bridge.heard(0, f).unwrap());
+    w.cut();
+    w.bridge.tidy(w.now + 30_000);
+    assert!(w.bridge.waits(&file), "it may come back");
+    w.bridge.tidy(w.now + 60_000);
+    assert!(!w.bridge.waits(&file) && w.bridge.uploads(0).is_empty());
+    assert_eq!(w.good(&get("t3://threads"))["files"][0]["state"], "failed");
+}
+
+/// The program next to the machine starts again while a file is on its way: nobody waits for it forever.
+#[test]
+fn a_file_that_was_interrupted() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.w.cut();
+    d.w.bridge.offer(d.w.now, "a.png", "image/png", 5000).unwrap();
+    d.pass(500);
+    assert_eq!(d.state()["files"][THREAD][0]["state"], "coming");
+    d.host_restarts("two");
+    d.pass(30_000);
+    assert_eq!(d.state()["files"][THREAD][0]["state"], "failed", "{}", d.state()["files"]);
+    // Without T3 Code, it ends as well.
+    d.press("Take off a.png", json!({}));
+    d.w.cut();
+    let file = d.w.bridge.offer(d.w.now, "b.png", "image/png", 5000).unwrap();
+    d.pass(1000);
+    assert!(d.w.bridge.waits(&file));
+    for _ in 0..50 {
+        let now = d.w.now;
+        d.w.bridge.tidy(now);
+        d.pass(1000);
+    }
+    assert_eq!(d.state()["files"][THREAD][0]["state"], "failed", "{}", d.state()["files"]);
 }
 
 /// Next to a thread are all the others: first those that wait for someone, then what is settled as one
