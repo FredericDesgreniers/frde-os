@@ -211,8 +211,8 @@ function attached(key) {
   const all = filesOf(key);
   return [
     all.length > 0 && chips(all.map(f => row([
-      f.state === "coming" ? works(14) : icon(f.state === "failed" ? "circle-alert" : f.mime.startsWith("image/") ? "image" : "file-text", f.state === "failed" ? "bad" : "muted", 14),
-      text(f.name, {size: 13, lines: 1, color: f.state === "failed" ? "bad" : "text"}),
+      icon(f.state === "failed" ? "circle-alert" : f.mime.startsWith("image/") ? "image" : "file-text", f.state === "failed" ? "bad" : "muted", 14),
+      text(f.state === "coming" ? `${f.name}, on its way` : f.name, {size: 13, lines: 1, color: f.state === "failed" ? "bad" : f.state === "coming" ? "muted" : "text"}),
       row([icon("x", "muted", 12)], {pad: 6, radius: 999, width: "fit", label: `Take off ${f.name}`, key: `off ${f.id}`, action: act(() => setFiles(key, filesOf(key).filter(x => x.id !== f.id)))})
     ], {gap: 6, pad: [2, 4, 2, 10], radius: 999, width: "fit", fill: "control"}))),
     ...all.filter(f => f.state === "failed").map(f => text(`${f.name}: ${f.why}.`, {size: 13, color: "bad", pad: [0, 8]})),
@@ -447,7 +447,8 @@ const muted = (s, o) => text(s, {size: 13, color: "muted", ...o});
 const col = (children, o) => ({type: "box", gap: 12, ...o, children});
 const row = (children, o) => ({type: "box", flow: "row", gap: 10, align: "center", ...o, children});
 const icon = (name, color, size) => ({type: "icon", name, size: size || 16, color: color || "muted"});
-const works = size => ({...icon("refresh-cw", "blue", size), spin: true});
+// What is at work says so once on a page, in blue words. A mark at each would only pull at the eye, so there is only room for one.
+const calm = size => ({type: "box", width: size, height: size, children: []});
 const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || topic()}`, action: act(f)});
 // What a thing to press is about, so that a press counts also if the page grows meanwhile.
 const topic = () => page === "new" ? state.project : state.on ? state.on.id : "";
@@ -487,11 +488,13 @@ function pieces(s, look) {
   return out.filter(p => p).map(p => text(p, look));
 }
 const mark = {
-  asks: ["circle-help", "warn"], works: ["refresh-cw", "blue"], failed: ["circle-alert", "bad"],
+  asks: ["circle-help", "warn"], failed: ["circle-alert", "bad"],
   plan: ["list", "blue"], idle: ["circle-check", "muted"]
 };
 function minutes(since) { return ago(since) === "now" ? "" : `, ${ago(since)}` }
-function under(t) {
+// With `told`, a heading above it already says that it works.
+function under(t, told) {
+  if (t.state === "works" && told) return t.since && minutes(t.since) ? `For ${ago(t.since)}` : "Just started";
   if (t.state === "asks") return (t.asks || "").includes("input") ? "Has a question for you" : "Needs your approval";
   if (t.state === "works") return `Working${t.since ? minutes(t.since) : ""}`;
   if (t.state === "failed") return t.error || "Ran into a problem";
@@ -506,14 +509,14 @@ function lookIn(id, by) {
   if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words; state.on.by = by }
 }
 function threadRow(t, named) {
-  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), says = under(t);
+  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), told = !t.settled && page === "list", says = under(t, told);
   const asks = t.state === "asks", about = [p && p.title, t.branch, t.with].filter(x => x).join(", ");
   return withMenu(t, row([
-    t.state === "works" ? works(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
+    t.state === "works" ? calm(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
     col([
       text(t.title || "Untitled", {bold: !!t.unread || asks, lines: 1}),
       row([
-        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" || t.state === "plan" ? "blue" : t.unread ? "good" : "muted"}),
+        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" && !told || t.state === "plan" ? "blue" : t.unread ? "good" : "muted"}),
         about && muted(about, {lines: 1, width: "fill"})
       ], {gap: 10})
     ], {gap: 1, width: "fill"}),
@@ -546,8 +549,8 @@ function doings(id, t, after) {
   ];
 }
 function rows(all, named) { return col(all.map(t => threadRow(t, named)), {gap: 0, pad: [4, 4], radius: 16, fill: "card", border: "edge"}) }
-function section(title, all, side, named) {
-  return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill"}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
+function section(title, all, side, named, color) {
+  return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill", ...(color ? {color} : {})}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
 }
 
 function failed() {
@@ -596,9 +599,9 @@ function sorted() {
 }
 // The list beside a thread, where there is room for it.
 function sideRow(t) {
-  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), says = under(t);
+  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), says = under(t, true);
   return withMenu(t, row([
-    t.state === "works" ? works(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
+    t.state === "works" ? calm(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
     col([
       text(t.title || "Untitled", {size: 13, bold: here || !!t.unread || t.state === "asks", lines: 1}),
       text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
@@ -622,7 +625,7 @@ function side() {
     done.length + older("settled") > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length + older("settled")})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
     ...(settled ? done.slice(0, 40).map(sideRow) : []),
     settled && leftOut(done.length + older("settled") - Math.min(40, done.length), "more settled beside"),
-    busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "muted", pad: [10, 8, 4, 8]}),
+    busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "blue", pad: [10, 8, 4, 8]}),
     ...busy.map(sideRow)
   ], {side: true, width: 288, gap: 2, pad: [0, 8, 96, 0]});
 }
@@ -641,7 +644,7 @@ function listPage() {
   const away = state.machines.filter(m => !m.there);
   const name = id => { const p = project(id); return p ? p.title + (state.machines.length > 1 ? ` on ${p.machine}` : "") : "Other threads" };
   return [
-    head("Threads", state.cursor ? [needs.length && `${needs.length} for you`, busy.length && `${busy.length} working`].filter(x => x).join(", ") || "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
+    head("Threads", state.cursor ? needs.length ? `${needs.length} for you` : "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
     ...away.map(m => row([icon("wifi", "warn"), text(`${m.name} isn't reachable: ${m.why}. This is how it was.`, {color: "warn", width: "fill"})])),
     state.problem && row([icon("wifi", "warn"), text(`T3 Code can't be asked now: ${state.problem}`, {color: "warn", width: "fill"})]),
     ...failed(),
@@ -653,7 +656,7 @@ function listPage() {
     done.length + older("settled") > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length + older("settled")})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true),
     settled && notHere(older("settled"), "older"),
-    section("Working", busy, null, true),
+    section("Working", busy, null, true, "blue"),
     row([button(state.quiet ? "Notify me" : "Don't notify me", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()
   ];
@@ -808,7 +811,7 @@ function did(i, quiet) {
       {gap: 8, pad: [6, 8], radius: 8, align: "start", key: `thought ${i.id} ${!!open}`, action: act(() => { if (open) delete unfolded[i.id]; else unfolded[i.id] = true })});
   }
   const [past, , sign, going] = VERBS[i.what] || VERBS.used, runs = busy(i), ran = i.what === "ran";
-  const color = i.state === "failed" ? "bad" : i.state === "runs" ? "blue" : "muted";
+  const color = i.state === "failed" ? "bad" : "muted";
   // Of a file its name says most, and where it is comes after that.
   const file = CHANGES.includes(i.what) || i.what === "read", name = file ? i.name.split("/").pop() : i.name;
   const about = file ? (within(i.name) || i.name).slice(0, -name.length - 1).split("/").slice(-3).join("/") : i.detail && i.detail !== i.name && i.what !== "ran" ? i.detail : "";
@@ -1014,8 +1017,8 @@ function shown(i) {
   }
   // In a turn that is over, nothing goes on any more.
   if (i.k === "todo") return card(i.steps.map(s => row([
-    s.state === "runs" && !i.over ? works(14) : icon(s.state === "done" ? "circle-check" : "square", s.state === "done" ? "good" : "muted", 14),
-    text(s.text, {size: 13, width: "fill", ...(s.state === "done" ? {color: "muted"} : {})})
+    icon(s.state === "done" ? "circle-check" : "square", s.state === "done" ? "good" : "muted", 14),
+    text(s.text, {size: 13, width: "fill", bold: s.state === "runs" && !i.over, ...(s.state === "done" ? {color: "muted"} : {})})
   ], {gap: 8, align: "start"})), {gap: 6});
   if (i.k === "ask") return asked(i);
   if (i.unsure) return row([icon("file-text", "muted", 14), muted("The folder changed meanwhile"), icon("chevron-right", "muted", 14)], {gap: 8, pad: [6, 8], radius: 8, key: `changed ${i.id}`, action: act(() => changes(i.id))});
@@ -1063,7 +1066,7 @@ function threadPage() {
       return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
-    going && !o.items.some(i => i.k === "ask" && i.open) && row([works(14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
+    going && !o.items.some(i => i.k === "ask" && i.open) && text(`Working${minutes(h.run.since)}`, {size: 13, color: "blue"}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
     h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
@@ -1097,7 +1100,7 @@ function composer(o, h, title, inside, going) {
     // Its title is far up by now.
     row([
       sign("chevron-left", "All threads", back),
-      going && row([asks ? icon("circle-help", "warn", 14) : works(14)], {width: "fit", label: asks ? "Waits for you" : "Working"}),
+      going && asks && row([icon("circle-help", "warn", 14)], {width: "fit", label: "Waits for you"}),
       text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
       asks && going && small("Stop", () => tell(id, "stop", {})),
       sign("terminal", "Terminal", () => openShell("term-1")), sign("file-text", "What changed", () => changes("")), sign("ellipsis", "More", () => { menu = menu === "more" ? "" : "more" })
@@ -1206,7 +1209,7 @@ function terminalPage() {
       ], {gap: 12, fill: "raised"}),
       row([
         sign("chevron-left", "Back to the thread", () => { page = "thread"; menu = ""; state.shell = null; follow() }),
-        a.busy && row([works(14)], {width: "fit", label: "Working"}),
+        a.busy && text("Running", {size: 13, color: "blue", width: "fit"}),
         {type: "box", flow: "wrap", gap: 6, width: "fill", children: (all.length ? all : [{name: s.name, label: a.label}]).map(t => chip(called(t), t.name === s.name, () => { if (t.name !== s.name) openShell(t.name) }, "", true))},
         sign("plus", "Another terminal", () => openShell(`term-${free}`))
       ], {gap: 6}),

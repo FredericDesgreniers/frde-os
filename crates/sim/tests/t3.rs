@@ -2091,6 +2091,29 @@ fn all_kinds() -> Desk {
     d
 }
 
+/// What goes on is said in words, once at a place. Nothing turns, and no mark is at each of them.
+#[test]
+fn what_works_is_quiet() {
+    let mut d = all_kinds();
+    let blue = |d: &Desk| {
+        let mut out = vec![];
+        d.tree().walk(&mut |n| match n {
+            Node::Text(t) if t.color == "blue" => out.push(t.text.clone()),
+            Node::Icon(i) => assert!(!i.spin && i.name != "refresh-cw" && i.color != "blue", "{i:?}"),
+            _ => {}
+        });
+        out
+    };
+    assert_eq!(blue(&d), ["Working"], "two of them, and one heading");
+    let dark = "b7f00000-0000-4000-8000-000000000001";
+    d.w.t3.item(dark, json!({"type": "command_execution", "input": "sleep 100", "status": "running"}));
+    d.press("Dark mode", json!({}));
+    d.pass(130_000);
+    assert!(d.shows().contains("sleep 100"), "{}", d.shows());
+    let all = blue(&d);
+    assert!(all.len() == 2 && all[0].starts_with("Working (") && all[1].starts_with("Working, "), "{all:?}");
+}
+
 /// A list says how many threads it leaves out, and the one beside a thread leads to the one with more.
 #[test]
 fn the_list_says_what_it_leaves_out() {
