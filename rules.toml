@@ -1361,6 +1361,13 @@ without = "{ self.scroll_box(*n, (0, dy)); true }"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
 
 [[rule]]
+rule = "A press on the side of a page goes to what is seen there, however far the page is scrolled"
+file = "crates/shell/src/lib.rs"
+code = "x - self.by.0 < *to"
+without = "x - self.by.0 < *to && false"
+test = "crates/sim/tests/screen.rs the_side_of_a_page_stays"
+
+[[rule]]
 rule = "Nothing scrolls behind an open conversation"
 file = "crates/shell/src/lib.rs"
 code = "self.content.contains(x, y) && !self.agent.is_open()"
