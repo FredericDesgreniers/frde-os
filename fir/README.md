@@ -1,7 +1,7 @@
 # Fir
 
 A language in the family of Rust, with its own compiler, that builds all of frde_os. It has the same rules
-about who owns and who borrows what, compiles the whole system in under a second, and can prove that a
+about who owns and who borrows what, compiles the whole system in about a second and a half (rustc takes 13), and can prove that a
 function never fails.
 
 ```fir
@@ -63,6 +63,9 @@ What is different:
 - `d.sh` runs programs with both compilers, `p.sh` looks at contracts, `tests.sh` runs the layers' own tests,
   `sim.sh` runs those of whole simulated machines that lose power anywhere, and `e2e.sh` boots the system.
 
+The web version and the tools (`xtask`) are still built by rustc, and so is the system that is on frde.me/os: Fir only
+makes x86-64 programs so far. So a change to the system has to compile with both. `k.sh` tells for Fir.
+
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 
 ## What a proof says, and what it doesn't
@@ -73,11 +76,26 @@ meant is up to you. In `unsafe` code, it says nothing about whether a pointer le
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
-shows the rest: 947 of the system's 3514 functions can never fail so far, and why the others aren't on that list.
+shows the rest: 979 of the system's 3594 functions can never fail so far, and why the others aren't on that list.
 
 The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. It
 doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
 something from outside. Contracts can't be written on the functions of a trait yet.
+
+## How fast its programs are
+
+Next to rustc with the settings of the kernel, on the same Linux computer (2026-12-29): whole pieces of the system's
+work take about 5% longer, and what the app language does about 2% longer. Fir looks for every overflow, and rustc doesn't
+there; with that it's 2% slower itself. What only works on many numbers at once is further behind, up to 1.4 times.
+Numbers taken while other work runs on the machine differ by a few percent each time.
+
+```sh
+./os.sh             # build all of it with both, once, and compare
+LIVE=4 ./cmp.sh     # pieces of work of the system, again: rustc and Fir take turns
+LIVE=4 ./steps.sh   # steps of the app language
+./s.sh              # small programs
+./pf.sh "layout"    # where the time goes in one, and then ./da.sh step for the code of a function
+```
 
 ## How it compiles
 
@@ -90,6 +108,7 @@ build          steps with places (MIR)
 own, borrow    who owns and borrows what
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
+whose, recall  who else can know of an address, and what doesn't have to be read again
 regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file
 ```

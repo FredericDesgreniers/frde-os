@@ -200,6 +200,16 @@ needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
+## Fir
+
+`fir/` has a language of our own in the family of Rust, and its compiler. The aim is that it replaces Rust here, except in
+the cryptography. It already builds the kernel and passes the tests of the layers, of simulated machines and of real boots,
+but what `./os` builds and puts online still comes from rustc.
+
+- Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both.
+- `fir/b.sh`, once `fir/vault.sh`, and then `fir/k.sh` tell whether the kernel still builds with it. No check of `./os` looks at that yet.
+- [Its README](../fir/README.md) has the language, how it's tested and how fast it is.
+
 ## Security
 
 - **Attacks.** Each contract says what the layer distrusts, and `attacks` in
