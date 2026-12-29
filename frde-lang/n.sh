@@ -11,4 +11,7 @@ for f in "$@"; do
   timeout -s KILL 20 node node.mjs $o.wasm < $f > $o.node 2>$o.nodeerr; echo "exit $?" >> $o.node
   if cmp -s $o.rust $o.node; then good=$((good+1)); else bad=$((bad+1)); echo "$n: differs"; diff $o.rust $o.node | head -${N:-6}; head -3 $o.nodeerr | cut -c1-200; fi
 done
+# And what goes between a program and a page.
+o=target/run/border.wasm; rm -f $o
+${FRDE:-./target/release/frde} a=tests/web/border.frde --web -o $o && node tests/web/border.mjs $o && good=$((good+1)) || { bad=$((bad+1)); echo "border: isn't right"; }
 echo "$good right, $bad wrong"; [ $bad = 0 ]

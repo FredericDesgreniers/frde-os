@@ -133,3 +133,13 @@ extern "C" fn start() { unsafe { give(N(21474836487)) } }
 //# from_page web doesn't fit
 #[no_mangle]
 extern "C" fn start(n: u64) -> u32 { n as u32 }
+//# small_to_page web a `u8` doesn't fit
+#[no_mangle]
+extern "C" fn start(n: u32) -> u8 { (n as u8).wrapping_add(1) }
+//# flag_to_page web a `bool` doesn't fit
+extern "C" { fn give(n: bool); }
+#[no_mangle]
+extern "C" fn start(n: u32) { unsafe { give(n > 1) } }
+//# sign_from_page web a `isize` doesn't fit
+#[no_mangle]
+extern "C" fn start(n: isize) -> u32 { n as u32 }

@@ -56,7 +56,7 @@ What is different:
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
 `node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
-used. `std/page.frde` has the little that takes the place of Linux. `n.sh` runs the test programs that way, and
+used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 
 ## Why you can trust it

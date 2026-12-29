@@ -33,8 +33,10 @@ enum Help {
     Swap,
     Fail,
     FailIndex,
+    /// What the page gets as 32 bits: one with more stops the program.
+    Outside,
 }
-const HELP: [Help; 7] = [Help::HighU, Help::HighS, Help::SpillsU, Help::SpillsS, Help::Swap, Help::Fail, Help::FailIndex];
+const HELP: [Help; 8] = [Help::HighU, Help::HighS, Help::SpillsU, Help::SpillsS, Help::Swap, Help::Fail, Help::FailIndex, Help::Outside];
 pub struct Code {
     sig: Sig,
     locals: Vec<u8>,
@@ -193,12 +195,6 @@ fn wide_uses(f: &Func, v: V, slim: bool, to: &mut dyn FnMut(V)) {
             }
         }
         Op::Cmp(_, x, y) | Op::Over(_, _, x, y, _) | Op::Spills(_, _, x, y) if f.t(together(f, x, y)) != T::I64 => {}
-        Op::Call(c) => {
-            let c = &f.calls[c as usize];
-            if !foreign(c) {
-                c.args.iter().for_each(|v| to(*v));
-            }
-        }
         _ => f.uses(v, to),
     }
 }
@@ -1519,7 +1515,10 @@ impl Emit<'_> {
         let sig = (kinds(args.iter().map(|a| f.t(*a))), kinds([c.rets.0, c.rets.1].into_iter()));
         let border = foreign(c);
         for a in &args {
-            if border && f.t(*a) == T::I64 { self.narrow(*a) } else { self.get(*a) }
+            self.get(*a);
+            if border && f.t(*a) == T::I64 {
+                self.a.call(Need::Own(Help::Outside));
+            }
         }
         match c.to {
             Callee::Global(g) => {
@@ -1770,6 +1769,18 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
             a.op(0);
             ((if more { vec![I32, I64, I64] } else { vec![I32] }, vec![]), vec![])
         }
+        Help::Outside => {
+            part(&mut a, 0, Some(0x88));
+            a.op(0x50);
+            a.op(0x45);
+            a.op(0x04);
+            a.op(0x40);
+            a.op(0);
+            a.op(0x0b);
+            a.get(0);
+            a.op(0xa7);
+            ((vec![I64], vec![I32]), vec![])
+        }
     };
     a.op(0x0b);
     (out.0, out.1, a)
@@ -1777,18 +1788,19 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
 const TABLE: Gid = u32::MAX;
 const NAMES: Gid = u32::MAX - 1;
 
-/// What goes through a function on the border, in or out, has to fit through it.
+/// What goes through a function on the border, in or out, has to fit through it. Smaller numbers don't either, because
+/// what is above their own bits doesn't mean anything here, and it would there. `Help::Outside` looks at a `usize`.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {
         let fits = match **t {
-            Kind::Int(i) => i.size() <= 4 || matches!(i, Int::Usize | Int::Isize),
+            Kind::Int(i) => matches!(i, Int::I32 | Int::U32 | Int::Usize),
             Kind::Tuple(all) => all.is_empty(),
-            Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) => true,
+            Kind::Float(_) | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) => true,
             _ => false,
         };
         if !fits {
-            error(func(f).name.span, format!("a `{t}` doesn't fit between the program and a web page: a number there has at most 32 bits, or is an `f64`"));
+            error(func(f).name.span, format!("a `{t}` doesn't fit between the program and a web page: a number there is an `i32`, `u32`, `usize`, `f32` or `f64`"));
         }
     }
 }
@@ -1952,7 +1964,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         }
         a.call(Need::Fn(*g));
         if s.1 == [I64] {
-            a.op(0xa7);
+            a.call(Need::Own(Help::Outside));
         }
         a.op(0x0b);
         fill(&outside(s), &[], &a.b, &a.needs, 0);
