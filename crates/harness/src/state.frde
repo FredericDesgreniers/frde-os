@@ -605,7 +605,7 @@ pub struct State {
     pub erasing: BTreeMap<String, u64>,
     /// What was called like an app of the system before there was one, and its name since.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
-    renamed: BTreeMap<String, String>,
+    pub(crate) renamed: BTreeMap<String, String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -710,15 +710,16 @@ impl State {
     pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
         let taken = self.views.keys().filter(|v| system_app(v).is_some());
         let free = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
-        let since = |name: &String| now.renamed.get(name).cloned().or_else(|| (2..).map(|n| format!("{name} {n}")).find(free));
+        let since = |name: &String| now.renamed.get(name).filter(|to| !self.views.contains_key(*to)).cloned().or_else(|| (2..).map(|n| format!("{name} {n}")).find(free));
         taken.map(|name| (name.clone(), since(name).unwrap_or_default())).collect()
     }
 
     pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
-        let view = self.views.get(name).map(|v| (**v).clone());
-        self.set_view(name, None);
-        self.set_view(to, view);
         self.renamed.insert(name.into(), to.into());
+        // One that comes back from before has nothing here yet.
+        let Some(view) = self.views.get(name).map(|v| (**v).clone()) else { return };
+        self.set_view(name, None);
+        self.set_view(to, Some(view));
         // It still waits for its answers, and what it said is still its own.
         for e in self.effects.values_mut() {
             if let Actor::View { name: by } | Actor::Press { view: by } = &mut e.by {
@@ -1304,6 +1305,8 @@ impl State {
                 self.screens.remove(&ev.screen);
             }
             Body::ViewDeleted { name } => {
+                // Whoever takes that name now is another one.
+                self.renamed.retain(|_, to| *to != *name);
                 self.set_view(name, None);
                 let events = self.events;
                 for s in self.screens.values_mut().filter(|s| s.shows(name)) {

@@ -1089,6 +1089,87 @@ fn an_old_name_leads_to_nobody_else() {
     assert_eq!((rt.state().views.len(), says("Files 2"), says("Files 3")), (2, text("other"), text("old")));
 }
 
+/// Whatever views there were, and whatever became of them since, going back brings each of them back
+/// once, with its own content, under a name that stays, and without touching another one.
+#[test]
+fn going_back_mixes_up_no_names() {
+    use std::collections::BTreeMap;
+    type Views = BTreeMap<String, String>;
+    const NAMES: [&str; 6] = ["Files", "files", "Home", "Files 2", "Files 3", "Fylez"];
+    let content = |rt: &Runtime<Mem>| -> Views { rt.state().views.iter().map(|(n, v)| (n.clone(), fos_json::to_string(&v.tree))).collect() };
+    let tree = |n: u64| format!(r#"{{"type": "text", "text": "{n}"}}"#);
+    let sorted = |v: &Views| { let mut all: Vec<_> = v.values().cloned().collect(); all.sort(); all };
+    let (mut whole, mut one, mut clashes) = (0, 0, 0);
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    for seed in only.map_or(0..400, |s| s..s + 1) {
+        let mut rng = Rng::new(seed);
+        let (mut now, mut was, mut events) = (Views::new(), vec![Views::new()], vec![]);
+        for n in 1..=2 + rng.below(9) {
+            let name = rng.pick(&NAMES).to_string();
+            if now.contains_key(&name) && rng.below(3) == 0 {
+                now.remove(&name);
+                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#));
+            } else {
+                now.insert(name.clone(), fos_json::to_string(&fos_ui::Node::text(n.to_string(), fos_ui::Tone::Normal)));
+                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {}}}"#, tree(n)));
+            }
+            was.push(now.clone());
+        }
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        log.append(&events).unwrap();
+        let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+        assert_eq!(sorted(&content(&rt)), sorted(&now), "seed {seed}: the update");
+        // What someone made since, under a name that one of those may have had.
+        let mut mine = BTreeMap::new();
+        for step in 0..12u64 {
+            let at = 1 + rng.below(events.len() as u64);
+            let back = |rt: &mut Runtime<Mem>, view: Option<String>| rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap();
+            let (then, before) = (&was[at as usize], content(&rt));
+            match rng.below(5) {
+                0 => {
+                    let name = rng.pick(&["Files 2", "Files 3", "files 2"]).to_string();
+                    let tree = fos_json::from_str(&tree(100 + step)).unwrap();
+                    rt.submit(2000, Actor::User, Command::ViewSave { name: name.clone(), tree: Some(tree), code: None, file: None }).unwrap();
+                    // One that was there is still the same one.
+                    if !before.contains_key(&name) {
+                        mine.insert(name, ());
+                    }
+                }
+                1 => if let Some(name) = before.keys().next() {
+                    rt.submit(2000, Actor::User, Command::ViewDelete { name: name.clone() }).unwrap();
+                    mine.remove(name);
+                },
+                2 => rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0,
+                3 => {
+                    assert!(matches!(back(&mut rt, None), Outcome::Done(_)));
+                    let after = content(&rt);
+                    assert_eq!(sorted(&after), sorted(then), "seed {seed}, step {step}: to event {at}, from {before:?} to {after:?}");
+                    assert!(matches!(back(&mut rt, None), Outcome::Done(_)));
+                    assert_eq!(content(&rt), after, "seed {seed}, step {step}: twice to event {at}");
+                    mine.clear();
+                    whole += 1;
+                }
+                _ => {
+                    let Some(name) = then.keys().nth(rng.below(NAMES.len() as u64) as usize) else { continue };
+                    let done = back(&mut rt, Some(name.clone()));
+                    let after = content(&rt);
+                    let there = after.iter().find(|(_, t)| *t == &then[name]).unwrap_or_else(|| panic!("seed {seed}, step {step}: {name} isn't back: {done:?}")).0;
+                    assert!(before.iter().all(|(n, t)| n == there || after.get(n) == Some(t)), "seed {seed}, step {step}: {name} at {at} changed another one: {before:?} to {after:?}");
+                    // One that had to get another name never takes the place of one that someone made since.
+                    assert!(there == name || !mine.contains_key(there), "seed {seed}, step {step}: {name} at {at} took the place of {there}");
+                    clashes += (there != name && *there != format!("{name} 2")) as u32;
+                    back(&mut rt, Some(name.clone()));
+                    assert_eq!(content(&rt), after, "seed {seed}, step {step}: {name} twice to event {at}");
+                    one += 1;
+                }
+            }
+        }
+    }
+    println!("{whole} times to all, {one} to one view, {clashes} with a third name");
+    assert!(only.is_some() || whole > 100 && one > 100 && clashes > 20, "{whole} {one} {clashes}");
+}
+
 /// An app that gets another name still hears the answer that it waits for, and what it said is its own.
 #[test]
 fn a_renamed_app_goes_on_waiting() {

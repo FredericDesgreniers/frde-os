@@ -480,7 +480,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, Before(then, _): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
+    fn restore(&mut self, by: &Actor, Before(then, renamed): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -502,6 +502,10 @@ impl<D: BlockDevice> Runtime<D> {
         for name in &views {
             match then.views.get(name) {
                 Some(v) => {
+                    // So that it gets the same name the next time.
+                    if let Some((was, to)) = renamed.iter().find(|(was, to)| to == name && self.state.renamed.get(was) != Some(to)) {
+                        self.emit(&Actor::System, Body::ViewRenamed { name: was.clone(), to: to.clone() });
+                    }
                     let (tree, code, vars, source) = (v.tree.clone(), v.code.clone(), v.vars.clone(), v.source.clone());
                     self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source })
                 }
