@@ -72,6 +72,8 @@ pub enum Op {
     Ring { rect: Rect, radius: i32, out: i32, color: u32 },
     /// Drawn relative to `rect`, and clipped to it and to its round corners.
     Group { rect: Rect, radius: i32, ops: Vec<Op> },
+    /// A picture from elsewhere, as large as `room` allows. `fresh` changes when there is something else to see, and `words` say what is missing.
+    Picture { rect: Rect, from: String, room: (i32, i32), fresh: u64, missing: bool, words: String, radius: i32, fill: u32, ink: u32 },
     /// A map, or only the names on it. `fresh` changes when there is more to show.
     Map { rect: Rect, name: String, view: View, still: bool, fresh: u64, light: bool, names: bool },
 }
@@ -81,7 +83,7 @@ impl Op {
     fn reach(&self) -> Rect {
         match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } => *rect,
-            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
+            Op::Shape { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } | Op::Picture { rect, .. } => *rect,
             Op::Ring { rect, out, .. } => rect.inset(-out),
             Op::Text { rect, style, .. } => rect.inset(-(style.size as i32)),
             Op::Line { from, to, width, .. } => {
@@ -94,7 +96,7 @@ impl Op {
     /// Whether this would show outside a round corner of the box it is in.
     pub(crate) fn fills_corner(&self, of: Rect, radius: i32) -> bool {
         let rect = match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } => *rect,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } | Op::Picture { rect, .. } => *rect,
             // Words and icons don't get that close.
             Op::Text { .. } | Op::Icon { .. } | Op::Spin { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
         };
@@ -107,7 +109,7 @@ impl Op {
 
     pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
         match self {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => {
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Text { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } | Op::Picture { rect, .. } => {
                 (rect.x, rect.y) = (rect.x + dx, rect.y + dy);
             }
             Op::Line { from, to, .. } => [from, to].into_iter().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
@@ -182,6 +184,8 @@ pub enum What {
     Icon,
     /// What something to press is called, which isn't drawn.
     Label,
+    /// What is in a picture.
+    Picture,
 }
 
 /// Something that a page says.
@@ -251,7 +255,7 @@ impl Scene {
     /// Something that is partly to the left or to the right of a page this wide.
     fn sticks_out(&self, width: i32) -> Option<&Op> {
         self.ops.iter().find(|op| match op {
-            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
+            Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Text { rect, .. } | Op::Group { rect, .. } | Op::Icon { rect, .. } | Op::Spin { rect, .. } | Op::Shade { rect, .. } | Op::Shape { rect, .. } | Op::Ring { rect, .. } | Op::Map { rect, .. } | Op::Picture { rect, .. } => rect.x < 0 || rect.x + rect.w > width,
             Op::Line { from, to, .. } => from.0.min(to.0) < 0 || from.0.max(to.0) > width,
         })
     }
@@ -330,6 +334,13 @@ impl Scene {
         }
     }
 
+    /// Where pictures from elsewhere are, and where from.
+    pub fn pictures(&self) -> Vec<(String, Rect)> {
+        let mut out = vec![];
+        crate::picture::all(&self.ops, (0, 0), &mut out);
+        out
+    }
+
     /// Draw into `area`, which nothing can escape, scrolled down by `scroll`.
     pub fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts, area: Rect, scroll: i32) {
         self.parts(canvas, fonts, &[(area, scroll)]).draw(canvas, fonts, area, scroll);
@@ -341,6 +352,12 @@ impl Scene {
         let mut maps = vec![];
         for (area, scroll) in parts {
             maps_in_sight(&self.ops, area.intersect(&canvas.size), (area.x, area.y - scroll), &mut maps);
+        }
+        for (area, scroll) in parts {
+            // What comes next when someone scrolls is there by then.
+            let near = area.intersect(&canvas.size);
+            let near = if near.is_empty() { near } else { Rect { y: near.y - near.h, h: near.h * 3, ..near } };
+            crate::picture::want(&self.ops, canvas, near, (area.x, area.y - scroll), fonts);
         }
         if let Some(m) = &mut fonts.maps {
             m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), canvas.size.times(canvas.scale()));
@@ -445,6 +462,7 @@ fn draw(ops: &[Op], c: &mut Canvas, fonts: &mut Fonts, area: Rect, by: (i32, i32
             Op::Shape { rect, outlines, color } => c.outlines(outlines, *rect, by, *color),
             Op::Map { rect, name, view, light, names: true, .. } => draw_names(c, fonts, shift(rect), name, view, *light),
             Op::Map { rect, name, view, still, light, .. } => draw_ground(c, fonts, shift(rect), name, view, *still, *light),
+            Op::Picture { rect, .. } => crate::picture::draw(c, fonts, shift(rect), op),
             Op::Spin { rect, name, color, turn } => {
                 let r = shift(rect);
                 if visible(&r) {
@@ -825,6 +843,7 @@ impl Ctx<'_> {
                 self.say(r, called(n), What::Label);
                 self.say_typed(n, r);
             }
+            Kind::Picture(p) => self.say(r, p.called(), What::Picture),
             Kind::Map(m) => {
                 self.say(r, m.called(), What::Label);
                 m.markers.iter().for_each(|m| self.say(r, &m.label, What::Text));

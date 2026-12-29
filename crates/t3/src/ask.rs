@@ -72,7 +72,7 @@ fn no<T>(status: u16, why: &str) -> Result<T, No> {
     Err((status, why.into()))
 }
 
-fn decode(s: &str) -> Option<String> {
+pub(crate) fn decode(s: &str) -> Option<String> {
     let mut out = Vec::new();
     let mut bytes = s.bytes();
     while let Some(b) = bytes.next() {
@@ -566,7 +566,7 @@ pub(crate) fn sort_out(kind: &Reading, value: &Value, title: impl Fn(&str) -> Op
             let all: Vec<Value> = all.into_iter().map(|e| json!({"name": clip(text(&e["name"]), 200), "path": word(&e["fullPath"])})).collect();
             json!({"in": word(&value["parentPath"]), "folders": all, "more": more})
         }
-        Reading::History { .. } | Reading::Seek { .. } | Reading::Upload { .. } => Value::Null,
+        Reading::History { .. } | Reading::Seek { .. } | Reading::Upload { .. } | Reading::Picture => Value::Null,
     };
     (200, out.to_string())
 }

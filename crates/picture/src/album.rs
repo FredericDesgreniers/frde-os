@@ -1,5 +1,5 @@
 //! The pictures that were read, and which ones to ask for.
-use crate::Picture;
+use crate::{shrink::sized, Picture};
 use alloc::{collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
 
 /// How many are asked for at the same time.
@@ -18,6 +18,8 @@ const KNOWN: usize = 2000;
 
 struct Kept {
     picture: Picture,
+    /// The same in the size that it was last drawn at.
+    drawn: Option<Picture>,
     used: u64,
     seen: u64,
 }
@@ -41,12 +43,15 @@ pub struct Album {
     /// When something else is to be seen in the place of each.
     news: BTreeMap<String, u64>,
     version: u64,
+    told: u64,
     uses: u64,
     now: u64,
 }
 
-fn weight(p: &Picture) -> usize {
-    p.px.len() * 4
+impl Kept {
+    fn weight(&self) -> usize {
+        (self.picture.px.len() + self.drawn.as_ref().map_or(0, |p| p.px.len())) * 4
+    }
 }
 
 impl Album {
@@ -65,9 +70,9 @@ impl Album {
         self.news.get(from).copied().unwrap_or(0)
     }
 
-    /// The same for all of them.
-    pub fn versions(&self) -> u64 {
-        self.version
+    /// Whether that happened to any since this was asked last.
+    pub fn is_news(&mut self) -> bool {
+        core::mem::replace(&mut self.told, self.version) != self.version
     }
 
     /// Let this many milliseconds pass.
@@ -75,12 +80,21 @@ impl Album {
         self.now = self.now.saturating_add(ms);
     }
 
-    /// What there is to draw. It can be smaller than it should be, until the sharper one is here.
-    pub fn look(&mut self, from: &str) -> Option<&Picture> {
+    /// What there is to draw, this large. It's blurred if there is only a smaller one, until the sharper one is here.
+    pub fn look(&mut self, from: &str, size: (i32, i32)) -> Option<&Picture> {
         self.uses += 1;
         let kept = self.kept.get_mut(from)?;
         (kept.used, kept.seen) = (self.uses, self.now);
-        Some(&kept.picture)
+        let is = |p: &Picture| (p.w, p.h) == size;
+        if is(&kept.picture) {
+            return Some(&kept.picture);
+        }
+        if !kept.drawn.as_ref().is_some_and(is) {
+            self.weight -= kept.weight();
+            kept.drawn = Some(sized(&kept.picture, size));
+            self.weight += kept.weight();
+        }
+        kept.drawn.as_ref()
     }
 
     /// It's in sight or close to that, and this large. Asks for it, unless it's there or was asked for.
@@ -151,15 +165,16 @@ impl Album {
     /// False if there is no room for it beside all that is in sight.
     fn keep(&mut self, name: String, picture: Picture) -> bool {
         self.uses += 1;
-        self.weight += weight(&picture);
-        if let Some(old) = self.kept.insert(name.clone(), Kept { picture, used: self.uses, seen: self.now }) {
-            self.weight -= weight(&old.picture);
+        let kept = Kept { picture, drawn: None, used: self.uses, seen: self.now };
+        self.weight += kept.weight();
+        if let Some(old) = self.kept.insert(name.clone(), kept) {
+            self.weight -= old.weight();
         }
         while self.weight > ROOM {
             let old = self.kept.iter().filter(|(n, k)| **n != name && k.seen + IN_SIGHT < self.now).min_by_key(|(_, k)| k.used);
             let old = old.map_or(name.clone(), |(n, _)| n.clone());
             if let Some(gone) = self.kept.remove(&old) {
-                self.weight -= weight(&gone.picture);
+                self.weight -= gone.weight();
             }
             if old == name {
                 return false;
@@ -198,12 +213,12 @@ mod tests {
 
         // What came is there, and nobody asks again. What nobody asked for doesn't get in.
         a.put("y", Some(DOT));
-        assert_eq!(a.look("y"), None);
+        assert_eq!(a.look("y", (1, 1)), None);
         a.want("y", (20, 20));
         a.next();
         let before = a.version("y");
         a.put("y", Some(DOT));
-        assert!(a.look("y").is_some_and(|p| p.px == [0xff0000]) && a.size("y") == Some((1, 1)) && a.version("y") > before);
+        assert!(a.look("y", (1, 1)).is_some_and(|p| p.px == [0xff0000]) && a.size("y") == Some((1, 1)) && a.version("y") > before);
         a.want("y", (900, 900));
         assert_eq!(a.next(), None);
         // A file that isn't one won't be a better one later.
@@ -225,7 +240,7 @@ mod tests {
             a.want("0", (1, 1));
             assert!(a.weight <= ROOM);
         }
-        assert!(a.look("0").is_some() && a.look("1").is_none() && a.look("39").is_some());
+        assert!(a.look("0", (1, 1)).is_some() && a.look("1", (1, 1)).is_none() && a.look("39", (1, 1)).is_some());
         // Too much at once, so the last one has no place.
         let mut b = Album::default();
         let kept = (0..20).filter(|i| b.keep(format!("{i}"), large(1024))).count();
@@ -233,7 +248,7 @@ mod tests {
         // One that is wanted larger is asked for again, and seen meanwhile.
         b.want("3", (2000, 2000));
         assert_eq!(b.next().as_deref(), Some("3"));
-        assert!(b.look("3").is_some());
+        assert!(b.look("3", (1, 1)).is_some());
         for i in 0..3 * KNOWN {
             b.want(&format!("n{i}"), (1, 1));
             b.next();

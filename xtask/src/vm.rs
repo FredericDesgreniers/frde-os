@@ -520,6 +520,10 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 Err(why) => web::answer(&s, "403 Forbidden", "text/plain", why.as_bytes()),
             }
         }
+        "/picture" => {
+            let (status, file) = crate::pictures::answer(&outside.t3, &r.body);
+            web::answer(&s, status, "application/octet-stream", &file);
+        }
         "/t3" => {
             let (status, text) = outside.t3.answer(&v);
             web::answer(&s, &format!("{status} -"), "text/plain", text.as_bytes());

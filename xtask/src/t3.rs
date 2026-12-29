@@ -44,6 +44,8 @@ const REACH: Duration = Duration::from_secs(10);
 const TAKEN: Duration = Duration::from_secs(5);
 /// How long a file can take to T3 Code, also over a slow line. Its place there is kept for as long.
 const CARRIED: Duration = Duration::from_secs(10 * 60);
+/// How long a picture can take from there.
+const BROUGHT: Duration = Duration::from_secs(60);
 /// The largest frame to take. A long thread's first one can have several megabytes.
 const MOST: usize = 128 << 20;
 
@@ -274,6 +276,16 @@ impl Account {
         }
     }
 
+    /// Get a file from where T3 Code said that it is. As above, that address is all it takes, and no error repeats it.
+    fn bring(&self, path: &str) -> Result<Vec<u8>, String> {
+        let (agent, at, host) = self.way(path, BROUGHT)?;
+        let mut r = agent.get(at).header("host", host).call().map_err(|_| "the connection was lost on the way")?;
+        match r.status().as_u16() {
+            200 => r.body_mut().with_config().limit(fos_net::MAX_BODY as u64).read_to_vec().map_err(|_| "it's too large, or it was cut off".into()),
+            status => Err(format!("T3 Code answered {status}")),
+        }
+    }
+
     fn socket(&self) -> Result<WebSocket<Pipe>, Fault> {
         let token = self.token()?;
         let (status, text) = self.ask("POST", "/api/auth/websocket-ticket/rpc", Some(&token), &[]).map_err(again)?;
@@ -368,6 +380,8 @@ impl Write for Pipe {
 /// The copy of the threads, which connections write and questions read.
 struct Shared {
     bridge: Mutex<Bridge>,
+    /// How to reach each computer, in the order that the bridge knows them.
+    accounts: Vec<Arc<Account>>,
     news: Condvar,
     /// What is in the files that someone adds, from when a page has sent it until it's with T3 Code.
     files: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -390,10 +404,11 @@ impl Shared {
         SystemRandom::new().fill(&mut word).map_err(|_| "this computer can't make random numbers")?;
         let names: Vec<String> = accounts.iter().map(|(name, _)| name.clone()).collect();
         let bridge = Mutex::new(Bridge::new(&base64url(&word), &names));
-        let shared = Arc::new(Shared { bridge, news: Condvar::new(), files: Mutex::default(), over: AtomicBool::new(false), start });
-        for (n, (_, account)) in accounts.into_iter().enumerate() {
+        let accounts: Vec<Arc<Account>> = accounts.into_iter().map(|(_, a)| Arc::new(a)).collect();
+        let shared = Arc::new(Shared { bridge, accounts: accounts.clone(), news: Condvar::new(), files: Mutex::default(), over: AtomicBool::new(false), start });
+        for (n, account) in accounts.into_iter().enumerate() {
             let s = shared.clone();
-            thread::spawn(move || s.stay_connected(n, &Arc::new(account)));
+            thread::spawn(move || s.stay_connected(n, &account));
         }
         Ok(shared)
     }
@@ -511,6 +526,25 @@ impl Shared {
         });
         self.bridge().fetched(f.ticket, page.as_deref().map_err(String::as_str));
         self.news.notify_all();
+    }
+
+    /// The file of a picture: T3 Code says where it is, and that is asked for it.
+    fn picture(&self, from: &str) -> Result<Vec<u8>, String> {
+        let mut b = self.bridge();
+        let ticket = b.picture(self.now(), from);
+        let at = loop {
+            if let Some(at) = b.shown(self.now(), ticket) {
+                break at?;
+            }
+            if self.over.load(SeqCst) {
+                b.forget(ticket);
+                return Err("the sign-in to T3 Code just changed".into());
+            }
+            b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        // It can take long, and everything else goes on meanwhile.
+        drop(b);
+        self.accounts.get(at.machine).ok_or("that computer is gone")?.bring(&at.path)
     }
 
     fn answer(&self, ask: &Ask) -> (u16, String) {
@@ -655,6 +689,11 @@ impl T3 {
             open.0 = stamp;
         }
         Ok(open.1.clone())
+    }
+
+    /// The file of a picture in one of the person's threads.
+    pub fn picture(&self, from: &str) -> Result<Vec<u8>, String> {
+        self.shared()?.ok_or("this computer isn't paired with T3 Code yet")?.picture(from)
     }
 
     /// Answer one question of the machine. This can take until there is something new.

@@ -33,6 +33,7 @@ mod model;
 mod names;
 mod passed;
 mod picture;
+mod pictures;
 mod relay;
 mod site;
 mod t3;

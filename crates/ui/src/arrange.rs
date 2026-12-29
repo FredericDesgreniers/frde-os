@@ -8,7 +8,7 @@ use crate::{
     canvas::CLEAR,
     layout::{breaks_by, joins, well_broken, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
-    Font, Fonts, Map, Node, Op, Rect, Style, Target, Tone, What,
+    Font, Fonts, Map, Node, Op, Picture, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
@@ -24,6 +24,7 @@ pub(crate) enum Kind<'a> {
     Input(&'a Node),
     Canvas(&'a Node),
     Map(&'a Map),
+    Picture(&'a Picture),
 }
 
 /// A primitive that is to be placed.
@@ -411,6 +412,10 @@ impl<'a> Ctx<'a> {
             Kind::Icon(i) => (icon_size(i), icon_size(i)),
             Kind::Input(_) => (120, 240),
             Kind::Map(_) => (160, 640),
+            Kind::Picture(p) => {
+                let best = p.sized(self.fonts, None, px(item.place.height)).0;
+                (best.min(40), best)
+            }
             Kind::Canvas(Node::Canvas { width, stretch, wide, .. }) => (if *stretch || *wide { 120 } else { *width }.min(*width).min(160), *width),
             Kind::Canvas(_) => (0, 0),
             Kind::Frame(f, kids) => {
@@ -545,7 +550,7 @@ impl<'a> Ctx<'a> {
     /// The width of something that has `room` for itself. `whole` is what a percentage is of.
     fn width(&mut self, item: &mut Item<'a>, whole: i32, room: i32, stretch: bool) -> i32 {
         let (_, best) = self.needs(item);
-        let fixed = matches!(item.kind, Kind::Icon(_) | Kind::Canvas(Node::Canvas { stretch: false, wide: false, .. }));
+        let fixed = matches!(item.kind, Kind::Icon(_) | Kind::Picture(_) | Kind::Canvas(Node::Canvas { stretch: false, wide: false, .. }));
         let w = match item.place.width {
             Some(Size::Px(n)) => n,
             Some(Size::Part(n)) => part(whole, n),
@@ -597,6 +602,16 @@ impl<'a> Ctx<'a> {
                 h = px(place.height).unwrap_or(crate::geo::HEIGHT);
                 base = h;
                 Kind::Map(m)
+            }
+            Kind::Picture(p) => {
+                let high = px(place.height);
+                h = p.sized(self.fonts, Some(w), high).1;
+                // A place that has both sizes keeps them, whatever comes.
+                if let (Some(high), Some(_)) = (high, place.width) {
+                    h = high;
+                }
+                base = h;
+                Kind::Picture(p)
             }
             Kind::Frame(mut f, mut items) => {
                 let lone = matches!(&items[..], [Item { kind: Kind::Text(_) | Kind::Icon(_), .. }]);
@@ -1107,6 +1122,7 @@ impl<'a> Ctx<'a> {
             Kind::Input(n) => self.input(n, r.x, r.y, r.w),
             Kind::Canvas(n) => self.picture(n, r.x, r.y, r.w),
             Kind::Map(m) => self.map(m, r),
+            Kind::Picture(p) => self.image(p, r, px(p.place.height)),
         }
     }
 

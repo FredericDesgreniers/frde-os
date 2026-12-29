@@ -203,6 +203,9 @@ impl Bridge {
         if let Reading::Upload { file } = kind {
             return self.placed(machine, file, Ok(value));
         }
+        if let Reading::Picture = kind {
+            return crate::pictures::placed(machine, value);
+        }
         if let Reading::Found = kind {
             for m in value["matches"].as_array().into_iter().flatten() {
                 if let Some(id) = id_text(&m["threadId"]) {

@@ -1,4 +1,4 @@
-use crate::{draw::CURVE, icon_names, Map, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
+use crate::{draw::CURVE, icon_names, Map, Picture, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
@@ -187,6 +187,8 @@ pub enum Node {
     },
     /// Streets and places, with what someone puts on them.
     Map(Box<Map>),
+    /// A photo, a screenshot or another picture that is somewhere else.
+    Picture(Box<Picture>),
     Files,
     Timers,
     File { path: String },
@@ -274,6 +276,7 @@ impl Node {
         match self {
             Node::Button { label, action, .. } => Some((label.clone(), action)),
             Node::Frame(f) if !f.action.is_null() => Some((if f.label.is_empty() { self.says() } else { f.label.clone() }, &f.action)),
+            Node::Picture(p) if !p.action.is_null() => Some((p.called().into(), &p.action)),
             _ => None,
         }
     }
@@ -413,6 +416,7 @@ impl Node {
             Node::Row { children } => children.iter().map(|c| c.wants() + 12).sum(),
             Node::Canvas { width, .. } => *width,
             Node::Map(_) => PAGE,
+            Node::Picture(_) => 320,
             // About as wide as its text, which is close enough here.
             Node::Button { label, .. } | Node::Badge { text: label, .. } => (label.chars().count() as i32 * 9 + 28).min(400),
             _ => 130,
@@ -451,6 +455,7 @@ impl Node {
                 (m.fixed, m.action) = (true, Value::Null);
                 m.markers.iter_mut().for_each(|m| m.action = Value::Null);
             }
+            Node::Picture(p) => p.action = Value::Null,
             // By name, so that a new component has to be thought about here.
             Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
@@ -581,6 +586,17 @@ impl Node {
                     return err(format!("a view can have at most {MAX_MAPS} maps"));
                 }
                 m.markers.iter().for_each(|m| add(&m.label));
+            }
+            Node::Picture(p) => {
+                unknown("a picture", &p.rest, Picture::HAS).map_err(TreeError)?;
+                p.check().map_err(TreeError)?;
+                if !p.action.is_null() {
+                    if p.label.is_empty() {
+                        return err("a picture with an `action` needs a `label` that says what is in it".into());
+                    }
+                    action_ok(&p.action).map_err(|e| TreeError(format!("picture \"{}\": {e}", p.label)))?;
+                }
+                [&p.src, &p.label].into_iter().for_each(add);
             }
             Node::File { path } => add(path),
             Node::Divider | Node::Files | Node::Timers => {}

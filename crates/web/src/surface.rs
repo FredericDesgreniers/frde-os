@@ -55,7 +55,7 @@ pub struct Surface {
     /// Whether the page can connect a Google account.
     pub can_connect: bool,
     asked: bool,
-    /// Every tab gets the streets on its own maps by itself. They aren't part of the machine.
+    /// Every tab gets the streets on its own maps by itself, and its pictures. They aren't part of the machine.
     carrier: Carrier,
     streets: Fetches,
     /// Where the page knows that maps are.
@@ -74,7 +74,7 @@ impl Surface {
     /// `demo` is whether it's the machine on the website, which says so.
     pub fn new(screen: u64, state: &State, demo: bool) -> Self {
         let shell = shell(screen, state, demo);
-        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(sites::SERVICES), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(if demo { sites::SERVICES } else { sites::BESIDE }), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -137,16 +137,21 @@ impl Surface {
         (maps != self.maps).then(|| self.maps.clone_from(&maps)).map(|_| maps)
     }
 
-    /// What the page should get for the maps.
+    /// What the page should get for the maps and pictures.
     pub fn requests(&mut self, up: u64) -> Vec<(u64, Request)> {
         let maps = self.fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {
             self.carrier.part(&mut self.streets, up, (z, x, y));
         }
+        let album = self.fonts.pictures();
+        while let Some(from) = album.next() {
+            // The website doesn't get what any visitor names.
+            if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }
+        }
         self.streets.due(up)
     }
 
-    /// Take what the page got for the maps. Everything else isn't for here.
+    /// Take what the page got for the maps and pictures. Everything else isn't for here.
     pub fn streets(&mut self, event: Event, body: &[u8]) -> Option<Event> {
         match event {
             Event::Answer { id, status, headers, truncated } if id >= STREETS => {
@@ -160,6 +165,9 @@ impl Surface {
         self.carrier.finished(&mut self.streets, now);
         for ((z, x, y), data) in self.carrier.parts() {
             self.fonts.maps().put(TileId { z, x, y }, data.as_deref());
+        }
+        for (from, file) in self.carrier.pictures() {
+            self.fonts.pictures().put(&from, file.as_deref());
         }
         None
     }
@@ -244,7 +252,8 @@ impl Surface {
         let ms = up.saturating_sub(self.glided);
         let moved = self.shell.glide(ms);
         self.fonts.maps().pass(ms);
-        self.dirty |= self.fonts.maps().is_news();
+        self.fonts.pictures().pass(ms);
+        self.dirty |= self.fonts.maps().is_news() | self.fonts.pictures().is_news();
         self.glided = up;
         let ((w, h), n) = (self.size, self.scale());
         self.frame.resize((w * h * n * n) as usize, 0);

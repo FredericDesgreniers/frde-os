@@ -26,7 +26,11 @@ fn pixel([r, g, b, a]: [u8; 4]) -> u32 {
 impl Shrink {
     pub fn new((w, h): (usize, usize), room: (i32, i32)) -> Shrink {
         let to = fit((w as i32, h as i32), room);
-        let to = (to.0 as usize, to.1 as usize);
+        Shrink::to((w, h), (to.0 as usize, to.1 as usize))
+    }
+
+    /// Exactly this large, which must not be larger.
+    fn to((w, h): (usize, usize), to: (usize, usize)) -> Shrink {
         Shrink { from: (w, h), to, y: 0, below: h, row: vec![[0; 4]; to.0], sum: vec![[0; 4]; to.0], px: Vec::with_capacity(to.0 * to.1), solid: true }
     }
 
@@ -95,6 +99,39 @@ impl Shrink {
         }
         Picture { size: (w as i32, h as i32), w: tw as i32, h: th as i32, px: self.px, solid: self.solid }
     }
+}
+
+/// The same picture, but this large.
+pub(crate) fn sized(p: &Picture, (w, h): (i32, i32)) -> Picture {
+    let (w, h) = (w.max(1), h.max(1));
+    let parts = |v: u32| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255 - (v >> 24) as u8];
+    if w <= p.w && h <= p.h {
+        let mut out = Shrink::to((p.w as usize, p.h as usize), (w as usize, h as usize));
+        p.px.chunks(p.w as usize).for_each(|row| out.row(row.iter().map(|v| parts(*v))));
+        return Picture { size: p.size, ..out.done() };
+    }
+    // Between the middles of four pixels, in parts of 256.
+    let along = |n: i32, to: i32, from: i32| {
+        let at = ((2 * n as i64 + 1) * from as i64 * 128 / to as i64 - 128).clamp(0, (from as i64 - 1) * 256);
+        ((at >> 8) as usize, ((at >> 8) as usize + 1).min(from as usize - 1), (at & 255) as u32)
+    };
+    let across: Vec<_> = (0..w).map(|x| along(x, w, p.w)).collect();
+    let mut px = Vec::with_capacity(w as usize * h as usize);
+    for y in 0..h {
+        let (above, below, down) = along(y, h, p.h);
+        let row = |y: usize| &p.px[y * p.w as usize..][..p.w as usize];
+        let (above, below) = (row(above), row(below));
+        px.extend(across.iter().map(|&(l, r, right)| {
+            let mix = |a: u32, b: u32, n: u32| (a * (256 - n) + b * n) >> 8;
+            let [a, b, c, d] = [above[l], above[r], below[l], below[r]];
+            let one = |by: u32| {
+                let v = |p: u32| p >> by & 255;
+                mix(mix(v(a), v(b), right), mix(v(c), v(d), right), down) << by
+            };
+            one(24) | one(16) | one(8) | one(0)
+        }));
+    }
+    Picture { size: p.size, w, h, px, solid: p.solid }
 }
 
 /// The picture as its camera was held: `way` is 1 to 8, as in a photo's notes.

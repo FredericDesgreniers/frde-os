@@ -753,6 +753,7 @@ dependencies = [
  "fontdue",
  "fos-json",
  "fos-map",
+ "fos-picture",
 ]
 
 [[package]]
@@ -1948,6 +1949,8 @@ dependencies = [
  "fos-json",
  "fos-link",
  "fos-log",
+ "fos-net",
+ "fos-picture",
  "fos-sim",
  "fos-t3",
  "fos-ui",

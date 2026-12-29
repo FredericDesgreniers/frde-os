@@ -1,4 +1,5 @@
 use crate::maps::Maps;
+use fos_picture::Album;
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +126,7 @@ pub struct Fonts {
     warmed: usize,
     /// What maps are drawn from. Only gone while that happens.
     pub(crate) maps: Option<Box<Maps>>,
+    pictures: Album,
 }
 
 /// From a space to `~`, and none at all.
@@ -166,12 +168,18 @@ impl Fonts {
             icons: BTreeMap::new(),
             warmed: 0,
             maps: None,
+            pictures: Album::default(),
         }
     }
 
     /// What maps are drawn from, which is there from the first one on.
     pub fn maps(&mut self) -> &mut Maps {
         self.maps.get_or_insert_default()
+    }
+
+    /// The pictures from elsewhere that pages show.
+    pub fn pictures(&mut self) -> &mut Album {
+        &mut self.pictures
     }
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.

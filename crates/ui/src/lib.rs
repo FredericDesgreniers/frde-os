@@ -19,11 +19,13 @@ mod layout;
 mod maps;
 mod markdown;
 mod node;
+mod picture;
 mod preset;
 mod prim;
 mod theme;
 
 pub use canvas::{see_through, Canvas, Font, Fonts, Rect, Style};
+pub use fos_picture::Album;
 pub use fos_map::{Spot, TileId, View};
 pub use geo::{Drawn, Map, Marker, MAX_MARKERS};
 pub use glass::{unfocus, wallpaper, REACH};
@@ -31,6 +33,7 @@ pub use layout::{clock, fill_action, breaks, layout, layout_scrolled, span, stop
 pub use maps::{Maps, Moved};
 pub use node::{At, Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
 pub use draw::{icon_names, TURNS};
+pub use picture::Picture;
 pub use preset::{amount, card, roomy, to_end};
 pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use theme::{Theme, FACES};

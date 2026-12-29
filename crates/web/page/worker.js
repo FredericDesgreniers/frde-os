@@ -158,7 +158,7 @@ function send(event, body = new Uint8Array()) {
 /** Which requests may go out, and when, was decided before they come here. */
 async function carry({ id, method, url, headers, body, onlyHere }) {
   // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
-  const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
+  const ours = !url.includes("://"), credentials = ours ? "same-origin" : "omit";
   try {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";

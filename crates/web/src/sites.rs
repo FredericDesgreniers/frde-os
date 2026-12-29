@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Where the page finds what costs money: the model. Not a site, so it has no line.
 pub const SERVICES: &str = "/os/api";
+/// The same for a page that only shows a machine on another computer: next to the page itself, whose address is a key.
+pub const BESIDE: &str = ".";
 /// How long an answer counts for the same question.
 const FRESH_MS: u64 = 60_000;
 const MOST_FRESH: usize = 20;
