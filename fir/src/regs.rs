@@ -1,0 +1,785 @@
+//! Decides where every value is while the program runs: in which register, or on the stack.
+use crate::{asm::*, ir::*, layout::T, opt::Over, ty::Abi, util::*};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Loc {
+    /// It's worked out where it's used, or not at all.
+    No,
+    R(R),
+    /// On the stack, by a number.
+    S(u32),
+}
+pub const S1: R = 11;
+pub const S2: R = 10;
+pub const F1: R = X + 15;
+pub const F2: R = X + 14;
+/// Registers that a function can change without putting back what was in them.
+pub const FREE: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
+pub const FREE_EFI: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
+const INTS: [R; 13] = [RAX, RCX, RDX, RSI, RDI, 8, 9, RBX, RBP, 14, 15, 12, 13];
+
+pub struct Plan {
+    pub order: Vec<B>,
+    pub loc: Vec<Loc>,
+    /// Worked out where it's used.
+    pub fold: Vec<bool>,
+    pub spills: u32,
+    pub used: u32,
+    /// Where each slot is in the frame, and how large all of them are.
+    pub slots: Vec<u32>,
+    pub room: u32,
+}
+
+/// What an instruction needs of the registers.
+#[derive(Default, Clone, Copy)]
+pub struct Rule {
+    /// It writes to these before it's done.
+    pub takes: u32,
+    /// What goes in is still read after the first writes, except for what this says.
+    pub late: u32,
+    /// The result is only there at the end.
+    pub after: bool,
+}
+const fn m(r: R) -> u32 {
+    1 << r
+}
+pub fn rule(f: &Func, v: V) -> Rule {
+    let t = f.t(v);
+    let all = |takes| Rule { takes, late: !0, after: true };
+    match f.op(v) {
+        Op::Call(c) => Rule { takes: if f.calls[c as usize].abi == Abi::Efi { FREE_EFI } else { FREE }, late: 0, after: true },
+        Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, ..) if !t.is_float() => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
+        Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
+        Op::Over(Bin::Mul, false, a, ..) | Op::Spills(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
+        Op::Over(Bin::Mul, ..) | Op::Spills(..) => Rule { takes: 0, late: !0, after: true },
+        Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU, _, n) if f.as_int(n).is_none() => Rule { takes: m(RCX), late: 0, after: false },
+        Op::Copy(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
+        Op::Atomic(At::Cas, ..) => all(m(RAX)),
+        Op::Atomic(..) => all(0),
+        Op::Select(..) => Rule { takes: 0, late: !0, after: true },
+        Op::Special(x, _) => all(match x {
+            X86::Rdtsc | X86::In(_) | X86::Out(_) => m(RAX) | m(RDX),
+            X86::Rdmsr | X86::Wrmsr => m(RAX) | m(RDX) | m(RCX),
+            X86::Cpuid => m(RAX) | m(RBX) | m(RCX) | m(RDX),
+            X86::Syscall => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
+            X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
+            X86::RepStos => m(RDI) | m(RAX) | m(RCX),
+            _ => 0,
+        }),
+        _ => Rule::default(),
+    }
+}
+pub const INLINE_COPY: u32 = 192;
+
+/// The registers and places on the stack for these, one after the other.
+pub fn args(abi: Abi, types: impl Iterator<Item = T>) -> Vec<Loc> {
+    let (mut i, mut x, mut s) = (0, 0, 0);
+    types.map(|t| {
+        if abi == Abi::Efi {
+            let n = i;
+            i += 1;
+            if n >= 4 {
+                return Loc::S(n as u32);
+            }
+            return Loc::R(if t.is_float() { X + n as R } else { [RCX, RDX, 8, 9][n] });
+        }
+        if t.is_float() && x < 8 {
+            x += 1;
+            return Loc::R(X + x - 1);
+        }
+        if !t.is_float() && i < 6 {
+            i += 1;
+            return Loc::R([RDI, RSI, RDX, RCX, 8, 9][i - 1]);
+        }
+        s += 1;
+        Loc::S(s - 1)
+    }).collect()
+}
+pub fn rets(r: (T, T)) -> [R; 2] {
+    let a = if r.0.is_float() { X } else { RAX };
+    let b = match (r.0.is_float(), r.1.is_float()) {
+        (false, false) => RDX,
+        (true, false) => RAX,
+        (false, true) => X,
+        _ => X + 1,
+    };
+    [a, b]
+}
+
+/// An address as `base + index * scale`, if that is how it's made here.
+pub struct Addr {
+    pub base: V,
+    pub index: Option<(V, u8)>,
+}
+pub fn addr(f: &Func, fold: &[bool], v: V) -> Addr {
+    if fold[v as usize] {
+        if let Op::Bin(Bin::Add, a, b) = f.op(v) {
+            if fold[b as usize] {
+                if let Op::Bin(Bin::Shl, i, n) = f.op(b) {
+                    return Addr { base: a, index: Some((i, f.as_int(n).unwrap() as u8)) };
+                }
+            }
+            return Addr { base: a, index: Some((b, 0)) };
+        }
+    }
+    Addr { base: v, index: None }
+}
+/// Everything that an instruction reads from a register or from the stack.
+pub fn reads(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V, usize)) {
+    let mut n = 0;
+    f.uses(v, &mut |u| {
+        read(f, fold, u, n, to);
+        n += 1;
+    });
+}
+fn read(f: &Func, fold: &[bool], u: V, n: usize, to: &mut dyn FnMut(V, usize)) {
+    if f.op(u).floats() {
+        return;
+    }
+    if fold[u as usize] {
+        f.uses(u, &mut |w| read(f, fold, w, n, to));
+    } else {
+        to(u, n);
+    }
+}
+fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
+    e.uses(&mut |u| read(f, fold, u, 0, &mut |v, _| to(v)));
+}
+
+/// What can be part of the instruction that uses it.
+fn folds(f: &Func, order: &[B]) -> Vec<bool> {
+    let n = f.all.len();
+    // How often it's used at all, and how often where it could be part of something.
+    let (mut used, mut good) = (vec![0u32; n], vec![0u32; n]);
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        for i in &x.all {
+            f.uses(*i, &mut |u| used[u as usize] += 1);
+            match f.op(*i) {
+                Op::Load(p, _) | Op::Store(p, ..) | Op::Look(p) | Op::Put(p, _) | Op::Atomic(_, p, ..) => good[p as usize] += 1,
+                Op::Copy(p, q, n) if n <= INLINE_COPY => {
+                    good[p as usize] += 1;
+                    good[q as usize] += 1;
+                }
+                Op::Check(c, ..) | Op::Select(c, ..) => good[c as usize] += 1,
+                _ => {}
+            }
+        }
+        x.end.uses(&mut |u| used[u as usize] += 1);
+        if let End::If(c, ..) = &x.end {
+            good[*c as usize] += 1;
+        }
+    }
+    let mut fold = vec![false; n];
+    for b in order {
+        for i in &f.blocks[*b as usize].all {
+            let v = *i as usize;
+            if used[v] == 0 || used[v] != good[v] {
+                continue;
+            }
+            match f.op(*i) {
+                Op::Cmp(..) => fold[v] = used[v] <= 2,
+                Op::Bin(Bin::Add, a, x) if used[v] <= 4 && f.t(*i) == T::I64 && !matches!(f.op(a), Op::Global(..)) => {
+                    fold[v] = f.as_int(x).is_none();
+                }
+                _ => {}
+            }
+        }
+    }
+    // What an index is made of, if it's only ever moved up by a little.
+    let mut inside = vec![0u32; n];
+    for v in 0..n {
+        if fold[v] {
+            if let Op::Bin(Bin::Add, _, x) = f.op(v as V) {
+                inside[x as usize] += 1;
+            }
+        }
+    }
+    for v in 0..n {
+        if inside[v] > 0 && inside[v] == used[v] && !f.op(v as V).floats() {
+            if let Op::Bin(Bin::Shl, _, n) = f.op(v as V) {
+                fold[v] = f.as_int(n).is_some_and(|n| (1..4).contains(&n)) && f.t(v as V) == T::I64;
+            }
+        }
+    }
+    fold
+}
+
+type Ranges = Vec<(u32, u32)>;
+fn overlap(a: &Ranges, b: &Ranges) -> bool {
+    let (mut i, mut j) = (0, 0);
+    if a.len() * 8 < b.len() {
+        return a.iter().any(|r| hits(b, *r));
+    }
+    if b.len() * 8 < a.len() {
+        return b.iter().any(|r| hits(a, *r));
+    }
+    while i < a.len() && j < b.len() {
+        if a[i].1 <= b[j].0 {
+            i += 1;
+        } else if b[j].1 <= a[i].0 {
+            j += 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+fn hits(all: &Ranges, r: (u32, u32)) -> bool {
+    let i = all.partition_point(|x| x.1 <= r.0);
+    i < all.len() && all[i].0 < r.1
+}
+fn join(a: &mut Ranges, b: &Ranges) {
+    if b.is_empty() {
+        return;
+    }
+    if a.last().is_none_or(|l| l.1 <= b[0].0) {
+        a.extend_from_slice(b);
+        return;
+    }
+    if b.len() == 1 {
+        let i = a.partition_point(|x| x.1 <= b[0].0);
+        a.insert(i, b[0]);
+        return;
+    }
+    let old = std::mem::take(a);
+    a.reserve(old.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < b.len() {
+        if j == b.len() || i < old.len() && old[i].0 < b[j].0 {
+            a.push(old[i]);
+            i += 1;
+        } else {
+            a.push(b[j]);
+            j += 1;
+        }
+    }
+}
+
+/// Blocks in the order in which they are written: loops in one piece, and what hardly ever runs last.
+fn arrange(f: &Func, depth: &[u32]) -> Vec<B> {
+    let mut seen = vec![false; f.blocks.len()];
+    let mut out = vec![];
+    let next = |b: B| {
+        let mut l: Vec<B> = f.blocks[b as usize].end.targets().map(|t| t.b).collect();
+        // What is taken from the end comes last. That should be what leaves a loop.
+        l.reverse();
+        l.sort_by_key(|t| (depth[*t as usize], !f.blocks[*t as usize].cold as u32));
+        l.reverse();
+        l
+    };
+    let mut todo = vec![(0 as B, next(0))];
+    seen[0] = true;
+    while let Some((b, l)) = todo.last_mut() {
+        match l.pop() {
+            Some(n) => {
+                if !std::mem::replace(&mut seen[n as usize], true) {
+                    todo.push((n, next(n)));
+                }
+            }
+            None => {
+                out.push(*b);
+                todo.pop();
+            }
+        }
+    }
+    out.reverse();
+    out.sort_by_key(|b| f.blocks[*b as usize].cold);
+    out
+}
+fn depths(f: &Func) -> Vec<u32> {
+    let over = Over::new(f);
+    let mut depth = vec![0u32; f.blocks.len()];
+    let mut inside = vec![NONE; f.blocks.len()];
+    for h in &over.order {
+        // All that leads back to it without leaving through it is in its loop.
+        let mut todo: Vec<B> = over.before[*h as usize].iter().copied().filter(|b| over.over(*h, *b)).collect();
+        if todo.is_empty() {
+            continue;
+        }
+        inside[*h as usize] = *h;
+        depth[*h as usize] += 1;
+        while let Some(b) = todo.pop() {
+            if inside[b as usize] == *h {
+                continue;
+            }
+            inside[b as usize] = *h;
+            depth[b as usize] += 1;
+            todo.extend(over.before[b as usize].iter().copied().filter(|p| over.over(*h, *p)));
+        }
+    }
+    depth
+}
+/// Gives an edge a block of its own where values have to be moved only on that way.
+fn split(f: &mut Func) {
+    for b in 0..f.blocks.len() {
+        let mut end = std::mem::replace(&mut f.blocks[b].end, End::Never);
+        if !matches!(end, End::Goto(_)) {
+            for t in end.targets_mut() {
+                if !t.args.is_empty() {
+                    let cold = f.blocks[t.b as usize].cold;
+                    let to = std::mem::replace(t, To::new(f.blocks.len() as B));
+                    f.blocks.push(Block { params: vec![], all: vec![], end: End::Goto(to), cold });
+                }
+            }
+        }
+        f.blocks[b].end = end;
+    }
+}
+
+struct Bits {
+    words: usize,
+    all: Vec<u64>,
+}
+impl Bits {
+    fn new(rows: usize, n: usize) -> Bits {
+        let words = n.div_ceil(64);
+        Bits { words, all: vec![0; rows * words] }
+    }
+    fn set(&mut self, r: B, i: u32) {
+        self.all[r as usize * self.words + i as usize / 64] |= 1 << (i % 64);
+    }
+    fn clear(&mut self, r: B, i: u32) {
+        self.all[r as usize * self.words + i as usize / 64] &= !(1 << (i % 64));
+    }
+    fn row(&self, r: B) -> &[u64] {
+        &self.all[r as usize * self.words..][..self.words]
+    }
+    fn each(&self, r: B, mut f: impl FnMut(u32)) {
+        for (w, x) in self.row(r).iter().enumerate() {
+            let mut x = *x;
+            while x != 0 {
+                f(w as u32 * 64 + x.trailing_zeros());
+                x &= x - 1;
+            }
+        }
+    }
+}
+
+pub fn plan(f: &mut Func) -> Plan {
+    split(f);
+    let depth = depths(f);
+    let order = arrange(f, &depth);
+    let fold = folds(f, &order);
+    let n = f.all.len();
+    // The place of every block. Everything in it has two numbers: one for what goes in, one for what comes out.
+    let mut start = vec![0u32; f.blocks.len()];
+    let mut end = vec![0u32; f.blocks.len()];
+    let mut at = 0;
+    for b in &order {
+        start[*b as usize] = at;
+        at += 2 + f.blocks[*b as usize].all.len() as u32 * 2;
+        end[*b as usize] = at;
+        at += 2;
+    }
+    // Values that are needed outside of the block that makes them.
+    let mut home = vec![NONE; n];
+    let mut cross = vec![NONE; n];
+    let mut names: Vec<V> = vec![];
+    for b in &order {
+        let x = &f.blocks[*b as usize];
+        x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
+    }
+    {
+        let mut see = |v: V, b: B| {
+            if home[v as usize] != b && cross[v as usize] == NONE {
+                cross[v as usize] = names.len() as u32;
+                names.push(v);
+            }
+        };
+        for b in &order {
+            let x = &f.blocks[*b as usize];
+            for i in &x.all {
+                if !fold[*i as usize] {
+                    reads(f, &fold, *i, &mut |v, _| see(v, *b));
+                }
+            }
+            end_reads(f, &fold, &x.end, &mut |v| see(v, *b));
+        }
+    }
+    let blocks = f.blocks.len();
+    let mut live = Bits::new(blocks, names.len());
+    let mut makes = Bits::new(blocks, names.len());
+    for b in &order {
+        let x = &f.blocks[*b as usize];
+        let mut need = |v: V| {
+            if cross[v as usize] != NONE && home[v as usize] != *b {
+                live.set(*b, cross[v as usize]);
+            }
+        };
+        for i in &x.all {
+            if !fold[*i as usize] {
+                reads(f, &fold, *i, &mut |v, _| need(v));
+            }
+        }
+        end_reads(f, &fold, &x.end, &mut need);
+        for v in x.params.iter().chain(&x.all) {
+            if cross[*v as usize] != NONE {
+                makes.set(*b, cross[*v as usize]);
+            }
+        }
+    }
+    let words = live.words;
+    let mut out = Bits::new(blocks, names.len());
+    if words > 0 {
+        loop {
+            let mut more = false;
+            for b in order.iter().rev() {
+                let b = *b as usize;
+                let nexts: Vec<B> = f.blocks[b].end.targets().map(|t| t.b).collect();
+                for w in 0..words {
+                    let o = nexts.iter().fold(0, |o, t| o | live.all[*t as usize * words + w]);
+                    out.all[b * words + w] = o;
+                    let i = live.all[b * words + w] | o & !makes.all[b * words + w];
+                    if i != live.all[b * words + w] {
+                        live.all[b * words + w] = i;
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    // From the end to the start: the ranges of each value come out backwards.
+    let mut ranges: Vec<Ranges> = vec![vec![]; n];
+    let mut weight = vec![0f32; n];
+    let mut until = vec![0u32; n];
+    let mut taken: Vec<Ranges> = vec![vec![]; 32];
+    for b in order.iter().rev() {
+        let (s, e) = (start[*b as usize], end[*b as usize]);
+        let x = &f.blocks[*b as usize];
+        let cost = if x.cold { 0.001 } else { 8f32.powi(depth[*b as usize].min(6) as i32) };
+        // `until` says up to where a value is needed in this block, if it is.
+        let mut open: Vec<V> = vec![];
+        out.each(*b, |i| {
+            let v = names[i as usize];
+            until[v as usize] = e + 2;
+            open.push(v);
+        });
+        let mut need = |v: V, to: u32, until: &mut Vec<u32>, open: &mut Vec<V>| {
+            weight[v as usize] += cost;
+            if until[v as usize] == 0 {
+                until[v as usize] = to;
+                open.push(v);
+            }
+        };
+        end_reads(f, &fold, &x.end, &mut |v| need(v, e + 1, &mut until, &mut open));
+        for (k, i) in x.all.iter().enumerate().rev() {
+            if fold[*i as usize] {
+                continue;
+            }
+            let p = s + 2 + k as u32 * 2;
+            let r = rule(f, *i);
+            let v = *i as usize;
+            if f.t(*i) != T::No {
+                let from = if r.after { p + 2 } else { p + 1 };
+                let to = std::mem::take(&mut until[v]).max(from + 1);
+                ranges[v].push((from, to));
+            }
+            let mut takes = r.takes;
+            while takes != 0 {
+                let g = takes.trailing_zeros();
+                takes &= takes - 1;
+                taken[g as usize].push((p + 1, p + 2));
+            }
+            reads(f, &fold, *i, &mut |v, n| need(v, if r.late >> n & 1 == 1 { p + 2 } else { p + 1 }, &mut until, &mut open));
+        }
+        for p in &x.params {
+            let to = std::mem::take(&mut until[*p as usize]).max(s + 1);
+            ranges[*p as usize].push((s, to));
+        }
+        for v in open {
+            let to = std::mem::take(&mut until[v as usize]);
+            if to != 0 {
+                ranges[v as usize].push((s, to));
+            }
+        }
+    }
+    for r in ranges.iter_mut().chain(&mut taken) {
+        r.reverse();
+        // What follows each other is one.
+        let mut k = 0;
+        for i in 1..r.len() {
+            if r[i].0 <= r[k].1 {
+                r[k].1 = r[k].1.max(r[i].1);
+            } else {
+                k += 1;
+                r[k] = r[i];
+            }
+        }
+        r.truncate(k + 1);
+    }
+
+    // Values that become each other without a step in between share a place if they can.
+    let mut web: Vec<V> = (0..n as V).collect();
+    fn root(web: &mut [V], mut v: V) -> V {
+        while web[v as usize] != v {
+            web[v as usize] = web[web[v as usize] as usize];
+            v = web[v as usize];
+        }
+        v
+    }
+    let mut pairs: Vec<(u32, V, V)> = vec![];
+    for b in &order {
+        let x = &f.blocks[*b as usize];
+        let d = if x.cold { 0 } else { depth[*b as usize] + 1 };
+        if let End::Goto(t) = &x.end {
+            for (p, a) in f.blocks[t.b as usize].params.iter().zip(&t.args) {
+                if !f.op(*a).floats() {
+                    pairs.push((d * 2 + 1, *p, *a));
+                }
+            }
+        }
+        for i in &x.all {
+            if fold[*i as usize] {
+                continue;
+            }
+            match f.op(*i) {
+                Op::Bin(b, x, y) | Op::Over(b, _, x, y, _) => {
+                    let mut pair = |x: V| {
+                        if !f.op(x).floats() && !fold[x as usize] {
+                            pairs.push((d * 2, *i, x))
+                        }
+                    };
+                    pair(x);
+                    if matches!(b, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor) {
+                        pair(y);
+                    }
+                }
+                Op::Conv(Conv::Cut | Conv::Zero, x) | Op::Un(Un::Not | Un::Neg | Un::Swap, x) | Op::Hide(x) | Op::Select(_, x, _) => {
+                    if !f.op(x).floats() && !fold[x as usize] {
+                        pairs.push((d * 2, *i, x))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pairs.sort_by_key(|p| std::cmp::Reverse(p.0));
+    for (_, a, b) in pairs {
+        let (a, b) = (root(&mut web, a), root(&mut web, b));
+        if a == b || f.t(a).is_float() != f.t(b).is_float() || overlap(&ranges[a as usize], &ranges[b as usize]) {
+            continue;
+        }
+        let r = std::mem::take(&mut ranges[b as usize]);
+        join(&mut ranges[a as usize], &r);
+        weight[a as usize] += weight[b as usize];
+        web[b as usize] = a;
+    }
+
+    // Registers in which something has to end up, or starts.
+    let mut wish: Map<V, Vec<R>> = Map::default();
+    {
+        let mut ask = |web: &mut [V], v: V, l: Loc| {
+            if let (Loc::R(r), false) = (l, f.op(v).floats()) {
+                let w = wish.entry(root(web, v)).or_default();
+                if !w.contains(&r) {
+                    w.push(r);
+                }
+            }
+        };
+        let p = args(f.abi, f.blocks[0].params.iter().map(|p| f.t(*p)));
+        for (v, l) in f.blocks[0].params.clone().iter().zip(p) {
+            ask(&mut web, *v, l);
+        }
+        for b in &order {
+            let x = &f.blocks[*b as usize];
+            let mut last = NONE;
+            for i in &x.all {
+                match f.op(*i) {
+                    Op::Call(c) => {
+                        let c = &f.calls[c as usize];
+                        for (v, l) in c.args.iter().zip(args(c.abi, c.args.iter().map(|a| f.t(*a)))) {
+                            ask(&mut web, *v, l);
+                        }
+                        let r = rets(c.rets);
+                        if c.rets.0 != T::No {
+                            ask(&mut web, *i, Loc::R(r[0]));
+                        }
+                        last = r[1] as V;
+                    }
+                    Op::Second(_) => ask(&mut web, *i, Loc::R(last as R)),
+                    Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut web, *i, Loc::R(RAX)),
+                    Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut web, *i, Loc::R(RDX)),
+                    Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU, _, n) => ask(&mut web, n, Loc::R(RCX)),
+                    _ => {}
+                }
+            }
+            if let End::Return(l) = &x.end {
+                for (v, r) in l.iter().zip(rets(f.rets)) {
+                    ask(&mut web, *v, Loc::R(r));
+                }
+            }
+        }
+    }
+    // What is used most for how long it's needed chooses first.
+    let mut all: Vec<(f32, V)> = vec![];
+    for v in 0..n {
+        if web[v] == v as V && !ranges[v].is_empty() {
+            let len: u32 = ranges[v].iter().map(|r| r.1 - r.0).sum();
+            all.push(((weight[v] + 0.0001) / (len as f32 + 8.0), v as V));
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut loc = vec![Loc::No; n];
+    let mut stack: Vec<Ranges> = vec![];
+    let mut used = 0u32;
+    for (_, v) in all {
+        let mine = std::mem::take(&mut ranges[v as usize]);
+        let float = f.t(v).is_float();
+        let mut pick = None;
+        let wishes = wish.get(&v).cloned().unwrap_or_default();
+        let usual: &[R] = if float { &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } else { &INTS };
+        for r in wishes.iter().copied().filter(|r| (*r >= X) == float && usual.contains(r)).chain(usual.iter().copied()) {
+            // One that has to be put back costs something the first time.
+            if !overlap(&mine, &taken[r as usize]) {
+                pick = Some(r);
+                break;
+            }
+        }
+        loc[v as usize] = match pick {
+            Some(r) => {
+                join(&mut taken[r as usize], &mine);
+                used |= 1 << r;
+                Loc::R(r)
+            }
+            None => {
+                let s = match stack.iter().position(|s| !overlap(&mine, s)) {
+                    Some(s) => s,
+                    None => {
+                        stack.push(vec![]);
+                        stack.len() - 1
+                    }
+                };
+                join(&mut stack[s], &mine);
+                Loc::S(s as u32)
+            }
+        };
+    }
+    for v in 0..n {
+        let r = root(&mut web, v as V) as usize;
+        if home[v] != NONE && f.t(v as V) != T::No && !fold[v] {
+            loc[v] = loc[r];
+        }
+    }
+    let (slots, room) = frame(f, &order, &start, &end);
+    Plan { order, loc, fold, spills: stack.len() as u32, used, slots, room }
+}
+
+/// Places the slots, where those that are never needed at the same time can share.
+fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
+    let n = f.slots.len();
+    if n == 0 {
+        return (vec![], 0);
+    }
+    let blocks = f.blocks.len();
+    let mut ins = Bits::new(blocks, n);
+    let mut outs = Bits::new(blocks, n);
+    let words = ins.words;
+    // Which are first used and which are finished in each block, in order.
+    let mut marks: Vec<Vec<(u32, u32, bool)>> = vec![vec![]; blocks];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        let l = &mut marks[*b as usize];
+        let s = start[*b as usize];
+        for (k, i) in x.all.iter().enumerate() {
+            let p = s + 2 + k as u32 * 2;
+            if let Op::Done(s) = f.op(*i) {
+                l.push((p, s, false));
+            } else {
+                f.uses(*i, &mut |v| {
+                    if let Op::Slot(s, _) = f.op(v) {
+                        l.push((p, s, true));
+                    }
+                });
+            }
+        }
+        x.end.uses(&mut |v| {
+            if let Op::Slot(s, _) = f.op(v) {
+                l.push((end[*b as usize], s, true));
+            }
+        });
+    }
+    loop {
+        let mut more = false;
+        for b in order {
+            let mut now = Bits { words, all: ins.row(*b).to_vec() };
+            for (_, s, on) in &marks[*b as usize] {
+                if *on { now.set(0, *s) } else { now.clear(0, *s) }
+            }
+            if now.all != outs.row(*b) {
+                outs.all[*b as usize * words..][..words].copy_from_slice(&now.all);
+            }
+            for t in f.blocks[*b as usize].end.targets() {
+                for w in 0..words {
+                    let i = &mut ins.all[t.b as usize * words + w];
+                    if *i | now.all[w] != *i {
+                        *i |= now.all[w];
+                        more = true;
+                    }
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut ranges: Vec<Ranges> = vec![vec![]; n];
+    for b in order {
+        let (s, e) = (start[*b as usize], end[*b as usize] + 2);
+        let mut from = vec![NONE; n];
+        ins.each(*b, |i| from[i as usize] = s);
+        let mut close = |ranges: &mut Vec<Ranges>, k: usize, a: u32, z: u32| match ranges[k].last_mut() {
+            Some(l) if l.1 >= a => l.1 = l.1.max(z),
+            _ => ranges[k].push((a, z)),
+        };
+        for (p, k, on) in &marks[*b as usize] {
+            let k = *k as usize;
+            if *on {
+                if from[k] == NONE {
+                    from[k] = *p;
+                }
+            } else if from[k] != NONE {
+                close(&mut ranges, k, from[k], *p);
+                from[k] = NONE;
+            }
+        }
+        for k in 0..n {
+            if from[k] != NONE {
+                close(&mut ranges, k, from[k], e);
+            }
+        }
+    }
+    let mut by: Vec<usize> = (0..n).collect();
+    by.sort_by_key(|i| std::cmp::Reverse((f.slots[*i].align.min(16), f.slots[*i].size)));
+    let mut at = vec![0u32; n];
+    let mut placed: Vec<usize> = vec![];
+    let mut room = 0;
+    for i in by {
+        if ranges[i].is_empty() || f.slots[i].size == 0 {
+            continue;
+        }
+        let s = f.slots[i];
+        // One that needs more than the stack gives gets room to move up in.
+        let size = if s.align > 16 { s.size + s.align } else { s.size };
+        let align = s.align.clamp(1, 16);
+        let mut near: Vec<(u32, u32)> = placed.iter().filter(|j| overlap(&ranges[i], &ranges[**j])).map(|j| {
+            let s = f.slots[*j];
+            (at[*j], at[*j] + if s.align > 16 { s.size + s.align } else { s.size })
+        }).collect();
+        near.sort_unstable();
+        let mut o = 0u32;
+        for (a, z) in near {
+            if o + size <= a {
+                break;
+            }
+            o = o.max(z).next_multiple_of(align);
+        }
+        at[i] = o;
+        room = room.max(o + size);
+        placed.push(i);
+    }
+    (at, room)
+}

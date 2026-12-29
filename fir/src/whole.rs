@@ -1,0 +1,187 @@
+//! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
+use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, ty::*, util::*};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::*},
+    Mutex,
+};
+
+/// What this is that something leads to.
+pub fn leads(g: Gid, f: &mut dyn FnMut(Gid)) {
+    match get(g) {
+        Global::Code(i) => {
+            let c = lower::lowered(i);
+            for i in &c.all {
+                if let Op::Global(g, _) = i.op {
+                    f(g)
+                }
+            }
+            for c in &c.calls {
+                if let Callee::Global(g) = c.to {
+                    f(g)
+                }
+            }
+        }
+        Global::Data(b) => b.links.iter().for_each(|l| f(l.1)),
+        Global::Static(s) => {
+            if let Some(b) = static_value(s) {
+                b.links.iter().for_each(|l| f(l.1))
+            }
+        }
+        Global::Foreign(_) => {}
+    }
+}
+pub fn static_value(s: u32) -> Option<&'static Blob> {
+    run::value(Inst::Const(s, &[]), konst(s).name.span)
+}
+/// Everything that these need, with themselves.
+pub fn needed(roots: &[Gid]) -> Vec<Gid> {
+    const MOST: usize = 1 << 18;
+    static SEEN: [AtomicBool; MOST] = [const { AtomicBool::new(false) }; MOST];
+    let all = Mutex::new(vec![]);
+    let start = roots.iter().copied().filter(|g| !SEEN[*g as usize].swap(true, Relaxed)).collect();
+    spread(start, |g, more| {
+        leads(g, &mut |h| {
+            if !SEEN[h as usize].swap(true, Relaxed) {
+                more.push(h)
+            }
+        });
+        all.lock().unwrap().push(g);
+    });
+    all.into_inner().unwrap()
+}
+/// What a program starts with: `main`, or what is marked to be found by its name.
+pub fn roots() -> Vec<Gid> {
+    let mut out = vec![];
+    for f in 0..funcs() {
+        let it = func(f);
+        if it.foreign || !fn_generics(f).names.is_empty() {
+            continue;
+        }
+        if ast::has(it.ast.attrs, kw::no_mangle) || ast::has(it.ast.attrs, sym("export_name")) {
+            out.push(code(Inst::Fn(f, &[])));
+        }
+    }
+    if let Some(m) = main_fn() {
+        out.push(code(Inst::Fn(m, &[])));
+    }
+    for l in ["check_failed", "begin", "end", "mem_move", "mem_fill", "mem_compare"] {
+        out.push(code(Inst::Fn(lang_fn(l), &[])));
+    }
+    out
+}
+pub fn main_fn() -> Option<u32> {
+    (0..funcs()).rev().find(|f| {
+        let it = func(*f);
+        it.name.sym == kw::main && matches!(it.owner, Owner::None) && fn_generics(*f).names.is_empty()
+    })
+}
+pub fn sorts(all: &[Gid]) -> String {
+    let mut n = [0; 4];
+    let mut steps = 0;
+    for g in all {
+        n[match get(*g) {
+            Global::Code(i) => {
+                steps += optimised(*g).unwrap_or(lower::lowered(i)).blocks.iter().map(|b| b.all.len()).sum::<usize>();
+                0
+            }
+            Global::Data(_) => 1,
+            Global::Static(_) => 2,
+            _ => 3,
+        }] += 1;
+    }
+    format!("{} functions of {steps} steps, {} data, {} statics, {} from elsewhere", n[0], n[1], n[2], n[3])
+}
+
+static OPTIMISED: Memo<Gid, &'static Func> = Memo::new();
+pub fn optimised(g: Gid) -> Option<&'static Func> {
+    OPTIMISED.get(&g)
+}
+/// All functions as good as they get, and what is still needed of everything.
+pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
+    use std::sync::atomic::AtomicU32;
+    let is_code = |g: Gid| matches!(get(g), Global::Code(_));
+    let raw = |g: Gid| {
+        let Global::Code(i) = get(g) else { unreachable!() };
+        lower::lowered(i)
+    };
+    let calls = |f: &Func, to: &mut dyn FnMut(Gid)| {
+        for c in &f.calls {
+            if let Callee::Global(g) = c.to {
+                if is_code(g) {
+                    to(g)
+                }
+            }
+        }
+    };
+    let code: Vec<Gid> = all.iter().copied().filter(|g| is_code(*g)).collect();
+    let order = opt::bottom_up(&code, |g, f| calls(raw(g), f));
+    let most = order.iter().max().map_or(0, |g| *g as usize + 1);
+    // Where each comes in the order, how many call it, and how many of those that it calls aren't done.
+    let mut at = vec![u32::MAX; most];
+    order.iter().enumerate().for_each(|(i, g)| at[*g as usize] = i as u32);
+    let mut called = vec![0u32; most];
+    let mut waits: Vec<AtomicU32> = (0..most).map(|_| AtomicU32::new(0)).collect();
+    let mut callers: Vec<Vec<Gid>> = vec![vec![]; most];
+    for g in &order {
+        calls(raw(*g), &mut |h| {
+            called[h as usize] += 1;
+            if at[h as usize] < at[*g as usize] {
+                callers[h as usize].push(*g);
+                *waits[*g as usize].get_mut() += 1;
+            }
+        });
+        for i in &raw(*g).all {
+            if let Op::Global(h, _) = i.op {
+                if is_code(h) {
+                    called[h as usize] += 2;
+                }
+            }
+        }
+    }
+    for g in all {
+        if !is_code(*g) {
+            leads(*g, &mut |h| if is_code(h) { called[h as usize] += 2 });
+        }
+    }
+    roots.iter().for_each(|g| called[*g as usize] += 2);
+    let start = order.iter().copied().filter(|g| waits[*g as usize].load(Relaxed) == 0).collect();
+    spread(start, |g, more| {
+        let f = opt::optimise(raw(g), &|h| called[h as usize] == 1, &|h| if at[h as usize] < at[g as usize] { optimised(h) } else { None });
+        OPTIMISED.put(g, keep(f));
+        for h in &callers[g as usize] {
+            if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
+                more.push(*h);
+            }
+        }
+    });
+    // From the roots again: much is part of others now. This is also the order in the program.
+    let mut seen: Set<Gid> = roots.iter().copied().collect();
+    let mut out = roots.to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        let g = out[i];
+        i += 1;
+        let mut add = |h: Gid| {
+            if seen.insert(h) {
+                out.push(h)
+            }
+        };
+        match get(g) {
+            Global::Code(_) => {
+                let f = optimised(g).unwrap();
+                for i in &f.all {
+                    if let Op::Global(g, _) = i.op {
+                        add(g)
+                    }
+                }
+                for c in &f.calls {
+                    if let Callee::Global(g) = c.to {
+                        add(g)
+                    }
+                }
+            }
+            _ => leads(g, &mut add),
+        }
+    }
+    out
+}

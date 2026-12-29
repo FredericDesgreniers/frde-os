@@ -1,0 +1,763 @@
+//! Types that aren't known yet, and which traits a type has.
+use crate::{defs::*, ty::*, util::*};
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Var {
+    Any,
+    Int,
+    Float,
+    Is(Ty),
+}
+
+/// How a type comes to have a trait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum From {
+    Impl(u32, Tys),
+    /// It's assumed here.
+    Given(Pred),
+    /// The compiler knows how.
+    Known,
+    /// For a closure or function: what it's called with, and what it returns.
+    Call(Ty, Ty),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Has {
+    Yes(From),
+    No,
+    Maybe,
+}
+
+/// What is known of a closure from the outside.
+pub struct Closure {
+    pub at: Span,
+    pub sig: OnceLock<(Tys, Ty)>,
+    pub kind: OnceLock<Fns>,
+    /// The types of what it holds.
+    pub holds: OnceLock<Vec<Ty>>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Fns {
+    Ref,
+    Mut,
+    Once,
+}
+pub static CLOSURES: Table<Closure> = Table::new();
+
+pub struct Pending {
+    pub pred: Pred,
+    pub at: Span,
+    pub depth: u32,
+}
+
+#[derive(Default)]
+pub struct Infer {
+    pub vars: Vec<Var>,
+    trail: Vec<(u32, Var)>,
+    /// How many attempts we're inside of.
+    trying: u32,
+    pub env: Vec<Pred>,
+    pub pending: Vec<Pending>,
+    /// The signatures of the closures in this function, while they aren't known yet.
+    pub closures: Vec<(u32, Tys, Ty)>,
+    /// What a closure has to be able to do.
+    pub needs: Vec<(u32, Fns, Span)>,
+    pub depth: u32,
+    /// Look behind `impl Trait`, which only code that is made for a machine may do.
+    pub reveal: bool,
+}
+
+const DEEPEST: u32 = 64;
+
+impl Infer {
+    pub fn new(env: Vec<Pred>) -> Infer {
+        let mut me = Infer::default();
+        for p in env {
+            me.assume(p);
+        }
+        me
+    }
+    /// Take something as given, with what follows from it.
+    fn assume(&mut self, p: Pred) {
+        if self.env.contains(&p) {
+            return;
+        }
+        self.env.push(p);
+        if let Pred::Trait(t, args) = p {
+            for s in supers(t) {
+                self.assume(s.subst(args));
+            }
+        }
+    }
+    pub fn var(&mut self, v: Var) -> Ty {
+        self.vars.push(v);
+        mk(Kind::Infer(self.vars.len() as u32 - 1))
+    }
+    pub fn fresh(&mut self) -> Ty {
+        self.var(Var::Any)
+    }
+    pub fn fresh_args(&mut self, n: usize) -> Vec<Ty> {
+        (0..n).map(|_| self.fresh()).collect()
+    }
+    /// What is known of the outside of a type.
+    #[inline]
+    pub fn look(&self, mut t: Ty) -> Ty {
+        loop {
+            match *t {
+                Kind::Infer(n) => match self.vars[n as usize] {
+                    Var::Is(u) => t = u,
+                    _ => return t,
+                },
+                Kind::Opaque(f, n, args) if self.reveal => match crate::mono::behind(f, n) {
+                    Some(u) => t = u.subst(args),
+                    None => return t,
+                },
+                _ => return t,
+            }
+        }
+    }
+    pub fn full(&self, t: Ty) -> Ty {
+        if !t.has(INFER) {
+            return t;
+        }
+        t.fold(&mut |t| match *t {
+            Kind::Infer(_) => {
+                let u = self.look(t);
+                Some(if matches!(*u, Kind::Infer(_)) { u } else { self.full(u) })
+            }
+            _ => (!t.has(INFER)).then_some(t),
+        })
+    }
+    pub fn full_all(&self, l: Tys) -> Tys {
+        if l.iter().any(|t| t.has(INFER)) { list(&l.iter().map(|t| self.full(*t)).collect::<Vec<_>>()) } else { l }
+    }
+    pub fn var_of(&self, t: Ty) -> Option<Var> {
+        match *self.look(t) {
+            Kind::Infer(n) => Some(self.vars[n as usize]),
+            _ => None,
+        }
+    }
+    /// Nothing at all is known of it.
+    pub fn unknown(&self, t: Ty) -> bool {
+        self.var_of(t) == Some(Var::Any)
+    }
+    fn set(&mut self, n: u32, v: Var) {
+        if self.trying > 0 {
+            self.trail.push((n, self.vars[n as usize]));
+        }
+        self.vars[n as usize] = v;
+    }
+    /// Do something, and undo what it found out about types.
+    pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let (at, n, p, c) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len());
+        self.trying += 1;
+        let r = f(self);
+        self.trying -= 1;
+        self.undo(at, n, p, c);
+        r
+    }
+    fn undo(&mut self, at: usize, n: usize, p: usize, c: usize) {
+        for (i, v) in self.trail.split_off(at).into_iter().rev() {
+            self.vars[i as usize] = v;
+        }
+        self.vars.truncate(n);
+        self.pending.truncate(p);
+        self.needs.truncate(c);
+    }
+    /// Do something, and undo it only if it fails.
+    pub fn commit<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
+        let (at, n, p, c) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len());
+        self.trying += 1;
+        let r = f(self);
+        self.trying -= 1;
+        if r.is_none() {
+            self.undo(at, n, p, c);
+        } else if self.trying == 0 {
+            self.trail.clear();
+        }
+        r
+    }
+
+    fn inside(&self, n: u32, t: Ty) -> bool {
+        let mut found = false;
+        if t.has(INFER) {
+            self.full(t).walk(&mut |t| found |= *t == Kind::Infer(n));
+        }
+        found
+    }
+    pub fn unify(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.look(a), self.look(b));
+        if a == b {
+            return true;
+        }
+        match (*a, *b) {
+            (Kind::Infer(n), Kind::Infer(m)) => {
+                let (va, vb) = (self.vars[n as usize], self.vars[m as usize]);
+                match (va, vb) {
+                    (Var::Any, _) => self.set(n, Var::Is(b)),
+                    (_, Var::Any) => self.set(m, Var::Is(a)),
+                    _ if va == vb => self.set(n, Var::Is(b)),
+                    _ => return false,
+                }
+                true
+            }
+            (Kind::Infer(n), _) => self.bind(n, b),
+            (_, Kind::Infer(n)) => self.bind(n, a),
+            (Kind::Error, _) | (_, Kind::Error) => true,
+            (Kind::Ref(m, a), Kind::Ref(n, b)) | (Kind::Ptr(m, a), Kind::Ptr(n, b)) => m == n && self.unify(a, b),
+            (Kind::Slice(a), Kind::Slice(b)) => self.unify(a, b),
+            (Kind::Array(a, n), Kind::Array(b, m)) => self.unify(a, b) && self.unify(n, m),
+            (Kind::Tuple(a), Kind::Tuple(b)) => self.unify_all(a, b),
+            (Kind::Adt(x, a), Kind::Adt(y, b)) | (Kind::FnDef(x, a), Kind::FnDef(y, b)) | (Kind::Closure(x, a), Kind::Closure(y, b)) => x == y && self.unify_all(a, b),
+            (Kind::Proj(x, n, a), Kind::Proj(y, m, b)) => x == y && n == m && self.unify_all(a, b),
+            (Kind::Opaque(x, n, a), Kind::Opaque(y, m, b)) => x == y && n == m && self.unify_all(a, b),
+            (Kind::Fn(x, a, r), Kind::Fn(y, b, s)) => x == y && self.unify_all(a, b) && self.unify(r, s),
+            (Kind::Dyn(a), Kind::Dyn(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.of == b.of && self.unify_all(a.args, b.args) && a.binds.len() == b.binds.len() && a.binds.iter().zip(b.binds).all(|(a, b)| a.0 == b.0 && self.unify(a.1, b.1)))
+            }
+            _ => false,
+        }
+    }
+    pub fn unify_all(&mut self, a: Tys, b: Tys) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.unify(*a, *b))
+    }
+    fn bind(&mut self, n: u32, t: Ty) -> bool {
+        let fits = match self.vars[n as usize] {
+            Var::Any => !self.inside(n, t),
+            Var::Int => matches!(*t, Kind::Int(_) | Kind::Error),
+            Var::Float => matches!(*t, Kind::Float(_) | Kind::Error),
+            Var::Is(_) => unreachable!(),
+        };
+        if fits {
+            self.set(n, Var::Is(t));
+        }
+        fits
+    }
+
+    // ---- Traits ----
+
+    pub fn need(&mut self, pred: Pred, at: Span) {
+        let depth = self.depth;
+        self.pending.push(Pending { pred, at, depth });
+    }
+    fn unify_pred(&mut self, args: Tys, with: Tys) -> bool {
+        self.unify_all(args, with)
+    }
+
+    /// What is known of a type because of what it is: what its trait or function says of it.
+    fn said_of(&self, t: Ty) -> Vec<Pred> {
+        match *t {
+            Kind::Proj(tr, n, args) => type_bounds(tr, n).iter().map(|p| p.subst(args)).collect(),
+            Kind::Opaque(f, n, args) => sig(f).opaque[n as usize].iter().map(|p| p.subst(args)).collect(),
+            Kind::Dyn(b) => {
+                let mut out = vec![];
+                for b in b {
+                    let args = list(&[&[t], b.args].concat());
+                    out.push(Pred::Trait(b.of, args));
+                    for (n, ty) in b.binds {
+                        if let Some((owner, args)) = owner_of_type(b.of, args, *n) {
+                            out.push(Pred::Proj(owner, *n, args, *ty));
+                        }
+                    }
+                }
+                out
+            }
+            _ => vec![],
+        }
+    }
+    fn with_supers(&self, all: Vec<Pred>) -> Vec<Pred> {
+        let mut out = all;
+        let mut i = 0;
+        while i < out.len() {
+            if let Pred::Trait(t, args) = out[i] {
+                for s in supers(t) {
+                    let s = s.subst(args);
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// The parameters, together, and the result of something that can be called.
+    pub fn call_sig(&mut self, t: Ty) -> Option<(Tys, Ty)> {
+        match *t {
+            Kind::Fn(_, params, ret) => Some((params, ret)),
+            Kind::FnDef(f, args) => {
+                let (params, ret) = def_sig(f, args);
+                let params: Vec<Ty> = params.iter().map(|t| self.normal(*t, Span(0))).collect();
+                Some((list(&params), self.normal(ret, Span(0))))
+            }
+            Kind::Closure(c, args) => {
+                if let Some((_, params, ret)) = self.closures.iter().find(|x| x.0 == c) {
+                    return Some((params, *ret));
+                }
+                let (params, ret) = CLOSURES.get(c).sig.get()?;
+                Some((subst_all(params, args), ret.subst(args)))
+            }
+            Kind::Ref(_, f) => {
+                let f = self.look(f);
+                self.call_sig(f)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn has(&mut self, t: u32, args: Tys) -> Has {
+        if self.depth > DEEPEST {
+            return Has::Maybe;
+        }
+        self.depth += 1;
+        let h = self.has_inner(t, args);
+        self.depth -= 1;
+        h
+    }
+    fn has_inner(&mut self, t: u32, args: Tys) -> Has {
+        let me = self.look(args[0]);
+        if me.has(ERROR) {
+            return Has::Yes(From::Known);
+        }
+        // What is given comes first.
+        let mut fits: Vec<Pred> = vec![];
+        for i in 0..self.env.len() {
+            if let p @ Pred::Trait(u, with) = self.env[i] {
+                if u == t && self.attempt(|s| s.unify_pred(args, with)) {
+                    if self.full_all(args) == with {
+                        return Has::Yes(From::Given(p));
+                    }
+                    fits.push(p);
+                }
+            }
+        }
+        if fits.is_empty() && matches!(*me, Kind::Proj(..) | Kind::Opaque(..) | Kind::Dyn(_)) {
+            let me = self.full(me);
+            for p in self.with_supers(self.said_of(me)) {
+                if let Pred::Trait(u, with) = p {
+                    if u == t && !fits.contains(&p) && self.attempt(|s| s.unify_pred(args, with)) {
+                        fits.push(p);
+                    }
+                }
+            }
+        }
+        if fits.len() == 1 && !self.unknown(me) {
+            return Has::Yes(From::Given(fits[0]));
+        }
+        if fits.len() > 1 {
+            return Has::Maybe;
+        }
+        let lang = trait_(t).lang.map_or("", |l| l.str());
+        if self.unknown(me) {
+            return Has::Maybe;
+        }
+        match lang {
+            "copy" | "clone" => match *me {
+                Kind::Tuple(l) => return self.all_have(t, l),
+                Kind::Array(e, _) if lang == "copy" => return self.all_have(t, list(&[e])),
+                Kind::Closure(c, a) => {
+                    let Some(holds) = CLOSURES.get(c).holds.get() else { return Has::Maybe };
+                    let holds: Vec<Ty> = holds.iter().map(|t| t.subst(a)).collect();
+                    return self.all_have(t, list(&holds));
+                }
+                Kind::Fn(..) | Kind::FnDef(..) | Kind::Ptr(..) | Kind::Ref(false, _) | Kind::Never => return Has::Yes(From::Known),
+                Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char => return Has::Yes(From::Known),
+                Kind::Infer(_) => return Has::Yes(From::Known),
+                Kind::Ref(true, _) | Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => return Has::No,
+                _ => {}
+            },
+            "send" | "sync" => {
+                if impls_for(t, head_of(me)).next().is_none() {
+                    return self.auto(t, me, lang == "sync");
+                }
+            }
+            "unpin" | "sized" => return Has::Yes(From::Known),
+            "fn" | "fn_mut" | "fn_once" => {
+                if let Kind::Closure(c, _) = *me {
+                    let want = match lang {
+                        "fn" => Fns::Ref,
+                        "fn_mut" => Fns::Mut,
+                        _ => Fns::Once,
+                    };
+                    match CLOSURES.get(c).kind.get() {
+                        Some(k) if *k > want => return Has::No,
+                        Some(_) => {}
+                        None => self.needs.push((c, want, Span(0))),
+                    }
+                }
+                // What is lent can be called like what it leads to, if that can be called while it's lent.
+                if let Kind::Ref(m, f) = *me {
+                    let need = if !m { "fn" } else if lang == "fn" { return Has::No } else { "fn_mut" };
+                    let need = lang_as_trait(need);
+                    return match self.has(need, list(&[f, args[1]])) {
+                        Has::Yes(From::Given(Pred::Trait(_, with))) => Has::Yes(From::Call(with[1], with[1])),
+                        h => h,
+                    };
+                }
+                if let Some((params, ret)) = self.call_sig(me) {
+                    let given = Ty::tuple(params);
+                    if !self.attempt(|s| s.unify(args[1], given)) {
+                        return Has::No;
+                    }
+                    return Has::Yes(From::Call(given, ret));
+                }
+            }
+            _ => {}
+        }
+        let mut found: Option<(u32, Tys)> = None;
+        let mut several = false;
+        let mut maybe = false;
+        let int = matches!(self.var_of(me), Some(Var::Int));
+        let float = matches!(self.var_of(me), Some(Var::Float));
+        let mut one = |s: &mut Self, i: u32| -> bool {
+            let r = s.attempt(|s| {
+                let made = list(&s.fresh_args(impl_(i).generics.names.len()));
+                let (_, with) = impl_trait(i).unwrap();
+                if !s.unify_impl(args, with, made) {
+                    return None;
+                }
+                let looked: Vec<Ty> = made.iter().map(|t| s.look(*t)).collect();
+                if !sizes_fit(&impl_(i).generics, &looked) {
+                    return None;
+                }
+                let mut sure = true;
+                for p in impl_preds(i) {
+                    match s.holds(p.subst(made)) {
+                        Has::No => return None,
+                        Has::Maybe => sure = false,
+                        Has::Yes(_) => {}
+                    }
+                }
+                Some(sure)
+            });
+            if let Some(sure) = r {
+                if found.is_some() {
+                    several = true;
+                } else {
+                    found = Some((i, &[]));
+                }
+                maybe |= !sure;
+            }
+            several
+        };
+        if int || float {
+            let kinds: Vec<Head> = if int { Int::ALL.iter().map(|i| Head::Int(*i)).collect() } else { vec![Head::Float(32), Head::Float(64)] };
+            let mut seen = vec![];
+            for h in kinds {
+                for i in impls_for(t, h) {
+                    if !seen.contains(&i) {
+                        seen.push(i);
+                        if one(self, i) {
+                            return Has::Maybe;
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in impls_for(t, head_of(me)) {
+                if one(self, i) {
+                    // Without anything unknown, the first is as good as any.
+                    if args.iter().all(|a| !self.full(*a).has(INFER)) {
+                        break;
+                    }
+                    return Has::Maybe;
+                }
+            }
+        }
+        match found {
+            None => {
+                let open = matches!(*me, Kind::Proj(..)) && me.has(INFER);
+                if open { Has::Maybe } else { Has::No }
+            }
+            Some((i, _)) => Has::Yes(From::Impl(i, &[])),
+        }
+    }
+    /// The head of an impl can have types of traits in it, which have to be worked out first.
+    fn unify_impl(&mut self, args: Tys, with: Tys, made: Tys) -> bool {
+        args.iter().zip(with).all(|(a, w)| {
+            let w = w.subst(made);
+            let w = if w.has(PROJ) { self.normal(w, Span(0)) } else { w };
+            self.unify(*a, w)
+        })
+    }
+    fn all_have(&mut self, t: u32, l: Tys) -> Has {
+        let mut out = Has::Yes(From::Known);
+        for e in l {
+            match self.has(t, list(&[*e])) {
+                Has::No => return Has::No,
+                Has::Maybe => out = Has::Maybe,
+                Has::Yes(_) => {}
+            }
+        }
+        out
+    }
+    /// `Send` and `Sync`, which a type has if everything in it does.
+    fn auto(&mut self, t: u32, me: Ty, sync: bool) -> Has {
+        match *me {
+            Kind::Ptr(..) => Has::No,
+            Kind::Ref(m, inner) => {
+                let need = if m && !sync { t_send() } else { t_sync() };
+                self.has(need, list(&[inner]))
+            }
+            Kind::Tuple(l) => self.all_have(t, l),
+            Kind::Array(e, _) | Kind::Slice(e) => self.has(t, list(&[e])),
+            Kind::Adt(a, args) => {
+                if self.depth > 24 {
+                    return Has::Yes(From::Known);
+                }
+                let all: Vec<Ty> = field_types(a).iter().flatten().map(|f| self.normal(f.subst(args), Span(0))).collect();
+                self.all_have(t, list(&all))
+            }
+            Kind::Closure(c, args) => match CLOSURES.get(c).holds.get() {
+                Some(h) => {
+                    let h: Vec<Ty> = h.iter().map(|t| t.subst(args)).collect();
+                    self.all_have(t, list(&h))
+                }
+                None => Has::Maybe,
+            },
+            Kind::Dyn(_) | Kind::Param(..) => Has::No,
+            _ => Has::Yes(From::Known),
+        }
+    }
+    pub fn holds(&mut self, p: Pred) -> Has {
+        match self.normal_pred(p, Span(0)) {
+            Pred::Trait(t, args) => {
+                let h = self.has(t, args);
+                // To see whether the rest fits, take over what this one says.
+                if let Has::Yes(f) = h {
+                    if args.iter().any(|a| a.has(INFER)) && self.confirm(t, args, f, Span(0)).is_none() {
+                        return Has::No;
+                    }
+                }
+                h
+            }
+            Pred::Proj(t, n, args, ty) => match self.project(t, n, args, Span(0)) {
+                Some(found) => {
+                    let ty = self.normal(ty, Span(0));
+                    if self.unify(found, ty) { Has::Yes(From::Known) } else { Has::No }
+                }
+                None => Has::Maybe,
+            },
+        }
+    }
+    /// Take over what follows from how a type has a trait.
+    pub fn confirm(&mut self, t: u32, args: Tys, f: From, at: Span) -> Option<From> {
+        match f {
+            From::Impl(i, _) => {
+                let made = list(&self.fresh_args(impl_(i).generics.names.len()));
+                let (_, with) = impl_trait(i).unwrap();
+                if !self.unify_impl(args, with, made) {
+                    return None;
+                }
+                for p in impl_preds(i) {
+                    self.need(p.subst(made), at);
+                }
+                Some(From::Impl(i, made))
+            }
+            From::Given(Pred::Trait(_, with)) => {
+                let ok = self.unify_pred(args, with);
+                ok.then_some(f)
+            }
+            From::Call(given, _) => self.unify(args[1], given).then_some(f),
+            _ => {
+                let _ = t;
+                Some(f)
+            }
+        }
+    }
+
+    /// The type of this name that a trait has here. `None` if that isn't known yet.
+    pub fn project(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
+        if self.depth > DEEPEST {
+            return None;
+        }
+        self.depth += 1;
+        let r = self.project_inner(t, name, args, at);
+        self.depth -= 1;
+        r
+    }
+    fn project_inner(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
+        let me = self.look(args[0]);
+        if me.has(ERROR) {
+            return Some(Ty::error());
+        }
+        if self.unknown(me) {
+            return None;
+        }
+        for i in 0..self.env.len() {
+            if let Pred::Proj(u, n, with, ty) = self.env[i] {
+                if u == t && n == name && self.commit(|s| s.unify_pred(args, with).then_some(())).is_some() {
+                    let same = matches!(*ty, Kind::Proj(x, m, w) if x == t && m == name && w == with);
+                    return Some(if same { ty } else { self.normal(ty, at) });
+                }
+            }
+        }
+        if matches!(*me, Kind::Proj(..) | Kind::Opaque(..) | Kind::Dyn(_)) {
+            let me = self.full(me);
+            for p in self.with_supers(self.said_of(me)) {
+                if let Pred::Proj(u, n, with, ty) = p {
+                    if u == t && n == name && self.commit(|s| s.unify_pred(args, with).then_some(())).is_some() {
+                        return Some(self.normal(ty, at));
+                    }
+                }
+            }
+        }
+        if t == t_fn_once() {
+            if let Kind::Ref(_, f) = *me {
+                return self.project(t, name, list(&[f, args[1]]), at);
+            }
+            if let Some((params, ret)) = self.call_sig(me) {
+                let given = Ty::tuple(params);
+                self.unify(args[1], given);
+                return Some(ret);
+            }
+        }
+        match self.has(t, args) {
+            Has::Yes(From::Impl(i, _)) => {
+                let made = list(&self.fresh_args(impl_(i).generics.names.len()));
+                let (_, with) = impl_trait(i).unwrap();
+                if !self.unify_impl(args, with, made) {
+                    return None;
+                }
+                // They say more about the types in the impl.
+                for p in impl_preds(i) {
+                    if made.iter().any(|t| self.unknown(*t)) || matches!(p, Pred::Proj(..)) {
+                        self.need(p.subst(made), at);
+                    }
+                }
+                let ty = match impl_type(i, name) {
+                    Some(t) => t.subst(made),
+                    None => {
+                        let d = trait_(t).types.iter().find(|x| x.name == name).and_then(|x| x.ast.ty);
+                        match d {
+                            Some(d) => Scope::of(trait_(t).module, &trait_(t).generics, Owner::Trait(t)).ty(d).subst(with).subst(made),
+                            None => Ty::error(),
+                        }
+                    }
+                };
+                Some(self.normal(ty, at))
+            }
+            Has::Yes(_) => Some(mk(Kind::Proj(t, name, self.full_all(args)))),
+            Has::No => {
+                // It stays as it is. Whether the trait is there is checked elsewhere.
+                let full = self.full_all(args);
+                if full.iter().any(|t| t.has(INFER)) { None } else { Some(mk(Kind::Proj(t, name, full))) }
+            }
+            Has::Maybe => None,
+        }
+    }
+    /// The type with all types of traits in it worked out, as far as they are known.
+    pub fn normal(&mut self, t: Ty, at: Span) -> Ty {
+        if !t.has(PROJ) {
+            return t;
+        }
+        match *t {
+            Kind::Proj(tr, name, args) => {
+                let args: Vec<Ty> = args.iter().map(|a| self.normal(*a, at)).collect();
+                let args = list(&args);
+                match self.project(tr, name, args, at) {
+                    Some(t) => t,
+                    None => {
+                        let v = self.fresh();
+                        self.need(Pred::Proj(tr, name, args, v), at);
+                        v
+                    }
+                }
+            }
+            _ => {
+                let mut first = true;
+                t.fold(&mut |t| {
+                    if std::mem::take(&mut first) {
+                        return None;
+                    }
+                    Some(self.normal(t, at))
+                })
+            }
+        }
+    }
+    pub fn normal_pred(&mut self, p: Pred, at: Span) -> Pred {
+        match p {
+            Pred::Trait(t, a) => Pred::Trait(t, list(&a.iter().map(|t| self.normal(*t, at)).collect::<Vec<_>>())),
+            Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, list(&a.iter().map(|t| self.normal(*t, at)).collect::<Vec<_>>()), self.normal(ty, at)),
+        }
+    }
+
+    /// Work on what is still needed, until nothing more comes of it. Returns what is wrong.
+    pub fn settle(&mut self) -> Vec<(Pred, Span)> {
+        let mut wrong = vec![];
+        loop {
+            let mut progress = false;
+            let all = std::mem::take(&mut self.pending);
+            for p in all {
+                if p.depth > DEEPEST {
+                    wrong.push((p.pred, p.at));
+                    continue;
+                }
+                let was = std::mem::replace(&mut self.depth, p.depth + 1);
+                match p.pred {
+                    Pred::Trait(t, args) => {
+                        let args = if args.iter().any(|a| a.has(PROJ)) { list(&args.iter().map(|t| self.normal(*t, p.at)).collect::<Vec<_>>()) } else { args };
+                        match self.has(t, args) {
+                            Has::Yes(f) => {
+                                progress = true;
+                                if self.confirm(t, args, f, p.at).is_none() {
+                                    wrong.push((p.pred, p.at));
+                                }
+                            }
+                            Has::No => wrong.push((p.pred, p.at)),
+                            Has::Maybe => self.pending.push(Pending { pred: Pred::Trait(t, args), ..p }),
+                        }
+                    }
+                    Pred::Proj(t, n, args, ty) => match self.project(t, n, args, p.at) {
+                        Some(found) => {
+                            progress = true;
+                            let ty = self.normal(ty, p.at);
+                            if !self.unify(found, ty) {
+                                wrong.push((Pred::Proj(t, n, args, ty), p.at));
+                            }
+                        }
+                        None => self.pending.push(p),
+                    },
+                }
+                self.depth = was;
+            }
+            if !progress {
+                return wrong;
+            }
+        }
+    }
+}
+
+const CTOR: u32 = 1 << 31;
+/// A struct or variant with fields, as a function that makes one.
+pub fn ctor(adt: u32, variant: u32) -> u32 {
+    CTOR | adt << 11 | variant
+}
+pub fn as_ctor(f: u32) -> Option<(u32, u32)> {
+    (f & CTOR != 0).then_some(((f & !CTOR) >> 11, f & 2047))
+}
+/// What a function takes and returns. Types of traits in it aren't worked out.
+pub fn def_sig(f: u32, args: Tys) -> (Tys, Ty) {
+    match as_ctor(f) {
+        Some((a, v)) => {
+            let fields: Vec<Ty> = field_types(a)[v as usize].iter().map(|t| t.subst(args)).collect();
+            (list(&fields), mk(Kind::Adt(a, args)))
+        }
+        None => {
+            let s = sig(f);
+            (subst_all(s.params, args), s.ret.subst(args))
+        }
+    }
+}
+
+pub fn show_pred(p: &Pred) -> String {
+    let with = |a: &[Ty]| if a.len() > 1 { format!("<{}>", a[1..].iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")) } else { String::new() };
+    match p {
+        Pred::Trait(t, a) => format!("`{}` is not `{}{}`", a[0], trait_(*t).name.sym, with(a)),
+        Pred::Proj(t, n, a, ty) => format!("`<{} as {}{}>::{n}` is not `{ty}`", a[0], trait_(*t).name.sym, with(a)),
+    }
+}
+fn lang_as_trait(name: &str) -> u32 {
+    if name == "fn" { t_fn() } else { t_fn_mut() }
+}

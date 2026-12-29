@@ -1,0 +1,185 @@
+//! A sorted map. It's a list of short sorted lists: finding something is two binary searches, going
+//! through it is as fast as through an array, and putting something in moves one short list. The
+//! outer list only moves when a short one is full or empty.
+use crate::{fmt, ops::*, cmp::Ordering, borrow::Borrow, slice, vec, hash::{Hash, Hasher}, mem};
+const FULL: usize = 64;
+pub struct BTreeMap<K, V> { parts: Vec<Vec<(K, V)>>, len: usize }
+#[derive(Clone, Copy)]
+struct At { part: usize, i: usize }
+impl<K, V> BTreeMap<K, V> {
+    #[inline] pub const fn new() -> Self { BTreeMap { parts: Vec::new(), len: 0 } }
+    #[inline] pub const fn len(&self) -> usize { self.len }
+    #[inline] pub const fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn clear(&mut self) { self.parts.clear(); self.len = 0; }
+    /// Where it is, or where it should go.
+    fn find<Q: Ord + ?Sized>(&self, k: &Q) -> Result<At, At> where K: Borrow<Q> {
+        // The last part that starts at or before it. No part is ever empty.
+        let mut p = self.parts.partition_point(|p| p[0].0.borrow() <= k);
+        if p > 0 { p -= 1; }
+        if p == self.parts.len() { return Err(At { part: 0, i: 0 }) }
+        match self.parts[p].binary_search_by(|e| e.0.borrow().cmp(k)) { Ok(i) => Ok(At { part: p, i }), Err(i) => Err(At { part: p, i }) }
+    }
+    fn put(&mut self, at: At, k: K, v: V) -> At {
+        self.len += 1;
+        if self.parts.is_empty() { self.parts.push(vec![(k, v)]); return at }
+        let mut at = at;
+        if self.parts[at.part].len() == FULL {
+            // What comes in order fills the parts up instead of leaving them half empty.
+            let cut = if at.part + 1 == self.parts.len() && at.i == FULL { FULL } else { FULL / 2 };
+            let mut half = if cut == FULL { Vec::with_capacity(FULL) } else { let mut h = Vec::with_capacity(FULL); h.append(&mut self.parts[at.part].split_off(cut)); h };
+            if at.i > cut || cut == FULL { at.i -= cut; half.insert(at.i, (k, v)); self.parts.insert(at.part + 1, half); at.part += 1; return at }
+            self.parts.insert(at.part + 1, half);
+        }
+        self.parts[at.part].insert(at.i, (k, v));
+        at
+    }
+    fn cut(&mut self, at: At) -> (K, V) {
+        self.len -= 1;
+        let e = self.parts[at.part].remove(at.i);
+        let n = self.parts[at.part].len();
+        if n == 0 { self.parts.remove(at.part); } else if n < FULL / 4 && at.part + 1 < self.parts.len() && n + self.parts[at.part + 1].len() <= FULL / 2 { let mut next = self.parts.remove(at.part + 1); self.parts[at.part].append(&mut next); }
+        e
+    }
+    pub fn get<Q: Ord + ?Sized>(&self, k: &Q) -> Option<&V> where K: Borrow<Q> { let at = self.find(k).ok()?; Some(&self.parts[at.part][at.i].1) }
+    pub fn get_mut<Q: Ord + ?Sized>(&mut self, k: &Q) -> Option<&mut V> where K: Borrow<Q> { let at = self.find(k).ok()?; Some(&mut self.parts[at.part][at.i].1) }
+    pub fn get_key_value<Q: Ord + ?Sized>(&self, k: &Q) -> Option<(&K, &V)> where K: Borrow<Q> { let at = self.find(k).ok()?; let e = &self.parts[at.part][at.i]; Some((&e.0, &e.1)) }
+    pub fn contains_key<Q: Ord + ?Sized>(&self, k: &Q) -> bool where K: Borrow<Q> { self.find(k).is_ok() }
+    pub fn insert(&mut self, k: K, v: V) -> Option<V> where K: Ord { match self.find(&k) { Ok(at) => Some(mem::replace(&mut self.parts[at.part][at.i].1, v)), Err(at) => { self.put(at, k, v); None } } }
+    pub fn remove<Q: Ord + ?Sized>(&mut self, k: &Q) -> Option<V> where K: Borrow<Q> { let at = self.find(k).ok()?; Some(self.cut(at).1) }
+    pub fn remove_entry<Q: Ord + ?Sized>(&mut self, k: &Q) -> Option<(K, V)> where K: Borrow<Q> { let at = self.find(k).ok()?; Some(self.cut(at)) }
+    pub fn entry(&mut self, k: K) -> Entry<K, V> where K: Ord { match self.find(&k) { Ok(at) => Entry::Occupied(OccupiedEntry { m: self, at }), Err(at) => Entry::Vacant(VacantEntry { m: self, at, k }) } }
+    pub fn first_key_value(&self) -> Option<(&K, &V)> { self.iter().next() }
+    pub fn last_key_value(&self) -> Option<(&K, &V)> { self.iter().next_back() }
+    pub fn pop_first(&mut self) -> Option<(K, V)> { if self.len == 0 { None } else { Some(self.cut(At { part: 0, i: 0 })) } }
+    pub fn pop_last(&mut self) -> Option<(K, V)> { if self.len == 0 { None } else { let part = self.parts.len() - 1; let i = self.parts[part].len() - 1; Some(self.cut(At { part, i })) } }
+    pub fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) { for p in self.parts.iter_mut() { p.retain_mut(|e| f(&e.0, &mut e.1)); } self.parts.retain(|p| !p.is_empty()); self.len = self.parts.iter().map(|p| p.len()).sum(); }
+    pub fn append(&mut self, o: &mut Self) where K: Ord { for (k, v) in mem::take(o) { self.insert(k, v); } }
+    pub fn split_off<Q: Ord + ?Sized>(&mut self, k: &Q) -> Self where K: Borrow<Q> {
+        let at = match self.find(k) { Ok(at) | Err(at) => at };
+        if self.parts.is_empty() { return BTreeMap::new() }
+        let mut parts = self.parts.split_off(at.part + 1);
+        let cut = self.parts[at.part].split_off(at.i);
+        if !cut.is_empty() { parts.insert(0, cut); }
+        if self.parts[at.part].is_empty() { self.parts.pop(); }
+        let len = parts.iter().map(|p| p.len()).sum();
+        self.len -= len;
+        BTreeMap { parts, len }
+    }
+    /// Takes out what fits, one at a time, as it's asked for.
+    pub fn extract_if<R: RangeBounds<K>, F: FnMut(&K, &mut V) -> bool>(&mut self, r: R, f: F) -> ExtractIf<K, V, R, F> where K: Ord { let at = self.ends(&r).0; ExtractIf { m: self, at, r, f } }
+    pub fn iter(&self) -> Iter<K, V> { Iter { front: [].iter(), parts: self.parts.iter(), back: [].iter(), n: self.len } }
+    pub fn iter_mut(&mut self) -> IterMut<K, V> { IterMut { front: [].iter_mut(), parts: self.parts.iter_mut(), back: [].iter_mut(), n: self.len } }
+    pub fn keys(&self) -> Keys<K, V> { Keys { of: self.iter() } }
+    pub fn values(&self) -> Values<K, V> { Values { of: self.iter() } }
+    pub fn values_mut(&mut self) -> ValuesMut<K, V> { ValuesMut { of: self.iter_mut() } }
+    pub fn into_keys(self) -> crate::iter::Map<IntoIter<K, V>, fn((K, V)) -> K> { self.into_iter().map(|e| e.0) }
+    pub fn into_values(self) -> crate::iter::Map<IntoIter<K, V>, fn((K, V)) -> V> { self.into_iter().map(|e| e.1) }
+    /// The first that isn't before the start, and the first that is after the end.
+    fn ends<Q: Ord + ?Sized>(&self, r: &impl RangeBounds<Q>) -> (At, At) where K: Borrow<Q> {
+        let a = match r.start_bound() { Bound::Unbounded => At { part: 0, i: 0 }, Bound::Included(k) => match self.find(k) { Ok(at) | Err(at) => at }, Bound::Excluded(k) => match self.find(k) { Ok(at) => At { part: at.part, i: at.i + 1 }, Err(at) => at } };
+        let b = match r.end_bound() { Bound::Unbounded => At { part: self.parts.len(), i: 0 }, Bound::Excluded(k) => match self.find(k) { Ok(at) | Err(at) => at }, Bound::Included(k) => match self.find(k) { Ok(at) => At { part: at.part, i: at.i + 1 }, Err(at) => at } };
+        match (r.start_bound(), r.end_bound()) { (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => if a > b { panic!("range start is greater than range end in BTreeMap") }, _ => {} }
+        (a, b)
+    }
+    pub fn range<Q: Ord + ?Sized>(&self, r: impl RangeBounds<Q>) -> Range<K, V> where K: Borrow<Q> {
+        let (a, b) = self.ends(&r);
+        if self.parts.is_empty() || (a.part, a.i) >= (b.part, b.i) { return Range { front: [].iter(), parts: [].iter(), back: [].iter() } }
+        if a.part == b.part { return Range { front: self.parts[a.part][a.i..b.i].iter(), parts: [].iter(), back: [].iter() } }
+        Range { front: self.parts[a.part][a.i..].iter(), parts: self.parts[a.part + 1..b.part].iter(), back: if b.part < self.parts.len() { self.parts[b.part][..b.i].iter() } else { [].iter() } }
+    }
+    pub fn range_mut<Q: Ord + ?Sized>(&mut self, r: impl RangeBounds<Q>) -> RangeMut<K, V> where K: Borrow<Q> {
+        let (a, b) = self.ends(&r);
+        if self.parts.is_empty() || (a.part, a.i) >= (b.part, b.i) { return RangeMut { front: [].iter_mut(), parts: [].iter_mut(), back: [].iter_mut() } }
+        if a.part == b.part { return RangeMut { front: self.parts[a.part][a.i..b.i].iter_mut(), parts: [].iter_mut(), back: [].iter_mut() } }
+        let (head, tail) = self.parts.split_at_mut(b.part);
+        let (first, middle) = head[a.part..].split_first_mut().unwrap();
+        RangeMut { front: first[a.i..].iter_mut(), parts: middle.iter_mut(), back: match tail.first_mut() { Some(t) => t[..b.i].iter_mut(), None => [].iter_mut() } }
+    }
+}
+/// The short lists one after the other, from both ends.
+macro_rules! walk {
+    ($n:ident $part:ident [$($r:tt)*] ($e:ident => $out:expr) $item:ty, $($count:ident)?) => {
+        pub struct $n<K, V> { front: slice::$part<(K, V)>, parts: slice::$part<Vec<(K, V)>>, back: slice::$part<(K, V)>, $($count: usize)? }
+        impl<K, V> Iterator for $n<K, V> {
+            type Item = $item;
+            #[inline]
+            fn next(&mut self) -> Option<$item> { loop { if let Some($e) = self.front.next() { $(self.$count -= 1;)? return Some($out) } match self.parts.next() { Some(p) => self.front = p.into_iter(), None => return match self.back.next() { Some($e) => { $(self.$count -= 1;)? Some($out) } None => None } } } }
+            fn size_hint(&self) -> (usize, Option<usize>) { $(return (self.$count, Some(self.$count));)? (0, None) }
+        }
+        impl<K, V> DoubleEndedIterator for $n<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<$item> { loop { if let Some($e) = self.back.next_back() { $(self.$count -= 1;)? return Some($out) } match self.parts.next_back() { Some(p) => self.back = p.into_iter(), None => return match self.front.next_back() { Some($e) => { $(self.$count -= 1;)? Some($out) } None => None } } } }
+        }
+        $(impl<K, V> ExactSizeIterator for $n<K, V> { fn len(&self) -> usize { self.$count } })?
+    };
+}
+walk!(Iter Iter [&] (e => (&e.0, &e.1)) (&K, &V), n);
+walk!(IterMut IterMut [&mut] (e => (&e.0, &mut e.1)) (&K, &mut V), n);
+walk!(Range Iter [&] (e => (&e.0, &e.1)) (&K, &V), );
+walk!(RangeMut IterMut [&mut] (e => (&e.0, &mut e.1)) (&K, &mut V), );
+impl<K, V> Clone for Iter<K, V> { fn clone(&self) -> Self { Iter { front: self.front.clone(), parts: self.parts.clone(), back: self.back.clone(), n: self.n } } }
+impl<K, V> Clone for Range<K, V> { fn clone(&self) -> Self { Range { front: self.front.clone(), parts: self.parts.clone(), back: self.back.clone() } } }
+macro_rules! one { ($($n:ident $of:ident $i:tt $item:ty;)*) => { $(
+    pub struct $n<K, V> { of: $of<K, V> }
+    impl<K, V> Iterator for $n<K, V> { type Item = $item; #[inline] fn next(&mut self) -> Option<$item> { match self.of.next() { Some(e) => Some(e.$i), None => None } } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
+    impl<K, V> DoubleEndedIterator for $n<K, V> { #[inline] fn next_back(&mut self) -> Option<$item> { match self.of.next_back() { Some(e) => Some(e.$i), None => None } } }
+    impl<K, V> ExactSizeIterator for $n<K, V> {}
+)* } }
+one! { Keys Iter 0 &K; Values Iter 1 &V; ValuesMut IterMut 1 &mut V; }
+impl<K, V> Clone for Keys<K, V> { fn clone(&self) -> Self { Keys { of: self.of.clone() } } }
+impl<K, V> Clone for Values<K, V> { fn clone(&self) -> Self { Values { of: self.of.clone() } } }
+pub struct IntoIter<K, V> { front: vec::IntoIter<(K, V)>, parts: vec::IntoIter<Vec<(K, V)>>, back: vec::IntoIter<(K, V)>, n: usize }
+impl<K, V> Iterator for IntoIter<K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { loop { if let Some(e) = self.front.next() { self.n -= 1; return Some(e) } match self.parts.next() { Some(p) => self.front = p.into_iter(), None => { let e = self.back.next()?; self.n -= 1; return Some(e) } } } } fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
+impl<K, V> DoubleEndedIterator for IntoIter<K, V> { fn next_back(&mut self) -> Option<(K, V)> { loop { if let Some(e) = self.back.next_back() { self.n -= 1; return Some(e) } match self.parts.next_back() { Some(p) => self.back = p.into_iter(), None => { let e = self.front.next_back()?; self.n -= 1; return Some(e) } } } } }
+impl<K, V> ExactSizeIterator for IntoIter<K, V> {}
+impl<K, V> IntoIterator for BTreeMap<K, V> { type Item = (K, V); type IntoIter = IntoIter<K, V>; fn into_iter(self) -> IntoIter<K, V> { IntoIter { front: Vec::new().into_iter(), parts: self.parts.into_iter(), back: Vec::new().into_iter(), n: self.len } } }
+impl<K, V> IntoIterator for &BTreeMap<K, V> { type Item = (&K, &V); type IntoIter = Iter<K, V>; fn into_iter(self) -> Iter<K, V> { self.iter() } }
+impl<K, V> IntoIterator for &mut BTreeMap<K, V> { type Item = (&K, &mut V); type IntoIter = IterMut<K, V>; fn into_iter(self) -> IterMut<K, V> { self.iter_mut() } }
+
+pub enum Entry<K, V> { Vacant(VacantEntry<K, V>), Occupied(OccupiedEntry<K, V>) }
+pub struct VacantEntry<K, V> { m: &mut BTreeMap<K, V>, at: At, k: K }
+pub struct OccupiedEntry<K, V> { m: &mut BTreeMap<K, V>, at: At }
+impl<K: Ord, V> Entry<K, V> {
+    pub fn or_insert(self, v: V) -> &mut V { match self { Entry::Vacant(e) => e.insert(v), Entry::Occupied(e) => e.into_mut() } }
+    pub fn or_insert_with(self, f: impl FnOnce() -> V) -> &mut V { match self { Entry::Vacant(e) => e.insert(f()), Entry::Occupied(e) => e.into_mut() } }
+    pub fn or_default(self) -> &mut V where V: Default { self.or_insert_with(V::default) }
+    pub fn and_modify(self, f: impl FnOnce(&mut V)) -> Self { match self { Entry::Occupied(mut e) => { f(e.get_mut()); Entry::Occupied(e) } e => e } }
+    pub fn key(&self) -> &K { match self { Entry::Vacant(e) => &e.k, Entry::Occupied(e) => e.key() } }
+}
+impl<K, V> VacantEntry<K, V> { pub fn insert(self, v: V) -> &mut V { let at = self.m.put(self.at, self.k, v); &mut self.m.parts[at.part][at.i].1 } pub fn key(&self) -> &K { &self.k } pub fn into_key(self) -> K { self.k } }
+impl<K, V> OccupiedEntry<K, V> {
+    pub fn get(&self) -> &V { &self.m.parts[self.at.part][self.at.i].1 }
+    pub fn get_mut(&mut self) -> &mut V { &mut self.m.parts[self.at.part][self.at.i].1 }
+    pub fn into_mut(self) -> &mut V { &mut self.m.parts[self.at.part][self.at.i].1 }
+    pub fn key(&self) -> &K { &self.m.parts[self.at.part][self.at.i].0 }
+    pub fn insert(&mut self, v: V) -> V { mem::replace(self.get_mut(), v) }
+    pub fn remove(self) -> V { self.m.cut(self.at).1 }
+    pub fn remove_entry(self) -> (K, V) { self.m.cut(self.at) }
+}
+impl<K: Clone, V: Clone> Clone for BTreeMap<K, V> { fn clone(&self) -> Self { BTreeMap { parts: self.parts.clone(), len: self.len } } }
+impl<K, V> Default for BTreeMap<K, V> { fn default() -> Self { BTreeMap::new() } }
+impl<K: PartialEq, V: PartialEq> PartialEq for BTreeMap<K, V> { fn eq(&self, o: &Self) -> bool { self.len == o.len && self.iter().zip(o).all(|(a, b)| a == b) } }
+impl<K: Eq, V: Eq> Eq for BTreeMap<K, V> {}
+impl<K: PartialOrd, V: PartialOrd> PartialOrd for BTreeMap<K, V> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.iter().partial_cmp(o.iter()) } }
+impl<K: Ord, V: Ord> Ord for BTreeMap<K, V> { fn cmp(&self, o: &Self) -> Ordering { self.iter().cmp(o.iter()) } }
+impl<K: Hash, V: Hash> Hash for BTreeMap<K, V> { fn hash<H: Hasher>(&self, h: &mut H) { h.write_usize(self.len); for e in self { e.hash(h) } } }
+impl<K: fmt::Debug, V: fmt::Debug> fmt::Debug for BTreeMap<K, V> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_map().entries(self.iter()).finish() } }
+impl<K: Ord, V> Extend<(K, V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, i: I) { for (k, v) in i { self.insert(k, v); } } }
+impl<K: Ord + Copy, V: Copy> Extend<(&K, &V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (&K, &V)>>(&mut self, i: I) { for (k, v) in i { self.insert(*k, *v); } } }
+impl<K: Ord, V> FromIterator<(K, V)> for BTreeMap<K, V> { fn from_iter<I: IntoIterator<Item = (K, V)>>(i: I) -> Self { let mut m = BTreeMap::new(); m.extend(i); m } }
+impl<K: Ord, V, const N: usize> From<[(K, V); N]> for BTreeMap<K, V> { fn from(a: [(K, V); N]) -> Self { a.into_iter().collect() } }
+impl<K: Borrow<Q> + Ord, V, Q: Ord + ?Sized> Index<&Q> for BTreeMap<K, V> { type Output = V; fn index(&self, k: &Q) -> &V { self.get(k).expect("no entry found for key") } }
+pub struct ExtractIf<K, V, R, F> { m: &mut BTreeMap<K, V>, at: At, r: R, f: F }
+impl<K: Ord, V, R: RangeBounds<K>, F: FnMut(&K, &mut V) -> bool> Iterator for ExtractIf<K, V, R, F> {
+    type Item = (K, V);
+    fn next(&mut self) -> Option<(K, V)> {
+        while self.at.part < self.m.parts.len() {
+            if self.at.i >= self.m.parts[self.at.part].len() { self.at = At { part: self.at.part + 1, i: 0 }; continue }
+            let e = &mut self.m.parts[self.at.part][self.at.i];
+            if !self.r.contains(&e.0) { return None }
+            if (self.f)(&e.0, &mut e.1) { return Some(self.m.cut(self.at)) }
+            self.at.i += 1;
+        }
+        None
+    }
+}

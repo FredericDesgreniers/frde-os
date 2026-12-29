@@ -1,0 +1,487 @@
+//! Runs code while compiling, to know what constants are. It works on real memory of its own,
+//! and refuses to touch any other. What comes out is written down as bytes and links.
+use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, simple, ty::*, util::*};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering::*},
+        OnceLock, RwLock,
+    },
+};
+
+// Always at the same place, so that every build does the same.
+const HEAP: usize = 0x5e3a_0000_0000;
+const HEAP_SIZE: usize = 1 << 35;
+/// Where functions seem to be. Nothing is there.
+const FNS: usize = 0x5d3a_0000_0000;
+/// Where statics seem to be, which can change later, so nobody may look now.
+const STATICS: usize = 0x5c3a_0000_0000;
+const STATIC_ROOM: usize = 1 << 32;
+const STACK: usize = 64 << 20;
+const MOST_STEPS: u64 = 1 << 30;
+
+extern "C" {
+    fn mmap(at: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+}
+fn take(n: usize, align: usize) -> usize {
+    static AT: AtomicUsize = AtomicUsize::new(0);
+    static START: OnceLock<()> = OnceLock::new();
+    START.get_or_init(|| {
+        // SAFETY: nothing else is at this place, and only what is used takes memory.
+        let p = unsafe { mmap(HEAP as *mut u8, HEAP_SIZE, 3, 0x100022 | 0x4000, -1, 0) };
+        assert_eq!(p as usize, HEAP, "no room to run constants in");
+        AT.store(HEAP + 64, SeqCst);
+    });
+    let n = n + 32 + align;
+    let at = AT.fetch_add(n, Relaxed);
+    assert!(at + n < HEAP + HEAP_SIZE, "constants take too much memory");
+    (at + 16).next_multiple_of(align)
+}
+fn ours(at: usize, n: usize) -> bool {
+    at >= HEAP && at.checked_add(n).is_some_and(|e| e <= HEAP + HEAP_SIZE)
+}
+
+static HOSTED: Memo<Gid, usize> = Memo::new();
+/// Data that has a number, by where it is here.
+static NAMED: RwLock<BTreeMap<usize, (usize, Gid)>> = RwLock::new(BTreeMap::new());
+fn address(g: Gid) -> usize {
+    match get(g) {
+        Global::Code(_) | Global::Foreign(_) => FNS + g as usize * 16,
+        Global::Static(_) => STATICS + g as usize * STATIC_ROOM,
+        Global::Data(b) => HOSTED.get(&g).unwrap_or_else(|| {
+            let at = take(b.bytes.len(), b.align.max(16) as usize);
+            // SAFETY: it was just taken, and is large enough.
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.bytes.as_ptr(), at as *mut u8, b.bytes.len());
+                for (o, g, add) in &b.links {
+                    ((at + *o as usize) as *mut usize).write_unaligned((address(*g) as i64 + add) as usize);
+                }
+            }
+            NAMED.write().unwrap().insert(at, (b.bytes.len(), g));
+            HOSTED.put(g, at)
+        }),
+    }
+}
+/// What has a number at this address, and how far into it that is.
+fn named(at: usize) -> Option<(Gid, i64)> {
+    if (FNS..HEAP).contains(&at) {
+        return Some((((at - FNS) / 16) as Gid, 0));
+    }
+    if (STATICS..FNS).contains(&at) {
+        return Some((((at - STATICS) / STATIC_ROOM) as Gid, ((at - STATICS) % STATIC_ROOM) as i64));
+    }
+    if !ours(at, 0) {
+        return None;
+    }
+    let all = NAMED.read().unwrap();
+    let (start, (n, g)) = all.range(..=at).next_back()?;
+    (at <= start + n).then(|| (*g, (at - start) as i64))
+}
+
+thread_local! {
+    static BUSY: RefCell<Vec<Inst>> = const { RefCell::new(vec![]) };
+    static STACK_AT: Cell<usize> = const { Cell::new(0) };
+}
+static VALUES: Memo<Inst, Option<&'static Blob>> = Memo::new();
+/// What a constant is.
+pub fn value(i: Inst, at: Span) -> Option<&'static Blob> {
+    if let Some(v) = VALUES.get(&i) {
+        return v;
+    }
+    if BUSY.with(|b| b.borrow().contains(&i)) {
+        error(at, format!("`{}` needs itself to know what it is", inst_name(i)));
+        return None;
+    }
+    BUSY.with(|b| b.borrow_mut().push(i));
+    let f = lower::lowered(i);
+    let v = if failed() { None } else {
+        let (_, t) = lower::sig_of(i);
+        run(f, t, at).map(|b| &*keep(b))
+    };
+    BUSY.with(|b| b.borrow_mut().pop());
+    VALUES.put(i, v)
+}
+fn run(f: &'static Func, t: Ty, at: Span) -> Option<Blob> {
+    let l = layout(t);
+    let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0 };
+    let to = take(l.size as usize, l.align as usize);
+    m.objects.insert(to, (l.size as usize, l.align as u32));
+    let args: Vec<i64> = if l.shape == Shape_::Memory { vec![to as i64] } else { vec![] };
+    let r = match m.call(f, &args, true) {
+        Ok(r) => r,
+        Err(why) => {
+            error(m.at, why);
+            return None;
+        }
+    };
+    // SAFETY: there is room for a value of this type.
+    unsafe {
+        match l.shape {
+            Shape_::One(t) => write(to, t, r[0]),
+            Shape_::Two(t, u, o) => {
+                write(to, t, r[0]);
+                write(to + o as usize, u, r[1]);
+            }
+            _ => {}
+        }
+    }
+    let mut w = Writer { objects: &m.objects, done: Map::default(), bad: None };
+    let b = w.object(to, l.size as usize, l.align as u32, Some((t, 1)));
+    if let Some(why) = w.bad {
+        error(at, why);
+        return None;
+    }
+    Some(b)
+}
+
+unsafe fn write(at: usize, t: T, v: i64) {
+    let b = v.to_le_bytes();
+    std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, t.size() as usize);
+}
+unsafe fn read(at: usize, t: T) -> i64 {
+    let mut b = [0; 8];
+    std::ptr::copy_nonoverlapping(at as *const u8, b.as_mut_ptr(), t.size() as usize);
+    sign(i64::from_le_bytes(b), t)
+}
+struct Machine {
+    steps: u64,
+    /// What was made while running: its size and alignment, by where it is.
+    objects: BTreeMap<usize, (usize, u32)>,
+    at: Span,
+    stack: usize,
+    second: i64,
+    end: usize,
+}
+type Out<X> = Result<X, String>;
+impl Machine {
+    fn check(&self, at: i64, n: usize) -> Out<usize> {
+        let p = at as usize;
+        if ours(p, n) || n == 0 {
+            return Ok(p);
+        }
+        Err(if (STATICS..FNS).contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
+    }
+    fn call(&mut self, f: &'static Func, args: &[i64], keep: bool) -> Out<[i64; 2]> {
+        if self.stack == 0 {
+            self.stack = STACK_AT.with(|s| {
+                if s.get() == 0 {
+                    s.set(take(STACK, 16));
+                }
+                s.get()
+            });
+            self.end = self.stack + STACK;
+        }
+        let before = self.stack;
+        // What the outermost has on its stack can be part of the result.
+        let slots: Vec<usize> = f.slots.iter().map(|Slot { size: n, align: a, .. }| {
+            if keep {
+                let p = take(*n as usize, *a as usize);
+                self.objects.insert(p, (*n as usize, *a));
+                return p;
+            }
+            let p = self.stack.next_multiple_of((*a).max(16) as usize);
+            self.stack = p + *n as usize + 16;
+            p
+        }).collect();
+        if self.stack + (1 << 16) > self.end {
+            return Err("this goes too deep".into());
+        }
+        let mut regs = vec![0i64; f.all.len()];
+        for (i, op) in f.all.iter().enumerate() {
+            regs[i] = match op.op {
+                Op::Int(n) => n,
+                Op::Slot(s, o) => slots[s as usize] as i64 + o as i64,
+                Op::Global(g, o) => address(g) as i64 + o as i64,
+                _ => 0,
+            };
+        }
+        for (p, v) in f.blocks[0].params.iter().zip(args) {
+            regs[*p as usize] = *v;
+        }
+        let mut b = 0u32;
+        let r = loop {
+            let block = &f.blocks[b as usize];
+            self.steps += block.all.len() as u64 + 1;
+            if self.steps > MOST_STEPS {
+                return Err("this takes too long".into());
+            }
+            for i in &block.all {
+                let it = f.all[*i as usize];
+                let v = self.step(f, &mut regs, it)?;
+                regs[*i as usize] = v;
+            }
+            let to = match &block.end {
+                End::Goto(t) => t,
+                End::If(c, x, y) => if regs[*c as usize] as u8 != 0 { x } else { y },
+                End::Switch(c, l, d) => {
+                    let v = regs[*c as usize];
+                    l.iter().find(|x| x.0 == v).map_or(d, |x| &x.1)
+                }
+                End::Return(l) => break [l.first().map_or(0, |v| regs[*v as usize]), l.get(1).map_or(0, |v| regs[*v as usize])],
+                End::Never => return Err("this never has a value".into()),
+            };
+            let vals: Vec<i64> = to.args.iter().map(|v| regs[*v as usize]).collect();
+            b = to.b;
+            for (p, v) in f.blocks[b as usize].params.iter().zip(vals) {
+                regs[*p as usize] = v;
+            }
+        };
+        self.stack = before;
+        Ok(r)
+    }
+    fn step(&mut self, f: &'static Func, regs: &mut [i64], it: Ins) -> Out<i64> {
+        let r = |v: V| regs[v as usize];
+        let t = it.t;
+        // SAFETY: every address is looked at before it's used.
+        unsafe {
+            Ok(match it.op {
+                Op::Int(n) => n,
+                Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Fence => 0,
+                Op::Bin(b, x, y) => simple::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
+                Op::Un(u, x) => simple::un(u, r(x), f.t(x)).unwrap(),
+                Op::Conv(c, x) => simple::conv(c, r(x), f.t(x), t),
+                Op::Cmp(c, x, y) => simple::compare(c, r(x), r(y), f.t(x)) as i64,
+                Op::Select(c, x, y) => if r(c) as u8 != 0 { r(x) } else { r(y) },
+                Op::Over(b, s, x, y, at) => match simple::exact(b, s, r(x), r(y), t) {
+                    Some(v) => v,
+                    None => {
+                        self.at = at;
+                        return Err("this constant doesn't fit in its type".into());
+                    }
+                },
+                Op::Spills(b, s, x, y) => simple::exact(b, s, r(x), r(y), f.t(x)).is_none() as i64,
+                Op::Check(c, what, at) => {
+                    if r(c) as u8 != 0 {
+                        self.at = at;
+                        return Err(format!("this constant stops with an error ({})", ["", "it doesn't fit", "it doesn't fit", "it doesn't fit", "it divides by zero", "it divides by zero", "it doesn't fit", "it shifts too far", "it doesn't fit"].get(what as usize).unwrap_or(&"a promise is broken")));
+                    }
+                    0
+                }
+                Op::Bound(i, n, at) => {
+                    if r(i) as u64 >= r(n) as u64 {
+                        self.at = at;
+                        return Err(format!("there is no place {} in a list of {}", r(i), r(n)));
+                    }
+                    0
+                }
+                Op::Load(p, o) => read(self.check(r(p) + o as i64, t.size() as usize)?, t),
+                Op::Look(p) => read(self.check(r(p), t.size() as usize)?, t),
+                Op::Store(p, o, v) => {
+                    let t = f.t(v);
+                    write(self.check(r(p) + o as i64, t.size() as usize)?, t, r(v));
+                    0
+                }
+                Op::Put(p, v) => {
+                    let t = f.t(v);
+                    write(self.check(r(p), t.size() as usize)?, t, r(v));
+                    0
+                }
+                Op::Copy(to, from, n) => {
+                    let n = n as usize;
+                    std::ptr::copy(self.check(r(from), n)? as *const u8, self.check(r(to), n)? as *mut u8, n);
+                    0
+                }
+                Op::Move(to, from, n) => {
+                    let n = r(n) as usize;
+                    std::ptr::copy(self.check(r(from), n)? as *const u8, self.check(r(to), n)? as *mut u8, n);
+                    0
+                }
+                Op::Fill(to, b, n) => {
+                    let n = r(n) as usize;
+                    std::ptr::write_bytes(self.check(r(to), n)? as *mut u8, r(b) as u8, n);
+                    0
+                }
+                Op::Compare(a, b, n) => {
+                    let n = r(n) as usize;
+                    let (a, b) = (self.check(r(a), n)?, self.check(r(b), n)?);
+                    if n == 0 {
+                        return Ok(0);
+                    }
+                    std::slice::from_raw_parts(a as *const u8, n).cmp(std::slice::from_raw_parts(b as *const u8, n)) as i64
+                }
+                Op::Atomic(a, p, x, y) => {
+                    let t = if a == At::Store { f.t(x) } else { t };
+                    let p = self.check(r(p), t.size() as usize)?;
+                    let old = read(p, t);
+                    match a {
+                        At::Load => {}
+                        At::Store | At::Swap => write(p, t, r(x)),
+                        At::Add => write(p, t, old.wrapping_add(r(x))),
+                        At::Cas => if old == r(x) { write(p, t, r(y)) },
+                    }
+                    old
+                }
+                Op::Hide(v) => r(v),
+                Op::Call(c) => {
+                    let c = &f.calls[c as usize];
+                    let args: Vec<i64> = c.args.iter().map(|v| r(*v)).collect();
+                    let g = match c.to {
+                        Callee::Global(g) => g,
+                        Callee::Ptr(p) => named(r(p) as usize).ok_or("this calls something that isn't there")?.0,
+                    };
+                    let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
+                    let to = lower::lowered(i);
+                    if failed() {
+                        return Err(format!("`{}` has a mistake", inst_name(i)));
+                    }
+                    let got = self.call(to, &args, false)?;
+                    self.second = got[1];
+                    got[0]
+                }
+                Op::Second(_) => self.second,
+                Op::Special(..) => return Err("a constant can't do what only the processor can".into()),
+            })
+        }
+    }
+}
+
+/// Writes down what is in memory, with everything it leads to.
+struct Writer<'a> {
+    objects: &'a BTreeMap<usize, (usize, u32)>,
+    done: Map<usize, Gid>,
+    bad: Option<String>,
+}
+fn has_links(t: Ty) -> bool {
+    static ALL: Memo<Ty, bool> = Memo::new();
+    match *t {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::FnDef(..) => false,
+        Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::Dyn(_) => true,
+        Kind::Array(e, _) | Kind::Slice(e) => has_links(e),
+        Kind::Tuple(l) => l.iter().any(|t| has_links(*t)),
+        Kind::Closure(c, _) if CLOSURES.get(c).holds.get().is_some_and(|h| h.is_empty()) => false,
+        Kind::Adt(a, _) => ALL.get(&t).unwrap_or_else(|| {
+            let n = crate::defs::adt(a).variants.len() as u32;
+            let b = (0..n).any(|v| fields_of(t, v).iter().any(|f| has_links(*f)));
+            ALL.put(t, b)
+        }),
+        _ => true,
+    }
+}
+impl Writer<'_> {
+    /// All of something, of so many of a type, or of bytes that nobody knows the type of.
+    fn object(&mut self, at: usize, n: usize, align: u32, of: Option<(Ty, usize)>) -> Blob {
+        // SAFETY: it is one of the objects.
+        let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
+        let mut b = Blob { bytes, links: vec![], align };
+        match of {
+            Some((t, count)) => {
+                let size = layout(t).size as usize;
+                if has_links(t) {
+                    for i in 0..count {
+                        self.walk(t, at, i * size, &mut b);
+                    }
+                }
+            }
+            None => self.scan(at, 0, n, &mut b),
+        }
+        b
+    }
+    /// Any word that is an address here must be one that was made here.
+    fn scan(&mut self, at: usize, from: usize, n: usize, b: &mut Blob) {
+        let mut o = (at + from).next_multiple_of(8) - at;
+        while o + 8 <= from + n {
+            self.pointer(at, o, None, b);
+            o += 8;
+        }
+    }
+    fn walk(&mut self, t: Ty, at: usize, off: usize, b: &mut Blob) {
+        if !has_links(t) {
+            return;
+        }
+        match *t {
+            Kind::Ref(m, u) | Kind::Ptr(m, u) => {
+                let how = tail(u);
+                // SAFETY: a value of this type is here.
+                let meta = if how != Tail::None { unsafe { read(at + off + 8, T::I64) as usize } } else { 1 };
+                let of = match (how, *u) {
+                    (Tail::None, _) => Some((u, 1)),
+                    (_, Kind::Str) => Some((Ty::int(Int::U8), meta)),
+                    (_, Kind::Slice(e)) => Some((e, meta)),
+                    _ => None,
+                };
+                let of = of.filter(|_| matches!(*t, Kind::Ref(..)));
+                if m && matches!(*t, Kind::Ref(..)) && of.is_none_or(|(t, n)| layout(t).size as usize * n > 0) {
+                    self.bad = Some("a constant can't lead to something that can change".into());
+                }
+                self.pointer(at, off, of, b);
+                if how == Tail::Table {
+                    self.pointer(at, off + 8, None, b);
+                }
+            }
+            Kind::Fn(..) => self.pointer(at, off, None, b),
+            Kind::Array(e, n) => {
+                let Kind::Const(n) = *n else { return };
+                let size = layout(e).size as usize;
+                for i in 0..n as usize {
+                    self.walk(e, at, off + i * size, b);
+                }
+            }
+            Kind::Adt(a, _) if crate::defs::adt(a).shape == crate::defs::Shape::Union => self.scan(at, off, layout(t).size as usize, b),
+            _ => {
+                let l = layout(t);
+                if l.at.is_empty() {
+                    return;
+                }
+                // SAFETY: as above.
+                let v = unsafe {
+                    match l.tag {
+                        Tag::Only(v) => v,
+                        Tag::Number { at: o, t: tt } => {
+                            let Kind::Adt(a, _) = *t else { unreachable!() };
+                            let n = read(at + off + o as usize, tt);
+                            crate::defs::numbers(a).iter().position(|x| sign(*x as i64, tt) == n).unwrap_or(0) as u32
+                        }
+                        Tag::Gap { at: o, t: tt, main, from, to, first } => {
+                            let rel = cut((read(at + off + o as usize, tt)).wrapping_sub(first as i64), tt);
+                            if rel <= (to - from) as u64 { from + rel as u32 } else { main }
+                        }
+                    }
+                };
+                for (i, f) in fields_of(t, v).into_iter().enumerate() {
+                    self.walk(f, at, off + l.at[v as usize][i] as usize, b);
+                }
+            }
+        }
+    }
+    fn pointer(&mut self, at: usize, off: usize, of: Option<(Ty, usize)>, b: &mut Blob) {
+        // SAFETY: it's inside of an object.
+        let p = unsafe { read(at + off, T::I64) } as usize;
+        let link = if let Some(n) = named(p) {
+            Some(n)
+        } else if ours(p, 0) {
+            match self.objects.range(..=p).next_back() {
+                Some((start, (n, align))) if p <= start + n && *n > 0 => {
+                    let g = match self.done.get(start) {
+                        Some(g) => *g,
+                        None => {
+                            let of = of.filter(|(t, count)| p == *start && layout(*t).size as usize * count == *n);
+                            let blob = self.object(*start, *n, *align, of);
+                            let g = data(blob);
+                            self.done.insert(*start, g);
+                            g
+                        }
+                    };
+                    Some((g, (p - start) as i64))
+                }
+                _ => None,
+            }
+        } else {
+            return;
+        };
+        let zero = match link {
+            Some((g, add)) => {
+                b.links.push((off as u32, g, add));
+                0u64
+            }
+            // Nothing is there, but it's not null.
+            None => 16,
+        };
+        b.bytes[off..off + 8].copy_from_slice(&zero.to_le_bytes());
+    }
+}
+
+/// It never changes, not even behind a shared reference.
+pub fn frozen(t: Ty) -> bool {
+    crate::build::is_frozen(&mut knowing(), t, 0)
+}

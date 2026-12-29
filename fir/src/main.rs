@@ -1,0 +1,144 @@
+//! Fir: a language in the family of Rust that is quick to compile, checks who owns what, and
+//! proves what it can instead of checking it while the program runs.
+mod asm;
+mod ast;
+mod build;
+mod check;
+mod globals;
+mod defs;
+mod emit;
+mod infer;
+mod ir;
+mod json_derive;
+mod konst;
+mod layout;
+mod lex;
+mod link;
+mod lower;
+mod mac;
+mod mir;
+mod mono;
+mod opt;
+mod own;
+mod own_fns;
+mod parse;
+mod promote;
+mod regs;
+mod run;
+mod simple;
+mod tree;
+mod ty;
+mod util;
+mod whole;
+use std::{path::PathBuf, time::Instant};
+use util::*;
+
+#[global_allocator]
+static HEAP: util::Bump = util::Bump;
+
+/// Where the standard library is: next to the compiler's sources, or where FIR_STD says.
+fn std_root() -> PathBuf {
+    std::env::var("FIR_STD").map_or(concat!(env!("CARGO_MANIFEST_DIR"), "/std/lib.fir").into(), PathBuf::from)
+}
+
+struct Clock(Instant, bool);
+impl Clock {
+    fn lap(&mut self, what: &str) {
+        if self.1 {
+            eprintln!("{:>8.1} ms  {what}", self.0.elapsed().as_secs_f64() * 1e3);
+        }
+        self.0 = Instant::now();
+    }
+}
+
+fn run() {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![] }];
+    let mut out = None;
+    let mut target = link::Target::Linux;
+    let mut rest = all.iter();
+    while let Some(a) = rest.next() {
+        if a == "-o" {
+            out = rest.next();
+        } else if a == "--efi" {
+            target = link::Target::Efi;
+        } else if let Some((name, path)) = a.split_once('=') {
+            // name=path, or name=path:feature,feature
+            let (path, features) = path.split_once(':').unwrap_or((path, ""));
+            sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect() });
+        }
+    }
+    let mut clock = Clock(Instant::now(), std::env::var("FIR_TIMES").is_ok());
+    parse::configure(&[], &[("target_os", "linux"), ("target_arch", "x86_64"), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    defs::read_all(&sources);
+    clock.lap("read");
+    // Checking can declare more, in blocks that macros make.
+    let bodies = std::sync::Mutex::new(vec![]);
+    let (mut f, mut k, mut n) = (0, 0, 0);
+    while f < defs::funcs() || k < defs::konsts() {
+        let fns: Vec<u32> = (f..defs::funcs()).collect();
+        let consts: Vec<u32> = (k..defs::konsts()).collect();
+        (f, k) = (defs::funcs(), defs::konsts());
+        n += each(&fns, |f| check::check_fn(*f).map(|c| bodies.lock().unwrap().push((Ok(*f), c))).is_some()).into_iter().filter(|b| *b).count();
+        each(&consts, |k| check::check_const(*k).map(|c| bodies.lock().unwrap().push((Err(*k), c))).is_some());
+    }
+    clock.lap(&format!("check {n} functions"));
+    stop_if_failed();
+    let all: Vec<_> = std::mem::take(&mut *bodies.lock().unwrap()).into_iter().map(|(f, c)| (f, std::sync::Mutex::new(Some(c)))).collect();
+    let show = std::env::var("FIR_SHOW").unwrap_or_default();
+    each(&all, |(f, c)| {
+        let c = c.lock().unwrap().take().unwrap();
+        match *f {
+            Ok(f) => {
+                globals::put_fn(f, c);
+                if !show.is_empty() && defs::fn_name(f) == show {
+                    eprintln!("{}\n{}", defs::fn_name(f), globals::fn_body(f).unwrap());
+                }
+            }
+            Err(k) => globals::put_const(k, c),
+        }
+    });
+    clock.lap("build");
+    stop_if_failed();
+    let roots = whole::roots();
+    let all = whole::needed(&roots);
+    if clock.1 {
+        clock.lap(&format!("lower {}", whole::sorts(&all)));
+    }
+    stop_if_failed();
+    let all = whole::optimise(&all, &roots);
+    if clock.1 {
+        clock.lap(&format!("optimise {}", whole::sorts(&all)));
+    }
+    if !show.is_empty() {
+        for g in &all {
+            if let globals::Global::Code(i) = globals::get(*g) {
+                if mono::inst_name(i).starts_with(&show) {
+                    eprintln!("{}\n{}", mono::inst_name(i), whole::optimised(*g).unwrap());
+                }
+            }
+        }
+    }
+    stop_if_failed();
+    if let Some(p) = out {
+        let bytes = link::link(&roots, target);
+        stop_if_failed();
+        clock.lap(&format!("link {} kB", bytes.len() / 1024));
+        std::fs::write(p, bytes).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        clock.lap("write");
+    }
+}
+
+fn main() {
+    util::start_names();
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        usual(i);
+        if let Some(i) = lower::NOW.get() {
+            eprintln!("in {}", mono::inst_name(i));
+        }
+    }));
+    on_big_stack(run);
+}
