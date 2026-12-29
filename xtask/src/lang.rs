@@ -130,6 +130,10 @@ pub fn problems(passed: &Passed) -> Vec<String> {
                 return None;
             }
             passed.remove(name, &all);
+            // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
+            if ["false", "true"].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
+                return Some(format!("{name} can't fail: a compiler that does nothing passes it."));
+            }
             let wrong = done(&mut script(&root(), name)).err();
             if wrong.is_none() {
                 passed.add(name, &all);

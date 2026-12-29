@@ -27,13 +27,11 @@ macro_rules! written {
         impl FromJson for $name {
             fn read<S: Source>(from: S) -> fos_json::Result<Self> {
                 let v = from.value()?;
-                #[allow(clippy::redundant_closure_call, reason = "that is how the macro takes it")]
                 ($read)(&v).ok_or_else(|| Error::new(format!("{v} isn't {}", $form)))
             }
         }
         impl ToJson for $name {
             fn write<S: Sink>(&self, to: S) -> S::Done {
-                #[allow(clippy::redundant_closure_call, reason = "that is how the macro takes it")]
                 let v: Value = ($write)(self);
                 v.write(to)
             }

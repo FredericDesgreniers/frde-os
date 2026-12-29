@@ -23,4 +23,4 @@ one() {
   case $b in *right-*) [ $r = right ] || echo "$(basename $b): rustc refuses it";; *) [ $r = wrong ] || echo "$(basename $b): rustc accepts it";; esac
 }
 for f in $d/*.rs; do one $f > ${f%.rs}.say & n=$((n+1)); [ $((n%16)) = 0 ] && wait; done; wait
-cat $d/*.say; echo "$n programs, $(cat $d/*.say | grep -c '^[a-z]*-[a-z_0-9+]*: ') not as they should be"
+cat $d/*.say; bad=$(cat $d/*.say | grep -c '^[a-z]*-[a-z_0-9+]*: '); echo "$n programs, $bad not as they should be"; [ $bad = 0 ]

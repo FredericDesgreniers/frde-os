@@ -90,7 +90,7 @@ app         the language of apps
 ui          components
 map         where things are        picture    reading picture files
 log         the disk                net        the network
-json        reading and writing JSON, with a derive in `json-derive`
+json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 
 One more, `t3`, runs next to the machine and not in it: it speaks with

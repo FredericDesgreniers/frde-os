@@ -15,7 +15,7 @@ mod cpu {
     // SAFETY: each test has a heap of its own.
     unsafe impl<T> Sync for Racy<T> {}
 }
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, reason = "it's the kernel's own file")]
+#[allow(unsafe_op_in_unsafe_fn, reason = "it's the kernel's own file")]
 #[path = "../../kernel/src/heap.frde"]
 mod heap;
 

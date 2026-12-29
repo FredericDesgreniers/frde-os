@@ -124,6 +124,7 @@ fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
         "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "frde-lang/d.sh", "frde-lang/n.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/l.sh", "frde-lang/node.mjs", "frde-lang/page.mjs",
     ];
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];

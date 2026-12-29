@@ -16,7 +16,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// For clippy, which knows the kernel as Rust.
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 

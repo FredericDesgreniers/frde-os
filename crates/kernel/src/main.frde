@@ -10,33 +10,22 @@
 //! Distrusts: what is on the disk, and what the network card and the wire to other screens receive.
 #![no_std]
 #![no_main]
-#![warn(clippy::undocumented_unsafe_blocks)]
 extern crate alloc;
 
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
 
 mod asm;
-// These are older than the rule that unsafe code explains itself. Once one does,
-// its `expect` fails and has to go. Don't add to them.
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod cpu;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod disk;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod display;
 mod efi;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod heap;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod nic;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod ps2;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod serial;
 #[cfg(feature = "registers")]
 mod registers;
-#[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod virtio;
 mod wire;
 

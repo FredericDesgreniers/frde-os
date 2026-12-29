@@ -524,7 +524,6 @@ impl<D: BlockDevice> Log<D> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn header(&self, kind: u32, gen: u64, seq: u64, count: u32, payload: &[u8], chain: u32, n: u32) -> Header {
         let payload_crc = crc32c(0, payload);
         Header { kind, salt: self.salt, gen, seq, count, len: payload.len() as u32, chain, payload_crc, n, crc: 0 }

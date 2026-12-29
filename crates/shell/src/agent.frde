@@ -1228,7 +1228,6 @@ impl Agent {
     }
 
     /// The mark, what's being typed, and the button.
-    #[allow(clippy::too_many_arguments)]
     fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
         let open = self.orbit.get();

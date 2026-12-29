@@ -115,3 +115,8 @@ fn main() {}
 //# hides refused
 fn f((a, b): (u8, u8)) requires a > 1 {}
 fn main() {}
+//# named refused doesn't last as long
+use std::borrow::Cow;
+struct Item<'a> { name: Cow<'a, str> }
+struct Part<'a> { item: Item<'a> }
+fn main() { let p = { let s = String::from("gone"); Part { item: Item { name: Cow::Borrowed(&s) } } }; println!("{}", p.item.name); }

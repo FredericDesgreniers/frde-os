@@ -16,7 +16,6 @@ use core::ops::Range;
 /// Nothing wants to be wider than this, so that many together still fit in a number.
 const WIDE: i32 = 100_000;
 
-#[allow(clippy::large_enum_variant, reason = "almost everything is a box or a text, and a pointer to each would only add work. Not `expect`: with 32-bit pointers it is small enough")]
 pub(crate) enum Kind<'a> {
     Frame(Cow<'a, Frame>, Vec<Item<'a>>),
     Text(Cow<'a, Text>),
@@ -1126,7 +1125,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "a line of text has this much to say")]
     fn text_line(&mut self, plain: &str, line: Range<usize>, runs: &Runs, more: bool, r: Rect, t: &Text, (style, bg, color): (Style, u32, u32)) {
         let mut text = plain[line.clone()].trim_end().to_string();
         let wide = |fonts: &mut Fonts, s: &str| {

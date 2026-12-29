@@ -735,7 +735,6 @@ const SIDE: i32 = 280;
 pub(crate) const SIDE_GAP: i32 = 32;
 
 /// The same, for a screen that shows this much of the page's height, with how far each box that scrolls is, by its place in [`Scene::scrolls`].
-#[expect(clippy::too_many_arguments, reason = "each is a different thing that a page depends on")]
 pub fn layout_scrolled(
     node: &Node,
     (width, high): (i32, i32),

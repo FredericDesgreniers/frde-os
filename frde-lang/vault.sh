@@ -12,6 +12,6 @@ RUSTFLAGS="$F -Crelocation-model=pic --remap-path-prefix=$HOME=~" ~/.cargo/bin/c
 all() { grep -A1 '^name = ' "$1" | grep -v '^--' | paste -d' ' - - | sort; }
 new=$(all ../../../Cargo.lock > $here/target/lock; all Cargo.lock | grep -v '^name = "vault"' | comm -23 - $here/target/lock)
 [ -z "$new" ] || { echo "the vault needs what the project's Cargo.lock doesn't have: $new"; exit 1; }
-L=$(ls ~/.rustup/toolchains/1.101.0-*/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld)
+L=$(~/.cargo/bin/rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
 U=; for f in start config open send step close random; do U="$U -u vault_$f"; done
 $L -flavor gnu -pie --no-dynamic-linker --gc-sections -z norelro -z noexecstack -z separate-code -e vault_random $U -o $here/target/vault.elf $here/target/vault/x86_64-unknown-none/release/libvault.a

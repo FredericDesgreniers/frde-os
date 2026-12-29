@@ -56,8 +56,8 @@ pub fn run(only: &[String], landing: bool) {
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    let tested = tested();
-    let hash = hash_with(&[&efi, &tested], &(ours() + &vm::machine()));
+    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
+    let hash = hash_with(&[&efi, &tested()], &(ours() + &vm::machine()));
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
         some => some.iter().any(|o| name.starts_with(o.as_str())),
@@ -81,6 +81,7 @@ pub fn run(only: &[String], landing: bool) {
         ok
     });
     let _ = fs::remove_file(&efi);
+    let _ = fs::remove_file(tested());
     let failed = all.iter().filter(|ok| !**ok).count();
     println!("{} passed, {failed} failed", cases.len() - failed);
     if failed > 0 {
@@ -790,9 +791,9 @@ fn kernel_panic_recovers(m: &mut Machine) {
     m.expect_after(from, "READY");
 }
 
-/// A kernel in which every interrupt spoils all registers.
+/// Our copy of a kernel in which every interrupt spoils all registers.
 fn tested() -> PathBuf {
-    lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}"))
+    vm::root().join(format!("run/e2e/kernel-registers-{}.efi", std::process::id()))
 }
 
 fn interrupts_leave_the_registers(m: &mut Machine) {

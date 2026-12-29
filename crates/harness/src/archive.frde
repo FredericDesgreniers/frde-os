@@ -39,7 +39,6 @@ pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// A part of a snapshot after the first line, which is the state without these.
 #[derive(ToJson, FromJson)]
-#[allow(clippy::large_enum_variant)] // There is only ever one.
 enum Part {
     F(String, File),
     V(String, View),
