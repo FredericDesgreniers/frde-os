@@ -43,8 +43,12 @@ struct Make<'a> {
     /// How many of these functions can be called.
     others: u32,
     left: usize,
-    /// Where it read or wrote before. What was there is what others like to remember.
-    places: Vec<(V, i32)>,
+    /// Where it read or wrote before. What was there is what others like to remember. For one of a list, with the
+    /// only type that surely fits there.
+    places: Vec<(V, i32, T)>,
+    /// A place on the stack that always has an address in it, and that nothing else may look at.
+    kept: V,
+    look: bool,
     /// Numbers that are in it already. Next to those is where things change.
     numbers: Vec<i64>,
 }
@@ -93,15 +97,21 @@ impl Make<'_> {
     /// An address with room for this type, and how far behind it.
     fn place(&mut self, t: T) -> (V, i32) {
         let size = t.size() as i32;
-        if !self.places.is_empty() && self.d.chance(60) {
-            let (p, o) = self.places[self.places.len() - 1 - self.d.below(self.places.len().min(4))];
-            return (p, (o + self.d.below(9) as i32 - 4).clamp(0, ROOM as i32 - size));
+        // One of a list again. In a loop it's another one each time.
+        if let Some(x) = self.places.iter().rev().take(6).find(|x| x.2 == t).filter(|_| self.d.0 & 1 != 0) {
+            return (x.0, x.1);
         }
-        let p = self.at[self.d.below(self.at.len())];
+        if !self.places.is_empty() && self.d.chance(60) {
+            let (p, o, only) = self.places[self.places.len() - 1 - self.d.below(self.places.len().min(4))];
+            if only == T::No {
+                return (p, (o + self.d.below(9) as i32 - 4).clamp(0, ROOM as i32 - size));
+            }
+        }
+        let p = self.address();
         let n = ROOM / t.size() as u32;
         if self.d.chance(60) {
             let o = self.d.below(n as usize) as i32 * size;
-            self.places.push((p, o));
+            self.places.push((p, o, T::No));
             return (p, o);
         }
         // One of a list, by a number that isn't known.
@@ -112,13 +122,68 @@ impl Make<'_> {
         let o = self.put(Op::Bin(Bin::Mul, i, size), T::I64);
         let p = self.f.add(Op::Bin(Bin::Add, p, o), T::I64);
         self.f.blocks[self.b].all.push(p);
+        self.places.push((p, 0, t));
         (p, 0)
+    }
+    fn address(&mut self) -> V {
+        self.at[self.d.below(self.at.len())]
+    }
+    /// One more address, of which it isn't clear any more where it leads.
+    fn lead(&mut self) {
+        let (p, q) = (self.address(), self.address());
+        let how = self.d.below(4);
+        if how < 2 {
+            self.put(Op::Store(self.kept, 0, p), T::No);
+        }
+        let op = match how {
+            0 => return,
+            1 | 2 if self.look => Op::Look(self.kept),
+            1 | 2 => Op::Load(self.kept, 0),
+            _ => Op::Select(self.truth(), p, q),
+        };
+        let v = self.f.add(op, T::I64);
+        self.f.blocks[self.b].all.push(v);
+        self.at.push(v);
+        // The same places as behind the one that it could be, so that they get in each other's way.
+        if let Some(x) = self.places.iter().rev().find(|x| x.0 == p && x.2 == T::No).copied() {
+            self.places.push((v, x.1, T::No));
+        }
+    }
+    /// A step that is there already, or nearly.
+    fn again(&mut self) {
+        let all: Vec<V> = self.has.iter().rev().copied().filter(|v| !matches!(self.f.op(*v), Op::Load(..) | Op::Call(_) | Op::Param(_))).take(8).collect();
+        if all.is_empty() {
+            return;
+        }
+        // Those that only differ in how they read a number are the easiest to mix up.
+        let odd = all.iter().copied().find(|v| matches!(self.f.op(*v), Op::Conv(Conv::Zero | Conv::Sign, _) | Op::Spills(..)));
+        let v = odd.filter(|_| self.d.chance(50)).unwrap_or(all[self.d.below(all.len())]);
+        let other = self.d.chance(60);
+        let op = match self.f.op(v) {
+            Op::Conv(c @ (Conv::Zero | Conv::Sign), x) => Op::Conv(if other == (c == Conv::Zero) { Conv::Sign } else { Conv::Zero }, x),
+            Op::Spills(b, s, x, y) => Op::Spills(b, s ^ other, x, y),
+            Op::Over(b, s, x, y, at) => Op::Over(b, s ^ other, x, y, at),
+            Op::Cmp(c, x, y) => Op::Cmp(if other { c.not() } else { c }, x, y),
+            op @ (Op::Bin(..) | Op::Un(..) | Op::Select(..)) => op,
+            _ => return,
+        };
+        self.put(op, self.f.t(v));
+    }
+    /// What was made since then may not be there on every way to what comes next.
+    fn forget(&mut self, (has, at): (usize, usize)) {
+        self.has.truncate(has);
+        self.at.truncate(at);
+        let at = &self.at;
+        self.places.retain(|p| p.2 == T::No && at.contains(&p.0));
+    }
+    fn there(&self) -> (usize, usize) {
+        (self.has.len(), self.at.len())
     }
     fn step(&mut self) {
         let t = self.int();
         let (x, y) = (self.any(t), self.any(t));
         use Bin::*;
-        match self.d.below(19) {
+        match self.d.below(23) {
             0..=3 => {
                 let b = [Add, Sub, Mul, And, Or, Xor][self.d.below(6)];
                 self.put(Op::Bin(b, x, y), t);
@@ -180,15 +245,17 @@ impl Make<'_> {
                 let (p, o) = self.place(t);
                 self.put(Op::Store(p, o, x), T::No);
             }
+            16 | 17 => self.lead(),
+            18 | 19 => self.again(),
             _ if self.others > 0 => {
                 let g = self.d.below(self.others as usize) as Gid;
-                let (p, q) = (self.at[self.d.below(self.at.len())], self.at[self.d.below(self.at.len())]);
+                let (p, q) = (self.address(), self.address());
                 let args = vec![self.any(T::I64), self.any(T::I32), p, q];
                 self.f.calls.push(Call { to: Callee::Global(g), args, rets: (T::I64, T::No), abi: Abi::Own, never: false, does: Does::ALL, at: Span(0) });
                 self.put(Op::Call(self.f.calls.len() as u32 - 1), T::I64);
             }
             _ => {
-                let (p, q) = (self.at[self.d.below(self.at.len())], self.at[self.d.below(self.at.len())]);
+                let (p, q) = (self.address(), self.address());
                 // They are apart, or the same.
                 self.put(Op::Copy(p, q, ROOM), T::No);
             }
@@ -212,13 +279,13 @@ impl Make<'_> {
         let t = self.int();
         let (a, b, end) = (self.block(), self.block(), self.block());
         self.f.blocks[self.b].end = End::If(c, To::new(a as B), To::new(b as B));
-        let n = self.has.len();
+        let n = self.there();
         for b in [a, b] {
             self.b = b;
             self.some(deep);
             let v = self.any(t);
             self.f.blocks[self.b].end = End::Goto(To { b: end as B, args: vec![v] });
-            self.has.truncate(n);
+            self.forget(n);
         }
         let v = self.param(end, t);
         self.has.push(v);
@@ -233,25 +300,26 @@ impl Make<'_> {
             let (v, few) = (self.any(T::I64), self.f.int(T::I64, 15));
             self.put(Op::Bin(Bin::And, v, few), T::I64)
         };
-        let start = self.any(t);
-        self.f.blocks[self.b].end = End::Goto(To { b: head as B, args: vec![zero, start] });
-        let (i, v) = (self.param(head, T::I64), self.param(head, t));
+        let (start, first) = (self.any(t), self.address());
+        self.f.blocks[self.b].end = End::Goto(To { b: head as B, args: vec![zero, start, first] });
+        let (i, v, p) = (self.param(head, T::I64), self.param(head, t), self.param(head, T::I64));
+        self.at.push(p);
         self.b = head;
         self.has.extend([i, v]);
         let c = self.put(Op::Cmp(Cc::LtU, i, most), T::I8);
         self.f.blocks[head].end = End::If(c, To::new(body as B), To::new(end as B));
-        let n = self.has.len();
+        let n = self.there();
         self.b = body;
         self.some(deep);
-        let next = self.any(t);
+        let (next, then) = (self.any(t), self.address());
         let i = self.put(Op::Bin(Bin::Add, i, one), T::I64);
-        self.f.blocks[self.b].end = End::Goto(To { b: head as B, args: vec![i, next] });
-        self.has.truncate(n);
+        self.f.blocks[self.b].end = End::Goto(To { b: head as B, args: vec![i, next, then] });
+        self.forget(n);
         self.b = end;
     }
 }
 fn make(d: &mut Dice, others: u32) -> Func {
-    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left: 10 + d.below(60), places: vec![], numbers: vec![], d };
+    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left: 10 + d.below(60), places: vec![], kept: NONE, look: false, numbers: vec![], d };
     m.block();
     for t in [T::I64, T::I32] {
         let v = m.param(0, t);
@@ -262,6 +330,11 @@ fn make(d: &mut Dice, others: u32) -> Func {
         m.at.push(v);
         m.f.points |= 1 << i;
     }
+    let s = m.f.slot(8, 8);
+    m.kept = m.f.add(Op::Slot(s, 0), T::I64);
+    m.put(Op::Store(m.kept, 0, m.at[0]), T::No);
+    // What is looked at in this way stays on the stack, and others could know of it.
+    m.look = m.d.chance(50);
     for _ in 0..m.d.below(3) {
         let s = m.f.slot(ROOM as u64, 8);
         let v = m.f.add(Op::Slot(s, 0), T::I64);
@@ -273,7 +346,16 @@ fn make(d: &mut Dice, others: u32) -> Func {
         m.at.push(v);
     }
     m.some(3);
-    let v = m.any(T::I64);
+    let mut v = m.any(T::I64);
+    // Mostly a mistake is only seen if what it's in matters in the end.
+    if m.d.chance(50) {
+        let few = m.f.int(T::I64, 7);
+        for x in m.has.clone().into_iter().rev().take(16) {
+            let x = if m.f.t(x) == T::I64 { x } else { m.put(Op::Conv(Conv::Sign, x), T::I64) };
+            v = m.put(Op::Bin(Bin::Rol, v, few), T::I64);
+            v = m.put(Op::Bin(Bin::Xor, v, x), T::I64);
+        }
+    }
     m.f.blocks[m.b].end = End::Return(vec![v]);
     m.f.rets = (T::I64, T::No);
     // Otherwise nearly all of them become a part of whoever calls them.

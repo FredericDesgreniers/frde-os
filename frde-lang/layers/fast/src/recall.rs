@@ -10,15 +10,13 @@ struct Places<'a> {
     keys: &'a [Key],
     /// The place that each step reads or writes, if it's one of them.
     of: Vec<u8>,
-    /// Those with an address that is worked out by this.
-    at: Vec<u128>,
 }
 const NOWHERE: u8 = 255;
 impl Places<'_> {
-    /// Which of these aren't sure any more after this step.
+    /// Which of these aren't sure any more after this step. That a loop makes another address each time doesn't
+    /// matter: on the way to where it's made for the first time nothing is known of it, so nothing is known there at all.
     fn gone(&self, f: &Func, i: V, among: u128) -> u128 {
-        // Another round of a loop makes another address.
-        let mut gone = self.at[i as usize];
+        let mut gone = 0;
         let mut drop = |bad: &dyn Fn(&Key) -> bool| {
             let mut left = among & !0 >> (MOST - self.keys.len());
             while left != 0 {
@@ -76,7 +74,7 @@ pub fn recall(f: &mut Func) -> bool {
     keys.truncate(MOST);
     let keys: Vec<Key> = keys.into_iter().map(|k| k.1).collect();
     let whose = Whose::new(f, &over.order);
-    let mut places = Places { whose: &whose, keys: &keys, of: vec![NOWHERE; f.all.len()], at: vec![0; f.all.len()] };
+    let mut places = Places { whose: &whose, keys: &keys, of: vec![NOWHERE; f.all.len()] };
     let which: Map<Key, u8> = keys.iter().enumerate().map(|(n, k)| (*k, n as u8)).collect();
     let mut home = vec![NONE; f.all.len()];
     for b in &over.order {
@@ -88,11 +86,6 @@ pub fn recall(f: &mut Func) -> bool {
             }
         }
     }
-    for (n, k) in keys.iter().enumerate() {
-        if !f.op(k.0).floats() {
-            places.at[k.0 as usize] |= 1 << n;
-        }
-    }
     let n = f.blocks.len();
     // For each block, what it makes known and what it forgets, and what it reads before it forgets it.
     let mut makes = vec![0u128; n];
@@ -102,8 +95,7 @@ pub fn recall(f: &mut Func) -> bool {
     let mut sure = vec![0u128; n];
     for b in &over.order {
         let x = &f.blocks[*b as usize];
-        let start = x.params.iter().fold(0, |a, p| a | places.at[*p as usize]);
-        let (mut all, mut none) = (!start, 0);
+        let (mut all, mut none) = (!0, 0);
         let mut first = true;
         for i in &x.all {
             let new = places.new(f, *i);
@@ -154,7 +146,6 @@ pub fn recall(f: &mut Func) -> bool {
                     let v = f.add(Op::Load(key.0, key.1), key.2);
                     f.blocks[q as usize].all.push(v);
                     places.of.resize(f.all.len(), NOWHERE);
-                    places.at.resize(f.all.len(), 0);
                     places.of[v as usize] = k as u8;
                     makes[q as usize] |= 1 << k;
                     added = true;
@@ -177,9 +168,7 @@ pub fn recall(f: &mut Func) -> bool {
         if left[*b as usize] == 0 && !s.sealed[*b as usize] {
             s.seal(*b);
         }
-        // The blocks have more parameters now, which no address comes from.
-        let start = s.f.blocks[*b as usize].params.iter().fold(0, |a, p| a | places.at.get(*p as usize).unwrap_or(&0));
-        let mut known = into[b] & !start;
+        let mut known = into[b];
         let old = std::mem::take(&mut s.f.blocks[*b as usize].all);
         let mut all = Vec::with_capacity(old.len());
         for i in old {
@@ -188,8 +177,6 @@ pub fn recall(f: &mut Func) -> bool {
                     if known >> k & 1 != 0 {
                         let v = s.read(k as u32, *b);
                         new.insert(i, v);
-                        // Whoever's address this is has another one now.
-                        known &= !places.at[i as usize];
                         continue;
                     }
                 }

@@ -10,15 +10,14 @@ struct Known<'a> {
     whose: Whose,
     /// To, from, how many bytes.
     all: Vec<(V, V, u32)>,
-    /// Those that are about an address that is worked out by this, and those that this copies.
-    at: Vec<u128>,
+    /// Which of them this is.
     of: Vec<u128>,
 }
 impl Known<'_> {
-    /// Which of these aren't so any more after this step.
+    /// Which of these aren't so any more after this step. Addresses that a loop makes anew are as in `recall`.
     fn gone(&self, i: V, among: u128) -> u128 {
         let f = self.f;
-        let mut gone = self.at[i as usize];
+        let mut gone = 0;
         let mut drop = |bad: &dyn Fn(&(V, V, u32)) -> bool| {
             let mut left = among;
             while left != 0 {
@@ -67,24 +66,18 @@ pub fn forward(f: &mut Func) -> bool {
         return false;
     }
     let over = Over::new(f);
-    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], at: vec![0; f.all.len()], of: vec![0; f.all.len()] };
+    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], of: vec![0; f.all.len()] };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let (Some(c), true) = (copy(f, *i), k.all.len() < MOST) {
-            for v in [c.0, c.1] {
-                if !f.op(v).floats() {
-                    k.at[v as usize] |= 1 << k.all.len();
-                }
-            }
             k.of[*i as usize] = 1 << k.all.len();
             k.all.push(c);
         }
     }
     let every = if k.all.len() == MOST { !0 } else { (1 << k.all.len()) - 1 };
     let n = f.blocks.len();
-    let start = |b: B| f.blocks[b as usize].params.iter().fold(0, |a, p| a | k.at[*p as usize]);
     let (mut makes, mut keeps) = (vec![0u128; n], vec![0u128; n]);
     for b in &over.order {
-        let (mut none, mut all) = (0, every & !start(*b));
+        let (mut none, mut all) = (0, every);
         for i in &f.blocks[*b as usize].all {
             let gone = k.gone(*i, none | all);
             (none, all) = (none & !gone | k.of[*i as usize], all & !gone | k.of[*i as usize]);
@@ -107,7 +100,7 @@ pub fn forward(f: &mut Func) -> bool {
     // Which address is another one from now on: the instruction, whether it's its second one, and what it is.
     let mut found: Vec<(V, V, Op, i64)> = vec![];
     for b in &over.order {
-        let mut now = into(&out, *b) & !start(*b);
+        let mut now = into(&out, *b);
         for i in &f.blocks[*b as usize].all {
             let read = match f.op(*i) {
                 Op::Load(p, o) => Some((p, o as i64, f.t(*i).size() as i64)),
