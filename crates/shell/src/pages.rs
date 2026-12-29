@@ -255,7 +255,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
         keys(&[
             ("Ctrl+K", "Talk to the agent. Again shows the conversation"),
             ("Tab", "Go to the next thing to press, and with Shift back"),
-            ("Esc", "Close what is open"),
+            ("Esc", "Close what is open, or go Home"),
             ("F1 to F4", "Home, Files, History, Help"),
             ("Up, Down, Page Up, Page Down", "Scroll"),
             ("Left, Right", "In History, go through time"),
