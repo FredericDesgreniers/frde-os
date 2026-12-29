@@ -173,7 +173,7 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * size_of::<Json>())?;
+                self.hold(items.len() * crate::lib_calls::VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for (n, v) in items.iter().enumerate() {
                     let first = match first {

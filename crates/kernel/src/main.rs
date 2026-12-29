@@ -16,6 +16,7 @@ extern crate alloc;
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
 
+mod asm;
 // These are older than the rule that unsafe code explains itself. Once one does,
 // its `expect` fails and has to go. Don't add to them.
 #[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]

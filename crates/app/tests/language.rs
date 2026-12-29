@@ -866,6 +866,8 @@ fn nothing_fills_the_memory() {
     // What it takes to keep says so too.
     let data = json!({"what": "Call the dentist about Tuesday", "done": false});
     assert_eq!(fos_app::size(&data), data.to_string().len());
+    // Many small values by what they take in memory, and the same with every compiler.
+    assert_eq!(fos_app::size(&json!(vec![0; 100])), 101 * 32 / 16);
     let keys = |n: u32| Value::Object((0..n).map(|k| (format!("{k:x}"), json!(0))).collect());
     for tiny in [json!(vec![0; 1 << 20]), keys(1 << 18), json!(vec![keys(1); 1 << 17])] {
         let used = used(|| drop(tiny.clone())) as usize;
