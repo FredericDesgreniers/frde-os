@@ -3,7 +3,7 @@
 //! nothing needs collecting.
 use crate::{
     lib_calls::is_native,
-    parse::{Arg, Block, Expr, Function, Key, Kind, Many, Names, Pattern, Prop, Slot, Stmt, StmtKind, Sym},
+    parse::{Arg, Block, Element, Expr, Function, Key, Kind, Many, Names, Pattern, Prop, Slot, Stmt, StmtKind, Sym},
 };
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 
@@ -1095,6 +1095,7 @@ impl<'h> Machine<'h> {
                 self.array(items)
             }
             Kind::Object(props) => self.make_object(props, scope),
+            Kind::Element(made) => self.element(made, scope),
             Kind::Function(f) => {
                 let this = if f.arrow { self.find(scope, self.this).map(|v| v.value.clone()) } else { None };
                 // A named function can call itself.
@@ -1220,6 +1221,86 @@ impl<'h> Machine<'h> {
             }
         }
         Ok(Value::Object(o))
+    }
+
+    /// A tag is another way to write a component, or a call of the function with that name.
+    fn element(&mut self, e: &Element, scope: u32) -> Res<Value> {
+        let line = self.line;
+        // Their words are one of their properties.
+        let words = match &*e.name {
+            "text" | "heading" | "markdown" | "badge" => "text",
+            "button" => "label",
+            _ => "",
+        };
+        let made = self.make_object(&e.props, scope)?;
+        let Value::Object(o) = made else { unreachable!() };
+        let (mut out, mut text) = (vec![], Text::default());
+        for v in e.inside.paid(self)? {
+            let v = self.eval(v, scope)?;
+            self.put_inside(v, !words.is_empty(), &mut out, &mut text)?;
+        }
+        said(&mut out, &mut text, !words.is_empty());
+        self.line = line;
+        if e.name.is_empty() {
+            return self.array(out);
+        }
+        if let Some(own) = e.own {
+            if !out.is_empty() {
+                let inside = if out.len() == 1 { out.remove(0) } else { self.array(out)? };
+                self.set_prop(o, "children".into(), inside)?;
+            }
+            let f = self.lookup(scope, own)?;
+            return self.call(&f, vec![made], None);
+        }
+        self.set_prop(o, "type".into(), Value::Str(e.name.clone()))?;
+        // It names what is pressed, and people give one to everything in a list.
+        match (self.prop(o, "key")?, self.prop(o, "action")?) {
+            (Some(Value::Num(n)), Some(_)) => self.set_prop(o, "key".into(), Value::Str(number(n).into()))?,
+            (Some(_), None) => self.delete_prop(o, "key")?,
+            _ => {}
+        }
+        if words.is_empty() {
+            let needed = matches!(&*e.name, "row" | "column" | "card") && self.prop(o, "children")?.is_none();
+            if needed || !out.is_empty() {
+                let inside = self.array(out)?;
+                self.set_prop(o, "children".into(), inside)?;
+            }
+        } else if let [Value::Str(_)] = out[..] {
+            self.set_prop(o, words.into(), out.remove(0))?;
+        } else if !out.is_empty() {
+            if &*e.name != "text" {
+                return self.throw(&format!("<{}> can only have text in it: use a <box> with an action or a fill for more", e.name));
+            }
+            for v in &mut out {
+                if let Value::Object(i) = v {
+                    let mut look = self.copy_props(*i)?;
+                    look.retain(|(k, _)| &**k != "type");
+                    *v = self.object(look)?;
+                }
+            }
+            let spans = self.array(out)?;
+            self.set_prop(o, "spans".into(), spans)?;
+        }
+        Ok(made)
+    }
+
+    /// Texts and numbers that follow each other are one text, and what is left of `cond && x` is nothing.
+    fn put_inside(&mut self, v: Value, flat: bool, out: &mut Vec<Value>, text: &mut Text) -> Res<()> {
+        self.work(1)?;
+        match v {
+            Value::Null | Value::Undefined | Value::Bool(_) => {}
+            Value::Str(_) | Value::Num(_) => text.write(self, &v)?,
+            Value::Array(i) if flat => {
+                for v in self.copy_list(i)? {
+                    self.deeper(|m| m.put_inside(v, flat, out, text))?;
+                }
+            }
+            v => {
+                said(out, text, flat);
+                out.push(v);
+            }
+        }
+        Ok(())
     }
 
     fn unary(&mut self, op: &str, a: &Expr, scope: u32) -> Res<Value> {
@@ -1473,6 +1554,15 @@ impl<'h> Machine<'h> {
         let out = out?;
         self.line = line;
         Ok(if let Flow::Return(v) = out { v } else { Value::Undefined })
+    }
+}
+
+/// Between components, room is only there to line up the code. In a text it's part of it.
+fn said(out: &mut Vec<Value>, text: &mut Text, all: bool) {
+    let s = core::mem::take(text);
+    let s = if all { &*s } else { s.trim() };
+    if !s.is_empty() {
+        out.push(Value::Str(s.into()));
     }
 }
 

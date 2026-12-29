@@ -661,6 +661,9 @@ fn deep_code_is_paid_for() {
         ("while (0) {", "}"),
         ("new Set(() => {", "});"),
         ("return () => {", "};"),
+        ("a = <b>{() => {", "}}</b>;"),
+        ("a = <b c={() => {", "}}/>;"),
+        ("a = <b {...() => {", "}}><c/></b>;"),
     ];
     let read = |code: &str| {
         let host = Files(vec![], Default::default());
@@ -1282,4 +1285,48 @@ fn scripts_are_held_in() {
     assert_eq!((fos_app::start(&12345, 5), fos_app::length(&12345, 5), fos_app::length(&12345, 4)), ("12345".into(), Some(5), None));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
     assert!(run("let s = 'x'; while (true) s += s").error.is_some());
+}
+
+/// Tags are another way to write the same components.
+#[test]
+fn tags() {
+    is("<row gap={8} fill='card' scroll><text bold>Hi</text><icon name=\"sun\"/></row>",
+        json!({"type": "row", "gap": 8, "fill": "card", "scroll": true, "children": [{"type": "text", "bold": true, "text": "Hi"}, {"type": "icon", "name": "sun"}]}));
+    // Words and values are one text, and only what lines up the code is left out.
+    is("const n = 3; out = <text>\n  You have {n} {n > 1 ? 'mails' : 'mail'},\n  {false && 'never'}and {[1, 2]} more &amp; &lt;b&gt;\n</text>", json!({"type": "text", "text": "You have 3 mails,and 12 more & <b>"}));
+    is("<text>Read <text bold color=\"accent\">this</text> first</text>", json!({"type": "text", "spans": ["Read ", {"bold": true, "color": "accent", "text": "this"}, " first"]}));
+    is("[<heading>A</heading>, <button primary>Go {1}</button>, <heading text=\"B\"/>]", json!([{"type": "heading", "text": "A"}, {"type": "button", "primary": true, "label": "Go 1"}, {"type": "heading", "text": "B"}]));
+    is("<box>{[1, 2].map(i => <badge>{i}</badge>)}{/* nothing */}{} {null}</box>", json!({"type": "box", "children": [[{"type": "badge", "text": "1"}, {"type": "badge", "text": "2"}]]}));
+    is("<><divider/>a {1}<column/></>", json!([{"type": "divider"}, "a 1", {"type": "column", "children": []}]));
+    // Their own components are functions.
+    is("const Chip = ({on, children}) => <box fill={on ? 'accent' : 'card'}>{children}</box>; const more = {on: true}; out = <Chip {...more}>Hi</Chip>", json!({"type": "box", "fill": "accent", "children": ["Hi"]}));
+    is("const Two = p => p.children; out = <Two><divider/><divider/></Two>", json!([{"type": "divider"}, {"type": "divider"}]));
+    // Less is still less, and a key is for what can be pressed.
+    is("let a = 1, b = 2; out = [a <b, (a) <b, a < b ? <divider/> : 0, `${<text>{`x${a}`}</text>.text}`]", json!([true, true, {"type": "divider"}, "x1"]));
+    is("[<text key={1}>a</text>, <text key={2} action={{do: 'x'}}>a</text>]", json!([{"type": "text", "text": "a"}, {"type": "text", "key": "2", "action": {"do": "x"}, "text": "a"}]));
+    is("<text>1 < 2, it's > 0 }</text>", json!({"type": "text", "text": "1 < 2, it's > 0 }"}));
+    for (code, why) in [
+        ("out = <row>\n<text>a</row>", "</row> comes before the </text> of line 5"),
+        ("out = <row>", "<row> is missing its </row>"),
+        ("out = <row", "<row is missing its >"),
+        ("out = <row gap=8/>", "write gap=\"text\" or gap={value}"),
+        ("out = <row>{1</row>", "a { is missing its }"),
+        ("out = <divider/>\n<divider/>", "several components side by side"),
+        ("out = <button><icon name=\"x\"/></button>", "<button> can only have text"),
+        ("out = <Nope/>", "Nope"),
+        ("const a = []; a.push(a); out = <text>{a}</text>", "too deeply"),
+    ] {
+        fails(code, why);
+    }
+    fails(&format!("out = {}{}", "<box>".repeat(3000), "</box>".repeat(3000)), "nested too deeply");
+}
+
+/// Code that is only tags is a screen.
+#[test]
+fn a_screen_of_only_tags() {
+    let code = "<column>\n  <heading>Hello</heading>\n  <button action={{do: 'view.close'}}>Close</button>\n</column>";
+    let (app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let same = json!({"type": "column", "children": [{"type": "heading", "text": "Hello"}, {"type": "button", "label": "Close", "action": {"do": "view.close"}}]});
+    assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(same).unwrap());
+    assert!(App::start(&format!("{code}\nlet a = 1"), &Value::Null, &Nothing).err().unwrap().contains("after the screen"));
 }
