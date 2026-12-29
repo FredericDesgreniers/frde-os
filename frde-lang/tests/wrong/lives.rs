@@ -2151,3 +2151,78 @@ fn main() { println!("{:?} {:?}", get::<&str>("ab"), get::<&str>("abc")); }
 use std::{fmt::Debug, ops::Deref};
 fn f<'a, I: Iterator>(x: &'a I::Item) -> Box<dyn Debug + 'a> where I::Item: Deref, <I::Item as Deref>::Target: Debug + Sized { let t = x.deref(); Box::new(t) }
 fn main() { println!("{:?}", f::<std::vec::IntoIter<Box<u8>>>(&Box::new(5))); }
+//# struct_holds_static_only
+trait Long {}
+impl Long for &'static u8 {}
+struct Holds<T: Long>(T);
+struct Has<'a>(Holds<&'a u8>);
+//# impl_type_lasts
+trait Kept { type X: 'static; }
+impl<'a> Kept for &'a u8 { type X = &'a u8; }
+//# proj_said_for_another
+use std::fmt::Debug;
+trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=X;}
+fn f<'a,'b,U:Tr<&'b u8>>(x:<U as Tr<&'b u8>>::O,_:Option<&'a <U as Tr<&'a u8>>::O>)->Box<dyn std::any::Any> where <U as Tr<&'b u8>>::O:'static { Box::new(x) }
+fn main(){}
+//# type_lasts_by_param
+trait Job<'a> { type R: 'a; }
+impl<'a, T> Job<'a> for Vec<T> { type R = T; }
+//# type_lasts_by_life
+trait Job<'a> { type R: 'a; }
+impl<'a, 'b> Job<'a> for &'b u8 { type R = &'b u8; }
+//# type_of_param_shown
+use std::fmt::Debug;
+trait Job<'a> { type R: Debug + 'a; fn go(self) -> Self::R; }
+struct W<T>(T);
+impl<'a, T: Debug> Job<'a> for W<T> { type R = T; fn go(self) -> T { self.0 } }
+fn main() {}
+//# impl_args_of_a_trait_type
+// The impl counts on it that what it's for can exist, and `'static` for both says that `'a` lasts forever.
+trait Wit<'a, 'b> { type O; }
+struct U;
+struct Pair<'a, 'b>(Option<&'a &'b u8>);
+impl<'a, 'b: 'a> Wit<'a, 'b> for U { type O = Pair<'a, 'b>; }
+trait Go<W> { fn go(self) -> &'static u8; }
+impl<'a> Go<Option<<U as Wit<'static, 'a>>::O>> for &'a u8 { fn go(self) -> &'static u8 { self } }
+fn g<'a>(x: &'a u8) -> &'static u8 { Go::<Option<<U as Wit<'static, 'a>>::O>>::go(x) }
+//# send_only_for_static
+struct W<T>(T, *const u8);
+trait Fo {}
+impl Fo for &'static str {}
+unsafe impl<T: Fo> Send for W<T> {}
+//# own_type_of_gat_can_exist
+trait T { type X<'a> where Self: 'a; type Y; }
+struct S<'b>(&'b u8);
+impl<'b> T for S<'b> { type X<'a> = &'a u8 where Self: 'a; type Y = &'static &'b u8; }
+//# right-lasts_as_long_as_a_trait_says
+use std::fmt::Debug;
+trait P<'a> { type Out: Debug + 'a; fn go(&self, s: &'a str) -> Self::Out; }
+struct U; impl<'a> P<'a> for U { type Out = &'a str; fn go(&self, s: &'a str) -> &'a str { s } }
+fn f<'a, T: P<'a>>(t: &T, s: &'a str) -> Box<dyn Debug + 'a> { let o = t.go(s); Box::new(o) }
+fn g<T>(t: &T) -> usize where T: for<'a> P<'a> { let s = String::from("abc"); let o = t.go(&s); let b: Box<dyn Debug + '_> = Box::new(o); format!("{b:?}").len() }
+fn main() { println!("{:?} {}", f(&U, "x"), g(&U)); }
+//# right-copied_if_its_type_is
+trait Fo {}
+impl Fo for u8 {}
+trait Q { type O; }
+impl Q for u8 { type O = u8; }
+#[derive(Clone, Copy)]
+struct A<T: Fo>(T);
+#[derive(Clone, Copy)]
+struct B<'a, T: Fo + 'a>(&'a T);
+struct E<T: Q>(T, T::O);
+impl<T: Q> Copy for E<T> where T: Copy, T::O: Copy {}
+impl<T: Q> Clone for E<T> where T: Copy, T::O: Copy { fn clone(&self) -> Self { *self } }
+struct F<T: Q>(T, *const u8);
+unsafe impl<T: Q> Send for F<T> where T::O: Send {}
+fn main() {
+    let a = A(1u8);
+    let b = a;
+    let c = B(&a.0);
+    let d = c;
+    let e = E(2u8, 3u8);
+    let g = e;
+    let f = F(4u8, std::ptr::null());
+    std::thread::scope(|s| { s.spawn(move || { let f = f; println!("{}", f.0) }); });
+    println!("{} {} {} {} {}", b.0, c.0, d.0, e.0, g.1);
+}

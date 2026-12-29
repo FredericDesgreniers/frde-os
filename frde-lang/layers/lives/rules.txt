@@ -1,0 +1,29 @@
+# The rules that matter most, and how each is taken out: the file, what is there, what goes there instead, who has to notice
+# that (`random` programs, or this one in `tests/wrong`), and the rule. `./r.sh rules` does that one at a time.
+declared.rs | look.show(&asks, &args); | let _ = &asks; | impl_self_static | An impl shows what its trait asks for
+declared.rs | to.iter().zip(params).for_each(|(a, b)| look.relate(*a, b, 1)); | let _ = params; | impl_method_wf | A function of an impl takes all that its trait says
+declared.rs | look.relate(ret, to, 1); | (); | impl_method_wf | A function of an impl returns what its trait says
+declared.rs | look.exists(t.put(&all, it.contract.bounds.types)); | let _ = t; | struct_holds_static_only | The types in a struct can exist
+declared.rs | a.lasts.iter().for_each(|l| look.lasts(ty, l.put(&inside, n))); | (); | impl_type_lasts | The types of an impl last as long as its trait says
+declared.rs | look.exists(ty); | (); | random | The types of an impl can exist
+relate.rs | self.lasts(t.put(all, b.types), l.put(all, b.types)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
+relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever uses something shows that its types can exist
+relate.rs | self.prove(put_pred(*p, all, b.types)); | let _ = p; | random | Whoever uses something shows which traits its types have
+relate.rs | SAME } else { (*v).max(CO) }); | CO } else { CO }); | random | What can be changed behind a type can't become something that lasts shorter
+relate.rs | self.relate(x, y, if m && !(is_dyn(x) && is_dyn(y)) { SAME } else { how }), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
+relate.rs | from.iter().for_each(|t| s.exists(*t)); | (); | random | A function only becomes a pointer that is called with what can exist
+relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
+relate.rs | self.lasts(a, l); | (); | random | What is in a `dyn` lasts as long as that says
+relate.rs | self.lasts(a.put(&all, c.types), b.put(&all, c.types)); | let _ = (a, b); | random | Whoever calls a closure sees to what it needs
+relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | random | What something is called with can exist
+relate.rs | self.lasts(t, all); | let _ = all; | opaque1 | What an `impl Trait` hides is only what it says it can hold
+solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | random | What is right for any lifetime can't depend on one from outside
+solve.rs | if a == b || free | if a == b || free || self.is(a) == Is::Given && self.is(b) == Is::Given | random | Whoever uses it gives two lifetimes that have nothing to do with each other
+body.rs | self.look.relate(ret, to, 1); | let _ = (ret, to); | random | What a call returns is what the function says
+body.rs | self.look.relate(t, inner, if *m { SAME } else { 1 });\n                self.borrow | self.borrow | random | A reference is to something of the type that it says
+body.rs | self.look.lasts(l, life); | (); | random | What is borrowed through a reference can't last longer than that
+body.rs | self.look.lasts(holds, life); | (); | closure_gives_what_it_holds | What a closure holds is gone after its only call
+loans.rs | args[..n].iter().for_each(|t| inside(look, *t, seen, out)); | (); | dropck3 | What is dropped can still look at what is in it
+loans.rs | (_, Drops::Yes) => return out.extend(look.lives_in(t)), | (_, Drops::Yes) => {} | drop_uses | Something that does more when it's dropped looks at all that it has
+loans.rs | if p.local != l.place.local || | if p.local != l.place.local || matches!(does, Does::End) || matches!(does, Does::Drop) || | random | What is still needed can't go away
+loans.rs | (!l.mutable || waits) && matches! | matches! | mut_arg_then_read | What is borrowed to be changed can't be looked at

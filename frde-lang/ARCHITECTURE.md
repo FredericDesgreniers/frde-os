@@ -13,9 +13,10 @@ Each takes data in and gives data out, and keeps nothing for itself.
 | `base` | | numbers for names and things, places in the source, mistakes, threads | knows what a program is |
 | `syntax` | text | a tree | knows what a name means |
 | `names` | trees | tables of all that is declared, with full types | looks into a body |
+| `form` | | types, and the steps of a body: their form and their text | works anything out |
 | `types` | a body | the body with types, and for each use of a trait the **reason** that it's allowed | says how long something lasts |
 | `steps` | a typed body | steps between blocks, and what is dropped where | |
-| `lives` | steps and reasons | a list of rules about lifetimes, and whether they hold | looks for an impl, or works out a type |
+| ✓ `lives` | steps and reasons | a list of rules about lifetimes, and whether they hold | looks for an impl, or works out a type |
 | `ir` | | code for no machine yet: its form, its text, what is a mistake in it, and what it does | knows types of the language |
 | `lower` | steps, for one set of types | `ir`, and bytes for constants | |
 | `fast` | `ir` | `ir` that does the same in less time, and what is proven of it | knows where code came from |
@@ -45,10 +46,11 @@ Each takes data in and gives data out, and keeps nothing for itself.
 - **Random input of its own**, made from a seed, that needs no other compiler:
   - `syntax`: broken text gives a mistake, and never a crash.
   - `types`: what is accepted with a type still open is accepted with that type filled in.
-  - `lives`: a program that is accepted never uses memory that is gone, when it runs in the interpreter of `steps`.
+  - ✓ `lives`: a program that is accepted never uses what is gone. Each value in it notes when it goes away.
   - `fast`: the interpreter of `ir` says the same before and after each step.
   - `x64`, `web`: the instructions do what the interpreter says.
-- **Rules can be taken out.** Each rule that keeps programs safe is taken out once, and a test has to notice.
+- **Rules can be taken out.** Each rule that keeps programs safe is taken out once, and a test has to notice. For `lives`,
+  `r.sh rules` does that with those in `layers/lives/rules.txt`.
 
 Whole programs then run through all of it with every check on: the test programs, the compiler itself and the system.
 
@@ -75,14 +77,8 @@ Everything works and lands after each step. One layer at a time, from the back, 
 
 1. ✓ `base` and `ir` are libraries. `ir` says what is wrong in a function, and has an interpreter that says what it means.
 2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. **Next: its speed.**
-3. `types` hands out reasons. `lives` is written anew on top of them, next to the old one, and random programs compare both. Then the old one goes.
+3. ✓ `form` and `lives` are libraries, and `r.sh lives` looks for holes with random programs. `types` hands out the reasons, each
+   when it's needed first. It isn't a library of its own yet.
 4. `x64`, `web` and `link`, tested against the interpreter.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
 6. Results are kept between runs.
-
-## For the new `lives`
-
-Right programs that the old one refuses, or wrong ones that it takes, found on the way. Each becomes a test.
-
-- `self.d.below(if self.d.chance(10) { 3 } else { 2 })`, where `d` is a `&mut`: right, and refused for the `if`.
-- The lists of the last two reviews, in `run/review` of the checkout `frde-os-itself`.

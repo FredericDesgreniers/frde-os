@@ -14,7 +14,7 @@ fn contract(g: &Generics, b: &Bounds, exist: Vec<Ty>) -> Contract {
     let bounds = Bounds { types: b.types, lives: b.lives.clone(), preds: b.preds.clone(), outlives: b.outlives.clone(), numbers: numbers(g) };
     Contract { names: g.identity(), bounds, exist }
 }
-/// What is said of an `impl Trait` is kept with that.
+/// Which of the types are really numbers.
 fn numbers(g: &Generics) -> Vec<u32> {
     (0..g.names.len() as u32).filter(|i| g.names[*i as usize].1).collect()
 }
@@ -26,6 +26,7 @@ fn func_of(f: u32) -> Func {
     let (it, s) = (func(f), lives::sig(f));
     let exist = s.params.iter().chain([&s.ret]).copied().chain(head(it.owner)).collect();
     let mut c = contract(&sig(f).generics, &s.bounds, exist);
+    // What is said of an `impl Trait` is kept with that.
     c.bounds.outlives.retain(|o| !matches!(*o.0, Kind::Opaque(..)));
     let hides = s.opaque.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
         // What it can hold is what it's generic over, seen from outside.

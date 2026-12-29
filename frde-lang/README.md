@@ -52,7 +52,10 @@ What is different:
 - A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two
   parameters share a lifetime (name its type in a struct), `&` to a constant that could have a `Cell` in it but doesn't, and
   `Send` for types that lead to each other through an `Arc` in a `Mutex`.
-- The check of lifetimes still has gaps in code that is generic over types of traits, so something wrong can get through there. It's going to be replaced.
+- For lifetimes, a few more that Rust takes are refused: a list of `fn` pointers for one lifetime that gets one for any, an impl of
+  `Send`, `Copy` or `Drop` that asks for a trait that its type doesn't ask for, and code that needs a type to last
+  only because it's named as an argument of a trait in a signature. What is written of lifetimes inside of a body is not looked at: they're worked out
+  there, so `let x: &'static str = &s` is fine as long as `x` isn't needed after `s`.
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
 
@@ -66,7 +69,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 977 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 988 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
@@ -74,7 +77,8 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
 - **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `r.sh` makes random functions, and looks whether they
-  still do the same after they are made fast, by running both in the interpreter of `layers/ir`.
+  still do the same after they are made fast, by running both in the interpreter of `layers/ir`. `r.sh lives` makes random programs, and none that is accepted may
+  look at something that is gone. `r.sh rules` takes out the rules for that, one at a time, and a test has to notice.
 - `d.sh` runs programs and compares what they say with what is written next to them, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 - **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
@@ -113,7 +117,9 @@ Everything is read and compiled at once, on all processors, and nothing is kept 
 lex, parse     words to a tree, and contracts to code
 defs, check    names, types, traits
 build          steps with places (MIR)
-own, borrow    who owns and borrows what
+own            who owns what, and what is given away
+layers/lives   how long each thing lasts: first all rules, then whether they hold. tables.rs tells it what is declared, and why
+               a type has a trait
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
 whose, recall  who else can know of an address, and what doesn't have to be read again

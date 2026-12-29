@@ -325,3 +325,8 @@ Some(1) Some(2) 3
 Ok("ab") Err(3)
 //# lives-right-type_of_type_of
 5
+//# lives-right-lasts_as_long_as_a_trait_says
+"x" 5
+//# lives-right-copied_if_its_type_is
+4
+1 1 1 2 3
