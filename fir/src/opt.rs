@@ -1353,7 +1353,24 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         let n = f.int(T::I64, n as i64);
         step(f, Op::Bin(how, v, n), T::I64)
     };
-    let mut q = if signed {
+    let mut q = if signed && d.is_power_of_two() {
+        // What is below zero is rounded towards it.
+        let k = d.trailing_zeros();
+        let below = shift(f, &mut step, Bin::ShrS, w, if k == 1 { 0 } else { 63 });
+        let below = shift(f, &mut step, Bin::ShrU, below, 64 - k);
+        let sum = step(f, Op::Bin(Bin::Add, w, below), T::I64);
+        if matches!(b, Bin::RemS) {
+            let n = f.int(T::I64, -(d as i64));
+            let mut p = step(f, Op::Bin(Bin::And, sum, n), T::I64);
+            if small {
+                p = step(f, Op::Conv(Conv::Cut, p), t);
+            }
+            f.all[i as usize].op = Op::Bin(Bin::Sub, x, p);
+            return;
+        }
+        let q = shift(f, &mut step, Bin::ShrS, sum, k);
+        if sign(by, t) < 0 { step(f, Op::Un(Un::Neg, q), T::I64) } else { q }
+    } else if signed {
         // The shortest one that is near enough for every number of this size.
         let (s, m) = (1..=bits).map(|s| (s, (1u128 << (bits - 1 + s)) / d + 1)).find(|(s, m)| m * d - (1 << (bits - 1 + s)) <= 1 << s).unwrap();
         let k = f.int(T::I64, m as u64 as i64);

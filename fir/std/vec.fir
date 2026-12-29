@@ -214,6 +214,7 @@ impl<T> Iterator for IntoIter<T> {
     // `at` never passes `len`, and what's before `at` was given away.
     #[inline] fn next(&mut self) -> Option<T> { let i = self.at; if i == self.v.len { return None } unsafe { self.at = crate::intrinsics::add_wrap(i, 1); Some(self.v.p.as_ptr().add(i).read()) } }
     #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.v.len - self.at; (n, Some(n)) }
+    #[inline] fn nth(&mut self, n: usize) -> Option<T> { if !mem::needs_drop::<T>() { self.at += n.min(self.v.len - self.at); } else { for _ in 0..n { self.next()?; } } self.next() }
 }
 impl<T> DoubleEndedIterator for IntoIter<T> { #[inline] fn next_back(&mut self) -> Option<T> { if self.at == self.v.len { return None } self.v.pop() } }
 impl<T> ExactSizeIterator for IntoIter<T> {}

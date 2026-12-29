@@ -755,7 +755,8 @@ impl Emit<'_> {
                     _ => 3,
                 };
                 if b == Bin::Mul {
-                    let (r, k) = self.mul_over(signed, x, y);
+                    let d = self.to(v);
+                    let (r, k) = self.mul_over(d, signed, x, y);
                     self.guard(k, what, at, None);
                     return self.done(v, r);
                 }
@@ -767,7 +768,7 @@ impl Emit<'_> {
             }
             Op::Spills(b, signed, x, y) => {
                 let k = if b == Bin::Mul {
-                    self.mul_over(signed, x, y).1
+                    self.mul_over(S1, signed, x, y).1
                 } else {
                     self.into(S1, x);
                     let s = self.wide(x);
@@ -827,7 +828,10 @@ impl Emit<'_> {
             Op::Atomic(a, p, x, y) => self.atomic(v, a, p, x, y),
             Op::Fence => self.a.code.extend([0x0f, 0xae, 0xf0]),
             Op::Hide(x) => {
-                let d = self.to(v);
+                let mut d = self.to(v);
+                if let (S1 | F1, Loc::R(r), false) = (d, self.loc(x), self.f.op(x).floats()) {
+                    d = r;
+                }
                 self.into(d, x);
                 self.done(v, d);
             }
@@ -989,13 +993,22 @@ impl Emit<'_> {
         }
     }
     /// Multiplies, and says where the result is and which condition means that it doesn't fit.
-    fn mul_over(&mut self, signed: bool, x: V, y: V) -> (R, u8) {
+    fn mul_over(&mut self, d: R, signed: bool, x: V, y: V) -> (R, u8) {
         let size = self.wide(x);
         if let (true, Some(n), Loc::R(q)) = (signed && size >= 4, self.small(y), self.loc(x)) {
-            self.a.mul_int(size, S1, q, n);
-            return (S1, O);
+            self.a.mul_int(size, d, q, n);
+            return (d, O);
         }
         if signed && size >= 2 {
+            // Right where it goes, if that isn't where the second one still is.
+            if let (Loc::R(p), Loc::R(q), true) = (self.loc(x), self.loc(y), d != S1) {
+                let (p, q) = if q == d { (q, p) } else { (p, q) };
+                if p != d {
+                    self.a.mov(size, d, p);
+                }
+                self.a.mul(size, d, q);
+                return (d, O);
+            }
             self.into(S1, x);
             if let Some(m) = self.away(y, S2) {
                 self.a.mul_mem(size, S1, m);

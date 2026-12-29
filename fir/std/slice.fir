@@ -392,26 +392,26 @@ impl<T> IntoIterator for &mut [T] { type Item = &mut T; type IntoIter = IterMut<
 
 pub struct Windows<T> { s: &[T], n: usize }
 impl<T> Clone for Windows<T> { fn clone(&self) -> Self { Windows { s: self.s, n: self.n } } }
-impl<T> Iterator for Windows<T> { type Item = &[T]; #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let w = &self.s[..self.n]; self.s = &self.s[1..]; Some(w) } fn size_hint(&self) -> (usize, Option<usize>) { let n = (self.s.len() + 1).saturating_sub(self.n); (n, Some(n)) } }
+impl<T> Iterator for Windows<T> { type Item = &[T]; #[inline] fn nth(&mut self, k: usize) -> Option<&[T]> { self.s = &self.s[k.min(self.s.len())..]; self.next() } #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let w = &self.s[..self.n]; self.s = &self.s[1..]; Some(w) } fn size_hint(&self) -> (usize, Option<usize>) { let n = (self.s.len() + 1).saturating_sub(self.n); (n, Some(n)) } }
 impl<T> DoubleEndedIterator for Windows<T> { fn next_back(&mut self) -> Option<&[T]> { let n = self.s.len(); if n < self.n { return None } let w = &self.s[n - self.n..]; self.s = &self.s[..n - 1]; Some(w) } }
 impl<T> ExactSizeIterator for Windows<T> {}
 pub struct ArrayWindows<T, const N: usize> { s: &[T] }
 impl<T, const N: usize> Iterator for ArrayWindows<T, N> { type Item = &[T; N]; #[inline] fn next(&mut self) -> Option<&[T; N]> { let w = self.s.first_chunk::<N>()?; self.s = &self.s[1..]; Some(w) } }
 pub struct Chunks<T> { s: &[T], n: usize }
 impl<T> Clone for Chunks<T> { fn clone(&self) -> Self { Chunks { s: self.s, n: self.n } } }
-impl<T> Iterator for Chunks<T> { type Item = &[T]; #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let (a, b) = self.s.split_at(self.n.min(self.s.len())); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len().div_ceil(self.n); (n, Some(n)) } }
+impl<T> Iterator for Chunks<T> { type Item = &[T]; #[inline] fn nth(&mut self, k: usize) -> Option<&[T]> { let n = k.saturating_mul(self.n).min(self.s.len()); self.s = &self.s[n..]; self.next() } #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let (a, b) = self.s.split_at(self.n.min(self.s.len())); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len().div_ceil(self.n); (n, Some(n)) } }
 impl<T> DoubleEndedIterator for Chunks<T> { fn next_back(&mut self) -> Option<&[T]> { let n = self.s.len(); if n == 0 { return None } let r = n % self.n; let (a, b) = self.s.split_at(n - if r == 0 { self.n } else { r }); self.s = a; Some(b) } }
 impl<T> ExactSizeIterator for Chunks<T> {}
 pub struct RChunks<T> { s: &[T], n: usize }
 impl<T> Iterator for RChunks<T> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let (a, b) = self.s.split_at(self.s.len().saturating_sub(self.n)); self.s = a; Some(b) } }
 pub struct ChunksExact<T> { s: &[T], rest: &[T], n: usize }
 impl<'a, T> ChunksExact<'a, T> { pub fn remainder(&self) -> &'a [T] { self.rest } }
-impl<T> Iterator for ChunksExact<T> { type Item = &[T]; #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.n); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len() / self.n; (n, Some(n)) } }
+impl<T> Iterator for ChunksExact<T> { type Item = &[T]; #[inline] fn nth(&mut self, k: usize) -> Option<&[T]> { let n = k.saturating_mul(self.n).min(self.s.len()); self.s = &self.s[n..]; self.next() } #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.n); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len() / self.n; (n, Some(n)) } }
 impl<T> DoubleEndedIterator for ChunksExact<T> { fn next_back(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.s.len() - self.n); self.s = a; Some(b) } }
 impl<T> ExactSizeIterator for ChunksExact<T> {}
 pub struct ChunksMut<T> { p: *mut T, left: usize, n: usize, of: PhantomData<&mut T> }
 impl<T> ChunksMut<T> { pub fn into_remainder(self) -> &mut [T] { &mut [] } }
-impl<T> Iterator for ChunksMut<T> { type Item = &mut [T]; #[inline] fn next(&mut self) -> Option<&mut [T]> { if self.left == 0 { return None } let n = self.n.min(self.left); let p = self.p; self.left -= n; unsafe { self.p = p.add(n); Some(from_raw_parts_mut(p, n)) } } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.left.div_ceil(self.n); (n, Some(n)) } }
+impl<T> Iterator for ChunksMut<T> { type Item = &mut [T]; #[inline] fn nth(&mut self, k: usize) -> Option<&mut [T]> { let n = k.saturating_mul(self.n).min(self.left); self.left -= n; self.p = unsafe { self.p.add(n) }; self.next() } #[inline] fn next(&mut self) -> Option<&mut [T]> { if self.left == 0 { return None } let n = self.n.min(self.left); let p = self.p; self.left -= n; unsafe { self.p = p.add(n); Some(from_raw_parts_mut(p, n)) } } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.left.div_ceil(self.n); (n, Some(n)) } }
 impl<T> DoubleEndedIterator for ChunksMut<T> { fn next_back(&mut self) -> Option<&mut [T]> { if self.left == 0 { return None } let r = self.left % self.n; let n = if r == 0 { self.n } else { r }; self.left -= n; unsafe { Some(from_raw_parts_mut(self.p.add(self.left), n)) } } }
 impl<T> ExactSizeIterator for ChunksMut<T> {}
 pub struct ChunkBy<T, F> { s: &[T], f: F }

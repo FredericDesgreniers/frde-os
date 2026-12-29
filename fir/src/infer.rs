@@ -84,8 +84,9 @@ impl Infer {
         for i in 0..self.env.len() {
             let p = self.env[i];
             let q = self.normal_pred(p, Span(0));
-            if p != q && !self.env.contains(&q) {
-                self.env.push(q);
+            if p != q {
+                // Both would be two answers to the same question.
+                self.env[i] = q;
             }
         }
     }
@@ -763,16 +764,19 @@ impl Infer {
                             Has::Maybe => self.pending.push(Pending { pred: Pred::Trait(t, args), ..p }),
                         }
                     }
-                    Pred::Proj(t, n, args, ty) => match self.project(t, n, args, p.at) {
-                        Some(found) => {
-                            progress = true;
-                            let ty = self.normal(ty, p.at);
-                            if !self.unify(found, ty) {
-                                wrong.push((Pred::Proj(t, n, args, ty), p.at));
+                    Pred::Proj(t, n, args, ty) => {
+                        let args = if args.iter().any(|a| a.has(PROJ)) { list(&args.iter().map(|t| self.normal(*t, p.at)).collect::<Vec<_>>()) } else { args };
+                        match self.project(t, n, args, p.at) {
+                            Some(found) => {
+                                progress = true;
+                                let ty = self.normal(ty, p.at);
+                                if !self.unify(found, ty) {
+                                    wrong.push((Pred::Proj(t, n, args, ty), p.at));
+                                }
                             }
+                            None => self.pending.push(Pending { pred: Pred::Proj(t, n, args, ty), ..p }),
                         }
-                        None => self.pending.push(p),
-                    },
+                    }
                 }
                 self.depth = was;
             }
