@@ -451,6 +451,12 @@ fn hearing_of_versions() {
     assert!(net.asked.is_empty());
     assert_eq!(say_versions(&mut net, &mut c, 1000, 204, b""), one);
     assert!(c.versions().is_none());
+    // All of it, as an updater writes it.
+    let one = r#"{"now": {"name": "one", "news": [], "more": 0}, "ready": {"name": "two", "news": ["Ferries"], "more": 3}, "last": {"at": 1798556400000, "failed": null}}"#;
+    say_versions(&mut net, &mut c, 50_000, 200, one.as_bytes());
+    let ready = Release { name: "two".into(), news: vec!["Ferries".into()], more: 3 };
+    let all = Versions { now: Release { name: "one".into(), ..Default::default() }, ready: Some(ready), last: Some(Attempt { at: 1_798_556_400_000, failed: None }) };
+    assert_eq!(c.versions(), Some(Some(all)));
     // What makes no sense says nothing, and doesn't count as seen.
     let long = format!(r#"{{"now":{{"name":"{}"}}}}"#, "x".repeat(70_000));
     for (n, (status, bad)) in [(200, "junk"), (200, "{}"), (200, r#"{"now":{"name":7}}"#), (200, &long), (500, "no")].into_iter().enumerate() {
