@@ -359,6 +359,9 @@ pub struct Shell {
     demo: Option<Demo>,
     /// Whether someone new has seen that it's a demo.
     welcomed: bool,
+    /// The step of the tour that shows, and the one that someone swiped away. The next one shows again.
+    hinted: Option<Tour>,
+    waved: Option<Tour>,
     /// Whether it asks for an account, as in `Status`.
     asks: bool,
     outside: Option<Outside>,
@@ -447,6 +450,8 @@ impl Shell {
             tree: Node::Divider,
             demo: None,
             welcomed: true,
+            hinted: None,
+            waved: None,
             asks: false,
             outside: None,
             travel: Travel::default(),
@@ -965,6 +970,7 @@ impl Shell {
     fn tour(&mut self) -> Option<Intent> {
         self.agent.set_open(false);
         self.show(Page::Home);
+        self.waved = None;
         Some(Intent::User(Command::Tour { on: true }))
     }
 
@@ -1818,9 +1824,11 @@ impl Shell {
             c.put(beside, c.size, &drawn);
         }
         self.drawn = drawn;
+        self.waved = self.waved.filter(|_| self.waved == state.tour);
+        self.hinted = state.tour.filter(|_| !self.asks && self.waved.is_none());
         let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
-            hint: question.or_else(|| state.tour.and_then(|t| self.hint(t, state))),
+            hint: question.or_else(|| self.hinted.and_then(|t| self.hint(t, state))),
             asks: self.asks,
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),

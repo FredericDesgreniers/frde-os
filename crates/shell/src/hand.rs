@@ -1,7 +1,8 @@
 //! What a pointer or a finger does: what lies under it, how that lights up, and a
 //! press that only counts if it ends where it began.
 use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Keys, Own, Page, Shell, PAD, RING, TOP};
-use fos_harness::State;
+use alloc::string::{String, ToString};
+use fos_harness::{State, Tour};
 use fos_ui::{Rect, Target};
 
 /// A finger that stays this long wants to press, and not to scroll.
@@ -14,6 +15,8 @@ const QUIET_MS: u64 = 150;
 const BOUNCE: i32 = 40;
 /// A finger that comes down this soon after the page moved by itself catches it, and presses nothing.
 const CATCH_MS: u64 = 50;
+/// What a finger set in motion goes on without it, and this long after the last of that it's over.
+const GOES_ON_MS: u64 = 120;
 /// A hand that shakes this much still means the same place.
 const SHAKES: i32 = 6;
 
@@ -135,6 +138,19 @@ impl Fling {
     }
 }
 
+/// A finger that came down on what is said above the pill.
+enum Swipe {
+    /// What it said then. Which way the finger goes isn't known yet.
+    May(Told),
+    /// It takes that along.
+    Holds(Told),
+    /// It let go, and for this long the way it still had to go isn't for the page.
+    Over(u64),
+}
+
+/// The words of the agent or of a notice, and the step of the tour.
+type Told = (String, Option<Tour>);
+
 /// What a hand is doing.
 #[derive(Default)]
 pub(crate) struct Hand {
@@ -152,6 +168,7 @@ pub(crate) struct Hand {
     finger: Option<((i32, i32), u64)>,
     /// What that came down on, until its tap comes.
     began: Option<Under>,
+    swipe: Option<Swipe>,
     /// How far it pulls past the end of the page.
     past: i32,
     /// The page has hit its end, and what still pushes it there doesn't count.
@@ -276,13 +293,60 @@ impl Shell {
             self.hand.caught = self.hand.moving_ms > 0;
             (self.hand.fling, self.hand.scrolls) = (None, [None; 2]);
             self.hand.began = at.map(|(x, y)| self.under(x, y));
+            self.agent.let_go();
+            self.hand.swipe = at.filter(|(x, y)| self.agent.bubble(*x, *y).is_some()).and_then(|_| self.told()).map(Swipe::May);
         } else {
+            self.hand.swipe = match self.hand.swipe.take() {
+                Some(Swipe::Holds(told)) => {
+                    if self.agent.let_go() {
+                        self.wave_off(told);
+                    }
+                    Some(Swipe::Over(GOES_ON_MS))
+                }
+                Some(Swipe::May(_)) => None,
+                over => over,
+            };
             // Now what it held may go back to where it ends.
             self.hand.past = 0;
             self.pull.aim(0);
             self.agent.pull.aim(0);
             self.pressed.much.aim(0);
         }
+    }
+
+    /// What is said above the pill, if it can be swiped away. Work waits for the answer to a question, so that stays.
+    fn told(&self) -> Option<Told> {
+        let (words, hints) = self.agent.told()?;
+        (!self.asks || self.notice.is_some()).then(|| (words.to_string(), self.hinted.filter(|_| hints)))
+    }
+
+    /// Put away what a finger took hold of, unless something else is said there by now.
+    fn wave_off(&mut self, (words, tour): Told) {
+        let Some((now, step)) = self.told() else { return };
+        // An answer that is still coming got longer in the meantime.
+        if step != tour || now != words && (words.is_empty() || !now.starts_with(&words)) {
+            return;
+        }
+        self.waved = step.or(self.waved);
+        // A notice is in front of what the agent said, which still has to be read.
+        if self.notice.take().is_none() {
+            self.agent.wave_off();
+        }
+    }
+
+    /// A finger moves. True if that is for what is said above the pill: down takes it along, and
+    /// any other way is for the page.
+    pub(crate) fn swipes(&mut self, dy: i32) -> bool {
+        self.hand.swipe = match self.hand.swipe.take() {
+            Some(Swipe::May(told)) if dy > 0 => Some(Swipe::Holds(told)),
+            Some(Swipe::May(_)) | None => return false,
+            Some(Swipe::Over(_)) => Some(Swipe::Over(GOES_ON_MS)),
+            holds => holds,
+        };
+        if matches!(self.hand.swipe, Some(Swipe::Holds(_))) {
+            self.agent.sink(dy);
+        }
+        true
     }
 
     /// Where the finger that is on the glass came down.
@@ -329,6 +393,12 @@ impl Shell {
             self.hand.scrolls = [None; 2];
         }
         self.hand.moving_ms = self.hand.moving_ms.saturating_sub(ms);
+        if let Some(Swipe::Over(left)) = &mut self.hand.swipe {
+            *left = left.saturating_sub(ms);
+            if *left == 0 {
+                self.hand.swipe = None;
+            }
+        }
         let Some((at, stayed)) = self.hand.finger.as_mut().filter(|(_, stayed)| *stayed < STAYS_MS) else { return false };
         *stayed += ms;
         if *stayed < STAYS_MS {
@@ -361,6 +431,10 @@ impl Shell {
 
     /// A finger let go here while it moved this fast, in pixels in a second.
     pub fn fling(&mut self, x: i32, y: i32, vx: i32, vy: i32) {
+        // What it swiped away isn't the page.
+        if matches!(self.hand.swipe, Some(Swipe::Over(_))) {
+            return;
+        }
         let speed = [vx, vy].map(|v| v.clamp(-FASTEST, FASTEST) as i64 * 65536 / 1000);
         self.hand.fling = Some(Fling { at: (x, y), speed, left: [0; 2] });
     }
@@ -393,6 +467,10 @@ impl Shell {
     /// Move what is here by this much. What can't go that way when a movement begins leaves it to what is around it.
     pub(crate) fn scrolls(&mut self, x: i32, y: i32, (dx, dy): (i32, i32), how: How) {
         self.hand.pushed = true;
+        // What is scrolled goes up when the finger goes down.
+        if how == How::AtOnce && self.swipes(dy.saturating_neg()) {
+            return;
+        }
         if self.pans_map(x, y, dx, dy) {
             return;
         }
