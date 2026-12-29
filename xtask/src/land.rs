@@ -33,77 +33,83 @@ fn changed(dir: &Path) -> Res<Vec<String>> {
     Ok(git(dir, &["diff", "--name-only", "--no-renames", "main...HEAD"])?.lines().map(String::from).collect())
 }
 
-/// Where the review of this change goes, up to this commit. The name comes from the
-/// exact change, so any edit needs a new review.
-fn review_file(dir: &Path, commit: &str) -> Res<PathBuf> {
+/// The name of exactly this change, up to this commit. Any edit gives another one.
+fn change(dir: &Path, commit: &str) -> Res<String> {
     let base = git(dir, &["merge-base", "main", commit])?;
     if git(dir, &["diff", "--name-only", &base, commit])?.is_empty() {
         return Err("There is nothing here that main doesn't have.".into());
     }
     let hash = format!("git diff-tree -p --binary --full-index {base} {commit} | git hash-object --stdin");
     let out = Command::new("sh").current_dir(dir).args(["-c", &hash]).output().map_err(|e| e.to_string())?;
-    let id = String::from_utf8_lossy(&out.stdout);
-    Ok(dir.join("run/review").join(format!("{}.md", id.trim())))
+    Ok(String::from_utf8_lossy(&out.stdout).trim().into())
 }
 
-/// Which commits were given to a reviewer, the latest last, each with the name of its review.
+/// Which commits were given to a reviewer, the latest last, each with the change that it was.
 fn asked(dir: &Path) -> PathBuf {
     dir.join("run/review/asked")
+}
+
+/// Where a review goes. Every commit has its own, because a reviewer says nothing about others.
+fn review_file(dir: &Path, commit: &str, change: &str) -> PathBuf {
+    dir.join("run/review").join(format!("{change}-{commit}.md"))
 }
 
 /// Remember that this version goes to a reviewer, and return where the review goes. An earlier
 /// pass there no longer counts, unless it's the latest anyway. What a reviewer found counts
 /// until another one writes over it.
 fn ask(dir: &Path) -> Res<PathBuf> {
-    let (file, commit) = (review_file(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
+    let (change, commit) = (change(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
+    let (file, line) = (review_file(dir, &commit, &change), format!("{commit} {change}"));
     let before = fs::read_to_string(asked(dir)).unwrap_or_default();
-    let name = file.file_name().unwrap().display().to_string();
-    // The commit has to be the same too: what a reviewer says counts for the one that they saw.
-    if file.exists() && before.lines().last() == Some(&format!("{commit} {name}")) {
+    if before.lines().last() == Some(&line) {
         return Ok(file);
     }
-    if fs::read_to_string(&file).is_ok_and(|r| passed(&r)) {
+    if passed(&file) {
         fs::rename(&file, file.with_extension("earlier.md")).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(dir.join("run/review")).map_err(|e| e.to_string())?;
-    fs::write(asked(dir), format!("{before}{commit} {name}\n")).map_err(|e| e.to_string())?;
+    fs::write(asked(dir), format!("{before}{line}\n")).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
-fn passed(review: &str) -> bool {
-    review.lines().next().map(str::trim) == Some("PASS")
+fn passed(review: &Path) -> bool {
+    fs::read_to_string(review).is_ok_and(|r| r.lines().next().map(str::trim) == Some("PASS"))
 }
 
 /// The review that decides about what lands, if there is one. When main has changed the same
 /// files since, the latest one still counts if nobody had a hand in that: the commit that was
 /// reviewed and main, merged by git alone and without a conflict, have to be exactly what is here.
 fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
-    let own = Some(review_file(dir, "HEAD")?).filter(|f| f.exists());
+    let here = change(dir, "HEAD")?;
     let asked = fs::read_to_string(asked(dir)).unwrap_or_default();
-    let reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, file)| (commit, dir.join("run/review").join(file)));
-    let reviews: Vec<_> = reviews.filter(|(_, file)| file.exists()).collect();
+    let reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, change)| (commit, change, review_file(dir, commit, change)));
+    let reviews: Vec<_> = reviews.filter(|(_, _, file)| file.exists()).collect();
     // What one of them found is still in here, whatever else has landed or passed since, until
-    // a later one looked at work that has it too.
+    // a later one passed work that has it too.
     let has = |commit: &str, in_it: &str| git(dir, &["merge-base", "--is-ancestor", in_it, commit]).is_ok();
-    let mut later: Vec<&str> = vec![];
-    for (commit, file) in reviews.iter().filter(|(commit, _)| has("HEAD", commit)) {
-        let found = !fs::read_to_string(file).is_ok_and(|r| passed(&r));
-        if found && !later.iter().any(|l| has(l, commit)) {
+    let mut fine: Vec<&str> = vec![];
+    for (commit, _, file) in reviews.iter().filter(|(commit, ..)| has("HEAD", commit)) {
+        if passed(file) {
+            fine.push(commit);
+        } else if !fine.iter().any(|f| has(f, commit)) {
             return Ok(Some(file.clone()));
         }
-        later.push(commit);
     }
-    if own.is_some() {
-        return Ok(own);
+    // The latest one of exactly this change, or else only the latest of all: an earlier one
+    // that passed says nothing when this one found something.
+    if let Some((_, _, file)) = reviews.iter().find(|(_, change, _)| *change == here) {
+        return Ok(Some(file.clone()));
     }
-    // Only the latest: an earlier one that passed says nothing when this one found something.
-    let Some((commit, file)) = reviews.first() else { return Ok(None) };
+    let Some((commit, reviewed, file)) = reviews.first() else {
+        // From before we wrote down which commit a review is about.
+        return Ok(Some(dir.join("run/review").join(format!("{here}.md"))).filter(|f| f.exists()));
+    };
     let untouched = || -> Res<bool> {
         // With more than one, git brings changes that the reviewer couldn't see.
         let bases = git(dir, &["merge-base", "--all", "main", commit])?;
         // This fails if there is a conflict.
         let merged = git(dir, &["merge-tree", "--write-tree", "main", commit])?;
-        let same_change = review_file(dir, commit)? == *file;
+        let same_change = change(dir, commit)? == *reviewed;
         Ok(bases.lines().count() == 1 && same_change && merged == git(dir, &["rev-parse", "HEAD^{tree}"])?)
     };
     Ok(untouched().unwrap_or(false).then(|| file.clone()))
@@ -141,8 +147,8 @@ fn prepare(dir: &Path, owner_said_yes: bool) -> Res<String> {
     head(dir)?;
     git(dir, &["merge", "--no-edit", "main"]).map_err(|e| format!("Merge main and solve the conflicts first.\n{e}"))?;
     let file = review_that_counts(dir)?.ok_or("Nobody has reviewed this version. Give what `./os review` prints to a fresh agent.")?;
-    let review = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    if !passed(&review) {
+    if !passed(&file) {
+        let review = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         return Err(format!("The review found problems ({}):\n\n{review}", file.display()));
     }
     let decisions = for_the_owner(dir)?;
@@ -292,7 +298,10 @@ fn only_reviewed_and_current_work_lands() {
     commit("b", "1");
     refused(prepare(&dir, false), "Nobody has reviewed");
     fs::create_dir_all(dir.join("run/review")).unwrap();
-    fs::write(review_file(&dir, "HEAD").unwrap(), "FAIL\nwrong layer").unwrap();
+    let old = dir.join(format!("run/review/{}.md", change(&dir, "HEAD").unwrap()));
+    fs::write(&old, "PASS\n").unwrap();
+    prepare(&dir, false).unwrap();
+    fs::write(&old, "FAIL\nwrong layer").unwrap();
     refused(prepare(&dir, false), "wrong layer");
     pass();
     let first = prepare(&dir, false).unwrap();
@@ -338,7 +347,8 @@ fn only_reviewed_and_current_work_lands() {
         main_has(&lines("1", theirs));
         prepare(&dir, false).unwrap();
         assert_eq!(fs::read_to_string(dir.join("d")).unwrap(), lines("ours", theirs));
-        assert!(!review_file(&dir, "HEAD").unwrap().exists(), "then this shows nothing");
+        let same = format!(" {}", change(&dir, "HEAD").unwrap());
+        assert!(!fs::read_to_string(asked(&dir)).unwrap().lines().any(|l| l.ends_with(&same)), "then this shows nothing");
     }
     // Not with an edit after it, nor with one that hides in the merge.
     let merged = g(&["rev-parse", "HEAD"]);
@@ -514,6 +524,9 @@ fn what_failed_does_not_land() {
         // The same change in another commit is another version.
         ("pass, merge other, fail, amend, fail, other lands", false),
         ("pass, merge other, fail, back, pass, again, revert, pass", true),
+        // The version before it is the same change once the other one is in main.
+        ("pass, merge other, fail, other lands, ask, back, pass, again", false),
+        ("pass, merge other, fail, other lands, fail, back, pass, again", false),
         // Another reviewer looked at it, or at what came after it.
         ("pass, merge other, fail, pass, other lands", true),
         ("pass, merge other, fail, edit, pass", true),
