@@ -7,8 +7,8 @@ const MINUTE = 60000;
 const KEPT = 22000;
 
 let state = {
-  // `older` is how many threads there are that the list leaves out.
-  cursor: "", threads: {}, older: 0, machines: [], projects: [], problem: "", quiet: false,
+  // `older` is how many threads there are that the list leaves out: {open, settled}.
+  cursor: "", threads: {}, older: null, machines: [], projects: [], problem: "", quiet: false,
   // The thread that is open: {id, cursor, items, head, earlier, error}.
   on: null,
   // What was typed and not sent yet, by thread.
@@ -151,7 +151,7 @@ function heardList(status, a, why) {
     state.threads[t.id] = t;
   }
   for (const id of a.gone) delete state.threads[id];
-  if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects; state.older = a.about.older || 0 }
+  if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects; state.older = a.about.older || {} }
   // The first project can come while someone is writing what to do in it.
   if (page === "new" && !state.project && state.projects.length) { const was = menu; compose(state.projects[0].id, true); menu = was }
   state.cursor = a.cursor;
@@ -163,6 +163,8 @@ function heardList(status, a, why) {
     os({do: "notice", text: `"${t.title.slice(0, 90)}" ${what}${say.length > 1 ? `, and ${say.length - 1} more` : ""}.`});
   }
   if (state.on && page === "thread" && here()) visit();
+  // From before the list said what it leaves out: ask for all of it once.
+  if (!state.older) { if (a.all) state.older = {}; else state.cursor = "" }
   list();
 }
 
@@ -541,6 +543,8 @@ function sideRow(t) {
     ], {gap: 0, width: "fill"})
   ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
 }
+function older(kind) { return (state.older && state.older[kind]) || 0 }
+function notHere(n, which) { return n > 0 && muted(`And ${n} ${which}. Search finds what was said in them.`, {pad: [4, 8]}) }
 // The page with all threads has those that the list beside one leaves out.
 function leftOut(n, key) { return n > 0 && text(`${n} more`, {size: 13, color: "muted", pad: [6, 8], key, action: act(back)}) }
 function side() {
@@ -552,10 +556,10 @@ function side() {
     ], {gap: 4, pad: [0, 4, 4, 8]}),
     first.length === 0 && muted("Nothing needs you.", {pad: [4, 8]}),
     ...first.slice(0, 60).map(sideRow),
-    leftOut(first.length - 60, "more beside"),
-    done.length > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length + (state.older || 0)})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
+    leftOut(first.length + older("open") - Math.min(60, first.length), "more beside"),
+    done.length + older("settled") > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length + older("settled")})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
     ...(settled ? done.slice(0, 40).map(sideRow) : []),
-    settled && leftOut(done.length + (state.older || 0) - Math.min(40, done.length), "more settled beside"),
+    settled && leftOut(done.length + older("settled") - Math.min(40, done.length), "more settled beside"),
     busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "muted", pad: [10, 8, 4, 8]}),
     ...busy.map(sideRow)
   ], {side: true, width: 288, gap: 2, pad: [0, 8, 96, 0]});
@@ -582,10 +586,11 @@ function listPage() {
     row([{type: "input", name: "words", placeholder: "Search all conversations", width: "fill"}, button("Search", f => { if (f.words.trim()) search(f.words.trim()) })]),
     section("For you", needs, null, true), section("Pinned", pins, null, true),
     ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id), false, g.id))),
+    notHere(older("open"), "more open"),
     state.cursor !== "" && active.length === 0 && muted("No open threads. Start one, and an agent gets to work."),
-    done.length > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length + (state.older || 0)})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
+    done.length + older("settled") > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length + older("settled")})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true),
-    settled && (state.older || 0) > 0 && muted(`And ${state.older} older. Search finds what was said in them.`, {pad: [4, 8]}),
+    settled && notHere(older("settled"), "older"),
     section("Working", busy, null, true),
     row([button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()

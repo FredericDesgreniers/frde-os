@@ -2056,18 +2056,37 @@ fn all_kinds() -> Desk {
 #[test]
 fn the_list_says_what_it_leaves_out() {
     let mut d = all_kinds();
-    for n in 0..45 {
-        let id = format!("c{n:02}00000-0000-4000-8000-000000000001");
-        d.w.t3.add(&id, &format!("Done before {n}"));
-        d.w.t3.threads.get_mut(&id).unwrap().settled = true;
-        d.w.t3.show(&id);
-    }
-    d.pass(500);
+    let more = |d: &mut Desk, all: usize, settled: bool| {
+        for n in 0..all {
+            let id = format!("{}{n:03}0000-0000-4000-8000-000000000001", if settled { "c" } else { "d" });
+            d.w.t3.add(&id, &format!("Another {n}"));
+            d.w.t3.threads.get_mut(&id).unwrap().settled = settled;
+            d.w.t3.show(&id);
+        }
+        d.pass(500);
+    };
+    more(&mut d, 45, true);
     d.press("Dark mode", json!({}));
     d.press("Settled and snoozed (46)", json!({}));
     d.press("16 more", json!({}));
     assert!(d.side().is_none(), "the page with all threads");
-    assert!(d.shows().contains("And 16 older."), "{}", d.shows());
+    assert!(d.shows().contains("And 16 older.") && !d.shows().contains("more open."), "{}", d.shows());
+
+    // With many open ones, no settled one is in the list at all, and each kind still has its own number.
+    more(&mut d, 95, false);
+    assert!(d.shows().contains("And 21 more open.") && d.shows().contains("And 46 older."), "{}", d.shows());
+    d.seen.clear();
+    d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "threads", "with": {}}])];
+    d.tell(json!({"do": "prompt", "text": "go"}));
+    d.pass(3000);
+    let told = d.seen.last().unwrap().to_string().replace('\\', "");
+    assert!(told.contains("\"older\":{\"open\":21,\"settled\":46}"), "{told}");
+
+    // An app that was open before it was updated knows no such number, and learns it with the next news.
+    d.tell(json!({"do": "app.set", "name": "Threads", "values": {"state.older": null}}));
+    d.w.t3.add("d0000000-0000-4000-8000-000000000001", "Another name");
+    d.pass(500);
+    assert_eq!(d.state()["older"], json!({"open": 21, "settled": 46}));
 }
 
 /// Next to a thread are all the others: first those that wait for someone, then what is settled as one

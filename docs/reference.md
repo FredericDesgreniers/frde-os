@@ -648,7 +648,7 @@ t3 pair                                    # on the computer that runs T3 Code. 
   may do, plan first, and pin, settle, snooze, archive, rename and delete. Also add a folder of the computer
   as a project, find words within one thread, and use its terminals.
 - Every list has first what needs you or is done, then what is settled or snoozed as one line that opens, and last what
-  works. The newest 30 settled ones are in it, of 80 threads in all, and it says how many older ones search can find.
+  works. It holds 80 threads, of which the newest 30 settled ones, and says how many open and how many settled ones it leaves out.
   Each thread there can be settled, pinned, snoozed, marked unread and archived without opening it. On a screen of at least
   900 pixels, that list is also beside the thread that is open.
 - A terminal keeps the last 300 lines. One that never stops printing is shown at 8 KB a second, because

@@ -400,13 +400,15 @@ impl Bridge {
         }
         // What isn't settled comes first, and then what is newest.
         all.sort_by_key(|(settled, at, _)| (*settled, core::cmp::Reverse(*at)));
-        let (many, mut settled) = (all.len(), 0);
+        let done = |all: &[(bool, u64, Value)]| all.iter().filter(|(s, ..)| *s).count();
+        let (many, many_done, mut settled) = (all.len(), done(&all), 0);
         all.retain(|(s, ..)| {
             settled += usize::from(*s);
             !s || settled <= MAX_SETTLED
         });
         all.truncate(MAX_ROWS);
-        let older = many - all.len();
+        let older_done = many_done - done(&all);
+        let older = json!({"open": many - all.len() - older_done, "settled": older_done});
         let version = self.version + 1;
         let mut new = false;
         let mut rows = BTreeMap::new();
