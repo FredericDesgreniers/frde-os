@@ -353,7 +353,7 @@ impl Build {
             Reach::Foreign(f) => {
                 let it = func(f);
                 let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
-                self.call(Callee::Global(global(Global::Foreign(name))), vals, ret, dest, it.abi, never)
+                self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
             }
             Reach::Table(n) => {
                 let Vl::Two(at, table) = vals[0] else { unreachable!() };
@@ -929,7 +929,7 @@ impl Build {
         match *t {
             Kind::FnDef(f, a) => match reach(f, a) {
                 Reach::Inst(i) => self.global(code(i)),
-                Reach::Foreign(f) => self.global(global(Global::Foreign(func(f).name.sym))),
+                Reach::Foreign(f) => self.global(crate::whole::named(func(f).name.sym)),
                 r => {
                     error(self.at, format!("this function has no address ({r:?})"));
                     self.word(0)

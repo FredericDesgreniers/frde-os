@@ -57,7 +57,8 @@ pub fn roots() -> Vec<Gid> {
         if it.foreign || !fn_generics(f).names.is_empty() {
             continue;
         }
-        if ast::has(it.ast.attrs, kw::no_mangle) || ast::has(it.ast.attrs, sym("export_name")) {
+        // What the standard library offers to others is only there if somebody asks for it.
+        if exported(f).is_some() && module(module(it.module).root).name.str() != "std" {
             out.push(code(Inst::Fn(f, &[])));
         }
     }
@@ -68,6 +69,23 @@ pub fn roots() -> Vec<Gid> {
         out.push(code(Inst::Fn(lang_fn(l), &[])));
     }
     out
+}
+/// The name under which other languages find it.
+fn exported(f: u32) -> Option<Sym> {
+    let it = func(f);
+    if ast::has(it.ast.attrs, kw::no_mangle) {
+        return Some(it.name.sym);
+    }
+    ast::attr(it.ast.attrs, sym("export_name")).and_then(|a| a.toks.iter().find(|t| t.t == crate::lex::T::Str)).map(|t| t.sym)
+}
+/// What has this name for other languages, if it's here.
+pub fn named(name: Sym) -> Gid {
+    static ALL: std::sync::OnceLock<Map<Sym, u32>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| (0..funcs()).filter(|f| !func(*f).foreign).filter_map(|f| Some((exported(f)?, f))).collect());
+    match all.get(&name) {
+        Some(f) => code(Inst::Fn(*f, &[])),
+        None => global(Global::Foreign(name)),
+    }
 }
 /// What is marked as a test, with whether it's meant to panic.
 pub fn tests() -> Vec<(u32, bool)> {

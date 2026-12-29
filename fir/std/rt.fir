@@ -4,7 +4,10 @@ extern "fir" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
 pub fn panic_at(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
 #[cold]
-pub fn assert_failed(op: &str, l: &dyn fmt::Debug, r: &dyn fmt::Debug, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! {
+#[inline(never)]
+pub fn assert_failed<A: fmt::Debug + ?Sized, B: fmt::Debug + ?Sized>(op: &str, l: &A, r: &B, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! { not_so(op, &l, &r, why, file, line) }
+#[cold]
+fn not_so(op: &str, l: &dyn fmt::Debug, r: &dyn fmt::Debug, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! {
     match why { Some(w) => panic_at(format_args!("assertion `left {op} right` failed: {w}\n  left: {l:?}\n right: {r:?}"), file, line), None => panic_at(format_args!("assertion `left {op} right` failed\n  left: {l:?}\n right: {r:?}"), file, line) }
 }
 /// Every check that the compiler adds ends here. `what` says which one.
@@ -28,7 +31,8 @@ fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
 }
 
 /// Memory from Linux: small blocks in lists by size, large ones from the system itself.
-struct System;
+pub struct System;
+#[repr(C)]
 struct Free { next: *mut Free }
 static mut LISTS: [*mut Free; 12] = [0 as *mut Free; 12];
 static mut AT: usize = 0;
@@ -37,7 +41,7 @@ static LOCK: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::
 fn class(l: Layout) -> usize { let n = l.size().max(l.align()).max(16); (n.next_power_of_two().trailing_zeros() - 4) as usize }
 unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 #[default_allocator]
-static SYSTEM: System = System;
+pub static SYSTEM: System = System;
 unsafe impl GlobalAlloc for System {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = class(l);
@@ -253,6 +257,11 @@ pub fn arg(n: usize) -> Option<&static str> {
         crate::str::from_utf8(crate::slice::from_raw_parts(p, len)).ok()
     }
 }
+
+// ---- What C programs find in their library ----
+
+#[no_mangle]
+unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall(228, clock as i64 as u64, to as usize as u64, 0, 0, 0, 0) as i32 }
 
 // ---- Tests ----
 

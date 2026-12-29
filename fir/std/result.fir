@@ -54,6 +54,7 @@ impl<T, E> Result<T, E> {
     #[inline]
     pub fn expect(self, why: &str) -> T where E: Debug { match self { Ok(v) => v, Err(e) => failed(why, &e) } }
     #[inline]
+    pub fn expect_err(self, why: &str) -> E where T: Debug { match self { Err(e) => e, Ok(v) => failed(why, &v) } }
     pub fn unwrap_err(self) -> E where T: Debug { match self { Err(e) => e, Ok(v) => failed("called `Result::unwrap_err()` on an `Ok` value", &v) } }
     #[inline]
     pub fn iter(&self) -> crate::option::IntoIter<&T> { self.as_ref().ok().into_iter() }

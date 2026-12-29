@@ -1,4 +1,5 @@
 pub use self::Layout_ as Layout;
+pub use crate::rt::System;
 /// Where memory comes from. A program says which one with `#[global_allocator]`.
 #[lang = "global_alloc"]
 pub unsafe trait GlobalAlloc {

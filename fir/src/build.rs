@@ -1297,7 +1297,7 @@ impl<'a> Build<'a> {
         }
         match last {
             Some(e) => {
-                // In Rust, what the last expression works with outlives the variables here.
+                // In Rust before 2024, what the last expression works with outlives the variables here.
                 if module(self.env.checked.module).rust {
                     self.make(to, e);
                 } else {
@@ -1351,8 +1351,12 @@ impl<'a> Build<'a> {
                 bound(p, &mut |n, _| names.push(n));
                 let mine: Vec<Loc> = names.iter().filter_map(|n| self.places[*n as usize]).collect();
                 self.scopes[self.var_scope].ends = was.iter().copied().filter(|x| !mine.contains(&x.0)).collect();
+                // What was only needed for the value is gone before the other way begins.
+                let temps = std::mem::take(&mut self.scopes[self.temp_scope].ends);
+                self.finish(temps.clone(), span);
                 self.apart(|s| s.make(Place::of(l), x));
                 self.end(End::Never);
+                self.scopes[self.temp_scope].ends = temps;
                 self.scopes[self.var_scope].ends = was;
                 self.at = on;
             }

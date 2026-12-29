@@ -1,10 +1,27 @@
 //! Threads on Linux, and what each of them has for itself.
-use crate::{any::Any, arch::{x86_clone, x86_fs, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_fs, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicUsize, Ordering::*}}, time::Duration};
 
 /// Its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, values: Vec<(*mut u8, unsafe fn(*mut u8))>, ending: bool }
-static mut FIRST: Own = Own { me: 0 as *const Own, values: Vec::new(), ending: false };
+struct Own { me: *const Own, values: *mut Value, room: usize, ending: bool }
+#[derive(Clone, Copy)]
+struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
+impl Own {
+    const fn new() -> Own { Own { me: 0 as *const Own, values: 0 as *mut Value, room: 0, ending: false } }
+    /// The memory is the system's own, because the allocator of the program can have a value for each thread too.
+    unsafe fn put(&mut self, i: usize, v: Value) {
+        if i >= self.room {
+            let room = (i + 1).next_power_of_two().max(8);
+            let new = SYSTEM.alloc(Layout::array::<Value>(room).unwrap()) as *mut Value;
+            if new.is_null() { intrinsics::abort() }
+            for k in 0..room { new.add(k).write(if k < self.room { *self.values.add(k) } else { Value { at: 0 as *mut u8, done: nothing } }); }
+            if self.room > 0 { SYSTEM.dealloc(self.values as *mut u8, Layout::array::<Value>(self.room).unwrap()); }
+            (self.values, self.room) = (new, room);
+        }
+        self.values.add(i).write(v);
+    }
+}
+static mut FIRST: Own = Own::new();
 pub(crate) unsafe fn first() {
     FIRST.me = &raw const FIRST;
     x86_syscall(158, 0x1002, &raw const FIRST as usize as u64, 0, 0, 0, 0);
@@ -17,7 +34,7 @@ unsafe impl<T> Sync for LocalKey<T> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessError;
 static KEYS: AtomicUsize = AtomicUsize::new(0);
-unsafe fn done<T>(p: *mut u8) { mem::drop(Box::from_raw(p as *mut T)); }
+unsafe fn done<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T); SYSTEM.dealloc(p, Layout::new::<T>()); }
 unsafe fn nothing(_: *mut u8) {}
 impl<T> LocalKey<T> {
     pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0) } }
@@ -29,15 +46,16 @@ impl<T> LocalKey<T> {
         }
         unsafe {
             let me = own();
-            if (*me).values.get(id - 1).is_none_or(|v| v.0.is_null()) {
+            if id > (*me).room || (*(*me).values.add(id - 1)).at.is_null() {
                 if (*me).ending { return None }
                 // Making it can ask for others.
-                let v = Box::into_raw(Box::new((self.make)())) as *mut u8;
-                let all = &mut (*me).values;
-                while all.len() < id { all.push((0 as *mut u8, nothing)); }
-                all[id - 1] = (v, done::<T>);
+                let v = (self.make)();
+                let at = SYSTEM.alloc(Layout::new::<T>());
+                if at.is_null() { intrinsics::abort() }
+                (at as *mut T).write(v);
+                (*me).put(id - 1, Value { at, done: done::<T> });
             }
-            Some((&(*me).values)[id - 1].0 as *const T)
+            Some((*(*me).values.add(id - 1)).at as *const T)
         }
     }
     pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> crate::result::Result<R, AccessError> { match self.get_ref() { Some(p) => Ok(f(unsafe { &*p })), None => Err(AccessError) } }
@@ -65,8 +83,12 @@ unsafe fn enter(s: *mut Start) {
     run();
     (*s).own.ending = true;
     let mut i = 0;
-    while i < (*s).own.values.len() { let (v, done) = (*s).own.values[i]; if !v.is_null() { (*s).own.values[i].0 = 0 as *mut u8; done(v); } i += 1; }
-    (*s).own.values = Vec::new();
+    while i < (*s).own.room {
+        let v = *(*s).own.values.add(i);
+        if !v.at.is_null() { (*(*s).own.values.add(i)).at = 0 as *mut u8; (v.done)(v.at); }
+        i += 1;
+    }
+    if (*s).own.room > 0 { SYSTEM.dealloc((*s).own.values as *mut u8, Layout::array::<Value>((*s).own.room).unwrap()); }
     x86_syscall(60, 0, 0, 0, 0, 0, 0);
 }
 /// Its stack, with what it starts with at the top. That's given back once the thread has ended.
@@ -83,7 +105,7 @@ impl Running {
         x86_syscall(10, stack as u64, 4096, 0, 0, 0, 0);
         let top = stack as usize + n - mem::size_of::<Start>().next_multiple_of(64);
         let s = top as *mut Start;
-        s.write(Start { run: Some(run), own: Own { me: 0 as *const Own, values: Vec::new(), ending: false }, alive, stack: (stack as usize, n) });
+        s.write(Start { run: Some(run), own: Own::new(), alive, stack: (stack as usize, n) });
         (*s).own.me = &raw const (*s).own;
         let first = (top - 64) as *mut usize;
         first.write(s as usize);

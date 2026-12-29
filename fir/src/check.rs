@@ -1512,7 +1512,8 @@ impl<'a> Check<'a> {
         ];
         let body = ex(EK::Match(call, keep_all(arms)), Ty::unit(), at);
         let bind = keep(Pat { kind: PK::Bind(n, None, None), ty: it, span: at });
-        ex(EK::Block(keep_all(vec![St::Let(bind, Some(made), None, at)]), Some(ex(EK::Loop(id, body), Ty::unit(), at))), Ty::unit(), at)
+        // What it goes over can come from something without a name, which has to last until the end.
+        ex(EK::Match(made, keep_all(vec![Arm { pat: bind, guard: None, body: ex(EK::Loop(id, body), Ty::unit(), at) }])), Ty::unit(), at)
     }
     fn option_variants(&self) -> (u32, u32) {
         let find = |n| adt(a_option()).variants.iter().position(|v| v.name.sym == n).unwrap() as u32;

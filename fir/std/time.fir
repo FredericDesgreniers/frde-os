@@ -24,7 +24,13 @@ impl Duration {
 }
 impl Add for Duration { type Output = Duration; fn add(self, o: Duration) -> Duration { self.checked_add(o).expect("overflow when adding durations") } }
 impl Sub for Duration { type Output = Duration; fn sub(self, o: Duration) -> Duration { self.checked_sub(o).expect("overflow when subtracting durations") } }
-impl fmt::Debug for Duration { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}s", self.as_secs_f64()) } }
+impl fmt::Debug for Duration { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    let (whole, rest, places, unit) = if self.secs > 0 { (self.secs, self.nanos, 9, "s") } else if self.nanos >= 1_000_000 { ((self.nanos / 1_000_000) as u64, self.nanos % 1_000_000, 6, "ms") } else if self.nanos >= 1000 { ((self.nanos / 1000) as u64, self.nanos % 1000, 3, "µs") } else { (self.nanos as u64, 0, 0, "ns") };
+    if let Some(n) = f.precision() { return write!(f, "{:.*}{unit}", n, whole as f64 + rest as f64 / 10f64.powi(places)) }
+    if rest == 0 { return write!(f, "{whole}{unit}") }
+    let t = format!("{:0w$}", rest, w = places as usize);
+    write!(f, "{whole}.{}{unit}", t.trim_end_matches('0'))
+} }
 /// A moment on Linux, by a clock that only goes forward.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Instant(Duration);
