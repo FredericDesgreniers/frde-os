@@ -1073,7 +1073,8 @@ impl Emit<'_> {
     /// Multiplies, and says where the result is and which condition means that it doesn't fit.
     fn mul_over(&mut self, d: R, signed: bool, x: V, y: V) -> (R, u8) {
         let size = self.wide(x);
-        if let (true, Some(n), Loc::R(q)) = (signed && size >= 4, self.small(y), self.loc(x)) {
+        if let (true, Some(n)) = (signed && size >= 4, self.small(y)) {
+            let q = self.reg(x, S1);
             self.a.mul_int(size, d, q, n);
             return (d, O);
         }

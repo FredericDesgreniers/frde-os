@@ -100,7 +100,8 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
         Op::Copy(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
         Op::Atomic(At::Cas, ..) => all(m(RAX)),
         Op::Atomic(..) => all(0),
-        Op::Select(..) => Rule { takes: 0, late: !0, after: true },
+        // It's asked before anything is written, and either one can be where the result goes.
+        Op::Select(..) => Rule { takes: 0, late: 0, after: false },
         Op::Special(x, _) => all(match x {
             X86::Rdtsc | X86::In(_) | X86::Out(_) => m(RAX) | m(RDX),
             X86::Rdmsr | X86::Wrmsr => m(RAX) | m(RDX) | m(RCX),
@@ -876,11 +877,12 @@ fn place(f: &mut Func) -> Plan {
                         pair(y);
                     }
                 }
-                Op::Conv(Conv::Cut | Conv::Zero, x) | Op::Un(Un::Not | Un::Neg | Un::Swap, x) | Op::Hide(x) | Op::Select(_, x, _) => {
+                Op::Conv(Conv::Cut | Conv::Zero, x) | Op::Un(Un::Not | Un::Neg | Un::Swap, x) | Op::Hide(x) => {
                     if !f.op(x).floats() && !fold[x as usize] {
                         pairs.push((d * 2, *i, x))
                     }
                 }
+                Op::Select(_, x, y) => pairs.extend([x, y].iter().filter(|x| !f.op(**x).floats() && !fold[**x as usize]).map(|x| (d * 2, *i, *x))),
                 _ => {}
             }
         }

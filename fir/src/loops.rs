@@ -14,8 +14,11 @@ fn can_copy(f: &Func, b: B, most: usize) -> bool {
 impl Twins {
     /// The same block once more. Given what goes in, it doesn't have to ask for it.
     fn copy(&mut self, f: &mut Func, n: B, args: Option<&[V]>) -> B {
+        self.copy_after(f, n, args, Map::default())
+    }
+    /// The same, after others that were copied: `map` says what their values are now.
+    fn copy_after(&mut self, f: &mut Func, n: B, args: Option<&[V]>, mut map: Map<V, V>) -> B {
         let old = f.blocks[n as usize].clone();
-        let mut map: Map<V, V> = Map::default();
         let mut x = Block { params: vec![], all: Vec::with_capacity(old.all.len()), end: old.end, cold: old.cold };
         for (i, p) in old.params.iter().enumerate() {
             let v = match args {
@@ -233,6 +236,11 @@ fn known(f: &mut Func, b: B, v: V, args: &[V], deep: u32) -> Option<i64> {
         Op::Int(n) => return Some(*n),
         Op::Cmp(_, x, y) | Op::Bin(_, x, y) => (*x, *y) = (get(f, *x)?, get(f, *y)?),
         Op::Conv(_, x) => *x = get(f, *x)?,
+        Op::Select(c, x, y) => {
+            let c = get(f, *c)?;
+            let v = if f.as_int(c)? != 0 { *x } else { *y };
+            return get(f, v).and_then(|v| f.as_int(v));
+        }
         _ => return None,
     }
     let v = f.simple(&mut op, t)?;
@@ -362,6 +370,93 @@ pub fn unroll(f: &mut Func) -> bool {
             }
             last = b;
         }
+    }
+    if twins.all.is_empty() {
+        return false;
+    }
+    twins.mend(f);
+    true
+}
+
+/// How often a loop goes around, if a test in one of these blocks leaves it after a few times, always as many.
+fn times(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[B], first: &[V], back: &[V]) -> Option<usize> {
+    tests.iter().find_map(|b| {
+        let End::If(c, x, y) = &f.blocks[*b as usize].end else { return None };
+        let stays = within(x.b);
+        let Op::Cmp(cc, i, n) = f.op(*c) else { return None };
+        let n = f.as_int(n).filter(|_| stays != within(y.b))?;
+        let (p, ahead) = match f.op(i) {
+            Op::Bin(Bin::Add, p, k) if f.as_int(k).is_some() => (p, f.as_int(k)?),
+            _ => (i, 0),
+        };
+        let params = &f.blocks[h as usize].params;
+        let k = params.iter().position(|q| *q == p)?;
+        // One may only be what another was the time before, so all that are known go along.
+        let mut now: Vec<Option<i64>> = first.iter().map(|v| f.as_int(*v)).collect();
+        let next = |now: &[Option<i64>], v: V| {
+            let (p, by) = match f.op(v) {
+                Op::Int(n) => return Some(n),
+                Op::Bin(Bin::Add, q, s) | Op::Over(Bin::Add, _, q, s, _) => (q, f.as_int(s)?),
+                _ => (v, 0),
+            };
+            now[params.iter().position(|q| *q == p)?].map(|n| sign(n.wrapping_add(by), f.t(v)))
+        };
+        for i in 1..17 {
+            if crate::simple::compare(cc, sign(now[k]?.wrapping_add(ahead), f.t(p)), n, f.t(p)) != stays {
+                return Some(i);
+            }
+            now = back.iter().map(|v| next(&now, *v)).collect();
+        }
+        None
+    })
+}
+/// The same as `unroll`, for a loop with ways to go in it, and with others that lead out of it.
+pub fn unfold(f: &mut Func) -> bool {
+    let over = Over::new(f);
+    let all = loops(f, &over);
+    let mut twins = Twins::default();
+    let mut done = vec![false; f.blocks.len()];
+    for l in &all {
+        let h = l.head;
+        let (within, [latch]) = (|b: B| l.inside.get(b as usize).copied().unwrap_or(false), &l.ends[..]) else { continue };
+        let blocks: Vec<B> = over.order.iter().copied().filter(|b| within(*b)).collect();
+        if blocks.len() < 2 || blocks.len() > 12 || h == 0 || all.iter().any(|o| o.head != h && within(o.head)) {
+            continue;
+        }
+        let from: Vec<B> = over.before[h as usize].iter().copied().filter(|b| !within(*b)).collect();
+        let [from] = from[..] else { continue };
+        // One that touches another has to wait for the next time.
+        if done[from as usize] || blocks.iter().any(|b| done[*b as usize] || f.blocks[*b as usize].cold || !can_copy(f, *b, 40)) {
+            continue;
+        }
+        let args = |f: &Func, b: B| -> Vec<Vec<V>> { f.blocks[b as usize].end.targets().filter(|t| t.b == h).map(|t| t.args.clone()).collect() };
+        let (first, back) = (args(f, from), args(f, *latch));
+        let ([first], [back]) = (&first[..], &back[..]) else { continue };
+        let tests: Vec<B> = blocks.iter().copied().filter(|b| over.over(*b, *latch)).collect();
+        let Some(times) = times(f, h, &within, &tests, first, back) else { continue };
+        if times * blocks.iter().map(|b| f.blocks[*b as usize].all.len() + 1).sum::<usize>() > 160 {
+            continue;
+        }
+        let (mut args, mut last) = (first.clone(), from);
+        for _ in 0..times {
+            let mut map: Map<V, V> = Map::default();
+            let start = f.blocks.len() as B;
+            for b in &blocks {
+                twins.copy_after(f, *b, (*b == h).then_some(&args), map);
+                map = twins.all.last().unwrap().2.clone();
+            }
+            f.blocks[last as usize].end.targets_mut().filter(|t| t.b == h).for_each(|t| *t = To::new(start));
+            for k in 0..blocks.len() {
+                for t in f.blocks[start as usize + k].end.targets_mut().filter(|t| t.b != h) {
+                    if let Some(k) = blocks.iter().position(|b| *b == t.b) {
+                        t.b = start + k as B;
+                    }
+                }
+            }
+            args = back.iter().map(|v| *map.get(v).unwrap_or(v)).collect();
+            last = start + blocks.iter().position(|b| b == latch).unwrap() as B;
+        }
+        blocks.iter().chain([&from]).for_each(|b| done[*b as usize] = true);
     }
     if twins.all.is_empty() {
         return false;
