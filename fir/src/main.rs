@@ -28,6 +28,8 @@ mod opt;
 mod own;
 mod own_fns;
 mod parse;
+#[cfg(feature = "sound")]
+mod placed;
 mod promote;
 mod prove;
 mod regs;

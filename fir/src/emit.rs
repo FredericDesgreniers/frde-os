@@ -67,6 +67,10 @@ fn straighten(f: &mut Func, p: &mut Plan) {
 
 pub fn emit(mut f: Func, me: Gid) -> Code {
     let mut p = plan(&mut f);
+    #[cfg(feature = "sound")]
+    if let Err(e) = crate::placed::check(&f, &p) {
+        panic!("{}: {e}\n{f}", name(me));
+    }
     straighten(&mut f, &mut p);
     let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
     // The registers for fractions that others under this ABI expect to stay.

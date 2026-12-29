@@ -143,7 +143,7 @@ fn read(f: &Func, fold: &[bool], u: V, n: usize, to: &mut dyn FnMut(V, usize)) {
         to(u, n);
     }
 }
-fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
+pub fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
     e.uses(&mut |u| read(f, fold, u, 0, &mut |v, _| to(v)));
 }
 

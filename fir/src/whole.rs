@@ -256,7 +256,8 @@ fn find(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Sp
     let f = optimised(g)?;
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
-            Op::Check(_, SURE, _) => {}
+            // What was shown is only looked at again to test the one who shows it.
+            Op::Check(_, SURE | 12, _) => {}
             Op::Check(_, what, at) => {
                 return Some((
                     at,
