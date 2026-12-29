@@ -1479,7 +1479,7 @@ pub fn settle(f: &mut Func) {
         }
         f.blocks[b].all = new;
     }
-    chill(f, std::env::var("NR").is_err());
+    chill(f, true);
     crate::loops::hold(f);
     let depth = crate::regs::depths(f);
     crate::loops::later(f, &depth);
