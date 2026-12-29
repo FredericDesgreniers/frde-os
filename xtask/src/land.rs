@@ -97,8 +97,13 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     }
     // The latest one of exactly this change, or else only the latest of all: an earlier one
     // that passed says nothing when this one found something.
-    if let Some((_, _, file)) = reviews.iter().find(|(_, change, _)| *change == here) {
-        return Ok(Some(file.clone()));
+    let tree = git(dir, &["rev-parse", "HEAD^{tree}"])?;
+    // This fails if there is a conflict.
+    let is_here = |commit: &str| git(dir, &["merge-tree", "--write-tree", "main", commit]).is_ok_and(|merged| merged == tree);
+    if let Some(at) = reviews.iter().position(|(_, change, _)| *change == here) {
+        // Unless a later one found something in the same files, in a commit that isn't in here.
+        let found = reviews[..at].iter().find(|(commit, _, file)| !passed(file) && is_here(commit));
+        return Ok(Some(found.unwrap_or(&reviews[at]).2.clone()));
     }
     let Some((commit, reviewed, file)) = reviews.first() else {
         // From before we wrote down which commit a review is about.
@@ -107,10 +112,8 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     let untouched = || -> Res<bool> {
         // With more than one, git brings changes that the reviewer couldn't see.
         let bases = git(dir, &["merge-base", "--all", "main", commit])?;
-        // This fails if there is a conflict.
-        let merged = git(dir, &["merge-tree", "--write-tree", "main", commit])?;
         let same_change = change(dir, commit)? == *reviewed;
-        Ok(bases.lines().count() == 1 && same_change && merged == git(dir, &["rev-parse", "HEAD^{tree}"])?)
+        Ok(bases.lines().count() == 1 && same_change && is_here(commit))
     };
     Ok(untouched().unwrap_or(false).then(|| file.clone()))
 }
@@ -527,6 +530,9 @@ fn what_failed_does_not_land() {
         // The version before it is the same change once the other one is in main.
         ("pass, merge other, fail, other lands, ask, back, pass, again", false),
         ("pass, merge other, fail, other lands, fail, back, pass, again", false),
+        // The same files in another commit, that nobody looked at.
+        ("pass, merge other, fail, amend, other lands", false),
+        ("pass, merge other, fail, back, other lands", false),
         // Another reviewer looked at it, or at what came after it.
         ("pass, merge other, fail, pass, other lands", true),
         ("pass, merge other, fail, edit, pass", true),
