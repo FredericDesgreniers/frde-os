@@ -296,6 +296,16 @@ impl T3 {
                 return self.chunk(&request, json!({"kind": "synchronized"}));
             }
             "projects.mutate" => self.add_project(p),
+            // Only what the thread really has, as the real one does.
+            "assets.createUrl" => {
+                let r = &p["resource"];
+                let name = r["attachmentId"].as_str().or(r["path"].as_str().and_then(|p| p.rsplit('/').next())).unwrap_or("");
+                if name.contains("missing") {
+                    Err("it isn't there")
+                } else {
+                    Ok(json!({"relativeUrl": format!("/api/assets/signed.{}/{}", r["_tag"].as_str().unwrap_or(""), name.replace(' ', "%20")), "expiresAt": 1}))
+                }
+            }
             "attachments.createUploadUrl" => {
                 let id = format!("pending-{}", self.places.len());
                 let mut file = p.clone();

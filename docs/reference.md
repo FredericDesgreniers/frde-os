@@ -20,9 +20,12 @@ don't wait for the network. What changes something does: it's done once the mach
 
 - `link` has what they tell each other, the same as between tabs of the web version. The browser starts
   from the machine's state and applies the events that follow. Each browser is a screen of its own.
-- The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a virtual console
+- The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
   into the machine (`kernel/src/wire.rs`). The machine's network doesn't lead there.
-- If the connection breaks, the page says so after 3 seconds and tries again. What you did meanwhile is
+  When the relay is slow, the machine waits, so nothing is lost on the way.
+- If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
+  word, it says that the computer may be off. When you come back to the page, it checks the connection, and
+  makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
   kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
@@ -263,8 +266,9 @@ The page fills the screen, and the agent is a layer on top of it.
   On a touch screen, swipe it down to put it away, also an answer that is still coming. What
   the agent said is still in the conversation. A step of the tour is gone until the next one,
   and for a question it means "Not now".
-- The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
-  that lie on top, and never leaves a page. A page remembers how far it was scrolled.
+- The way back is at the top left: to Home, or to Files from a file. Esc puts away
+  what lies on top, or leaves an input so that nothing typed in it is lost. If there is nothing like that, it goes Home,
+  also from a game or a file. What is typed in the pill stays. A page remembers how far it was scrolled.
 - Scrolling follows a finger or a touchpad at once, and goes on when a finger lets go. The wheel of a mouse and
   the keys glide. One movement stays with the box or the page it began on, until the hand rests for 0.3 seconds
   or is somewhere else. When something comes or goes further up in an app, the words you're reading stay where they are.
@@ -291,7 +295,7 @@ The page fills the screen, and the agent is a layer on top of it.
   Enter in an input goes to the next one, and from the last one it presses the main button.
   If what had the focus is gone, Tab goes on from there.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
-- Click the pill to type in it. The button at its end, a click on what it just said,
+- Click the pill to type in it. The button at its end, a click on what the agent just said,
   or Ctrl+K (also Cmd+K in a web page) opens the whole conversation, with every screen at its top. The button,
   Ctrl+K, Esc or a click beside it closes it, and so does asking for something. A swipe down does
   too: on the names at its top, on the prompt, beside it, or on its words once they are at their start.
@@ -319,7 +323,7 @@ The page fills the screen, and the agent is a layer on top of it.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
-- During a game the pill shrinks to its f. Esc or Ctrl+K brings it back.
+- During a game the pill shrinks to its f. Ctrl+K brings it back, and Esc goes Home.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
@@ -342,7 +346,7 @@ that is where a later layer could judge them.
 
 ## What screens are made of
 
-Six primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+Seven primitives, in `crates/ui/src/prim.rs` and `picture.rs`. There is no HTML or CSS, but the layout
 will be familiar.
 
 | | |
@@ -353,6 +357,7 @@ will be familiar.
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
+| `picture` | A photo, a screenshot or a drawing from elsewhere. See [Pictures](#pictures). |
 
 - Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
   `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
@@ -399,6 +404,21 @@ other than an icon that turns with `spin`, or by drawing it again.
 `./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
 default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
+
+## Pictures
+
+`{"type": "picture", "src": "https://…", "label": "A cat"}` shows a PNG, a JPEG or a GIF, of which only the first
+picture. It keeps its shape, and is as large as it is or as fits in its `width` and `height`.
+
+- **What is in a picture is not in the log**, only its address. It's fetched once it's in sight or at most a screen away, at most 3 at
+  a time, and kept in memory, at most 48 MB. One that doesn't come is tried 4 times, and shows its `label`.
+- `picture` (`crates/picture`) reads files, `ui` draws them, and `effects` gets them from the computer that runs the machine
+  (`xtask/src/pictures.rs`), which asks the site. So the site sees the address of that computer. It follows at most 4 redirects, asks only
+  over HTTPS, and never asks anything that isn't on the internet, such as a device next to it. Only what is a picture is passed on.
+- An address that starts with `t3://` is one of [your threads](#your-threads-in-t3-code).
+- A file can have 8 MB and 50 million pixels, or 12.5 million if it can only be read as a whole: a GIF, a PNG that comes in passes, or
+  a JPEG that does. It's read into the size that it's shown at, at most 6 million pixels. Colour profiles are left out, and photos are turned the way that the camera was held.
+- WebP, AVIF and SVG aren't shown. Nor is any picture on the website, where only the label shows.
 
 ## Maps
 
@@ -523,7 +543,9 @@ const actions = {
 - **`watch: true`** waits for news for as long as it takes. It's only for addresses that start with
   `t3://`. A newer one with the same `tag` takes its place, a broken connection is made again without
   the app hearing of it, and news comes at most 4 times a second.
-- **`os({do: "notice", text})`** tells you something above the pill, wherever you are.
+- **`os({do: "notice", text})`** tells you something above the pill, wherever you are. A press on it
+  opens the app. The conversation has only the latest notice of each app, as one small line
+  that also leads there, so an app should show by itself what it has to say. History has all of them.
 - **What an agent sees of it.** A request isn't over while an app still waits for an answer
   that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
   and sees what the page says, so that it notices an error that the app only shows.
@@ -676,7 +698,9 @@ t3 pair                                    # on the computer that runs T3 Code. 
 - Files go with a message: press the paperclip, paste a picture, or drop files on the page, up to 50 MB each. The page that
   shows the screen sends them to T3 Code through the computer that runs the system. The system only gets their names, so
   what is in them is never in its log. It takes them while a thread or a new one is open. T3 Code keeps what wasn't sent for a day.
-- Not there: showing pictures, the browser preview, voice, suggestions for a next message,
+- Pictures show in messages and in answers that name one, and a press shows one by itself. T3 Code gives out an address for each that works for a while without a
+  sign-in, and only the computer that runs the system sees it. A picture on a site shows once you press for it, because that tells the site. Others, such as WebP and those over 8 MB, only have their name.
+- Not there: the browser preview, voice, suggestions for a next message,
   and moving a thread to another project.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.

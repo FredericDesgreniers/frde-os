@@ -18,12 +18,14 @@ struct Page {
     waiting: Vec<(u64, Request)>,
     /// What only the page around the machine can do.
     outside: Vec<Outside>,
+    /// How many steps back there are.
+    depth: usize,
 }
 
 impl Page {
     fn new(seed: u64) -> Self {
         let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
-        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![] }
+        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0 }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
@@ -49,6 +51,7 @@ impl Page {
         }
         self.waiting.extend(out.requests);
         self.outside.extend(out.outside);
+        self.depth = out.depth.unwrap_or(self.depth);
         Ok(())
     }
     /// The server's side: the model answers, and nothing else exists.
@@ -63,6 +66,20 @@ impl Page {
             }
         }
         Ok(())
+    }
+    /// To the prompt, on the same page and with the conversation closed. Ctrl+K gets to the prompt
+    /// first, and from there it opens and closes that.
+    fn focus_prompt(&mut self) {
+        self.step().unwrap();
+        for _ in 0..3 {
+            let was = self.depth;
+            self.event(Event::Key("Agent".into()), b"").unwrap();
+            self.step().unwrap();
+            if self.depth < was {
+                return;
+            }
+        }
+        panic!("the conversation doesn't close");
     }
     /// Whether this is on the screen, for someone who only hears it.
     fn shows(&mut self, text: &str) -> bool {
@@ -163,7 +180,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     p.run(2);
     let press_all = |p: &mut Page, buttons: usize| {
         for n in 1..=buttons {
-            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.focus_prompt();
             (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
             p.event(Event::Key("Enter".into()), b"").unwrap();
             p.run(1);
@@ -178,7 +195,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     }
     assert!(out.contains(&Outside::StartOver), "{out:?}");
 
-    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.focus_prompt();
     p.ask("hello");
     while p.waiting.is_empty() {
         p.step().unwrap();
@@ -198,7 +215,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
     // Five times on the only one, and then on each of what came.
-    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.focus_prompt();
     p.event(Event::Key("Tab".into()), b"").unwrap();
     for _ in 0..5 {
         p.event(Event::Key("Enter".into()), b"").unwrap();
@@ -441,6 +458,7 @@ fn number(e: &Event) -> usize {
         Event::Rejoin => 26,
         Event::Wheel(..) => 27,
         Event::Fling(..) => 28,
+        Event::Coming => 29,
     }
 }
 
@@ -448,7 +466,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 29], 0);
+    let (mut sent, mut moved) = ([0; 30], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let parts: Vec<_> = (0..6).map(|n| s.spawn(move || hostile_page(2 * n..2 * n + 2))).collect();
@@ -472,8 +490,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 29], u32) {
-    let (mut sent, mut moved) = ([0; 29], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
+    let (mut sent, mut moved) = ([0; 30], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -493,7 +511,11 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 29], u32) {
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),
-                22 => if n % 2 == 0 { Event::Back } else { Event::Rejoin },
+                22 => match n.rem_euclid(3) {
+                    0 => Event::Back,
+                    1 => Event::Rejoin,
+                    _ => Event::Coming,
+                },
                 what @ (23 | 24) => {
                     let i = rng.below(p.m().words().len() as u64 + 1) as usize;
                     let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
@@ -510,7 +532,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 29], u32) {
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => {
                     // Back to the page, or the conversation may be in front of it.
-                    p.event(Event::Key("Escape".into()), b"").unwrap();
+                    p.focus_prompt();
                     if rng.below(2) == 0 {
                         // Large enough that what the agent says isn't in front of the box.
                         p.event(Event::Size(900, 900), b"").unwrap();
@@ -1022,19 +1044,19 @@ fn not_now_is_the_end_of_it() {
         };
         if skips {
             // It's at work already when they press the button, so that is the last thing they did.
-            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.focus_prompt();
             p.event(Event::Key("Meta".into()), b"").unwrap();
             p.ask("never mind Google");
             while p.waiting.is_empty() {
                 p.step().unwrap();
             }
-            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.focus_prompt();
             (0..60).for_each(|_| p.step().unwrap());
         }
         if presses {
             p.press("Look");
         } else {
-            p.event(Event::Key("Escape".into()), b"").unwrap();
+            p.focus_prompt();
             p.event(Event::Key("Meta".into()), b"").unwrap();
             p.ask("look");
         }
@@ -1214,7 +1236,7 @@ fn chaos() {
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
-        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![] };
+        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0 };
         // Drawing isn't what this is about, and a small screen is quick.
         p.event(Event::Size(0, 0), b"").unwrap();
         let mut asked = false;
@@ -1701,6 +1723,19 @@ fn a_map_gets_its_streets_through_the_page() {
     assert!(!step(&mut p).is_empty(), "it asks for more");
     assert!(p.m().frame().0 != before);
     assert_eq!(p.m().state().events, events);
+}
+
+/// The website doesn't get what any visitor names, or it would be a way to ask others for things.
+#[test]
+fn the_demo_asks_nobody_for_pictures() {
+    let mut p = Page::new(1);
+    p.show(json!({"type": "column", "children": [{"type": "picture", "src": "https://pictures.test/a.png", "label": "A cat"}, {"type": "picture", "src": "t3://threads/x/pictures/y"}]}));
+    for _ in 0..400 {
+        p.step().unwrap();
+        p.up += 100;
+    }
+    assert!(p.waiting.is_empty(), "{:?}", p.waiting);
+    assert!(p.shows("A cat"));
 }
 
 /// Two fingers and a wheel with Ctrl held come closer, and the page knows where the maps are.

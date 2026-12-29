@@ -266,14 +266,25 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         for ((z, x, y), data) in network.as_mut().map(Network::parts).unwrap_or_default() {
             maps.put(TileId { z, x, y }, data.as_deref());
         }
+        let album = fonts.pictures();
+        while let Some(from) = album.wanted() {
+            match &mut network {
+                Some(n) => n.picture(up, &from),
+                None => album.put(&from, None),
+            }
+        }
+        for (from, file) in network.as_mut().map(Network::pictures).unwrap_or_default() {
+            album.put(&from, file.as_deref());
+        }
         // While something moves, draw it at most this often.
         let mut moved = false;
         if up >= glided + FRAME_MS {
-            maps.pass(up - glided);
+            fonts.maps().pass(up - glided);
+            fonts.pictures().pass(up - glided);
             moved = shell.glide(up - glided);
             glided = up;
         }
-        dirty |= fonts.maps().is_news();
+        dirty |= fonts.maps().is_news() | fonts.pictures().is_news();
         if dirty || now / 1000 != drawn_second && !shell.scrolls_now() || status != drawn_status {
             if let Some(d) = &mut display {
                 d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()));

@@ -1,0 +1,10 @@
+[package]
+name = "fos-picture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+miniz_oxide = { workspace = true }
+# Without its features there is no unsafe code in it. `scaled` lets a photo skip the detail that nobody would see.
+zune-core = { version = "0.5", default-features = false }
+zune-jpeg = { version = "0.5", default-features = false, features = ["scaled"] }

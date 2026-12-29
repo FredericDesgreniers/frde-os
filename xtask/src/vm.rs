@@ -268,10 +268,11 @@ impl Machine {
         }
         let cable = if self.tapped { "port" } else { "net" };
         c.args(["-device", &format!("virtio-net-pci,netdev={cable},id=nic")]);
-        // A wire of its own, apart from the network, for screens elsewhere.
+        // A wire of its own, apart from the network, for screens elsewhere. Not a `virtconsole`: that one
+        // throws away what we haven't read fast enough, such as part of the machine's state.
         let _ = fs::remove_file(d("link"));
         c.args(["-chardev", &format!("socket,id=link,path={},server=on,wait=off", d("link"))]);
-        c.args(["-device", "virtio-serial-pci,disable-legacy=on,max_ports=1", "-device", "virtconsole,chardev=link"]);
+        c.args(["-device", "virtio-serial-pci,disable-legacy=on,max_ports=2", "-device", "virtserialport,nr=1,chardev=link"]);
         c.args(["-qmp", &format!("unix:{},server=on,wait=off", d("qmp"))]);
         let log = fs::File::create(d("qemu.log")).unwrap();
         let mut child = c
@@ -519,6 +520,10 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 Ok(pass) => web::answer(&s, "200 OK", "application/json", pass.to_string().as_bytes()),
                 Err(why) => web::answer(&s, "403 Forbidden", "text/plain", why.as_bytes()),
             }
+        }
+        "/picture" => {
+            let (status, file) = crate::pictures::answer(&outside.t3, &r.body);
+            web::answer(&s, status, "application/octet-stream", &file);
         }
         "/t3" => {
             let (status, text) = outside.t3.answer(&v);

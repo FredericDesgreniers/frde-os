@@ -1316,6 +1316,20 @@ code = "self.out.len() < BUSY"
 without = "true"
 test = "crates/sim/tests/link.rs a_full_house_with_much_data_gets_in"
 
+[[rule]]
+rule = "Whoever comes back to a page finds out whether the machine still hears it"
+file = "crates/web/src/tabs.rs"
+code = "self.checking = true;"
+without = ""
+test = "crates/sim/tests/link.rs who_comes_back_gets_a_new_connection"
+
+[[rule]]
+rule = "Nothing goes out on a connection that may be dead"
+file = "crates/web/src/tabs.rs"
+code = "!self.joined || self.checking"
+without = "!self.joined"
+test = "crates/sim/tests/link.rs who_comes_back_gets_a_new_connection"
+
 # What is on the screen
 
 [[rule]]
@@ -1892,3 +1906,33 @@ file = "crates/json/src/read.rs"
 code = "(0xdc00..0xe000).contains(&low)"
 without = "((0xdc00..0xe000).contains(&low) || true)"
 test = "crates/json/tests/hostile.rs broken_text_is_an_error"
+
+# Pictures
+
+[[rule]]
+rule = "A picture is only fetched from where T3 Code gives them out"
+file = "crates/t3/src/pictures.rs"
+code = 'answer["relativeUrl"].as_str().filter(|p| is_path(p))'
+without = 'answer["relativeUrl"].as_str()'
+test = "crates/sim/tests/t3.rs a_picture_only_comes_from_its_place"
+
+[[rule]]
+rule = "A file that says it's enormous is refused before it gets any memory"
+file = "crates/picture/src/lib.rs"
+code = "if fine { Ok(()) } else { Err(Damaged) }"
+without = "{ let _ = fine; Ok(()) }"
+test = "crates/picture/tests/files.rs enormous_ones_are_refused"
+
+[[rule]]
+rule = "No more is kept of a picture than a screen can show"
+file = "crates/picture/src/lib.rs"
+code = "w as i64 * h as i64 > MOST_KEPT"
+without = "false"
+test = "crates/sim/tests/worst.rs pictures_only_take_so_much_memory"
+
+[[rule]]
+rule = "The website doesn't get the pictures that a visitor names"
+file = "crates/web/src/surface.rs"
+code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
+without = "self.carrier.picture(&mut self.streets, up, &from)"
+test = "crates/sim/tests/browser.rs the_demo_asks_nobody_for_pictures"

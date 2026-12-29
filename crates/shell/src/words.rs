@@ -149,11 +149,15 @@ impl Shell {
                 if said.what == What::Label {
                     continue;
                 }
-                let role = if said.what == What::Title { Role::Heading } else { Role::Text };
+                let role = match said.what {
+                    What::Title => Role::Heading,
+                    What::Picture => Role::Picture,
+                    _ => Role::Text,
+                };
                 // Lines of the same text belong together.
                 let goes_on = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
                 last = r;
-                match out.last_mut().filter(|(o, what)| goes_on && what.is_none() && o.role == role) {
+                match out.last_mut().filter(|(o, what)| goes_on && role != Role::Picture && what.is_none() && o.role == role) {
                     Some((o, _)) => {
                         o.text += " ";
                         o.text += text;

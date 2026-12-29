@@ -163,6 +163,13 @@ impl Network {
     pub fn part(&mut self, now: u64, part: Part) {
         self.carrier.part(&mut self.net, now, part);
     }
+    /// Get a picture from elsewhere. What came of it is in `pictures` later.
+    pub fn picture(&mut self, now: u64, from: &str) {
+        self.carrier.picture(&mut self.net, now, from);
+    }
+    pub fn pictures(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+        self.carrier.pictures()
+    }
     pub fn parts(&mut self) -> Vec<(Part, Option<Vec<u8>>)> {
         self.carrier.parts()
     }

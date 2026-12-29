@@ -6,4 +6,5 @@ edition.workspace = true
 [dependencies]
 fos-json.workspace = true
 fos-map.workspace = true
+fos-picture.workspace = true
 fontdue.workspace = true

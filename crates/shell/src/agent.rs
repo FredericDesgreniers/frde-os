@@ -92,10 +92,12 @@ pub struct Agent {
     /// Each line of the prompt on screen: its y, the places where the caret can
     /// go with their x, and which part of the prompt it is.
     lines: Vec<Line>,
-    /// Where a request can be undone, and which one that is.
-    undo: Vec<(Rect, u64)>,
-    /// All requests in the conversation that can be undone, from the first to the last.
-    turns: Vec<u64>,
+    /// Where a request can be undone or an app's news leads to it, as far as it can be seen.
+    links: Vec<(Rect, Touch)>,
+    /// All of those in the conversation, from the first to the last.
+    all_links: Vec<Touch>,
+    /// The app whose news the bubble has.
+    news: Option<String>,
     /// Which button had the focus.
     picked: Option<Touch>,
     /// Where a problem can be put away.
@@ -208,6 +210,8 @@ struct Told {
     w: i32,
     /// What the request changed, below the last thing said in it.
     did: Option<Changes>,
+    /// It leads to the app whose news it is.
+    leads: bool,
 }
 
 struct Changes {
@@ -234,7 +238,7 @@ struct Above {
 #[derive(PartialEq)]
 enum Pick {
     Chip(Rect),
-    Undo(u64),
+    Link(Touch),
     Round,
 }
 
@@ -262,6 +266,8 @@ pub enum Touch {
     Page(Page),
     /// Undo what this request changed.
     Undo(u64),
+    /// Go to the app that this news is from.
+    App(String),
     Offer(Offer),
 }
 
@@ -292,6 +298,7 @@ impl Touch {
             Touch::Close(_) => "Dismiss".into(),
             Touch::Undo(_) => UNDO.into(),
             Touch::Page(page) => page.name().into(),
+            Touch::App(name) => format!("Open {name}"),
             Touch::Offer(offer) => offer.label().into(),
             Touch::Elsewhere | Touch::Prompt | Touch::Talk => String::new(),
         }
@@ -361,8 +368,9 @@ impl Agent {
             words: Words::default(),
             offers: Vec::new(),
             lines: Vec::new(),
-            undo: Vec::new(),
-            turns: Vec::new(),
+            links: Vec::new(),
+            all_links: Vec::new(),
+            news: None,
             picked: None,
             close: None,
             stops: None,
@@ -465,7 +473,7 @@ impl Agent {
     pub fn hear(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
             self.asked = None;
-            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier: 0 });
         }
     }
 
@@ -531,11 +539,11 @@ impl Agent {
             all.extend(self.above.chips.iter().map(|(r, page, _)| (r.intersect(&self.strip_at), Touch::Page(page.clone()))));
         }
         // In the conversation, some can be out of sight.
-        let place = |turn: u64| self.undo.iter().find(|u| u.1 == turn).map_or(Rect::default(), |u| u.0);
-        let turns = if self.open { &self.turns[..] } else { &[] };
-        all.extend(turns.iter().map(|turn| (place(*turn), Touch::Undo(*turn))));
+        let place = |touch: &Touch| self.links.iter().find(|l| l.1 == *touch).map_or(Rect::default(), |l| l.0);
+        let links = if self.open { &self.all_links[..] } else { &[] };
+        all.extend(links.iter().map(|touch| (place(touch), touch.clone())));
         if self.bubble.target() > 0 && !self.open {
-            all.extend(self.undo.iter().map(|(r, turn)| (*r, Touch::Undo(*turn))));
+            all.extend(self.links.iter().cloned());
             all.extend(self.close.map(|r| (r, Touch::Close(self.problem.clone()))));
             all.extend(self.offers.iter().map(|(r, offer)| (*r, Touch::Offer(offer.clone()))));
         }
@@ -587,7 +595,11 @@ impl Agent {
         let bubble = self.bubble_has(x, y);
         if bubble {
             // What only the bubble says isn't in the conversation.
-            return if self.warns { Touch::Close(self.problem.clone()) } else { Touch::Switch };
+            return match &self.news {
+                _ if self.warns => Touch::Close(self.problem.clone()),
+                Some(app) => Touch::App(app.clone()),
+                None => Touch::Switch,
+            };
         }
         match () {
             _ if !self.panel.contains(x, y) => Touch::Elsewhere,
@@ -674,7 +686,8 @@ impl Agent {
                 let who = match told.item.from {
                     Chat::User => "You: ",
                     Chat::Error => "Problem: ",
-                    Chat::System => "System: ",
+                    // An app's news begins with its name.
+                    Chat::System if told.item.app.is_none() => "System: ",
                     _ => "",
                 };
                 let role = match last {
@@ -750,12 +763,12 @@ impl Agent {
             if news {
                 self.above = Above::default();
             }
-            let mut undo = Vec::new();
-            let total = self.chat(None, (0, 0), fonts, t, &mut undo, &mut Vec::new());
+            let mut links = Vec::new();
+            let total = self.chat(None, (0, 0), fonts, t, &mut links, &mut Vec::new());
             chat_h = total.min(most);
-            self.turns = undo.iter().rev().map(|u| u.1).collect();
+            self.all_links = links.iter().rev().map(|l| l.1.clone()).collect();
             // Bring what gets the focus into sight.
-            if let Some((r, _)) = fresh_pick.and_then(|t| undo.iter().find(|u| *t == Touch::Undo(u.1))) {
+            if let Some((r, _)) = fresh_pick.and_then(|t| links.iter().find(|l| *t == l.1)) {
                 let (low, high) = (-(r.y + r.h) - 8, -r.y + 24 - chat_h);
                 self.scroll.aim(self.scroll.target().min(low).max(high).max(0));
             }
@@ -817,6 +830,7 @@ impl Agent {
         };
         self.problem = talk.notice.map(String::from).or(said.map(about)).unwrap_or_default();
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
+        let news = said.filter(|_| talk.notice.is_none()).filter(|item| leads(state, item)).and_then(|item| item.app.clone());
         let shown = !self.open && (text.is_some() || hint.is_some());
         // It waits until the words of the conversation are gone.
         let shown = shown && self.opened.get() < 96 && !talk.fading;
@@ -833,6 +847,7 @@ impl Agent {
         let mut streams = false;
         // While it fades, it keeps what it had.
         if shown {
+            self.news = news;
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
             let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
             if lines.len() > SAID {
@@ -910,7 +925,7 @@ impl Agent {
         let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
         let words_end = b.x + 18 + said_w;
         self.close = words.problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
-        self.undo = undo.zip(words.undo).filter(|_| shown).into_iter().collect();
+        self.links = undo.zip(words.undo.map(Touch::Undo)).filter(|_| shown).into_iter().collect();
         // What fades keeps its lines, and those may be from when the screen was wider.
         let fits = shown || b.w <= full.w;
         // Everything keeps its distance to the bottom while the panel grows.
@@ -991,7 +1006,7 @@ impl Agent {
 
         // On kept glass, only what is new has to be drawn.
         let pick = picked.filter(|_| bubble_pick.is_none()).map(|(r, touch)| match touch {
-            Touch::Undo(turn) => Pick::Undo(turn),
+            Touch::Undo(_) | Touch::App(_) => Pick::Link(touch),
             _ if r.w == PILL => Pick::Round,
             _ => Pick::Chip(r),
         });
@@ -1000,7 +1015,7 @@ impl Agent {
         // While the panel still grows, its lowest part can be taller than all of it.
         let on = if keep && chips_same && above == self.above { pill } else { panel }.intersect(&panel).intersect(&full);
         self.above = above;
-        let mut undo = Vec::new();
+        let mut links = Vec::new();
         c.clipped(on, |c| {
             if keep {
                 c.put(on, covers, &self.glass.px);
@@ -1039,8 +1054,8 @@ impl Agent {
                     let edge = Rect { h: 18.min(seen.h), ..seen }.intersect(&panel).intersect(&full);
                     let glass = if more { c.read(edge) } else { Vec::new() };
                     c.clipped(seen, |c| {
-                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut undo, &mut placed);
-                        if let Some((r, _)) = undo.iter().find(|u| self.above.pick == Some(Pick::Undo(u.1))) {
+                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut links, &mut placed);
+                        if let Some((r, _)) = links.iter().find(|l| matches!(&self.above.pick, Some(Pick::Link(touch)) if *touch == l.1)) {
                             draw_ring(*r, c, t);
                         }
                     });
@@ -1051,7 +1066,7 @@ impl Agent {
                     c.fill(line, t.edge);
                     self.placed = placed.iter().rev().map(|r| r.intersect(&seen)).collect();
                     // Only what can be seen can be pressed.
-                    undo.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
+                    links.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
                 }
             });
             if !words.is_empty() {
@@ -1067,7 +1082,7 @@ impl Agent {
             }
         });
         if self.open {
-            self.undo = undo;
+            self.links = links;
         }
         dirty.around(&on)
     }
@@ -1094,7 +1109,7 @@ impl Agent {
         let undone = |item: &ChatItem| item.turn.is_some_and(|t| state.undone(t));
         let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
             let old = o.did.as_ref().map(|d| (&d.did, d.undo, d.undone));
-            o.item == **item && old == did.map(|d| (d, undoable(state, item), undone(item)))
+            o.item == **item && o.leads == leads(state, item) && old == did.map(|d| (d, undoable(state, item), undone(item)))
         };
         if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
@@ -1104,10 +1119,12 @@ impl Agent {
             let (text, w) = (sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
             // Words that are still coming stay where they are.
             let coming = item.at == 0 && item.turn.is_none();
-            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, body, &text, w, item.from == Chat::User) };
-            let widest = lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
+            // An app's news is a side matter here.
+            let style = if item.app.is_some() { Style::CAPTION } else { body };
+            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, style, &text, w, item.from == Chat::User) };
+            let widest = lines.iter().map(|l| fonts.width(style, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
-            Told { item: (*item).clone(), lines, w: widest, did }
+            Told { item: (*item).clone(), lines, w: widest, did, leads: leads(state, item) }
         };
         // While an answer is coming, only its last lines are new.
         let mut told = core::mem::take(&mut self.told);
@@ -1120,12 +1137,12 @@ impl Agent {
     }
 
     /// The conversation, from its end at `end` upwards. Without a canvas it only
-    /// measures. Returns the height, and in `undo` where a request can be undone.
-    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, undo: &mut Vec<(Rect, u64)>, placed: &mut Vec<Rect>) -> i32 {
+    /// measures. Returns the height, and in `links` what can be pressed.
+    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, links: &mut Vec<(Rect, Touch)>, placed: &mut Vec<Rect>) -> i32 {
         let body = Style::BODY;
         let line_h = body.line_height();
         let mut y = end - 4;
-        for Told { item, lines, w, did } in self.told.iter().rev() {
+        for Told { item, lines, w, did, leads } in self.told.iter().rev() {
             if let Some(did) = did {
                 let small = Style::CAPTION;
                 y -= (did.lines.len() as i32 * small.line_height() + 10).max(UNDO_H);
@@ -1140,9 +1157,27 @@ impl Agent {
                     if let Some(c) = &mut c {
                         draw_undo(r, c, fonts, t);
                     }
-                    undo.push((r, turn));
+                    links.push((r, Touch::Undo(turn)));
                 }
                 y -= 8;
+            }
+            if let Some(app) = &item.app {
+                let small = Style::CAPTION;
+                let h = lines.len() as i32 * small.line_height();
+                // Small words right above the line need more air.
+                y -= h + if placed.is_empty() { 4 } else { 0 };
+                let r = Rect::new(x, y, *w, h);
+                placed.push(r);
+                if *leads {
+                    links.push((r.inset(-6), Touch::App(app.clone())));
+                }
+                if let Some(c) = &mut c {
+                    for (i, l) in lines.iter().enumerate() {
+                        c.text(fonts, small, x, y + i as i32 * small.line_height(), t.muted, l);
+                    }
+                }
+                y -= 14;
+                continue;
             }
             let h = lines.len() as i32 * line_h;
             let mut left = x;
@@ -1208,7 +1243,7 @@ impl Agent {
             }
             if talk.prompt.is_empty() {
                 let hint = match () {
-                    _ if talk.playing => "Press Esc to ask for something",
+                    _ if talk.playing => "Press Ctrl+K to ask for something",
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
                     _ if talk.asks => "Waiting for you",
@@ -1297,6 +1332,11 @@ fn draw_ring(r: Rect, c: &mut Canvas, t: &Theme) {
 /// The request that this was said in, if it can be undone.
 fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
+}
+
+/// Whether this is the news of an app that is still there.
+fn leads(state: &State, item: &ChatItem) -> bool {
+    item.app.as_ref().is_some_and(|app| state.views.contains_key(app))
 }
 
 const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything else.";

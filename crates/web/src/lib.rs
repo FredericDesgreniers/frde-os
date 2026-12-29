@@ -80,6 +80,8 @@ pub enum Event {
     Seen(bool),
     /// Another tab says something. It comes separately, like a body.
     Note,
+    /// Part of a long note came from another computer.
+    Coming,
     /// The way to a machine on another computer is new, or broke. Whatever was on it may be lost.
     Rejoin,
     /// A tab that had joined was closed.
@@ -167,6 +169,8 @@ pub struct Step {
     pub give: Option<String>,
     /// Why this tab can't be used right now.
     pub trouble: Option<&'static str>,
+    /// The way to the other computer is dead, so make a new one.
+    pub reconnect: bool,
 }
 
 pub struct Machine<D> {

@@ -41,6 +41,8 @@ let drives = {};
 let byHand = "";
 // Why no file can be chosen, and the message that waits for its files.
 let cant = "", holds = "";
+// The picture that shows by itself: {src, name}. Those from elsewhere that someone wanted to see.
+let big = null, wanted = {};
 // The terminal is being asked for its news.
 let asking = false;
 let fresh = {access: "", plan: false, where: "folder", branch: "", model: null, mine: {}};
@@ -75,7 +77,7 @@ function here() { return now() - seen < 45000 }
 function open(id) {
   if (state.on && state.on.id !== id) edited(state.on);
   if (!state.on || state.on.id !== id) state.on = {id, cursor: "", items: [], head: null, earlier: false, error: "", nth: ++opened};
-  page = "thread"; extra = null; unfolded = {}; menu = ""; picked = {}; seen = now();
+  page = "thread"; extra = big = null; unfolded = {}; menu = ""; picked = {}; seen = now();
   follow();
   visit();
 }
@@ -209,8 +211,8 @@ function attached(key) {
   const all = filesOf(key);
   return [
     all.length > 0 && chips(all.map(f => row([
-      f.state === "coming" ? works(14) : icon(f.state === "failed" ? "circle-alert" : f.mime.startsWith("image/") ? "image" : "file-text", f.state === "failed" ? "bad" : "muted", 14),
-      text(f.name, {size: 13, lines: 1, color: f.state === "failed" ? "bad" : "text"}),
+      icon(f.state === "failed" ? "circle-alert" : f.mime.startsWith("image/") ? "image" : "file-text", f.state === "failed" ? "bad" : "muted", 14),
+      text(f.state === "coming" ? `${f.name}, on its way` : f.name, {size: 13, lines: 1, color: f.state === "failed" ? "bad" : f.state === "coming" ? "muted" : "text"}),
       row([icon("x", "muted", 12)], {pad: 6, radius: 999, width: "fit", label: `Take off ${f.name}`, key: `off ${f.id}`, action: act(() => setFiles(key, filesOf(key).filter(x => x.id !== f.id)))})
     ], {gap: 6, pad: [2, 4, 2, 10], radius: 999, width: "fit", fill: "control"}))),
     ...all.filter(f => f.state === "failed").map(f => text(`${f.name}: ${f.why}.`, {size: 13, color: "bad", pad: [0, 8]})),
@@ -331,7 +333,7 @@ function send(how) {
 function back() {
   const o = state.on;
   if (o) edited(o);
-  page = "list"; extra = null; state.on = null; hears = ""; menu = "";
+  page = "list"; extra = big = null; state.on = null; hears = ""; menu = "";
   if (o && o.from === "found") search(o.found);
 }
 
@@ -445,7 +447,8 @@ const muted = (s, o) => text(s, {size: 13, color: "muted", ...o});
 const col = (children, o) => ({type: "box", gap: 12, ...o, children});
 const row = (children, o) => ({type: "box", flow: "row", gap: 10, align: "center", ...o, children});
 const icon = (name, color, size) => ({type: "icon", name, size: size || 16, color: color || "muted"});
-const works = size => ({...icon("refresh-cw", "blue", size), spin: true});
+// What is at work says so once on a page, in blue words. A mark at each would only pull at the eye, so there is only room for one.
+const calm = size => ({type: "box", width: size, height: size, children: []});
 const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || topic()}`, action: act(f)});
 // What a thing to press is about, so that a press counts also if the page grows meanwhile.
 const topic = () => page === "new" ? state.project : state.on ? state.on.id : "";
@@ -485,11 +488,15 @@ function pieces(s, look) {
   return out.filter(p => p).map(p => text(p, look));
 }
 const mark = {
-  asks: ["circle-help", "warn"], works: ["refresh-cw", "blue"], failed: ["circle-alert", "bad"],
+  asks: ["circle-help", "warn"], failed: ["circle-alert", "bad"],
   plan: ["list", "blue"], idle: ["circle-check", "muted"]
 };
 function minutes(since) { return ago(since) === "now" ? "" : `, ${ago(since)}` }
-function under(t) {
+// Whether it's listed under the heading for those that work.
+function isTold(t) { return t.state === "works" && !t.settled && !asleep(t) }
+// With `told`, a heading above it already says that it works.
+function under(t, told) {
+  if (t.state === "works" && told) return t.since && minutes(t.since) ? `For ${ago(t.since)}` : "Just started";
   if (t.state === "asks") return (t.asks || "").includes("input") ? "Has a question for you" : "Needs your approval";
   if (t.state === "works") return `Working${t.since ? minutes(t.since) : ""}`;
   if (t.state === "failed") return t.error || "Ran into a problem";
@@ -504,14 +511,14 @@ function lookIn(id, by) {
   if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words; state.on.by = by }
 }
 function threadRow(t, named) {
-  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), says = under(t);
+  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), told = page === "list" && isTold(t), says = under(t, told);
   const asks = t.state === "asks", about = [p && p.title, t.branch, t.with].filter(x => x).join(", ");
   return withMenu(t, row([
-    t.state === "works" ? works(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
+    t.state === "works" ? calm(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
     col([
       text(t.title || "Untitled", {bold: !!t.unread || asks, lines: 1}),
       row([
-        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" || t.state === "plan" ? "blue" : t.unread ? "good" : "muted"}),
+        says && muted(says, {lines: 1, color: asks ? "warn" : t.state === "failed" ? "bad" : t.state === "works" && !told || t.state === "plan" ? "blue" : t.unread ? "good" : "muted"}),
         about && muted(about, {lines: 1, width: "fill"})
       ], {gap: 10})
     ], {gap: 1, width: "fill"}),
@@ -544,8 +551,8 @@ function doings(id, t, after) {
   ];
 }
 function rows(all, named) { return col(all.map(t => threadRow(t, named)), {gap: 0, pad: [4, 4], radius: 16, fill: "card", border: "edge"}) }
-function section(title, all, side, named) {
-  return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill"}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
+function section(title, all, side, named, color) {
+  return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill", ...(color ? {color} : {})}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
 }
 
 function failed() {
@@ -594,12 +601,12 @@ function sorted() {
 }
 // The list beside a thread, where there is room for it.
 function sideRow(t) {
-  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), says = under(t);
+  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), told = isTold(t), says = under(t, told);
   return withMenu(t, row([
-    t.state === "works" ? works(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
+    t.state === "works" ? calm(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
     col([
       text(t.title || "Untitled", {size: 13, bold: here || !!t.unread || t.state === "asks", lines: 1}),
-      text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
+      text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.state === "works" && !told ? "blue" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
     ], {gap: 0, width: "fill"})
   ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
 }
@@ -620,7 +627,7 @@ function side() {
     done.length + older("settled") > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length + older("settled")})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
     ...(settled ? done.slice(0, 40).map(sideRow) : []),
     settled && leftOut(done.length + older("settled") - Math.min(40, done.length), "more settled beside"),
-    busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "muted", pad: [10, 8, 4, 8]}),
+    busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "blue", pad: [10, 8, 4, 8]}),
     ...busy.map(sideRow)
   ], {side: true, width: 288, gap: 2, pad: [0, 8, 96, 0]});
 }
@@ -639,7 +646,7 @@ function listPage() {
   const away = state.machines.filter(m => !m.there);
   const name = id => { const p = project(id); return p ? p.title + (state.machines.length > 1 ? ` on ${p.machine}` : "") : "Other threads" };
   return [
-    head("Threads", state.cursor ? [needs.length && `${needs.length} for you`, busy.length && `${busy.length} working`].filter(x => x).join(", ") || "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
+    head("Threads", state.cursor ? needs.length ? `${needs.length} for you` : "Nothing needs you" : "Connecting to T3 Code", button("New thread", () => compose(""), true)),
     ...away.map(m => row([icon("wifi", "warn"), text(`${m.name} isn't reachable: ${m.why}. This is how it was.`, {color: "warn", width: "fill"})])),
     state.problem && row([icon("wifi", "warn"), text(`T3 Code can't be asked now: ${state.problem}`, {color: "warn", width: "fill"})]),
     ...failed(),
@@ -651,7 +658,7 @@ function listPage() {
     done.length + older("settled") > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length + older("settled")})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true),
     settled && notHere(older("settled"), "older"),
-    section("Working", busy, null, true),
+    section("Working", busy, null, true, "blue"),
     row([button(state.quiet ? "Notify me" : "Don't notify me", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()
   ];
@@ -806,7 +813,7 @@ function did(i, quiet) {
       {gap: 8, pad: [6, 8], radius: 8, align: "start", key: `thought ${i.id} ${!!open}`, action: act(() => { if (open) delete unfolded[i.id]; else unfolded[i.id] = true })});
   }
   const [past, , sign, going] = VERBS[i.what] || VERBS.used, runs = busy(i), ran = i.what === "ran";
-  const color = i.state === "failed" ? "bad" : i.state === "runs" ? "blue" : "muted";
+  const color = i.state === "failed" ? "bad" : "muted";
   // Of a file its name says most, and where it is comes after that.
   const file = CHANGES.includes(i.what) || i.what === "read", name = file ? i.name.split("/").pop() : i.name;
   const about = file ? (within(i.name) || i.name).slice(0, -name.length - 1).split("/").slice(-3).join("/") : i.detail && i.detail !== i.name && i.what !== "ran" ? i.detail : "";
@@ -839,6 +846,83 @@ function wrote(s, look, mark) {
   if (look) return pieces(s, look);
   const marks = mark || s.includes("`") || s.includes("**") || s.startsWith("- ") || s.includes("\n- ") || s.includes("\n1. ");
   return marks ? [{type: "markdown", text: s.split("\n").join("  \n"), mark}] : pieces(s, {});
+}
+
+// ---- Pictures. Only where they are is known here: the page gets them when they come into sight.
+
+const place = () => `t3://threads/${encodeURIComponent(state.on.id)}/pictures`;
+const image = (src, name, key) => row([{type: "picture", src, label: name || "Picture", height: 240, key: `picture ${key}`, action: act(() => { big = {src, name} })}]);
+const pictures = i => (i.pictures || []).map(p => image(`${place()}/${encodeURIComponent(p.id)}`, p.name, `${i.id} ${p.id}`));
+// The files that can't be shown. As many go as are shown, because two can have the same name.
+function unseen(i) {
+  const files = [...(i.files || [])];
+  for (const p of i.pictures || []) { const n = files.indexOf(p.name); if (n >= 0) files.splice(n, 1) }
+  return files;
+}
+// A picture that starts here in a text, as ![name](address "title"): {name, to, end}.
+function pictured(s, at) {
+  const mid = s.indexOf("](", at + 2);
+  if (mid < 0) return null;
+  const name = s.slice(at + 2, mid);
+  let i = mid + 2, to = "";
+  if (s[i] === "<") {
+    const end = s.indexOf(">", i);
+    if (end < 0) return null;
+    to = s.slice(i + 1, end); i = end + 1;
+  } else {
+    let deep = 0;
+    while (i < s.length && s[i] !== " " && (s[i] !== ")" || deep > 0)) { if (s[i] === "(") deep++; if (s[i] === ")") deep--; i++ }
+    to = s.slice(mid + 2, i);
+  }
+  const end = s.indexOf(")", i), title = s.slice(i, end).trim();
+  if (end < 0 || !to || title && !["\"", "'"].includes(title[0])) return null;
+  return {name, to, end: end + 1};
+}
+// Where the page gets it from, or nothing if it can't be shown.
+function source(to) {
+  const ending = to.split("#")[0].split("?")[0].split(".").pop().toLowerCase(), fine = ["png", "jpg", "jpeg", "gif"].includes(ending);
+  if (to.startsWith("https://")) return fine || !["svg", "webp", "avif", "mp4", "webm", "mov", "mp3", "wav", "pdf"].includes(ending) ? {src: to, from: to.slice(8).split("/")[0]} : null;
+  let path = to.startsWith("file://") ? to.slice(7) : to;
+  if (!fine || path.includes("://") || path.startsWith("//") || path.startsWith("data:")) return null;
+  try { path = decodeURIComponent(path) } catch (e) { /* Then the name has a % in it. */ }
+  return {src: `${place()}?path=${encodeURIComponent(path)}`};
+}
+// What an agent wrote, with its pictures where they belong. Code and tables stay as they are.
+function written(s, mark, id) {
+  const words = t => ({type: "markdown", text: t, mark});
+  if (!s.includes("![")) return [words(s)];
+  const out = [];
+  let fence = "", plain = [], n = 0;
+  const flush = () => { const t = plain.join("\n"); if (t.trim()) out.push(words(t)); plain = [] };
+  for (const line of s.split("\n")) {
+    const bare = line.trim(), marks = bare.startsWith("```") ? "```" : bare.startsWith("~~~") ? "~~~" : "";
+    if (marks && (!fence || fence === marks)) { fence = fence ? "" : marks; plain.push(line); continue }
+    if (fence || line.startsWith("    ") || bare.startsWith("|")) { plain.push(line); continue }
+    let rest = line, from = 0;
+    while (true) {
+      const at = rest.indexOf("![", from);
+      if (at < 0) break;
+      const p = rest.slice(0, at).split("`").length % 2 === 1 && rest[at - 1] !== "[" && pictured(rest, at), of = p && source(p.to);
+      if (!of) { from = at + 2; continue }
+      // A picture in a list leaves no empty point behind.
+      const before = rest.slice(0, at);
+      if (!["", "-", "*", ">"].includes(before.trim())) plain.push(before);
+      flush();
+      const key = `${id} ${n++}`;
+      // A site learns from it that someone looks, and an address can carry what the agent read. So nobody goes there unasked.
+      out.push(of.from && !wanted[of.src] ? row([small(`Show the picture from ${of.from.slice(0, 60)}`, () => { wanted[of.src] = true }, false, `from ${key}`)]) : image(of.src, p.name, key));
+      rest = rest.slice(p.end); from = 0;
+    }
+    if (rest.trim() || rest === line) plain.push(rest);
+  }
+  flush();
+  return out;
+}
+function picturePage() {
+  return [
+    head(big.name || "Picture", state.on.head && state.on.head.title, button("Back", () => { big = null })),
+    {type: "picture", src: big.src, label: big.name || "Picture"}
+  ];
 }
 
 function answer(i, body) { tell(state.on.id, "answer", {item: i.id, ...body}); picked = {} }
@@ -914,12 +998,13 @@ function shown(i) {
   if (i.k === "user") return bubble([
     i.by === "agent" && muted("From another agent"),
     ...wrote(i.text || "", null, i.mark), i.more && muted("And more, in T3 Code."),
-    i.files && muted(`With ${i.files.join(", ")}`),
+    ...pictures(i),
+    unseen(i).length > 0 && muted(`With ${unseen(i).join(", ")}`),
     i.waits && row([icon("clock", "muted", 14), muted("Waits for its turn", {width: "fill"}), small("Now", () => tell(state.on.id, "hurry", {item: i.id}), false, `now ${i.id}`),
       !i.more && sign("pencil", "Change it", () => { const o = state.on; if (!o.edits) o.had = state.drafts[o.id]; o.edits = i.id; state.drafts[o.id] = i.text }, {key: `edit ${i.id}`}), sign("x", "Don't send", () => tell(state.on.id, "unqueue", {item: i.id}), {key: `unqueue ${i.id}`})], {gap: 6})
   ], i.waits ? {fill: "clear", border: "edge"} : {}, undoes(i));
   if (i.k === "says") return col([
-    {type: "markdown", text: i.text || "", mark: i.mark},
+    ...written(i.text || "", i.mark, i.id),
     i.more && !i.live && (output(i) || row([button("Show all of it", () => look(i), false, i.id)])),
     // Without words on all but the last, because every answer has these.
     i.end && row([quiet("reply", "Reply", i, () => quote(i)), quiet("git-branch", "Fork", i, () => tell(state.on.id, "fork", {item: i.id})), i.at && muted(ago(i.at))], {gap: 4})
@@ -934,8 +1019,8 @@ function shown(i) {
   }
   // In a turn that is over, nothing goes on any more.
   if (i.k === "todo") return card(i.steps.map(s => row([
-    s.state === "runs" && !i.over ? works(14) : icon(s.state === "done" ? "circle-check" : "square", s.state === "done" ? "good" : "muted", 14),
-    text(s.text, {size: 13, width: "fill", ...(s.state === "done" ? {color: "muted"} : {})})
+    icon(s.state === "done" ? "circle-check" : "square", s.state === "done" ? "good" : "muted", 14),
+    text(s.text, {size: 13, width: "fill", bold: s.state === "runs" && !i.over, ...(s.state === "done" ? {color: "muted"} : {})})
   ], {gap: 8, align: "start"})), {gap: 6});
   if (i.k === "ask") return asked(i);
   if (i.unsure) return row([icon("file-text", "muted", 14), muted("The folder changed meanwhile"), icon("chevron-right", "muted", 14)], {gap: 8, pad: [6, 8], radius: 8, key: `changed ${i.id}`, action: act(() => changes(i.id))});
@@ -983,7 +1068,7 @@ function threadPage() {
       return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
-    going && !o.items.some(i => i.k === "ask" && i.open) && row([works(14), muted(`Working${minutes(h.run.since)}`)], {gap: 8, pad: [0, 8]}),
+    going && !o.items.some(i => i.k === "ask" && i.open) && text(`Working${minutes(h.run.since)}`, {size: 13, color: "blue"}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
     h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
@@ -1017,7 +1102,7 @@ function composer(o, h, title, inside, going) {
     // Its title is far up by now.
     row([
       sign("chevron-left", "All threads", back),
-      going && row([asks ? icon("circle-help", "warn", 14) : works(14)], {width: "fit", label: asks ? "Waits for you" : "Working"}),
+      going && asks && row([icon("circle-help", "warn", 14)], {width: "fit", label: "Waits for you"}),
       text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
       asks && going && small("Stop", () => tell(id, "stop", {})),
       sign("terminal", "Terminal", () => openShell("term-1")), sign("file-text", "What changed", () => changes("")), sign("ellipsis", "More", () => { menu = menu === "more" ? "" : "more" })
@@ -1126,7 +1211,7 @@ function terminalPage() {
       ], {gap: 12, fill: "raised"}),
       row([
         sign("chevron-left", "Back to the thread", () => { page = "thread"; menu = ""; state.shell = null; follow() }),
-        a.busy && row([works(14)], {width: "fit", label: "Working"}),
+        a.busy && text("Running", {size: 13, color: "blue", width: "fit"}),
         {type: "box", flow: "wrap", gap: 6, width: "fill", children: (all.length ? all : [{name: s.name, label: a.label}]).map(t => chip(called(t), t.name === s.name, () => { if (t.name !== s.name) openShell(t.name) }, "", true))},
         sign("plus", "Another terminal", () => openShell(`term-${free}`))
       ], {gap: 6}),
@@ -1317,6 +1402,7 @@ function calls(got, now) {
 
 function view() {
   if (page === "list" || (!state.on && ["thread", "past", "changes", "terminal"].includes(page))) return listPage();
+  if (big && state.on && (page === "thread" || page === "past")) return beside(picturePage());
   if (page === "new") return beside(newPage());
   if (page === "found") return beside(extra && extra.within && state.on ? withinPage(extra) : foundPage());
   if (page === "terminal" && state.shell && state.on) return beside(terminalPage());

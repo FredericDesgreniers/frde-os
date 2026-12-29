@@ -472,6 +472,10 @@ fn trim(raw: &Value) -> Option<(Value, String)> {
             if !files.is_empty() {
                 v["files"] = json!(files);
             }
+            let pictures = crate::pictures::sent(&raw["attachments"]);
+            if !pictures.is_empty() {
+                v["pictures"] = json!(pictures);
+            }
             Some((v, text(&raw["text"]).into()))
         }
         "assistant_message" => Some((live(json!({"k": "says"})), text(&raw["text"]).into())),

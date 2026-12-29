@@ -134,11 +134,8 @@ const page = {
     wait(500);
   },
   screen: (screen) => postMessage({ screen }),
-  trouble(at, n) {
-    const trouble = text(at, n);
-    if (link) link.stuck = !!trouble;
-    postMessage({ trouble });
-  },
+  trouble: (at, n) => postMessage({ trouble: text(at, n) }),
+  reconnect: () => link?.again(),
   open: (at, n) => postMessage({ open: text(at, n) }),
   connect: () => postMessage({ connect: true }),
   start_over: () => postMessage({ startOver: true }),
@@ -158,7 +155,7 @@ function send(event, body = new Uint8Array()) {
 /** Which requests may go out, and when, was decided before they come here. */
 async function carry({ id, method, url, headers, body, onlyHere }) {
   // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
-  const ours = url.startsWith("/"), credentials = ours ? "same-origin" : "omit";
+  const ours = !url.includes("://"), credentials = ours ? "same-origin" : "omit";
   try {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
@@ -241,21 +238,19 @@ function wait(later = 0) {
  * @param {string} address
  */
 function follow(address) {
-  let socket, heard = 0;
+  let socket;
   const join = () => send({ rejoin: null });
   function connect() {
     const mine = socket = new WebSocket(address);
     // A long note comes in parts. The last one ends with a new line.
     let parts = [];
-    heard = performance.now();
     mine.onopen = () => mine === socket && join();
     mine.onmessage = ({ data }) => {
       if (mine !== socket) return;
       // It came back as another version, and the page has to be from that too.
       if (data === "old") return postMessage({ old: true });
-      heard = performance.now();
       parts.push(data);
-      if (!data.endsWith("\n")) return;
+      if (!data.endsWith("\n")) return send({ coming: null });
       const note = parts.join("");
       parts = [];
       send("note", new TextEncoder().encode(note));
@@ -267,16 +262,14 @@ function follow(address) {
     };
   }
   link = {
-    stuck: false,
     say: (note) => socket.readyState === 1 && socket.send(note),
+    // A connection can be dead without saying so. The program notices, and what was on it is already given up.
+    again() {
+      const old = socket;
+      connect();
+      old.close();
+    },
   };
-  // A connection can be dead without saying so, such as after a phone slept. One that is only slow brings a part now and then.
-  setInterval(() => {
-    if (!link.stuck || socket.readyState > 1 || performance.now() - heard < 10_000) return;
-    const old = socket;
-    connect();
-    old.close();
-  }, 1000);
   connect();
 }
 

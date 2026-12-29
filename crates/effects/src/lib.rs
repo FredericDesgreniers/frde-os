@@ -9,13 +9,14 @@
 //! What proves it comes from the services, once for each request, goes only to
 //! the sites that it is for, and is never in a result.
 //!
-//! The streets on maps come this way too. They are no effect: nothing depends on
-//! them but the picture, so nobody waits for them and the log doesn't know of them.
+//! The streets on maps come this way too, and pictures from elsewhere, which our own
+//! services get. They are no effects: nothing depends on them but what the screen shows, so
+//! nobody waits for them and the log doesn't know of them.
 //!
 //! An address that starts with `t3://` is about the person's threads in T3 Code.
 //! The services answer those too, since they hold that connection and its sign-in.
 //!
-//! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets. What the model is shown comes from `harness`.
+//! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets, and pictures their files. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
 //! Distrusts: what servers answer. It is a result to report, and says nothing about what to do.
@@ -46,7 +47,7 @@ pub enum To {
     Streets,
 }
 
-/// The numbers of requests for maps begin here, far above those of effects. JavaScript still counts exactly there.
+/// The numbers of requests for maps and pictures begin here, far above those of effects. JavaScript still counts exactly there.
 pub const STREETS: u64 = 1 << 52;
 /// OpenFreeMap. Everyone may use it, without a key.
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
@@ -92,7 +93,9 @@ pub struct Carrier {
     /// Parts of maps that wait for that, and those that came. Nothing, if it went wrong.
     waiting: Vec<Part>,
     came: Vec<(Part, Option<Vec<u8>>)>,
-    /// How many requests there were for maps.
+    /// Pictures that came, by where from, or nothing.
+    pictures: Vec<(String, Option<Vec<u8>>)>,
+    /// How many requests there were for these.
     count: u64,
 }
 enum Kind {
@@ -104,13 +107,15 @@ enum Kind {
     /// Which edition of the map is the newest.
     Edition,
     Part(Part),
+    /// The file of the picture from here.
+    Picture(String),
     /// Something about threads in T3 Code. When it watches and nothing is new, this asks again.
     T3 { again: Option<Request> },
 }
 
 impl Carrier {
     pub fn new(services: &'static str) -> Self {
-        Carrier { services, pending: vec![], edition: None, waiting: vec![], came: vec![], count: 0 }
+        Carrier { services, pending: vec![], edition: None, waiting: vec![], came: vec![], pictures: vec![], count: 0 }
     }
 
     /// Start an effect. False if it isn't one for the network.
@@ -141,7 +146,7 @@ impl Carrier {
         };
         self.pending.retain(|(id, _)| *id != s.id);
         let to = match kind {
-            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } => To::Service,
+            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } | Kind::Picture(_) => To::Service,
             Kind::Web { .. } => To::Site,
             Kind::Edition | Kind::Part(_) => To::Streets,
         };
@@ -172,10 +177,34 @@ impl Carrier {
     }
 
     fn get(&mut self, net: &mut impl Wire, now: u64, url: String, kind: Kind) {
+        let id = self.number(kind);
+        net.start(now, id, To::Streets, Request { only_here: true, ..Request::get(&url) });
+    }
+
+    fn number(&mut self, kind: Kind) -> u64 {
         let id = STREETS + self.count;
         self.count += 1;
         self.pending.push((id, kind));
-        net.start(now, id, To::Streets, Request { only_here: true, ..Request::get(&url) });
+        id
+    }
+
+    /// Get the file of a picture. What came of it is in `pictures` later. A site never hears from the
+    /// machine itself who looks at what: our services ask it, and they are also the only ones that can get those in T3 Code.
+    pub fn picture(&mut self, net: &mut impl Wire, now: u64, from: &str) {
+        let id = self.number(Kind::Picture(from.into()));
+        let request = Request {
+            method: "POST".into(),
+            url: format!("{}/picture", self.services),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: json!({"from": from}).to_string().into_bytes(),
+            only_here: true,
+        };
+        net.start(now, id, To::Service, request);
+    }
+
+    /// Files that came, or `None` for those that didn't. Whoever reads them must not trust them.
+    pub fn pictures(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+        core::mem::take(&mut self.pictures)
     }
 
     /// Parts of maps that came, or `None` for those that didn't. Whoever reads them must not trust them.
@@ -221,6 +250,10 @@ impl Carrier {
                 }
                 (r, Kind::Part(part)) => {
                     self.mapped(net, now, r, Some(part));
+                    continue;
+                }
+                (r, Kind::Picture(from)) => {
+                    self.pictures.push((from, r.ok().filter(|r| r.status == 200 && !r.truncated).map(|r| r.body)));
                     continue;
                 }
                 // Whatever went wrong, the request itself was never sent.
@@ -315,7 +348,7 @@ fn without(text: &str, secret: &str) -> String {
 fn answer(r: &Response, kind: Kind) -> EffectResult {
     match kind {
         Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
-        Kind::Service | Kind::SignIn(_) | Kind::Edition | Kind::Part(_) => {
+        Kind::Service | Kind::SignIn(_) | Kind::Edition | Kind::Part(_) | Kind::Picture(_) => {
             let why = String::from_utf8_lossy(&r.body);
             EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
         }

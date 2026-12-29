@@ -751,9 +751,13 @@ impl Shell {
                 self.agent.set_open(false);
             }
             Key::Esc => {
-                self.agent.hush();
+                // What is typed in an input goes with its page, so the first one only leaves the input.
+                let typing = self.keys.page().is_some() && !self.on_button();
                 self.keys = Keys::Prompt;
-                self.notice = None;
+                let told = self.agent.hush() | self.notice.take().is_some();
+                if !typing && !told && self.page != Page::Home {
+                    return self.go(Page::Home);
+                }
             }
             Key::Tab | Key::BackTab => {
                 // First the page, then what is at the top, then the agent's buttons, and then the prompt again.
@@ -1306,6 +1310,10 @@ impl Shell {
     fn touch(&mut self, touch: Touch, state: &State) -> Option<Intent> {
         match touch {
             Touch::Page(page) => return self.go(page),
+            Touch::App(name) => {
+                self.agent.hush();
+                return self.go(Page::View(name));
+            }
             Touch::Undo(turn) => {
                 self.agent.hush();
                 return Some(Intent::User(Command::Undo { turn: Some(turn) }));
@@ -1670,7 +1678,7 @@ impl Shell {
             if !stays {
                 self.scroll.aim(end);
             }
-        } else if self.scene_page == self.page && matches!(self.page, Page::View(_)) && *old != self.tree {
+        } else if self.scene_page == self.page && matches!(self.page, Page::View(_)) && (*old != self.tree || self.scene.pictures_turned_out(before)) {
             self.hold_still(before);
         }
         // It comes a moment after the rest of its page.

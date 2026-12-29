@@ -1,4 +1,5 @@
 use crate::maps::Maps;
+use fos_picture::{Album, Picture};
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +126,7 @@ pub struct Fonts {
     warmed: usize,
     /// What maps are drawn from. Only gone while that happens.
     pub(crate) maps: Option<Box<Maps>>,
+    pictures: Album,
 }
 
 /// From a space to `~`, and none at all.
@@ -166,12 +168,18 @@ impl Fonts {
             icons: BTreeMap::new(),
             warmed: 0,
             maps: None,
+            pictures: Album::default(),
         }
     }
 
     /// What maps are drawn from, which is there from the first one on.
     pub fn maps(&mut self) -> &mut Maps {
         self.maps.get_or_insert_default()
+    }
+
+    /// The pictures from elsewhere that pages show.
+    pub fn pictures(&mut self) -> &mut Album {
+        &mut self.pictures
     }
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.
@@ -380,6 +388,24 @@ impl<'a> Canvas<'a> {
         let row = self.row(x, y, from.len() as i32);
         let skip = (clip.x - x).max(0) as usize;
         row.copy_from_slice(&from[skip.min(from.len())..][..row.len()]);
+    }
+
+    /// A picture in this place, in pixels. One that is smaller than that covers it with larger dots.
+    pub(crate) fn picture(&mut self, at: Rect, p: &Picture) {
+        let seen = self.clip.intersect(&at);
+        let same = (p.w, p.h) == (at.w, at.h);
+        for y in seen.y..seen.y + seen.h {
+            let from = (y - at.y) as i64 * p.h as i64 / at.h as i64 * p.w as i64;
+            let row = &p.px[from as usize..][..p.w as usize];
+            if same && p.solid {
+                self.copy(at.x, y, row);
+                continue;
+            }
+            for x in seen.x..seen.x + seen.w {
+                let dot = row[((x - at.x) as i64 * p.w as i64 / at.w as i64) as usize];
+                self.blend(x, y, dot & 0xff_ffff, (255 - (dot >> 24)) * 256 / 255);
+            }
+        }
     }
 
     /// The pixels in this part of the picture, for `put` and `fade`.

@@ -57,6 +57,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
                 Node::Frame(f) if !f.action.is_null() => vec![&f.label],
                 // What is far off its edge isn't on it.
                 Node::Map(_) => vec![],
+                Node::Picture(p) => vec![p.called()],
                 Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
                 Node::Card { title, .. } => vec![title],
                 Node::Stat { label, value, detail, .. } => vec![label, value, detail],
@@ -582,7 +583,7 @@ fn little_is_drawn_again() {
     };
     let pill = |r: fos_ui::Rect| r.w <= 440 && r.h <= 54 && r.y > H - 80;
     // Nothing is new, except the light on the ring.
-    d.key(Key::Esc);
+    d.focus_prompt();
     let r = settle(&mut d);
     assert!(pill(r), "{r:?}");
     d.key(Key::Char('a'));
@@ -602,7 +603,7 @@ fn little_is_drawn_again() {
 #[test]
 fn the_f_opens_into_a_ring() {
     let mut d = Desk::new("Walk", WALKER);
-    d.key(Key::Esc);
+    d.focus_prompt();
     d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
     // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
     let look = |d: &mut Desk| {
@@ -662,7 +663,7 @@ fn the_caret_blinks() {
     let in_turns = |seen: &[(fos_ui::Rect, bool)]| seen.len() == 18 && seen.iter().enumerate().all(|(i, s)| s.1 == (i % 2 == 1));
 
     // The prompt, with and without text in it.
-    d.key(Key::Esc);
+    d.focus_prompt();
     for _ in 0..2 {
         let (_, seen) = watch(&mut d);
         assert!(in_turns(&seen), "{seen:?}");
@@ -685,6 +686,8 @@ fn the_caret_blinks() {
     d.key(Key::Tab);
     assert!(watch(&mut d).1.is_empty());
     d.key(Key::Tab);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.here && r.role == Role::Input), "the input doesn't have the focus");
     d.key(Key::Char('b'));
     let (_, seen) = watch(&mut d);
     assert!(in_turns(&seen), "{seen:?}");
@@ -772,8 +775,17 @@ impl Desk {
         }
         panic!("nothing does {action}");
     }
+    /// To the prompt, on the same page and with nothing in front of it.
+    fn focus_prompt(&mut self) {
+        let was = self.shell.depth();
+        self.key(Key::Agent);
+        // It was there already, so that opened the conversation.
+        if self.shell.depth() > was {
+            self.key(Key::Agent);
+        }
+    }
     fn typed(&mut self, line: &str) {
-        self.key(Key::Esc);
+        self.focus_prompt();
         line.chars().for_each(|c| self.key(Key::Char(c)));
         self.key(Key::Enter);
     }
@@ -904,7 +916,7 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
     d.shell.drag(x + 900, y);
     assert_eq!(red(&mut d), all);
     // The keyboard brings what it goes to into sight.
-    d.key(Key::Esc);
+    d.focus_prompt();
     (0..20).for_each(|_| d.key(Key::Tab));
     d.draw();
     let press = d.shell.key(Key::Enter, d.rt.state());
@@ -984,7 +996,7 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d), (all, Some(below)));
 
     // The keyboard brings what is further down into sight.
-    d.key(Key::Esc);
+    d.focus_prompt();
     (0..10).for_each(|_| d.key(Key::Tab));
     assert_eq!(seen(&mut d).0, 0);
     d.key(Key::Enter);
@@ -1553,7 +1565,7 @@ fn the_sun_turns_into_the_moon() {
     let up = d.shell.up(30, 20, d.rt.state());
     assert_eq!(up, Some(Intent::User(Command::ThemeSet { name: "dark".into() })));
     // The keys get there too, and who sees no icons hears what it does.
-    d.key(Key::Esc);
+    d.focus_prompt();
     while !d.shell.read().iter().any(|r| r.here && r.text == "Use the dark theme") {
         d.key(Key::Tab);
         d.draw();
@@ -1573,7 +1585,7 @@ fn the_sun_turns_into_the_moon() {
 fn keys_go_where_expected() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Char('a'));
-    d.key(Key::Esc);
+    d.focus_prompt();
     "/theme light".chars().for_each(|c| d.key(Key::Char(c)));
     let typed = d.shell.key(Key::Enter, d.rt.state());
     assert_eq!(typed, Some(Intent::User(Command::ThemeSet { name: "light".into() })));
@@ -1692,7 +1704,7 @@ fn going_back_in_time() {
     let events = d.rt.state().events;
     d.key(Key::Right);
     d.press(r#""see":"now""#);
-    d.key(Key::Esc);
+    d.focus_prompt();
     // What was pressed is lit for a moment. Then the caret is in sight again.
     while d.shell.glide(100) {}
     d.key(Key::Edit(Edit::Move(To::End)));
@@ -2272,7 +2284,7 @@ fn asking_closes_the_conversation() {
         d.key(Key::Edit(Edit::Move(To::End)));
         d.draw()
     };
-    d.key(Key::Esc);
+    d.focus_prompt();
     let closed = look(&mut d);
     d.key(Key::Agent);
     let open = look(&mut d);
@@ -2286,7 +2298,7 @@ fn asking_closes_the_conversation() {
         typed.chars().for_each(|c| d.key(Key::Char(c)));
         d.key(Key::Enter);
         assert_eq!(d.rt.state().budget, millionths, "{typed}");
-        d.key(Key::Esc);
+        d.focus_prompt();
     }
 }
 
@@ -2301,7 +2313,7 @@ fn typing_is_like_anywhere_else() {
         Some(Intent::User(Command::Prompt { text })) => text,
         other => panic!("{other:?}"),
     };
-    d.key(Key::Esc);
+    d.focus_prompt();
 
     word(&mut d, "buy some lémons");
     edit(&mut d, &[Edit::Erase(To::WordLeft)]);
@@ -2379,7 +2391,7 @@ fn typing_is_like_anywhere_else() {
     assert_eq!(action["body"], "oh, hello me");
 
     // However long it is, the caret can be seen and everything keeps to its limit.
-    d.key(Key::Esc);
+    d.focus_prompt();
     "wide words ".repeat(400).chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
     let end = d.draw();
     edit(&mut d, &[Edit::Move(To::Start)]);
@@ -2565,7 +2577,7 @@ fn a_file_mends_an_app() {
     // What the first button in it asks for.
     let asks = |d: &mut Desk| {
         d.draw();
-        d.key(Key::Esc);
+        d.focus_prompt();
         (0..20).find_map(|_| {
             d.key(Key::Tab);
             d.shell.focused().map(|a| a.to_string()).filter(|a| a.contains("prompt"))
@@ -2649,7 +2661,7 @@ fn a_request_is_undone_with_a_press() {
                 found += matches!(d.shell.click(x, y, d.rt.state()), Some(Intent::User(Command::Undo { .. }))) as usize;
             }
         }
-        d.key(Key::Esc);
+        d.focus_prompt();
         found
     };
     assert_eq!(offered(&mut d), 0);
@@ -2903,16 +2915,68 @@ fn the_way_back_is_at_the_top() {
     d.shell.click(40, 24, d.rt.state());
     let home = d.draw();
     assert!(home != files);
-    // From Home there is nowhere to go, and Esc never leaves a page.
+    // From Home there is nowhere to go.
     d.shell.click(40, 24, d.rt.state());
+    d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 0);
+}
+
+/// Esc goes Home from anywhere, once nothing lies on top and nobody types on the page.
+#[test]
+fn esc_goes_home() {
+    let mut d = Desk::new("Walk", WALKER);
+    // From a game that has the keys, which doesn't get this one. What is open is the system's to know.
+    assert_eq!(d.shell.depth(), 1);
+    d.key(Key::Esc);
+    d.pass(20);
+    assert_eq!((d.shell.depth(), d.rt.state().open_on(0)), (0, None));
+    // From the system's own pages, and from a file at once.
+    d.typed("/write a x");
+    d.pass(20);
+    for n in 2..=4 {
+        d.key(Key::F(n));
+        assert_eq!(d.shell.depth(), 1);
+        d.key(Key::Esc);
+        assert_eq!(d.shell.depth(), 0, "F{n}");
+    }
+    d.typed("/show a");
+    assert_eq!(d.shell.depth(), 2);
+    d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 0);
+    // First the conversation closes, and then what the system says goes.
     d.key(Key::F(2));
-    while d.shell.glide(100) {}
-    d.key(Key::Edit(Edit::Move(To::End)));
-    let files = d.draw();
+    d.key(Key::Agent);
     d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 1, "it left the page behind the conversation");
+    d.shell.notify("Look out".into());
     d.key(Key::Esc);
-    d.key(Key::Edit(Edit::Move(To::End)));
-    assert!(d.draw() == files);
+    d.draw();
+    assert!(d.shell.depth() == 1 && !d.shell.read().iter().any(|r| r.text == "Look out"));
+    // What is half typed in the pill comes along.
+    d.key(Key::Char('h'));
+    d.key(Key::Esc);
+    d.draw();
+    assert_eq!(d.shell.depth(), 0);
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text.ends_with(": h")), "{:?}", d.shell.read());
+}
+
+/// The first Esc only leaves an input, as what is typed there goes with its page.
+#[test]
+fn esc_leaves_an_input_first() {
+    let mut d = Desk::new("Note", "let state = {}; function view() { return [{type: 'input', name: 'note'}] }");
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Char('h'));
+    let typed = |d: &mut Desk| {
+        d.draw();
+        d.shell.read().into_iter().find(|r| r.role == Role::Input).map(|r| r.text)
+    };
+    let was = typed(&mut d);
+    d.key(Key::Esc);
+    assert_eq!((d.shell.depth(), typed(&mut d)), (1, was));
+    d.key(Key::Esc);
+    d.pass(20);
+    assert_eq!((d.shell.depth(), d.rt.state().open_on(0)), (0, None));
 }
 
 /// Where this is on the screen, once everything stands still.
@@ -3246,7 +3310,7 @@ fn the_agents_buttons_are_who_they_are() {
             while d.shell.glide(100) {}
         }
         assert_eq!(d.shell.read().iter().any(|r| r.text == then), stays, "{then}");
-        d.key(Key::Esc);
+        d.shell.quiet();
     }
 }
 
@@ -3651,7 +3715,7 @@ fn the_screen_can_be_heard() {
     // What has changed since isn't what someone meant, and nor is what they came from.
     assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
     assert!(!heard(&mut d).iter().any(|r| r.here));
-    d.key(Key::Esc);
+    d.focus_prompt();
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
     for _ in 0..6 {
@@ -3659,7 +3723,7 @@ fn the_screen_can_be_heard() {
         reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
     }
     assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Open the conversation"]);
-    d.key(Key::Esc);
+    d.focus_prompt();
     (0..3).for_each(|_| d.key(Key::Tab));
     d.key(Key::Enter);
     has(&heard(&mut d), Role::Heading, "Home");
@@ -4121,6 +4185,89 @@ fn a_swiped_answer_stays_away() {
     }
 }
 
+/// However much apps have to say, the conversation keeps only the latest of each, and the
+/// person's own words stay. A press on it leads to the app, from the bubble too.
+#[test]
+fn news_of_apps_is_one_line_each() {
+    const BUSY: &str = "let state = {}; function view() { return [{type: 'text', text: 'All of it'}] }";
+    let mut d = Desk::new("Busy", BUSY);
+    let tell = |d: &mut Desk, c: Command| assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    tell(&mut d, Command::Tour { on: false });
+    tell(&mut d, Command::ViewSave { name: "Calm".into(), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None });
+    let says = |d: &mut Desk, app: &str, text: &str| {
+        let action = fos_json::json!({"do": "notice", "text": text});
+        d.rt.submit_raw(0, d.now, app, &action).unwrap();
+        d.now += 10;
+    };
+    let open = |d: &Desk| d.rt.state().open_on(0).map(String::from);
+    let lines = |d: &Desk| d.rt.state().chat.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+    says(&mut d, "Calm", "Rain at five.");
+    tell(&mut d, Command::Prompt { text: "remember me".into() });
+    // More than the conversation has room for.
+    (0..150).for_each(|n| says(&mut d, "Busy", &format!("Number {n} is done.")));
+    assert_eq!(lines(&d), ["Calm: Rain at five.", "remember me", "Busy: Number 149 is done."]);
+    let shown = model_request(d.rt.state(), &[], 1, None, fos_json::Value::Null)["chat"].to_string();
+    assert!(shown.contains("remember me") && shown.contains("149 earlier from this app"), "{shown}");
+    let mut d = d.restart();
+    assert_eq!(lines(&d).len(), 3);
+
+    // The bubble leads to it.
+    let settle = |d: &mut Desk| (0..4).for_each(|_| {
+        d.draw();
+        (0..40).for_each(|_| { d.shell.glide(16); });
+    });
+    tell(&mut d, Command::ViewClose { screen: None });
+    says(&mut d, "Busy", "One more.");
+    settle(&mut d);
+    let at = d.shell.read().into_iter().find(|r| r.text.contains("One more.")).expect("it's said").rect;
+    assert_eq!(open(&d), None);
+    let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
+    d.carry_out(go);
+    assert_eq!(open(&d).as_deref(), Some("Busy"));
+
+    // So does its line in the conversation, by hand and by keyboard.
+    d.key(Key::Agent);
+    settle(&mut d);
+    let at = d.shell.read().into_iter().find(|r| r.text == "Calm: Rain at five.").expect("it's there").rect;
+    let go = d.shell.click(at.x + 2, at.y + 2, d.rt.state());
+    d.carry_out(go);
+    assert_eq!(open(&d).as_deref(), Some("Calm"));
+    d.key(Key::Agent);
+    settle(&mut d);
+    let there = (0..40).any(|_| {
+        d.key(Key::Tab);
+        d.shell.read().iter().any(|r| r.here && r.text == "Open Busy")
+    });
+    assert!(there, "the keyboard can't get there");
+    d.key(Key::Enter);
+    assert_eq!(open(&d).as_deref(), Some("Busy"));
+
+    // An older version kept all of it. The next news tidies that up.
+    let mut old = fos_json::to_value(d.rt.state());
+    let line = |n: u64| fos_json::json!({"at": n, "from": "system", "text": format!("Busy: {n}"), "turn": null});
+    old["chat"] = fos_json::Value::Array((0..20).map(line).collect());
+    let mut s: State = fos_json::from_value(old).unwrap();
+    assert_eq!(s.chat.len(), 20);
+    s.apply(&Event { at: s.now, by: Actor::View { name: "Busy".into() }, cause: None, asker: None, screen: 0, body: Body::Noticed { text: "new".into() } });
+    assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier)).collect::<Vec<_>>(), [("Busy: new", 20)]);
+
+    // Without the app, its news leads nowhere, and what was said before isn't said again.
+    let hush = |d: &mut Desk| {
+        d.shell.glide(60_000);
+        settle(d);
+    };
+    hush(&mut d);
+    let before = lines(&d);
+    tell(&mut d, Command::ViewDelete { name: "Busy".into() });
+    settle(&mut d);
+    assert_eq!(lines(&d), before);
+    assert!(!d.shell.read().iter().any(|r| r.role == Role::Said), "{:?}", d.shell.read());
+    d.key(Key::Agent);
+    settle(&mut d);
+    let words: Vec<String> = d.shell.read().into_iter().map(|r| r.text).collect();
+    assert!(words.contains(&"Open Calm".into()) && !words.contains(&"Open Busy".into()), "{words:?}");
+}
+
 /// A finished text has no word alone on its last line, and lines of a title are about as long as
 /// each other. It takes no more lines than it has to, and nothing of it is lost.
 #[test]
@@ -4532,7 +4679,7 @@ fn history_is_walked_with_the_keyboard() {
         }
         panic!("no {wanted}");
     };
-    d.key(Key::Esc);
+    d.focus_prompt();
     press(&mut d, "Earlier");
     assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text.starts_with("How it was on")));
     press(&mut d, "Back to now");
@@ -5253,7 +5400,7 @@ fn the_foot_of_a_page_stays() {
     assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
     // The end of the page can come out from under words that stay.
     d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
-    d.key(Key::Esc);
+    d.focus_prompt();
     d.key(Key::Char('x'));
     assert_eq!(find(&mut d, 0x0000ff), foot);
     d.shell.wheel(-1, -1, 0, 99999);
@@ -5485,8 +5632,139 @@ fn a_message_can_have_lines() {
     d.key(Key::Enter);
     assert_eq!(d.data("Post")["got"], fos_json::json!([format!("one\n{}", "x".repeat(5000))]));
     // In the prompt, a line that was pasted sends nothing.
-    d.key(Key::Esc);
+    d.focus_prompt();
     for k in [Key::Char('/'), Key::Char('a'), line, Key::Char('b')] {
         assert!(d.shell.key(k, d.rt.state()).is_none());
     }
+}
+
+fn picture(more: fos_json::Value) -> Result<Node, String> {
+    let mut p = json!({"type": "picture", "src": "https://a.test/x.png"});
+    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let n: Node = fos_json::from_value(p).map_err(|e| e.to_string())?;
+    n.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
+    Ok(n)
+}
+/// Red on the left, and nothing on the right.
+fn half(w: usize, h: usize) -> Vec<u8> {
+    let row: Vec<u8> = std::iter::once(0).chain((0..w).flat_map(|x| [0xff, 0, 0, if x < w / 2 { 255 } else { 0 }])).collect();
+    fos_sim::photo::png(w as i32, h as i32, (8, 6, false), &row.repeat(h))
+}
+
+/// It has its place before it comes, says what it is until then, and is as large as it is or as fits.
+#[test]
+fn a_picture_on_a_page() {
+    for bad in [json!({"src": "http://a.test/x"}), json!({"src": ""}), json!({"src": "https://"}), json!({"src": "file:///x"}), json!({"src": "https://a.test/a b"}), json!({"src": "https://a.test/é"}), json!({"src": format!("https://a.test/{}", "x".repeat(2000))}), json!({"action": {"do": "view.close"}})] {
+        assert!(picture(bad.clone()).is_err(), "{bad}");
+    }
+    let state = State::default();
+    let mut fonts = Fonts::new();
+    let see = |node: &Node, fonts: &mut Fonts, scale: i32| {
+        let scene = layout(node, 400, fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+        let mut px = vec![0u32; (400 * 300 * scale * scale) as usize];
+        scene.draw(&mut Canvas::sharp(&mut px, 400, 300, (400 * scale) as usize, scale), fonts, Rect::new(0, 0, 400, 300), 0);
+        (scene, px)
+    };
+    let cat = picture(json!({"label": "A cat", "height": 100, "action": {"do": "view.close"}})).unwrap();
+    let (scene, waits) = see(&cat, &mut fonts, 1);
+    let place = scene.pictures()[0].1;
+    assert_eq!(place.h, 100);
+    assert!(scene.says.iter().any(|s| s.text == "A cat") && scene.hits.len() == 1);
+    assert!(waits.iter().any(|p| *p != 0), "something stands in its place");
+    assert_eq!(fonts.pictures().wanted().as_deref(), Some("https://a.test/x.png"));
+    assert_eq!(fonts.pictures().wanted(), None);
+
+    fonts.pictures().put("https://a.test/x.png", None);
+    assert!(fonts.pictures().is_news());
+    let (scene, missing) = see(&cat, &mut fonts, 1);
+    assert_eq!(scene.pictures()[0].1, place, "nothing jumps");
+    assert!(missing != waits, "it says that it isn't there");
+    fonts.pictures().pass(100_000);
+    see(&cat, &mut fonts, 1);
+    assert!(fonts.pictures().wanted().is_some(), "it tries again");
+    fonts.pictures().put("https://a.test/x.png", Some(&half(60, 40)));
+
+    for scale in [1, 2] {
+        let (scene, px) = see(&cat, &mut fonts, scale);
+        let r = scene.pictures()[0].1;
+        assert_eq!((r.w, r.h), (60, 40), "never larger than it is");
+        assert_eq!(scene.height, 40, "nor is its place");
+        let at = |x: i32, y: i32| px[(((r.y + y) * 400 * scale + r.x + x) * scale) as usize];
+        assert_eq!((at(20, 20), at(45, 20), at(0, 0)), (0xff0000, 0, 0), "the half that isn't there shows what is behind, and its corners are round");
+    }
+    // A narrow place makes it smaller, in its shape, and a sharp screen asks for a sharper one only if there is one.
+    let (scene, _) = see(&fos_json::from_value(json!({"type": "column", "children": [{"type": "picture", "src": "https://a.test/x.png", "width": 30}]})).unwrap(), &mut fonts, 2);
+    let r = scene.pictures()[0].1;
+    assert_eq!((r.w, r.h), (30, 20));
+    assert_eq!(fonts.pictures().wanted(), None);
+    let far = json!({"type": "column", "children": [{"type": "box", "height": 700}, {"type": "picture", "src": "https://a.test/far.png"}]});
+    see(&fos_json::from_value(far).unwrap(), &mut fonts, 1);
+    assert_eq!(fonts.pictures().wanted(), None, "nobody gets what is far away");
+}
+
+/// A file from elsewhere can have anything in it. It stays in its place on the page.
+#[test]
+fn hostile_pictures() {
+    let files: [&[u8]; 8] = [
+        include_bytes!("../../picture/tests/files/rgb8.png"), include_bytes!("../../picture/tests/files/rgb-clear.png"), include_bytes!("../../picture/tests/files/list4-woven.png"), include_bytes!("../../picture/tests/files/graya16.png"),
+        include_bytes!("../../picture/tests/files/photo.jpg"), include_bytes!("../../picture/tests/files/photo-steps.jpg"), include_bytes!("../../picture/tests/files/held6.jpg"), include_bytes!("../../picture/tests/files/woven.gif"),
+    ];
+    let (state, mut fonts, mut rng, mut came) = (State::default(), Fonts::new(), Rng::new(5), 0);
+    let area = Rect::new(20, 30, 260, 200);
+    for round in 0..1500 {
+        let src = format!("https://a.test/{round}");
+        let size = |rng: &mut Rng| rng.pick(&[json!(null), json!(1), json!(90), json!(3000), json!("fill"), json!("50%")]).clone();
+        let mut p = json!({"type": "picture", "src": src, "label": "x"});
+        for side in ["width", "height"] {
+            let v = size(&mut rng);
+            if !v.is_null() {
+                p[side] = v;
+            }
+        }
+        let node: Node = fos_json::from_value(json!({"type": "column", "children": [p, {"type": "text", "text": "after"}]})).unwrap();
+        for _ in 0..3 {
+            let scale = 1 + rng.below(2) as i32;
+            let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+            assert!(scene.pictures().iter().all(|(_, r)| r.x >= 0 && r.w >= 1 && r.x + r.w <= area.w));
+            let mut px = vec![0xdead_beefu32; (300 * 260 * scale * scale) as usize];
+            scene.draw(&mut Canvas::sharp(&mut px, 300, 260, (300 * scale) as usize, scale), &mut fonts, area, rng.below(200) as i32);
+            for (i, p) in px.iter().enumerate() {
+                assert!(area.contains(i as i32 % (300 * scale) / scale, i as i32 / (300 * scale) / scale) || *p == 0xdead_beef, "round {round}: drew outside");
+            }
+            while let Some(from) = fonts.pictures().wanted() {
+                let mut file = rng.pick(&files).to_vec();
+                for _ in 0..rng.below(5) {
+                    let at = rng.below(file.len() as u64) as usize;
+                    file[at] = rng.next() as u8;
+                }
+                if rng.below(4) == 0 {
+                    file.truncate(rng.below(file.len() as u64) as usize);
+                }
+                fonts.pictures().put(&from, (rng.below(9) > 0).then_some(&file));
+                came += i32::from(fonts.pictures().size(&from).is_some());
+            }
+            fonts.pictures().pass(rng.below(3000));
+        }
+    }
+    assert!(came > 500, "only {came} were read");
+}
+
+/// Whoever reads further up stays where they are when a picture above them turns out to be lower than its place.
+#[test]
+fn a_page_holds_still_when_a_picture_comes() {
+    let words: Vec<_> = (0..60).map(|n| json!({"type": "text", "text": format!("Line {n}")})).collect();
+    let code = format!("function view() {{ return [{{type: 'picture', src: 'https://a.test/x.png', label: 'x'}}, ...{}] }}", fos_json::Value::from(words));
+    let mut d = Desk::new("Album", &code);
+    d.draw();
+    d.shell.wheel(400, 400, 0, 300);
+    while d.shell.glide(20) {}
+    d.draw();
+    let line = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "Line 20").unwrap().rect.y;
+    let before = line(&d);
+    let from = d.fonts.pictures().wanted().unwrap();
+    d.fonts.pictures().put(&from, Some(&half(60, 40)));
+    d.draw();
+    while d.shell.glide(20) {}
+    d.draw();
+    assert_eq!(line(&d), before);
 }

@@ -43,35 +43,61 @@ pub fn snap(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32,
 }
 
 impl Photo {
-    /// As a PNG file, which isn't made smaller.
+    /// As a PNG file.
     pub fn png(&self) -> Vec<u8> {
         let mut raw = vec![];
         for row in self.pixels.chunks(self.width as usize) {
             raw.push(0);
             row.iter().for_each(|p| raw.extend(&p.to_be_bytes()[1..]));
         }
-        let mut data = vec![0x78, 1];
-        let mut parts = raw.chunks(65535).peekable();
-        while let Some(p) = parts.next() {
-            data.push(parts.peek().is_none() as u8);
-            data.extend((p.len() as u16).to_le_bytes());
-            data.extend((!(p.len() as u16)).to_le_bytes());
-            data.extend(p);
-        }
-        let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), v| ((a + *v as u32) % 65521, (b + a + *v as u32) % 65521));
-        data.extend((b << 16 | a).to_be_bytes());
-        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut part = |kind: &[u8], body: &[u8]| {
-            let all: Vec<u8> = [kind, body].concat();
-            let crc = all.iter().fold(!0u32, |c, v| (0..8).fold(c ^ *v as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
-            out.extend((body.len() as u32).to_be_bytes());
-            out.extend(all);
-            out.extend((!crc).to_be_bytes());
-        };
-        let size = [self.width.to_be_bytes(), self.height.to_be_bytes()].concat();
-        part(b"IHDR", &[&size[..], &[8, 2, 0, 0, 0]].concat());
-        part(b"IDAT", &data);
-        part(b"IEND", &[]);
-        out
+        png(self.width, self.height, (8, 2, false), &raw)
     }
+}
+
+/// Very many zeros in very few bytes, as a PNG has them: each 13 bits repeat the byte before 258 times.
+pub fn zeros(many: usize) -> Vec<u8> {
+    let (mut out, mut n) = (vec![0x78, 1], 0);
+    let mut bit = |b: bool| {
+        if n % 8 == 0 {
+            out.push(0);
+        }
+        *out.last_mut().unwrap() |= (b as u8) << (n % 8);
+        n += 1;
+    };
+    "110".chars().chain("00110000".chars()).for_each(|c| bit(c == '1'));
+    (0..many / 258).for_each(|_| "1100010100000".chars().for_each(|c| bit(c == '1')));
+    out
+}
+
+/// A PNG file with these rows, which aren't made smaller: how many bits for each colour, which sort of
+/// colour, and whether it comes in seven passes.
+pub fn png(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), raw: &[u8]) -> Vec<u8> {
+    let mut data = vec![0x78, 1];
+    let mut parts = raw.chunks(65535).peekable();
+    while let Some(p) = parts.next() {
+        data.push(parts.peek().is_none() as u8);
+        data.extend((p.len() as u16).to_le_bytes());
+        data.extend((!(p.len() as u16)).to_le_bytes());
+        data.extend(p);
+    }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), v| ((a + *v as u32) % 65521, (b + a + *v as u32) % 65521));
+    data.extend((b << 16 | a).to_be_bytes());
+    packed(width, height, (bits, color, woven), &data)
+}
+
+/// The same with rows that were made smaller already.
+pub fn packed(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), data: &[u8]) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut part = |kind: &[u8], body: &[u8]| {
+        let all: Vec<u8> = [kind, body].concat();
+        let crc = all.iter().fold(!0u32, |c, v| (0..8).fold(c ^ *v as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(all);
+        out.extend((!crc).to_be_bytes());
+    };
+    let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    part(b"IHDR", &[&size[..], &[bits, color, 0, 0, woven as u8]].concat());
+    part(b"IDAT", data);
+    part(b"IEND", &[]);
+    out
 }

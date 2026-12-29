@@ -167,6 +167,11 @@ impl Viewer {
                     let _ = (&s).write_all(&web::text("old"));
                 }
             }
+            // Only for whoever has the key, as everything here. The browser takes it for bytes and never for a page.
+            ("/picture", None) => {
+                let (status, file) = crate::pictures::answer(&self.t3, &r.body);
+                web::answer_with(&s, status, "application/octet-stream", "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff", &file);
+            }
             ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_pairing(SCREEN).as_bytes()),
             ("/pairing", Some(key)) => {
                 let _ = s.set_read_timeout(None);

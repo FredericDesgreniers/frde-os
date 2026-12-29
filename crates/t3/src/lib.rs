@@ -20,6 +20,7 @@ extern crate alloc;
 
 mod ask;
 mod files;
+mod pictures;
 mod rows;
 mod shells;
 mod talk;
@@ -28,6 +29,7 @@ mod vt;
 
 pub use ask::Ask;
 pub use files::{Upload, MAX_FILE};
+pub use pictures::Shown;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -150,6 +152,8 @@ enum Reading {
     Folders,
     /// Where this file can go.
     Upload { file: String },
+    /// Where a picture is.
+    Picture,
 }
 
 enum Ticket {
