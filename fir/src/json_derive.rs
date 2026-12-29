@@ -209,7 +209,7 @@ fn generics(t: &mut Tokens) -> Generics {
         let one = ty(&mut inside);
         let one = one.split(" = ").next().unwrap_or("").trim();
         let name = one.trim_start_matches("const ").split(':').next().unwrap_or("").trim();
-        if first != "'" && first != "const" {
+        if !first.starts_with('\'') && first != "const" {
             out.types.push(name.into());
         }
         write!(out.all, "{one},").unwrap();

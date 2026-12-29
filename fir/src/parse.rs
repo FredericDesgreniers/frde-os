@@ -248,7 +248,8 @@ impl Parser {
             }
             return Ok(c.values.contains(&(t.sym, v)));
         }
-        Ok(c.flags.contains(&t.sym) || t.sym == kw::true_)
+        // Only the crate that is tested has its tests in it.
+        Ok(c.flags.contains(&t.sym) || t.sym == kw::true_ || t.sym.str() == "test" && FEATURES.get().contains(&t.sym))
     }
 
     // ---- Items ----

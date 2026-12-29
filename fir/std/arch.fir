@@ -33,6 +33,10 @@ extern "fir" {
     fn x86_rdrand(out: *mut u64) -> bool;
     /// Runs the function on another stack, and never comes back from it.
     pub fn x86_enter(stack: u64, f: extern "C" fn(u64) -> !, arg: u64) -> !;
+    /// The word at the start of what belongs to this thread.
+    pub fn x86_fs() -> u64;
+    /// The system call that makes a thread, which takes what it calls, and with what, from its own stack.
+    pub fn x86_clone(n: u64, flags: u64, stack: u64, parent: *mut u32, child: *mut u32, own: u64) -> i64;
     pub fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64;
 }
 #[inline] pub fn pause() { unsafe { x86_pause() } }

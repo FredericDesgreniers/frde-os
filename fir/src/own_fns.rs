@@ -277,6 +277,19 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             all.extend_from_slice(vals);
             b.call_inst(i, &all, ret, None)
         }
+        "the_tests" => {
+            let all = crate::whole::tests();
+            let mut blob = Blob { bytes: vec![0; all.len() * 32], links: vec![], align: 8 };
+            for (i, (f, fails)) in all.iter().enumerate() {
+                let (at, name) = (i * 32, format!("{}::{}", module(func(*f).module).name, func(*f).name.sym));
+                blob.links.push((at as u32, text(name.as_bytes()), 0));
+                blob.bytes[at + 8..at + 16].copy_from_slice(&(name.len() as u64).to_le_bytes());
+                blob.links.push((at as u32 + 16, code(Inst::Fn(*f, &[])), 0));
+                blob.bytes[at + 24] = *fails as u8;
+            }
+            let n = b.f.int(T::I64, all.len() as i64);
+            Vl::Two(b.global(data(blob)), n)
+        }
         "the_panic" => {
             let f = panic_fn();
             b.call_inst(Inst::Fn(f, &[]), vals, Ty::never(), None)
@@ -318,6 +331,8 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         }
         "x86_rep_movs" => special(b, X86::RepMovs, (0..3).map(one).collect(), T::No),
         "x86_rep_stos" => special(b, X86::RepStos, (0..3).map(one).collect(), T::No),
+        "x86_fs" => special(b, X86::Fs, vec![], T::I64),
+        "x86_clone" => special(b, X86::Clone, (0..6).map(one).collect(), T::I64),
         "x86_syscall" => special(b, X86::Syscall, (0..7).map(one).collect(), T::I64),
         _ => {
             let _ = tys;

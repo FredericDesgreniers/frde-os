@@ -240,7 +240,7 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
 
 static mut ARGS: *const usize = 0 as *const usize;
 #[lang = "begin"]
-unsafe fn begin(stack: *const usize) { ARGS = stack; }
+unsafe fn begin(stack: *const usize) { ARGS = stack; crate::thread::first(); }
 #[lang = "end"]
 fn end() -> ! { exit(0) }
 /// What the program was started with, from its own name on.
@@ -252,4 +252,44 @@ pub fn arg(n: usize) -> Option<&static str> {
         while *p.add(len) != 0 { len += 1; }
         crate::str::from_utf8(crate::slice::from_raw_parts(p, len)).ok()
     }
+}
+
+// ---- Tests ----
+
+#[repr(C)]
+pub struct Test { name: &static str, f: fn(), fails: bool }
+extern "fir" { fn the_tests() -> &static [Test]; }
+/// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
+/// With words after the name of the program, only those that have one of them in their name.
+#[lang = "run_tests"]
+fn run_tests() {
+    let all = unsafe { the_tests() };
+    let mut names = crate::vec::Vec::new();
+    let mut n = 1;
+    let mut together = 16;
+    while let Some(a) = arg(n) { if a == "--one" { together = 1; } else { names.push(a); } n += 1; }
+    let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
+    let (mut good, mut bad) = (0, 0);
+    let mut rest = all.iter().filter(|t| names.is_empty() || names.iter().any(|n| t.name.contains(n)));
+    loop {
+        if running.len() < together {
+            if let Some(t) = rest.next() {
+                let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
+                if p == 0 { unsafe { x86_syscall(37, 300, 0, 0, 0, 0, 0); } (t.f)(); exit(0) }
+                running.push((p, t));
+                continue;
+            }
+        }
+        if running.is_empty() { break }
+        let mut state = 0u32;
+        let p = unsafe { x86_syscall(61, !0, &raw mut state as usize as u64, 0, 0, 0, 0) };
+        let Some(i) = running.iter().position(|r| r.0 == p) else { continue };
+        let t = running.swap_remove(i).1;
+        if (state != 0) == t.fails { good += 1; } else {
+            bad += 1;
+            crate::println!("{} {}", t.name, if state & 127 != 0 { crate::format!("was ended by signal {}", state & 127) } else { "failed".into() });
+        }
+    }
+    crate::println!("{good} passed, {bad} failed");
+    if bad > 0 { exit(1) }
 }

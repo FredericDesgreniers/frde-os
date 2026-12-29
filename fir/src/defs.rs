@@ -358,7 +358,7 @@ pub fn late_block(m: u32, b: L<ast::Block>) -> u32 {
     let mut c = Collect::default();
     let it = module(m);
     let new = new_module(kw::Empty, Some(nearest(m)), Some(m), Some(it.root), it.rust, false);
-    let before = impls();
+    let (before, before_traits) = (impls(), traits());
     c.items(new, b.items, std::path::Path::new(""));
     loop {
         for (m, b) in std::mem::take(&mut c.bodies) {
@@ -378,10 +378,8 @@ pub fn late_block(m: u32, b: L<ast::Block>) -> u32 {
             break;
         }
     }
-    if impls() > before {
-        error(b.span, "a macro can't implement something inside of a function");
-    }
     c.resolve_uses(true);
+    late_impls(before..impls(), before_traits..traits());
     new
 }
 
@@ -816,7 +814,10 @@ impl Collect {
                 if name.str() == "compile_error" {
                     error(path.span, mac::tokens_text(toks));
                 } else if name.str() == "thread_local" {
-                    error(path.span, "there are no thread locals here");
+                    match mac::thread_locals(toks).and_then(|t| Parser::new(t, module(m).rust).items()) {
+                        Ok(items) => self.items(m, &items, dir),
+                        Err(_) => error(path.span, "this should be `static NAME: Type = value;`"),
+                    }
                 } else {
                     self.calls.push(Call { module: m, path, toks, dir: dir.to_path_buf() });
                 }
@@ -1296,7 +1297,10 @@ impl<'a> Scope<'a> {
                             let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None };
                             home.ty(t).subst(&out)
                         }
-                        Some(GArg::Const(e)) => self.number(e),
+                        Some(GArg::Const(e)) if self.fresh.is_none() || !given.is_empty() || skip > 0 => {
+                            let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None };
+                            home.number(e).subst(&out)
+                        }
                         _ if self.fresh.is_some() => self.hole(span),
                         _ => {
                             error(span, format!("`{}` needs a type here", g.names[i].0));
@@ -1788,23 +1792,71 @@ fn index_impls() {
     }
     let _ = METHODS.set(methods);
 }
-pub fn trait_impls(t: u32) -> &'static [u32] {
-    &TRAIT_IMPLS.get().unwrap()[t as usize]
+/// Those that a macro made inside of a function, after the rest was indexed. Only that function can need them.
+static LATE: RwLock<Vec<(Option<u32>, Head, u32)>> = RwLock::new(Vec::new());
+static LATE_TRAITS: RwLock<Vec<u32>> = RwLock::new(Vec::new());
+static ANY_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn any_late() -> bool {
+    ANY_LATE.load(std::sync::atomic::Ordering::Acquire)
+}
+fn late_impls(new: std::ops::Range<u32>, traits: std::ops::Range<u32>) {
+    if new.is_empty() && traits.is_empty() {
+        return;
+    }
+    LATE_TRAITS.write().unwrap().extend(traits);
+    // A type can need an impl next to it, so all are there before the first head is read.
+    let of: Vec<Option<u32>> = new.clone().map(|i| impl_(i).ast.of.and_then(|p| match resolve(impl_(i).module, p, Space::Types) {
+        Ok((Def::Trait(t), _)) => Some(t),
+        _ => None,
+    })).collect();
+    let made: Vec<_> = new.zip(of).map(|(i, t)| (t, head_of(impl_head(i).0), i)).collect();
+    LATE.write().unwrap().extend(made);
+    ANY_LATE.store(true, std::sync::atomic::Ordering::Release);
+}
+fn late(t: u32, h: Head) -> Vec<u32> {
+    if !any_late() {
+        return vec![];
+    }
+    LATE.read().unwrap().iter().filter(|x| x.0 == Some(t) && (h == Head::Any || x.1 == h || x.1 == Head::Any)).map(|x| x.2).collect()
+}
+fn trait_impls(t: u32) -> &'static [u32] {
+    TRAIT_IMPLS.get().unwrap().get(t as usize).map_or(&[], |v| v)
 }
 /// The impls of a trait that a type with this outside can have.
 pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
-    let by = &BY_HEAD.get().unwrap()[t as usize];
-    let some = by.get(&h).into_iter().chain(by.get(&Head::Any).filter(|_| h != Head::Any)).flatten().copied();
+    let by = BY_HEAD.get().unwrap().get(t as usize);
+    let some = by.and_then(|b| b.get(&h)).into_iter().chain(by.and_then(|b| b.get(&Head::Any)).filter(|_| h != Head::Any)).flatten().copied();
     let all = (h == Head::Any).then(|| trait_impls(t).iter().copied()).into_iter().flatten();
     // Without knowing the type, it can be any of them.
-    all.chain(some.filter(move |_| h != Head::Any))
+    all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {
-    INHERENT.get().unwrap().get(&(h, name)).map_or(&[], |v| v)
+    let usual: &'static [(u32, u32)] = INHERENT.get().unwrap().get(&(h, name)).map_or(&[], |v| v);
+    if any_late() {
+        let more: Vec<(u32, u32)> = LATE.read().unwrap().iter().filter(|x| x.0.is_none() && x.1 == h).flat_map(|x| impl_(x.2).fns.iter().filter(|f| f.0 == name).map(|f| (x.2, f.1))).collect();
+        if !more.is_empty() {
+            return keep_all([usual, &more].concat());
+        }
+    }
+    usual
 }
 pub fn inherent_consts(h: Head, name: Sym) -> &'static [(u32, u32)] {
-    INHERENT_CONSTS.get().unwrap().get(&(h, name)).map_or(&[], |v| v)
+    let usual: &'static [(u32, u32)] = INHERENT_CONSTS.get().unwrap().get(&(h, name)).map_or(&[], |v| v);
+    if any_late() {
+        let more: Vec<(u32, u32)> = LATE.read().unwrap().iter().filter(|x| x.0.is_none() && x.1 == h).flat_map(|x| impl_(x.2).consts.iter().filter(|f| f.0 == name).map(|f| (x.2, f.1))).collect();
+        if !more.is_empty() {
+            return keep_all([usual, &more].concat());
+        }
+    }
+    usual
 }
 pub fn traits_with(name: Sym) -> &'static [(u32, u32)] {
-    METHODS.get().unwrap().get(&name).map_or(&[], |v| v)
+    let usual: &'static [(u32, u32)] = METHODS.get().unwrap().get(&name).map_or(&[], |v| v);
+    if any_late() {
+        let more: Vec<(u32, u32)> = LATE_TRAITS.read().unwrap().iter().flat_map(|t| trait_(*t).fns.iter().filter(|f| f.0 == name).map(|f| (*t, f.1))).collect();
+        if !more.is_empty() {
+            return keep_all([usual, &more].concat());
+        }
+    }
+    usual
 }

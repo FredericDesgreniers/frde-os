@@ -1,5 +1,5 @@
 //! What floats can do beyond arithmetic, and how they are read and written exactly.
-use crate::{intrinsics as i, fmt, str::FromStr, cmp::Ordering};
+use crate::{math as m, intrinsics as i, fmt, str::FromStr, cmp::Ordering};
 macro_rules! floats {
     ($($t:ident $u:ident $s:ident $mant:literal $exp:literal $sqrt:ident $round:ident;)*) => { $(
         impl $t {
@@ -36,7 +36,6 @@ macro_rules! floats {
             #[inline] pub fn round_ties_even(self) -> $t { unsafe { i::$round::<0>(self) } }
             #[inline] pub fn round(self) -> $t { let t = self.trunc(); if (self - t).abs() >= 0.5 { t + (1.0 as $t).copysign(self) } else { t } }
             #[inline] pub fn fract(self) -> $t { self - self.trunc() }
-            #[inline] pub fn mul_add(self, a: $t, b: $t) -> $t { self * a + b }
             pub fn powi(self, n: i32) -> $t { let (mut b, mut r, mut k) = (self, 1.0, n.unsigned_abs()); while k > 0 { if k & 1 == 1 { r *= b; } b *= b; k >>= 1; } if n < 0 { 1.0 / r } else { r } }
             pub fn div_euclid(self, o: $t) -> $t { let q = (self / o).trunc(); if self % o < 0.0 { if o > 0.0 { q - 1.0 } else { q + 1.0 } } else { q } }
             pub fn rem_euclid(self, o: $t) -> $t { let r = self % o; if r < 0.0 { r + o.abs() } else { r } }
@@ -56,11 +55,11 @@ macro_rules! floats {
                 let mut s = String::new();
                 match f.precision() {
                     Some(n) => fixed(m, e, n, &mut s),
-                    None => { let (d, p) = if m == 0 { (0, 0) } else { shortest(self.abs() as f64, m, e, m == 1 << $mant && e > 2 - (1 << ($exp - 1)) - $mant, $mant == 23) }; if debug && m != 0 && (p + digits(d) > 16 || p + digits(d) < -4) { scientific(d, p, &mut s) } else { plain(d, p, &mut s); if debug && !s.contains('.') { s.push_str(".0"); } } }
+                    None => { let (d, p) = if m == 0 { (0, 0) } else { shortest(self.abs() as f64, m, e, m == 1 << $mant && e > 2 - (1 << ($exp - 1)) - $mant, $mant == 23) }; if debug && m != 0 && (p + digits(d) > 16 || p + digits(d) < -3) { scientific(d, p, &mut s) } else { plain(d, p, &mut s); if debug && !s.contains('.') { s.push_str(".0"); } } }
                 }
                 f.pad_number(up, "", &s)
             }
-            pub(crate) fn show_exp(self, f: &mut fmt::Formatter) -> fmt::Result { let (m, e) = self.parts(); let (d, p) = if m == 0 { (0, 0) } else { shortest(self.abs() as f64, m, e, m == 1 << $mant && e > 2 - (1 << ($exp - 1)) - $mant, $mant == 23) }; let mut s = String::new(); scientific(d, p, &mut s); f.pad_number(!self.is_sign_negative(), "", &s) }
+            pub(crate) fn show_exp(self, f: &mut fmt::Formatter) -> fmt::Result { if self.is_nan() || self.is_infinite() { return fmt::Display::fmt(&self, f); } let (m, e) = self.parts(); if let Some(n) = f.precision() { let mut s = String::new(); exponent(m, e, n, &mut s); return f.pad_number(!self.is_sign_negative(), "", &s) } let (d, p) = if m == 0 { (0, 0) } else { shortest(self.abs() as f64, m, e, m == 1 << $mant && e > 2 - (1 << ($exp - 1)) - $mant, $mant == 23) }; let mut s = String::new(); scientific(d, p, &mut s); f.pad_number(!self.is_sign_negative(), "", &s) }
         }
         impl FromStr for $t {
             type Err = ParseFloatError;
@@ -123,6 +122,28 @@ impl Big {
 }
 
 /// With exactly `n` digits after the point. What is exactly in the middle goes to the even side.
+/// With so many digits after the first.
+fn exponent(m: u64, e: i32, n: usize, s: &mut String) {
+    let mut all = String::new();
+    fixed(m, e, 1100, &mut all);
+    let point = all.find('.').unwrap_or(all.len()) as i32;
+    let mut d: Vec<u8> = all.bytes().filter(|b| *b != b'.').collect();
+    let zeros = d.iter().take_while(|b| **b == b'0').count();
+    let mut power = if m == 0 { 0 } else { point - 1 - zeros as i32 };
+    d.drain(..if m == 0 { 0 } else { zeros });
+    d.resize(d.len().max(n + 2), b'0');
+    let up = d[n + 1] > b'5' || d[n + 1] == b'5' && (d[n + 2..].iter().any(|b| *b != b'0') || d[n] & 1 == 1);
+    d.truncate(n + 1);
+    if up {
+        let nines = d.iter().rev().take_while(|b| **b == b'9').count();
+        let at = d.len() - nines;
+        d[at..].fill(b'0');
+        if at == 0 { d.insert(0, b'1'); d.pop(); power += 1; } else { d[at - 1] += 1; }
+    }
+    s.push(d[0] as char);
+    if n > 0 { s.push('.'); s.push_str(crate::str::from_utf8(&d[1..]).unwrap()); }
+    fmt::Write::write_fmt(s, format_args!("e{power}")).ok();
+}
 fn fixed(m: u64, e: i32, n: usize, s: &mut String) {
     let mut v = Big::new(m);
     // After this many digits, every float has ended.
@@ -254,3 +275,24 @@ fn nearest(d: &[u8], e: i64, mant: u32, exp: u32) -> u64 {
     if biased >= (1 << exp) - 1 { return infinite }
     (biased as u64) << mant | (v & ((1 << mant) - 1))
 }
+
+macro_rules! math { ($($t:ident $fma:ident;)*) => { $( impl $t {
+    pub fn mul_add(self, a: $t, b: $t) -> $t { m::$fma(self, a, b) }
+    pub fn powf(self, y: $t) -> $t { m::pow(self as f64, y as f64) as $t }
+    pub fn exp(self) -> $t { m::exp(self as f64) as $t }
+    pub fn exp2(self) -> $t { m::pow(2.0, self as f64) as $t }
+    pub fn ln(self) -> $t { m::log(self as f64) as $t }
+    pub fn log2(self) -> $t { m::log2(self as f64) as $t }
+    pub fn log10(self) -> $t { m::log10(self as f64) as $t }
+    pub fn log(self, base: $t) -> $t { self.ln() / base.ln() }
+    pub fn sin(self) -> $t { m::sin(self as f64) as $t }
+    pub fn cos(self) -> $t { m::cos(self as f64) as $t }
+    pub fn sin_cos(self) -> ($t, $t) { (self.sin(), self.cos()) }
+    pub fn tan(self) -> $t { m::tan(self as f64) as $t }
+    pub fn asin(self) -> $t { m::asin(self as f64) as $t }
+    pub fn acos(self) -> $t { m::acos(self as f64) as $t }
+    pub fn atan(self) -> $t { m::atan(self as f64) as $t }
+    pub fn atan2(self, x: $t) -> $t { m::atan2(self as f64, x as f64) as $t }
+    pub fn hypot(self, o: $t) -> $t { m::hypot(self as f64, o as f64) as $t }
+} )* } }
+math! { f64 fma; f32 fmaf; }

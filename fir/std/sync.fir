@@ -92,3 +92,7 @@ impl<T> OnceLock<T> {
     pub fn set(&self, v: T) -> Result<(), T> { let _one = self.state.lock(); if self.get().is_some() { return Err(v) } unsafe { *self.v.get() = Some(v); } self.full.store(true, SeqCst); Ok(()) }
     pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T { if let Some(v) = self.get() { return v } { let _one = self.state.lock(); if self.get().is_none() { let v = f(); unsafe { *self.v.get() = Some(v); } self.full.store(true, SeqCst); } } self.get().unwrap() }
 }
+
+impl<T: fmt::Display + ?Sized> fmt::Display for MutexGuard<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }
+impl<T: fmt::Debug + ?Sized> fmt::Debug for MutexGuard<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }
+impl<T: Default> Default for Mutex<T> { fn default() -> Self { Mutex::new(T::default()) } }

@@ -65,6 +65,9 @@ fn run() {
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, or name=path:feature,feature
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
+            if features.split(',').any(|f| f == "test") {
+                whole::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect() });
         }
     }

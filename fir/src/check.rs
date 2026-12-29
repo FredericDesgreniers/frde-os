@@ -481,7 +481,13 @@ impl<'a> Check<'a> {
     }
     fn local(&self, name: Name) -> Option<u32> {
         let find = |ctx| self.names.iter().rev().find(|n| n.0 == name.sym && n.1 == ctx).map(|n| n.2);
-        find(name.ctx).or_else(|| if name.ctx != 0 && name.ctx != u32::MAX { find(0) } else { None })
+        let mut ctx = name.ctx;
+        loop {
+            match find(ctx) {
+                None if ctx != 0 && ctx != u32::MAX => ctx = mac::ctx_before(ctx),
+                found => return found,
+            }
+        }
     }
     /// Whether a name alone in a pattern is a constant or a variant.
     fn known_name(&self, name: Name) -> Option<Def> {

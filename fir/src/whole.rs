@@ -69,7 +69,15 @@ pub fn roots() -> Vec<Gid> {
     }
     out
 }
+/// What is marked as a test, with whether it's meant to panic.
+pub fn tests() -> Vec<(u32, bool)> {
+    (0..funcs()).filter(|f| ast::has(func(*f).ast.attrs, sym("test")) && !ast::has(func(*f).ast.attrs, sym("ignore"))).map(|f| (f, ast::has(func(f).ast.attrs, sym("should_panic")))).collect()
+}
+pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn main_fn() -> Option<u32> {
+    if TESTING.load(std::sync::atomic::Ordering::Relaxed) {
+        return Some(lang_fn("run_tests"));
+    }
     (0..funcs()).rev().find(|f| {
         let it = func(*f);
         it.name.sym == kw::main && matches!(it.owner, Owner::None) && fn_generics(*f).names.is_empty()

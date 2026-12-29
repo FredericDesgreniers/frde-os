@@ -22,4 +22,8 @@ for l in json log:adler2,miniz_oxide map:libm ui:core_maths,ttf_parser,hashbrown
 done
 [ -n "$V" ] && echo $a
 [ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.rs} CARGO_PKG_VERSION=0.1.0
+# With TEST=name, the tests of this file of the layer. With TEST=1, those inside it.
+if [ "$TEST" = 1 ]; then a="$a:test"; o=/tmp/fir-run/$want.t
+elif [ -n "$TEST" ]; then a="$a $TEST=$C/$want/tests/$TEST.rs:test"; o=/tmp/fir-run/$TEST.t; fi
+if [ -n "$TEST" ]; then mkdir -p /tmp/fir-run; rm -f $o; ./t.sh $a -o $o; [ -f $o ] && timeout 600 $o "$@"; exit; fi
 ./t.sh $a "$@"

@@ -28,18 +28,21 @@ pub struct Macro {
     pub rust: bool,
 }
 
-/// What `$crate` is in each expansion.
-static ROOTS: RwLock<Vec<u32>> = RwLock::new(Vec::new());
+/// What `$crate` is in each expansion, and in which expansion its words were before, if a macro wrote the macro.
+static ROOTS: RwLock<Vec<(u32, u32)>> = RwLock::new(Vec::new());
 static NEXT: AtomicU32 = AtomicU32::new(1);
 pub fn root_of(ctx: u32) -> u32 {
-    ROOTS.read().unwrap()[ctx as usize]
+    ROOTS.read().unwrap()[ctx as usize].0
 }
-fn new_ctx(root: u32) -> u32 {
+pub fn ctx_before(ctx: u32) -> u32 {
+    ROOTS.read().unwrap()[ctx as usize].1
+}
+fn new_ctx(root: u32, before: u32) -> u32 {
     let mut r = ROOTS.write().unwrap();
     if r.is_empty() {
-        r.push(0);
+        r.push((0, 0));
     }
-    r.push(root);
+    r.push((root, before));
     NEXT.fetch_max(r.len() as u32, Relaxed);
     r.len() as u32 - 1
 }
@@ -270,11 +273,26 @@ fn fragment(p: &mut Parser, kind: Sym) -> R<Vec<Token>> {
     Ok(vec![node.token(span)])
 }
 
-fn write_out(of: &[Tree], binds: &[&Binds], ctx: u32, span: Span, out: &mut Vec<Token>) -> Result<(), String> {
+/// One expansion: what the words of the macro become that were in this or that expansion before.
+struct Ctx(u32, Vec<(u32, u32)>);
+impl Ctx {
+    fn of(&mut self, before: u32) -> u32 {
+        if before == u32::MAX {
+            return before;
+        }
+        if let Some(c) = self.1.iter().find(|c| c.0 == before) {
+            return c.1;
+        }
+        let c = new_ctx(self.0, before);
+        self.1.push((before, c));
+        c
+    }
+}
+fn write_out(of: &[Tree], binds: &[&Binds], ctx: &mut Ctx, span: Span, out: &mut Vec<Token>) -> Result<(), String> {
     let find = |name: Sym| binds.iter().rev().find_map(|b| b.iter().find(|(k, _)| *k == name).map(|(_, v)| v));
     for t in of {
         match t {
-            Tree::Tok(t) => out.push(Token { ctx, span, ..*t }),
+            Tree::Tok(t) => out.push(Token { ctx: ctx.of(t.ctx), span, ..*t }),
             Tree::Group(open, inside, _) => {
                 out.push(Token { t: T::P(*open), sym: Sym::default(), ctx: 0, span });
                 write_out(inside, binds, ctx, span, out)?;
@@ -285,7 +303,7 @@ fn write_out(of: &[Tree], binds: &[&Binds], ctx: u32, span: Span, out: &mut Vec<
                 Some(Bound::Each(_)) => return Err(format!("`${name}` repeats, but isn't in a repetition here")),
                 None => {
                     out.push(Token { t: T::P(P::Dollar), sym: Sym::default(), ctx: 0, span });
-                    out.push(Token { t: T::Ident, sym: *name, ctx, span });
+                    out.push(Token { t: T::Ident, sym: *name, ctx: ctx.of(0), span });
                 }
             },
             Tree::Repeat(inside, sep, _) => {
@@ -298,7 +316,7 @@ fn write_out(of: &[Tree], binds: &[&Binds], ctx: u32, span: Span, out: &mut Vec<
                 }
                 for i in 0..n {
                     if let (true, Some(s)) = (i > 0, sep) {
-                        out.push(Token { ctx, span, ..*s });
+                        out.push(Token { ctx: ctx.of(s.ctx), span, ..*s });
                     }
                     let mut now = binds.to_vec();
                     now.extend(lists.iter().map(|l| &l[i]));
@@ -324,9 +342,51 @@ pub fn expand(m: &Macro, toks: Ls<Token>, span: Span) -> R<Ls<Token>> {
         return Err(crate::parse::Fail);
     };
     let mut out = Vec::with_capacity(64);
-    if let Err(e) = write_out(body, &[&binds], new_ctx(m.root), span, &mut out) {
+    if let Err(e) = write_out(body, &[&binds], &mut Ctx(m.root, vec![]), span, &mut out) {
         error(span, e);
         return Err(crate::parse::Fail);
+    }
+    Ok(keep_all(out))
+}
+
+/// `static A: T = v;` becomes one value for each thread, that is made when it's first asked for.
+pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
+    let text = |s: &str| keep_all(File0::lex(s.into()).into_iter().filter(|t| t.t != T::Eof).collect::<Vec<_>>());
+    let mut out = vec![];
+    let mut rest = toks;
+    while !rest.is_empty() {
+        let is = |t: &Token, p: P| t.t == T::P(p);
+        // The type and the value can have a `=` or `;` in them only inside of something.
+        let mut deep = 0;
+        let mut find = |from: usize, p: P| {
+            (from..rest.len()).find(|i| {
+                let t = &rest[*i];
+                if deep == 0 && is(t, p) {
+                    return true;
+                }
+                match t.t {
+                    T::P(P::LParen | P::LBrack | P::LBrace) => deep += 1,
+                    T::P(P::RParen | P::RBrack | P::RBrace) => deep -= 1,
+                    _ => {}
+                }
+                false
+            })
+        };
+        let colon = find(0, P::Colon).ok_or(crate::parse::Fail)?;
+        let eq = find(colon, P::Eq).ok_or(crate::parse::Fail)?;
+        let end = find(eq, P::Semi).unwrap_or(rest.len());
+        out.extend_from_slice(&rest[..=colon]);
+        out.extend_from_slice(text("::std::thread::LocalKey<"));
+        let ty = &rest[colon + 1..eq];
+        out.extend_from_slice(ty);
+        out.extend_from_slice(text("> = { fn make() -> "));
+        out.extend_from_slice(ty);
+        out.extend_from_slice(text("{"));
+        let v = &rest[eq + 1..end];
+        let v = if v.first().is_some_and(|t| t.t == T::Ident && t.sym == kw::const_) { &v[1..] } else { v };
+        out.extend_from_slice(v);
+        out.extend_from_slice(text("} ::std::thread::LocalKey::new(make) };"));
+        rest = &rest[(end + 1).min(rest.len())..];
     }
     Ok(keep_all(out))
 }

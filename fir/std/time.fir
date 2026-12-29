@@ -25,3 +25,17 @@ impl Duration {
 impl Add for Duration { type Output = Duration; fn add(self, o: Duration) -> Duration { self.checked_add(o).expect("overflow when adding durations") } }
 impl Sub for Duration { type Output = Duration; fn sub(self, o: Duration) -> Duration { self.checked_sub(o).expect("overflow when subtracting durations") } }
 impl fmt::Debug for Duration { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{}s", self.as_secs_f64()) } }
+/// A moment on Linux, by a clock that only goes forward.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Instant(Duration);
+impl Instant {
+    pub fn now() -> Instant { let mut t = [0u64; 2]; unsafe { crate::arch::x86_syscall(228, 1, &raw mut t as usize as u64, 0, 0, 0, 0); } Instant(Duration::new(t[0], t[1] as u32)) }
+    pub fn elapsed(&self) -> Duration { Instant::now().0.saturating_sub(self.0) }
+    pub fn duration_since(&self, o: Instant) -> Duration { self.0.saturating_sub(o.0) }
+}
+impl Sub for Instant { type Output = Duration; fn sub(self, o: Instant) -> Duration { self.duration_since(o) } }
+impl Add<Duration> for Instant { type Output = Instant; fn add(self, d: Duration) -> Instant { Instant(self.0 + d) } }
+impl Mul<u32> for Duration { type Output = Duration; fn mul(self, n: u32) -> Duration { let all = self.nanos as u64 * n as u64; Duration { secs: self.secs.checked_mul(n as u64).and_then(|s| s.checked_add(all / 1_000_000_000)).expect("overflow when multiplying duration by scalar"), nanos: (all % 1_000_000_000) as u32 } } }
+impl Div<u32> for Duration { type Output = Duration; fn div(self, n: u32) -> Duration { let rest = (self.secs % n as u64) * 1_000_000_000 + self.nanos as u64; Duration::new(self.secs / n as u64, 0) + Duration::from_nanos(rest / n as u64) } }
+impl AddAssign for Duration { fn add_assign(&mut self, o: Duration) { *self = *self + o; } }
+impl SubAssign for Duration { fn sub_assign(&mut self, o: Duration) { *self = *self - o; } }

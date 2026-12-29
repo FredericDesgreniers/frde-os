@@ -59,7 +59,7 @@ pub enum At {
 /// What only this processor has, with what goes in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum X86 {
-    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Syscall, RepMovs, RepStos,
+    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Syscall, Clone, Fs, RepMovs, RepStos,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Op {

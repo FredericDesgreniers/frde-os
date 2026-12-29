@@ -1286,10 +1286,19 @@ impl Emit<'_> {
                 self.moves(all);
                 raw(self, if x == X86::RepMovs { &[0xf3, 0xa4] } else { &[0xf3, 0x48, 0xab] });
             }
-            X86::Syscall => {
+            X86::Fs => {
+                raw(self, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
+                self.done(v, RAX);
+            }
+            X86::Syscall | X86::Clone => {
                 let all = [RAX, RDI, RSI, RDX, 10, 8, 9].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
                 self.moves(all);
                 raw(self, &[0x0f, 0x05]);
+                if x == X86::Clone {
+                    // The new thread is where the answer is 0. It takes what it's to call from its own stack.
+                    // test eax, eax; jne over; pop rdi; pop rax; call rax; ud2
+                    raw(self, &[0x85, 0xc0, 0x75, 6, 0x5f, 0x58, 0xff, 0xd0, 0x0f, 0x0b]);
+                }
                 self.done(v, RAX);
             }
         }

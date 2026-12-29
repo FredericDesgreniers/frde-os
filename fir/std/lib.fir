@@ -15,6 +15,7 @@ pub mod str;
 pub mod char;
 pub mod num;
 pub mod float;
+mod math;
 pub mod fmt;
 pub mod mem;
 pub mod ptr;
@@ -37,6 +38,7 @@ pub mod rt;
 pub mod io;
 pub mod arch;
 pub mod time;
+pub mod thread;
 mod unicode;
 
 pub use fmt::format;
