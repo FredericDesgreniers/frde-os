@@ -310,7 +310,22 @@ impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { let r = unsafe
 
 #[derive(Clone)]
 pub struct Chars { b: slice::Iter<u8> }
-impl Chars { #[inline] pub fn as_str(&self) -> &str { unsafe { from_utf8_unchecked(self.b.as_slice()) } } }
+impl Chars {
+    #[inline] pub fn as_str(&self) -> &str { unsafe { from_utf8_unchecked(self.b.as_slice()) } }
+    /// The rest of a character that starts with this byte.
+    #[inline]
+    fn long(&mut self, a: u32) -> char {
+        // SAFETY: a `str` is always whole, so the bytes that `a` promises are there.
+        unsafe {
+            let b = *self.b.next().unwrap_unchecked() as u32 & 63;
+            if a < 0xe0 { return char::from_u32_unchecked((a & 31) << 6 | b) }
+            let c = *self.b.next().unwrap_unchecked() as u32 & 63;
+            if a < 0xf0 { return char::from_u32_unchecked((a & 15) << 12 | b << 6 | c) }
+            let d = *self.b.next().unwrap_unchecked() as u32 & 63;
+            char::from_u32_unchecked((a & 7) << 18 | b << 12 | c << 6 | d)
+        }
+    }
+}
 /// How many of these bytes a character starts with, which is each that isn't `10xxxxxx`. Looks at 32 at a time.
 fn starts(b: &[u8]) -> usize {
     const ONES: u64 = 0x0101010101010101;
@@ -340,17 +355,16 @@ impl Iterator for Chars {
     fn count(self) -> usize { starts(self.b.as_slice()) }
     #[inline]
     fn next(&mut self) -> Option<char> {
-        let a = *self.b.next()? as u32;
-        if a < 128 { return Some(a as u8 as char) }
-        // A `str` is always whole, so the bytes that `a` promises are there.
-        unsafe {
-            let b = *self.b.next().unwrap_unchecked() as u32 & 63;
-            if a < 0xe0 { return Some(char::from_u32_unchecked((a & 31) << 6 | b)) }
-            let c = *self.b.next().unwrap_unchecked() as u32 & 63;
-            if a < 0xf0 { return Some(char::from_u32_unchecked((a & 15) << 12 | b << 6 | c)) }
-            let d = *self.b.next().unwrap_unchecked() as u32 & 63;
-            Some(char::from_u32_unchecked((a & 7) << 18 | b << 12 | c << 6 | d))
+        let a = *self.b.next()?;
+        Some(if a < 128 { a as char } else { self.long(a as u32) })
+    }
+    #[inline]
+    fn fold<A, F: FnMut(A, char) -> A>(mut self, mut all: A, mut f: F) -> A {
+        while let Some(a) = self.b.next() {
+            let c = if *a < 128 { *a as char } else { self.long(*a as u32) };
+            all = f(all, c);
         }
+        all
     }
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.b.len(); (n.div_ceil(4), Some(n)) }
 }

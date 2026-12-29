@@ -33,7 +33,7 @@ tuple!(A 0 B 1 C 2 D 3);
 tuple!(A 0 B 1 C 2 D 3 E 4);
 tuple!(A 0 B 1 C 2 D 3 E 4 F 5);
 
-pub trait BuildHasher { type Hasher: Hasher; fn build_hasher(&self) -> Self::Hasher; fn hash_one<T: Hash>(&self, v: T) -> u64 where Self: Sized { let mut h = self.build_hasher(); v.hash(&mut h); h.finish() } }
+pub trait BuildHasher { type Hasher: Hasher; fn build_hasher(&self) -> Self::Hasher; #[inline] fn hash_one<T: Hash>(&self, v: T) -> u64 where Self: Sized { let mut h = self.build_hasher(); v.hash(&mut h); h.finish() } }
 pub struct BuildHasherDefault<H> { of: crate::marker::PhantomData<H> }
 impl<H> BuildHasherDefault<H> { pub const fn new() -> Self { BuildHasherDefault { of: crate::marker::PhantomData } } }
 impl<H> Default for BuildHasherDefault<H> { fn default() -> Self { Self::new() } }

@@ -22,6 +22,9 @@ struct Emit<'a> {
     stubs: Vec<(u32, u32, Option<(V, V)>, u32)>,
     /// Which place this is, for `Plan::at`.
     at: u32,
+    /// What the last step did to the flags where that depends on how it was done: it left them alone, or an address had to be worked out.
+    calm: bool,
+    loud: bool,
 }
 /// Where something comes from.
 #[derive(Clone, Copy, Debug)]
@@ -98,7 +101,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     // Calls start with the stack at a multiple of 16, and this one came with 8 on top of it.
     let pushed = saved.len() as i32 * 8 + 8;
     frame = ((frame + pushed + 15) & !15) - pushed;
-    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0 };
+    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
     e.a.labels = vec![0; f.blocks.len()];
     let thunk = if f.abi == Abi::Interrupt { e.interrupt(me) } else { None };
     for r in e.saved.clone() {
@@ -143,8 +146,18 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
             if p.fold[*i as usize] {
                 continue;
             }
+            let known = e.known();
             e.fetch(&fetch);
+            e.still(known);
+            (e.loud, e.calm) = (false, false);
             e.step(*i, x.all.get(k + 1).copied());
+            let calm = match f.op(*i) {
+                Op::Load(..) | Op::Look(_) | Op::Conv(..) | Op::Second(_) => true,
+                Op::Store(_, _, x) | Op::Put(_, x) => !p.fold[x as usize],
+                Op::Bin(..) => e.calm,
+                _ => false,
+            };
+            e.still(known && calm && !e.loud);
             if let Op::Call(c) = f.op(*i) {
                 done = f.calls[c as usize].never;
             }
@@ -215,6 +228,16 @@ impl Emit<'_> {
             return M::at(r, off);
         }
         m.plus(off)
+    }
+    /// Whether the flags still say how the last comparison went.
+    fn known(&self) -> bool {
+        self.a.asked.0 == self.a.code.len() as u32
+    }
+    /// They still do, because nothing since then changed them.
+    fn still(&mut self, known: bool) {
+        if known {
+            self.a.asked.0 = self.a.code.len() as u32;
+        }
     }
     /// Reads what is in a register from here on.
     fn fetch(&mut self, all: &[Piece]) {
@@ -345,6 +368,7 @@ impl Emit<'_> {
         if let Some((i, k, l)) = index {
             if !matches!(l, Loc::R(_)) || matches!(self.f.op(base), Op::Slot(s, _) if self.f.slots[s as usize].align > 16) {
                 self.into(s, i);
+                self.loud = true;
                 if k > 0 {
                     self.a.shift_int(4, 8, s, k);
                 }
@@ -548,6 +572,17 @@ impl Emit<'_> {
             }
             return k;
         }
+        if self.known() && (self.a.asked.1, self.a.asked.2) == (x, y) {
+            return cond(if self.a.asked.3 { c.swap() } else { c });
+        }
+        let k = self.compare_ints(c, x, y, size);
+        if let Some(turned) = k.1 {
+            self.a.asked = (self.a.code.len() as u32, x, y, turned);
+        }
+        k.0
+    }
+    /// Says as well whether they were turned around, if every other question about these two can be answered from it.
+    fn compare_ints(&mut self, c: Cc, x: V, y: V, size: u64) -> (u8, Option<bool>) {
         if let Some(n) = self.small(y) {
             match self.away(x, S2) {
                 Some(m) => self.a.alu_mem_int(Alu::Cmp, size, m, n),
@@ -555,18 +590,18 @@ impl Emit<'_> {
                     let r = self.reg(x, S1);
                     // The last step may have told already whether it's zero.
                     if n == 0 && matches!(c, Cc::Eq | Cc::Ne) && self.a.flags == (self.a.code.len() as u32, size, r) {
-                        return cond(c);
+                        return (cond(c), None);
                     }
                     if n == 0 { self.a.test(size, r, r) } else { self.a.alu_int(Alu::Cmp, size, r, n) }
                 }
             }
-            return cond(c);
+            return (cond(c), Some(false));
         }
         if direct(self.f, &self.p.fold, x).is_some() {
             let r = self.reg(y, S1);
             let m = self.away(x, S2).unwrap();
             self.a.alu_mem(Alu::Cmp, size, r, m);
-            return cond(c.swap());
+            return (cond(c.swap()), Some(true));
         }
         let r = self.reg(x, S1);
         match self.away(y, S2) {
@@ -576,7 +611,7 @@ impl Emit<'_> {
                 self.a.alu(Alu::Cmp, size, r, q);
             }
         }
-        cond(c)
+        (cond(c), Some(false))
     }
     /// The condition under which this is true. Fractions that are the same need a second look, for which this says how.
     fn test(&mut self, v: V) -> (u8, Option<bool>) {
@@ -590,8 +625,10 @@ impl Emit<'_> {
             };
             return (k, more);
         }
-        if self.a.asked.0 == self.a.code.len() as u32 && self.a.asked.1 == v {
-            return (self.a.asked.2, None);
+        if let (Op::Cmp(c, x, y), true) = (self.f.op(v), self.known()) {
+            if (self.a.asked.1, self.a.asked.2) == (x, y) {
+                return (self.compare(c, x, y), None);
+            }
         }
         match self.loc(v) {
             Loc::S(s) => {
@@ -677,12 +714,17 @@ impl Emit<'_> {
                 }
                 self.done(v, d);
             }
+            Op::Bin(b, x, y) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
+                let d = self.carry(v, b, x, y);
+                self.done(v, d);
+            }
             Op::Bin(b, x, y) => self.bin(v, b, x, y),
             Op::Un(u, x) => self.un(v, u, x),
             Op::Conv(c, x) => self.conv(v, c, x),
             Op::Cmp(c, x, y) => {
                 let float = self.t(x).is_float();
                 let k = self.compare(c, x, y);
+                let known = self.known();
                 let d = self.to(v);
                 self.a.setcc(k, d);
                 if float && matches!(c, Cc::Eq | Cc::Ne) {
@@ -691,12 +733,11 @@ impl Emit<'_> {
                     self.a.alu(if c == Cc::Eq { Alu::And } else { Alu::Or }, 1, d, S2);
                 }
                 self.done(v, d);
-                if !float {
-                    self.a.asked = (self.a.code.len() as u32, v, k);
-                }
+                self.still(known);
             }
             Op::Select(c, x, y) => {
                 let (k, more) = self.test(c);
+                let known = self.known() && !t.is_float();
                 if t.is_float() {
                     let (l, end) = (self.a.new_label(), self.a.new_label());
                     // Through its own register, because the result can be in either one's place.
@@ -725,7 +766,8 @@ impl Emit<'_> {
                 if !self.f.op(x).floats() && self.loc(x) == Loc::R(d) && more.is_none() {
                     let q = self.reg(y, S2);
                     self.a.cmov(k ^ 1, wide, d, q);
-                    return self.done(v, d);
+                    self.done(v, d);
+                    return self.still(known);
                 }
                 let direct = self.f.op(x).floats() || self.loc(x) != Loc::R(d);
                 let r = if direct { d } else { S1 };
@@ -747,6 +789,12 @@ impl Emit<'_> {
                     }
                 }
                 self.done(v, r);
+                self.still(known);
+            }
+            Op::Over(b, signed, x, y, at) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
+                let d = self.carry(v, b, x, y);
+                self.guard(if signed { O } else { B }, if b == Bin::Add { 1 } else { 2 }, at, None);
+                self.done(v, d);
             }
             Op::Over(b, signed, x, y, at) => {
                 let what = match b {
@@ -839,6 +887,34 @@ impl Emit<'_> {
             Op::Special(x, l) => self.special(v, x, l),
         }
     }
+    /// One more or less if a comparison says so.
+    fn carry(&mut self, v: V, b: Bin, x: V, y: V) -> R {
+        let (d, size) = (self.to(v), self.wide(v));
+        let (Op::Conv(_, c), add) = (self.f.op(y), b == Bin::Add) else { unreachable!() };
+        let Op::Cmp(c, p, q) = self.f.op(c) else { unreachable!() };
+        let k = if matches!(c, Cc::Eq | Cc::Ne) {
+            // Only nothing is less than one.
+            let r = self.reg(p, S1);
+            self.a.alu_int(Alu::Cmp, self.wide(p), r, 1);
+            if c == Cc::Eq { B } else { AE }
+        } else {
+            self.compare(c, p, q)
+        };
+        let known = self.known();
+        if !matches!(k, B | AE) {
+            self.a.setcc(k, S2);
+            self.a.extend(false, 1, 4, S2, S2);
+            self.into(d, x);
+            self.a.alu(if add { Alu::Add } else { Alu::Sub }, size, d, S2);
+            return d;
+        }
+        self.into(d, x);
+        self.still(known);
+        // If it's the other way around: one more, unless it isn't so.
+        let (n, a) = if k == B { (0, if add { Alu::Adc } else { Alu::Sbb }) } else { (-1, if add { Alu::Sbb } else { Alu::Adc }) };
+        self.a.alu_int(a, size, d, n);
+        d
+    }
     fn bin(&mut self, v: V, b: Bin, x: V, y: V) {
         let t = self.t(v);
         let size = t.size();
@@ -851,10 +927,12 @@ impl Emit<'_> {
                         match (self.small(y), self.loc(y)) {
                             (Some(n), _) if d != p => {
                                 self.a.rm(0, size == 8, &[0x8d], d, M::at(p, n), false, 0);
+                                self.calm = true;
                                 return self.done(v, d);
                             }
                             (None, Loc::R(q)) if d != p && d != q => {
                                 self.a.rm(0, size == 8, &[0x8d], d, M { base: Base::R(p), index: Some((q, 0)), off: 0 }, false, 0);
+                                self.calm = true;
                                 return self.done(v, d);
                             }
                             _ => {}

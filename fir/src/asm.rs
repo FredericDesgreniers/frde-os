@@ -63,8 +63,8 @@ pub struct Asm {
     pub tables: Vec<(u32, Vec<u32>)>,
     /// The last result that the flags are about: where the code was after it, how wide, and in which register.
     pub flags: (u32, u64, R),
-    /// The last comparison: where the code was after it, of which value it's the answer, and what says yes.
-    pub asked: (u32, u32, u8),
+    /// The last comparison that the flags still know: where the code was after it, of what, and whether it was turned around.
+    pub asked: (u32, u32, u32, bool),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Alu {
@@ -432,7 +432,7 @@ impl Asm {
     pub fn label(&mut self, l: u32) {
         self.labels[l as usize] = self.code.len() as u32;
         self.flags = (0, 0, 0);
-        self.asked = (0, 0, 0);
+        self.asked = (0, 0, 0, false);
     }
     pub fn new_label(&mut self) -> u32 {
         self.labels.push(0);

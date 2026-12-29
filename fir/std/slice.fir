@@ -286,6 +286,12 @@ unsafe fn part<T>(p: *mut T, n: usize, q: *mut T, mut first: impl FnMut(&T) -> b
     while i < n { one(i, far); far = far.wrapping_sub(1); i += 1; }
     i::copy_apart(q as *const T, p, l);
     let (mut k, mut from) = (l, q.add(n - 1));
+    while k + 4 <= n {
+        from = from.wrapping_sub(4);
+        let (a, b, c, d) = (from.wrapping_add(4) as *const T, from.wrapping_add(3) as *const T, from.wrapping_add(2) as *const T, from.wrapping_add(1) as *const T);
+        i::copy_apart(a, p.add(k), 1); i::copy_apart(b, p.add(k + 1), 1); i::copy_apart(c, p.add(k + 2), 1); i::copy_apart(d, p.add(k + 3), 1);
+        k += 4;
+    }
     while k < n { i::copy_apart(from as *const T, p.add(k), 1); from = from.wrapping_sub(1); k += 1; }
     l
 }

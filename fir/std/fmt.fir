@@ -1,4 +1,4 @@
-use crate::{mem, intrinsics as i};
+use crate::{mem, intrinsics as i, string::String};
 pub type Result = crate::result::Result<(), Error>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord, Hash)]
 pub struct Error;
@@ -123,11 +123,32 @@ through!(Display Debug LowerHex UpperHex Octal Binary);
 impl<T: ?Sized> Pointer for &T { fn fmt(&self, f: &mut Formatter) -> Result { Pointer::fmt(&(*self as *const T), f) } }
 impl<T: ?Sized> Pointer for &mut T { fn fmt(&self, f: &mut Formatter) -> Result { Pointer::fmt(&&raw const **self, f) } }
 
+/// Whether it isn't below zero, and how far it is from it, if it's a whole number of at most 64 bits.
+#[inline]
+pub(crate) fn whole<T: ?Sized>(v: &T) -> Option<(bool, u64)> {
+    use crate::intrinsics as i;
+    // SAFETY: what is read has the type that was asked about.
+    unsafe {
+        let id = i::type_id::<T>();
+        macro_rules! ask { ($($t:ident)*) => { $(if id == i::type_id::<$t>() { let v = *(v as *const T as *const $t); return Some((v >= 0, v.unsigned_abs() as u64)) })* } }
+        if i::is_number::<T>() { ask!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize); }
+    }
+    None
+}
+pub(crate) fn decimal(up: bool, n: u64) -> String {
+    let mut d = Digits::new();
+    let d = d.decimal(n);
+    let mut s = String::with_capacity(d.len() + 1);
+    if !up { s.push('-'); }
+    s.push_str(d);
+    s
+}
 /// Room for the digits of any whole number.
 pub struct Digits { b: [u8; 128] }
 impl Digits {
+    /// SAFETY: only what was written is read.
     #[inline]
-    pub fn new() -> Digits { Digits { b: [0; 128] } }
+    pub fn new() -> Digits { Digits { b: unsafe { crate::intrinsics::uninit() } } }
     pub fn decimal(&mut self, mut v: u64) -> &str {
         let mut at = 128;
         while v >= 100 { let r = (v % 100) as usize * 2; v /= 100; at -= 2; self.b[at] = PAIRS[r]; self.b[at + 1] = PAIRS[r + 1]; }

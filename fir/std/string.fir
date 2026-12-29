@@ -1,4 +1,4 @@
-use crate::{fmt, ops::*, slice::SliceIndex, str::{self, FromStr, Pattern}, cmp::Ordering, hash::{Hash, Hasher}, borrow::Cow, mem};
+use crate::{intrinsics as i, fmt, ops::*, slice::SliceIndex, str::{self, FromStr, Pattern}, cmp::Ordering, hash::{Hash, Hasher}, borrow::Cow, mem};
 /// Text that grows. Its bytes are always whole UTF-8.
 #[lang = "string"]
 pub struct String { b: Vec<u8> }
@@ -93,4 +93,9 @@ macro_rules! from { ($($t:ty: $v:ident $s:ident => $e:expr;)*) => { $(
 )* } }
 from! { char: c s => s.push(c); &char: c s => s.push(*c); &str: t s => s.push_str(t); String: t s => s.push_str(&t); &String: t s => s.push_str(t); Cow<str>: t s => s.push_str(&t); Box<str>: t s => s.push_str(&t); }
 pub trait ToString { fn to_string(&self) -> String; }
-impl<T: fmt::Display + ?Sized> ToString for T { fn to_string(&self) -> String { let mut s = String::new(); fmt::write(&mut s, format_args!("{}", self)).expect("a Display implementation returned an error unexpectedly"); s } }
+impl<T: fmt::Display + ?Sized> ToString for T { fn to_string(&self) -> String {
+    // What needs no choice of how it's written.
+    if unsafe { i::type_id::<T>() == i::type_id::<str>() } { return String::from(unsafe { *(&raw const self as *const &str) }) }
+    if unsafe { i::type_id::<T>() == i::type_id::<String>() } { return unsafe { *(&raw const self as *const &String) }.clone() }
+    if let Some((up, n)) = fmt::whole(self) { return fmt::decimal(up, n) }
+    let mut s = String::new(); fmt::write(&mut s, format_args!("{}", self)).expect("a Display implementation returned an error unexpectedly"); s } }

@@ -194,9 +194,41 @@ pub fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
     e.uses(&mut |u| read(f, fold, u, 0, &mut |v, _| to(v)));
 }
 
+/// Whether this is one more, or one less, if a comparison says so. The processor can do that with what it knows from it.
+pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
+    let (sure, x, y) = match f.op(v) {
+        Op::Bin(Bin::Add | Bin::Sub, x, y) => (true, x, y),
+        Op::Over(Bin::Add | Bin::Sub, _, x, y, _) => (false, x, y),
+        _ => return None,
+    };
+    let Op::Conv(Conv::Zero, c) = f.op(y) else { return None };
+    let Op::Cmp(k, a, b) = f.op(c) else { return None };
+    let can = match k {
+        Cc::LtU | Cc::GtU => true,
+        Cc::LeU | Cc::GeU => sure,
+        Cc::Eq => f.as_int(b) == Some(0),
+        Cc::Ne => sure && f.as_int(b) == Some(0),
+        _ => false,
+    };
+    (can && f.t(v).size() >= 4 && !f.t(v).is_float() && !f.t(a).is_float() && !f.op(x).floats()).then_some((y, c))
+}
 /// What can be part of the instruction that uses it.
 fn folds(f: &Func, order: &[B]) -> Vec<bool> {
     let n = f.all.len();
+    let mut carries = vec![false; n];
+    let mut other = vec![0u32; n];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        for i in &x.all {
+            f.uses(*i, &mut |u| other[u as usize] += 1);
+            if let Some((z, _)) = carry(f, *i) {
+                carries[z as usize] = true;
+            }
+        }
+        x.end.uses(&mut |u| other[u as usize] += 1);
+    }
+    // One that is needed for something else as well is there by itself.
+    (0..n).for_each(|v| carries[v] &= other[v] == 1);
     // How often it's used at all, and how often where it could be part of something.
     let (mut used, mut good) = (vec![0u32; n], vec![0u32; n]);
     for b in order {
@@ -210,7 +242,11 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
                     good[q as usize] += 1;
                 }
                 Op::Check(c, ..) | Op::Select(c, ..) => good[c as usize] += 1,
+                Op::Conv(Conv::Zero, c) if carries[*i as usize] => good[c as usize] += 1,
                 _ => {}
+            }
+            if let Some((z, _)) = carry(f, *i) {
+                good[z as usize] += 1;
             }
         }
         x.end.uses(&mut |u| used[u as usize] += 1);
@@ -227,6 +263,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
             }
             match f.op(*i) {
                 Op::Cmp(..) => fold[v] = used[v] <= 2,
+                Op::Conv(Conv::Zero, c) if carries[v] => fold[v] = used[v] == 1 && fold[c as usize],
                 Op::Bin(Bin::Add, _, x) if used[v] <= 4 && f.t(*i) == T::I64 => {
                     fold[v] = f.as_int(x).is_none();
                 }
@@ -282,7 +319,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
                     };
                     if can && there(f, y) && !f.op(x).floats() {
                         fold[y as usize] = true;
-                    } else if can && turns && there(f, x) && !f.op(y).floats() {
+                    } else if can && turns && there(f, x) && !f.op(y).floats() && !fold[y as usize] {
                         fold[x as usize] = true;
                         if let Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) = &mut f.all[i as usize].op {
                             std::mem::swap(x, y);
@@ -537,8 +574,44 @@ fn sink(f: &mut Func) {
 pub fn plan(f: &mut Func) -> Plan {
     sink(f);
     split(f);
+    for v in 0..f.all.len() {
+        if let Op::Bin(Bin::Add, x, y) | Op::Over(Bin::Add, _, x, y, _) = f.all[v].op {
+            // What `carry` looks for comes last.
+            if matches!(f.op(x), Op::Conv(Conv::Zero, c) if matches!(f.op(c), Op::Cmp(..))) && !f.op(y).floats() {
+                if let Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) = &mut f.all[v].op {
+                    std::mem::swap(x, y);
+                }
+            }
+        }
+    }
     let p = place(f);
-    if p.spills > 0 && part(f, &p) { place(f) } else { p }
+    let first = f.all.len();
+    if p.spills == 0 || !part(f, &p) {
+        return p;
+    }
+    let p = place(f);
+    // One that got no register after all would only be copied from one place on the stack to another.
+    let back: Vec<(V, V)> = (first..f.all.len()).filter(|c| matches!(p.loc[*c], Loc::S(_))).filter_map(|c| if let Op::Conv(Conv::Bits, v) = f.op(c as V) { Some((c as V, v)) } else { None }).collect();
+    if back.is_empty() {
+        return p;
+    }
+    let was = |v: V| {
+        let mut v = v;
+        while let Ok(i) = back.binary_search_by_key(&v, |b| b.0) {
+            v = back[i].1;
+        }
+        v
+    };
+    for b in p.order {
+        let mut all = std::mem::take(&mut f.blocks[b as usize].all);
+        all.retain(|i| was(*i) == *i);
+        for i in &all {
+            f.change(*i, &mut |u| *u = was(*u));
+        }
+        f.blocks[b as usize].all = all;
+        f.blocks[b as usize].end.change(&mut |u| *u = was(*u));
+    }
+    place(f)
 }
 /// What got no register because it's needed for so long can still have one for as long as a loop takes: it
 /// becomes several values, one of them only there in the loop.
@@ -811,7 +884,8 @@ fn place(f: &mut Func) -> Plan {
     pairs.sort_by_key(|p| std::cmp::Reverse(p.0));
     // What each needs by itself, for those that can't all have the same register.
     let mut alone: Map<V, (Ranges, f32)> = Map::default();
-    for (_, a, b) in pairs {
+    for (_, a, b) in &pairs {
+        let (a, b) = (*a, *b);
         let (a, b) = (root(&mut web, a), root(&mut web, b));
         if a == b || f.t(a).is_float() != f.t(b).is_float() || overlap(&ranges[a as usize], &ranges[b as usize]) {
             continue;
@@ -888,6 +962,7 @@ fn place(f: &mut Func) -> Plan {
     for v in alone.keys() {
         groups.entry(root(&mut web, *v)).or_default().push(*v);
     }
+    let mut within: Map<V, Vec<(V, V)>> = Map::default();
     let mut parted = vec![false; n];
     let mut whole = vec![Loc::No; n];
     let find = |v: V, mine: &Ranges, taken: &[Ranges]| {
@@ -900,22 +975,56 @@ fn place(f: &mut Func) -> Plan {
         let mut mine = std::mem::take(&mut ranges[v as usize]);
         let pick = find(v, &mine, &taken);
         // If they can't all have the same one, some of them can still have one. The rest is on the stack together.
-        if let (None, Some(all)) = (pick, groups.get_mut(&v)) {
-            all.sort_by(|a, b| {
-                let dense = |v: &V| alone[v].1 / (alone[v].0.iter().map(|r| r.1 - r.0).sum::<u32>() as f32 + 8.0);
-                dense(b).total_cmp(&dense(a)).then(a.cmp(b))
+        if let (None, Some(all)) = (pick, groups.get(&v)) {
+            if within.is_empty() {
+                for (_, a, b) in &pairs {
+                    let r = root(&mut web, *a);
+                    if r == root(&mut web, *b) {
+                        within.entry(r).or_default().push((*a, *b));
+                    }
+                }
+            }
+            // Those that become each other most often stay together, as long as there is a register for them.
+            let mut some: Vec<(Ranges, f32, Vec<V>)> = all.iter().map(|u| (alone[u].0.clone(), alone[u].1, vec![*u])).collect();
+            for (a, b) in within.get(&v).map_or(&[][..], |l| l) {
+                let of = |v: &V| some.iter().position(|s| s.2.contains(v)).unwrap();
+                let (a, b) = (of(a), of(b));
+                if a == b || overlap(&some[a].0, &some[b].0) {
+                    continue;
+                }
+                let mut both = some[a].0.clone();
+                join(&mut both, &some[b].0);
+                if find(v, &both, &taken).is_some() {
+                    let (a, b) = (a.min(b), a.max(b));
+                    let gone = some.remove(b);
+                    some[a].0 = both;
+                    some[a].1 += gone.1;
+                    some[a].2.extend(gone.2);
+                }
+            }
+            some.sort_by(|a, b| {
+                let dense = |s: &(Ranges, f32, Vec<V>)| s.1 / (s.0.iter().map(|r| r.1 - r.0).sum::<u32>() as f32 + 8.0);
+                dense(b).total_cmp(&dense(a)).then(a.2[0].cmp(&b.2[0]))
             });
             mine.clear();
-            for u in all.iter() {
-                let own = &alone[u].0;
-                if let Some(r) = find(v, own, &taken) {
-                    join(&mut taken[r as usize], own);
+            // What comes first may have taken what others would have had together.
+            let mut k = 0;
+            while k < some.len() {
+                let own = std::mem::take(&mut some[k].0);
+                let us = std::mem::take(&mut some[k].2);
+                k += 1;
+                if let Some(r) = find(v, &own, &taken) {
+                    join(&mut taken[r as usize], &own);
                     used |= 1 << r;
-                    loc[*u as usize] = Loc::R(r);
-                    parted[*u as usize] = true;
+                    for u in us {
+                        loc[u as usize] = Loc::R(r);
+                        parted[u as usize] = true;
+                    }
+                } else if us.len() > 1 {
+                    some.extend(us.iter().map(|u| (alone[u].0.clone(), alone[u].1, vec![*u])));
                 } else {
-                    join(&mut mine, own);
-                    away.insert(*u, own.clone());
+                    join(&mut mine, &own);
+                    away.insert(us[0], own);
                 }
             }
         }

@@ -85,8 +85,17 @@ macro_rules! ints {
                 let minus = $signed && b[0] == b'-';
                 let digits = if (minus || b[0] == b'+') && b.len() > 1 { &b[1..] } else { b };
                 let mut v = 0 as $t;
+                let digit = |b: u8| if radix <= 10 { let d = (b as u32).wrapping_sub(48); if d < radix { Some(d) } else { None } } else { (b as char).to_digit(radix) };
+                // So few always fit.
+                if radix <= 16 && digits.len() <= $t::BITS as usize / 4 - $signed as usize {
+                    for d in digits {
+                        let Some(d) = digit(*d) else { return fail(IntErrorKind::InvalidDigit) };
+                        v = v.wrapping_mul(radix as $t).wrapping_add(d as $t);
+                    }
+                    return Ok(if minus { (0 as $t).wrapping_sub(v) } else { v })
+                }
                 for d in digits {
-                    let Some(d) = (*d as char).to_digit(radix) else { return fail(IntErrorKind::InvalidDigit) };
+                    let Some(d) = digit(*d) else { return fail(IntErrorKind::InvalidDigit) };
                     let next = match v.checked_mul(radix as $t) { None => None, Some(v) => if minus { v.checked_sub(d as $t) } else { v.checked_add(d as $t) } };
                     match next { Some(n) => v = n, None => return fail(if minus { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow }) }
                 }
