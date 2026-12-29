@@ -316,7 +316,7 @@ unsafe impl<T: Send> Send for IterMut<T> {}
 unsafe impl<T: Sync> Sync for IterMut<T> {}
 impl<T> Clone for Iter<T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n, of: PhantomData } } }
 impl<T> Default for Iter<T> { fn default() -> Self { [].iter() } }
-impl<T> Iter<T> { #[inline] pub fn as_slice(&self) -> &[T] { unsafe { from_raw_parts(self.p, self.n) } } }
+impl<'a, T> Iter<'a, T> { #[inline] pub fn as_slice(&self) -> &'a [T] { unsafe { from_raw_parts(self.p, self.n) } } }
 macro_rules! iter {
     ($it:ident, $r:ty, $v:ident => $e:expr) => {
         impl<T> Iterator for $it<T> {
@@ -359,7 +359,7 @@ impl<T> ExactSizeIterator for Chunks<T> {}
 pub struct RChunks<T> { s: &[T], n: usize }
 impl<T> Iterator for RChunks<T> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let (a, b) = self.s.split_at(self.s.len().saturating_sub(self.n)); self.s = a; Some(b) } }
 pub struct ChunksExact<T> { s: &[T], rest: &[T], n: usize }
-impl<T> ChunksExact<T> { pub fn remainder(&self) -> &[T] { self.rest } }
+impl<'a, T> ChunksExact<'a, T> { pub fn remainder(&self) -> &'a [T] { self.rest } }
 impl<T> Iterator for ChunksExact<T> { type Item = &[T]; #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.n); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len() / self.n; (n, Some(n)) } }
 impl<T> DoubleEndedIterator for ChunksExact<T> { fn next_back(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.s.len() - self.n); self.s = a; Some(b) } }
 impl<T> ExactSizeIterator for ChunksExact<T> {}

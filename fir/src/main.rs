@@ -2,8 +2,10 @@
 //! proves what it can instead of checking it while the program runs.
 mod asm;
 mod ast;
+mod borrow;
 mod build;
 mod check;
+mod flow;
 mod globals;
 mod defs;
 mod emit;
@@ -14,6 +16,7 @@ mod konst;
 mod layout;
 mod lex;
 mod link;
+mod lives;
 mod loops;
 mod lower;
 mod mac;

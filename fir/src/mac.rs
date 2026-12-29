@@ -882,6 +882,10 @@ impl File0 {
 /// The start of an implementation, for a type with these parameters.
 fn head(w: &mut Written, name: Sym, g: &Generics, of: &str, bound: &str) {
     let (mut all, mut names) = (String::new(), String::new());
+    for l in g.lives {
+        write!(all, "{l},").unwrap();
+        write!(names, "{l},").unwrap();
+    }
     for p in g.params {
         if let Some(t) = p.konst {
             let t = w.node(Node::Ty(t));

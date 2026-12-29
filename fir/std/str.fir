@@ -253,7 +253,7 @@ impl Iterator for EncodeUtf16 { type Item = u16; fn next(&mut self) -> Option<u1
 
 #[derive(Clone)]
 pub struct Split<P> { s: &str, a: usize, b: usize, p: P, open: bool, keep: bool, tail: bool }
-impl<P> Split<P> { pub fn remainder(&self) -> Option<&str> { if self.open { Some(&self.s[self.a..self.b]) } else { None } } }
+impl<'a, P> Split<'a, P> { pub fn remainder(&self) -> Option<&'a str> { if self.open { Some(&self.s[self.a..self.b]) } else { None } } }
 impl<P: Pattern> Iterator for Split<P> {
     type Item = &str;
     #[inline]

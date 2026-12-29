@@ -66,7 +66,7 @@ struct Build<'a> {
 }
 
 /// The steps of a function or constant, and of each closure in it by its number.
-pub fn build(mut c: Checked, lasting: bool) -> (Body, Vec<(u32, Body)>) {
+pub fn build(mut c: Checked, lasting: bool, of: Option<u32>) -> (Body, Vec<(u32, Body)>) {
     let mut cx = std::mem::take(&mut c.cx);
     // What a closure takes depends on those in it, and on those that were made before it.
     let mut order = vec![];
@@ -80,7 +80,7 @@ pub fn build(mut c: Checked, lasting: bool) -> (Body, Vec<(u32, Body)>) {
         after(&c, 0, &mut order);
     }
     let mut captures: Vec<Vec<Capture>> = vec![vec![]; c.closures.len()];
-    for n in order {
+    for &n in &order {
         let mut t = Taker { c: &c, cx: &mut cx, me: n as u32 + 1, inner: &captures, out: vec![], copies: Map::default() };
         t.value(c.closures[n].body);
         let moves = c.closures[n].moves;
@@ -149,6 +149,9 @@ pub fn build(mut c: Checked, lasting: bool) -> (Body, Vec<(u32, Body)>) {
     }
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
+    if let (false, Some(f)) = (lasting, of) {
+        crate::borrow::check(f, &b, &inner, &mut cx);
+    }
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.
@@ -542,7 +545,7 @@ pub fn is_plain(t: Ty) -> bool {
 /// Whether something has to happen when a value of this type goes away, as far as can be said here.
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) => false,
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::Life(_) | Kind::In(..) => false,
         Kind::Dyn(_) => true,
         Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
         Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),
@@ -1013,7 +1016,7 @@ impl<'a> Build<'a> {
                 self.unit(to, at);
             }
             EK::Ref(m, a) => {
-                if !m && !is_place(a) && self.keeps(a) {
+                if (!m || matches!(a.kind, EK::Array([]))) && !is_place(a) && self.keeps(a) {
                     let body = build_kept(self.env, self.cx, self.me, a);
                     return self.set(to, Rv::Use(Val::Con(Con::Kept(keep(body)), ty)), at);
                 }

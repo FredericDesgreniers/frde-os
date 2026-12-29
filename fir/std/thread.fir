@@ -142,6 +142,8 @@ unsafe fn launch<T: Send>(f: impl FnOnce() -> T + Send, size: usize) -> (Running
     let s = Arc::new(Shared { alive: AtomicU32::new(0), result: UnsafeCell::new(None) });
     let t = s.clone();
     let run: Box<dyn FnOnce()> = Box::new(move || { let v = f(); unsafe { *t.result.get() = Some(v); } });
+    // It can use what is borrowed: whoever calls this sees to it that all of that lasts long enough.
+    let run: Box<dyn FnOnce()> = mem::transmute(run);
     // The one that is told about the end has to be there until then.
     let alive = &raw const s.alive;
     mem::forget(s.clone());

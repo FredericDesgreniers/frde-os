@@ -60,8 +60,8 @@ pub fn name(g: Gid) -> String {
 static FNS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CONSTS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CLOSED: Memo<u32, &'static mir::Body> = Memo::new();
-fn built(c: crate::tree::Checked, lasting: bool) -> &'static mir::Body {
-    let (b, inner) = crate::build::build(c, lasting);
+fn built(c: crate::tree::Checked, lasting: bool, of: Option<u32>) -> &'static mir::Body {
+    let (b, inner) = crate::build::build(c, lasting, of);
     for (id, b) in inner {
         CLOSED.put(id, keep(b));
     }
@@ -69,24 +69,24 @@ fn built(c: crate::tree::Checked, lasting: bool) -> &'static mir::Body {
 }
 pub fn fn_body(f: u32) -> Option<&'static mir::Body> {
     FNS.get(&f).unwrap_or_else(|| {
-        let b = crate::check::check_fn(f).map(|c| built(c, false));
+        let b = crate::check::check_fn(f).map(|c| built(c, false, Some(f)));
         FNS.put(f, b)
     })
 }
 pub fn const_body(c: u32) -> Option<&'static mir::Body> {
     CONSTS.get(&c).unwrap_or_else(|| {
-        let b = crate::check::check_const(c).map(|c| built(c, true));
+        let b = crate::check::check_const(c).map(|c| built(c, true, None));
         CONSTS.put(c, b)
     })
 }
 pub fn put_fn(f: u32, c: crate::tree::Checked) {
     if FNS.get(&f).is_none() {
-        FNS.put(f, Some(built(c, false)));
+        FNS.put(f, Some(built(c, false, Some(f))));
     }
 }
 pub fn put_const(k: u32, c: crate::tree::Checked) {
     if CONSTS.get(&k).is_none() {
-        CONSTS.put(k, Some(built(c, true)));
+        CONSTS.put(k, Some(built(c, true, None)));
     }
 }
 pub fn closure_body(c: u32) -> &'static mir::Body {

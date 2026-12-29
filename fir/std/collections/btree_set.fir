@@ -26,8 +26,8 @@ impl<T> BTreeSet<T> {
     pub fn is_disjoint(&self, o: &Self) -> bool where T: Ord { !self.iter().any(|v| o.contains(v)) }
     pub fn difference(&self, o: &Self) -> crate::vec::IntoIter<&T> where T: Ord { self.iter().filter(|v| !o.contains(*v)).collect::<Vec<&T>>().into_iter() }
     pub fn intersection(&self, o: &Self) -> crate::vec::IntoIter<&T> where T: Ord { self.iter().filter(|v| o.contains(*v)).collect::<Vec<&T>>().into_iter() }
-    pub fn union(&self, o: &Self) -> crate::vec::IntoIter<&T> where T: Ord { let mut v: Vec<&T> = self.iter().chain(o.difference(self)).collect(); v.sort(); v.into_iter() }
-    pub fn symmetric_difference(&self, o: &Self) -> crate::vec::IntoIter<&T> where T: Ord { let mut v: Vec<&T> = self.difference(o).chain(o.difference(self)).collect(); v.sort(); v.into_iter() }
+    pub fn union<'a>(&'a self, o: &'a Self) -> crate::vec::IntoIter<&'a T> where T: Ord { let mut v: Vec<&T> = self.iter().chain(o.difference(self)).collect(); v.sort(); v.into_iter() }
+    pub fn symmetric_difference<'a>(&'a self, o: &'a Self) -> crate::vec::IntoIter<&'a T> where T: Ord { let mut v: Vec<&T> = self.difference(o).chain(o.difference(self)).collect(); v.sort(); v.into_iter() }
 }
 pub struct Range<T> { of: btree_map::Range<T, ()> }
 impl<T> Iterator for Range<T> { type Item = &T; fn next(&mut self) -> Option<&T> { self.of.next().map(|e| e.0) } }

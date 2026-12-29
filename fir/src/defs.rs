@@ -137,10 +137,16 @@ pub struct Generics {
     pub module: u32,
     /// Which of them can be a type without a size that is known, such as `str`.
     pub unsized_: Vec<bool>,
+    pub lives: Vec<Sym>,
 }
 impl Generics {
     pub fn identity(&self) -> Tys {
         list(&self.names.iter().enumerate().map(|(i, (n, _))| mk(Kind::Param(i as u32, *n))).collect::<Vec<_>>())
+    }
+    /// With its lifetimes too.
+    pub fn full_identity(&self) -> Tys {
+        let lives = self.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
+        list(&self.identity().iter().copied().chain(lives).collect::<Vec<_>>())
     }
     fn with(&self, g: ast::Generics, module: u32) -> Generics {
         let mut out = self.clone();
@@ -150,6 +156,7 @@ impl Generics {
             let named = |w: &ast::Where| matches!(w.ty.kind, TyKind::Path(q) if q.of.is_none() && q.segs.len() == 1 && q.segs[0].name.sym == p.name.sym);
             p.bounds.iter().any(|b| b.maybe) || g.wheres.iter().any(|w| named(w) && w.bounds.iter().any(|b| b.maybe))
         }));
+        out.lives.extend(g.lives);
         out.ast.push(g);
         out
     }
@@ -168,6 +175,21 @@ impl Pred {
             Pred::Trait(t, l) => Pred::Trait(t, subst_all(l, args)),
             Pred::Proj(t, n, l, ty) => Pred::Proj(t, n, subst_all(l, args), ty.subst(args)),
         }
+    }
+    pub fn fold(self, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Pred {
+        match self {
+            Pred::Trait(t, l) => Pred::Trait(t, fold_all(l, f)),
+            Pred::Proj(t, n, l, ty) => {
+                let l = fold_all(l, f);
+                Pred::Proj(t, n, l, ty.fold(f))
+            }
+        }
+    }
+    pub fn each(self, f: &mut dyn FnMut(Ty)) {
+        self.fold(&mut |t| {
+            f(t);
+            None
+        });
     }
 }
 
@@ -244,7 +266,7 @@ pub struct Fn {
     pub public: bool,
     pub ast: L<ast::Fn>,
     /// Without what `impl Trait` adds.
-    generics: Generics,
+    pub generics: Generics,
     /// Declared here, but written elsewhere.
     pub foreign: bool,
     pub abi: Abi,
@@ -726,7 +748,7 @@ impl Collect {
             }
             ItemKind::Trait(t) => {
                 let n = TRAITS.len();
-                let mut g = Generics { names: vec![(kw::Self_, false)], ast: vec![], of_trait: Some(n), module: m, unsized_: vec![true] };
+                let mut g = Generics { names: vec![(kw::Self_, false)], ast: vec![], of_trait: Some(n), module: m, unsized_: vec![true], lives: vec![] };
                 g = g.with(t.generics, m);
                 let (mut fns, mut types, mut consts) = (vec![], vec![], vec![]);
                 for i in t.items {
@@ -1147,6 +1169,74 @@ pub enum ImplTrait<'a> {
     /// As what this function returns.
     Returned(u32, Tys, &'a RefCell<Vec<Vec<Pred>>>),
 }
+/// What a lifetime is that isn't named.
+#[derive(Clone, Copy)]
+pub enum Unnamed {
+    /// One more that the declaration is generic over.
+    New,
+    Is(Ty),
+    /// Whatever it's used with.
+    Any,
+    No,
+}
+/// The lifetimes that are known where a type is written.
+pub struct Lives {
+    pub names: RefCell<Vec<Sym>>,
+    pub binders: RefCell<Vec<(Sym, Ty)>>,
+    pub unnamed: std::cell::Cell<Unnamed>,
+    /// Those that were written, or left out.
+    pub seen: RefCell<Vec<Ty>>,
+    /// What the first is, or anything borrowed in it, lasts at least as long as the second.
+    pub outlives: RefCell<Vec<(Ty, Ty)>>,
+}
+pub fn any_life() -> Ty {
+    static NEXT: AtomicU32 = AtomicU32::new(crate::lives::ANY);
+    mk(Kind::Life(NEXT.fetch_add(1, Relaxed)))
+}
+impl Lives {
+    pub fn new(names: &[Sym], unnamed: Unnamed) -> Lives {
+        Lives { names: RefCell::new(names.to_vec()), binders: RefCell::default(), unnamed: std::cell::Cell::new(unnamed), seen: RefCell::default(), outlives: RefCell::default() }
+    }
+    pub fn add(&self) -> Ty {
+        let mut names = self.names.borrow_mut();
+        names.push(kw::Under);
+        mk(Kind::Param(LIVES + names.len() as u32 - 1, kw::Under))
+    }
+    fn life(&self, name: Option<Sym>, at: Span) -> Ty {
+        let t = self.find(name, at);
+        // What can be any says nothing about for how long the rest lasts.
+        if !matches!(*t, Kind::Life(n) if n > 0) && !self.seen.borrow().contains(&t) {
+            self.seen.borrow_mut().push(t);
+        }
+        t
+    }
+    fn find(&self, name: Option<Sym>, at: Span) -> Ty {
+        if let Some(n) = name.filter(|n| n.str() != "'_") {
+            if n == kw::static_life {
+                return mk(Kind::Life(0));
+            }
+            if let Some(b) = self.binders.borrow().iter().rev().find(|b| b.0 == n) {
+                return b.1;
+            }
+            return match self.names.borrow().iter().rposition(|m| *m == n) {
+                Some(i) => mk(Kind::Param(LIVES + i as u32, n)),
+                None => {
+                    error(at, format!("there is no lifetime {n} here"));
+                    mk(Kind::Life(0))
+                }
+            };
+        }
+        match self.unnamed.get() {
+            Unnamed::New => self.add(),
+            Unnamed::Is(t) => t,
+            Unnamed::Any => any_life(),
+            Unnamed::No => {
+                error(at, "how long this can be used has to be said here, with a lifetime");
+                mk(Kind::Life(0))
+            }
+        }
+    }
+}
 /// What names mean where a type is written.
 pub struct Scope<'a> {
     pub module: u32,
@@ -1157,10 +1247,12 @@ pub struct Scope<'a> {
     pub fresh: Option<&'a dyn std::ops::Fn() -> Ty>,
     /// The impl this is in, to find its types without going through its trait.
     pub inside: Option<u32>,
+    /// Keep lifetimes in the types.
+    pub lives: Option<&'a Lives>,
 }
 impl<'a> Scope<'a> {
     pub fn new(module: u32, generics: &'a Generics) -> Scope<'a> {
-        Scope { module, generics, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None }
+        Scope { module, generics, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None, lives: None }
     }
     pub fn of(module: u32, generics: &'a Generics, owner: Owner) -> Scope<'a> {
         let mut s = Scope::new(module, generics);
@@ -1189,23 +1281,37 @@ impl<'a> Scope<'a> {
     pub fn ty(&self, t: &ast::Ty) -> Ty {
         match t.kind {
             TyKind::Path(p) => self.path(p),
-            TyKind::Ref(m, _, t) => self.ty(t).refer(m),
+            TyKind::Ref(m, life, to) => match self.lives {
+                None => self.ty(to).refer(m),
+                Some(l) => {
+                    let life = l.life(life, t.span);
+                    let to = match to.kind {
+                        TyKind::Dyn(b, None) => mk(Kind::In(life, self.dynamic(b, to.span))),
+                        _ => self.ty(to),
+                    };
+                    mk(Kind::In(life, to.refer(m)))
+                }
+            },
             TyKind::Ptr(m, t) => self.ty(t).ptr(m),
             TyKind::Slice(t) => self.ty(t).slice(),
             TyKind::Array(t, n) => mk(Kind::Array(self.ty(t), self.number(n))),
             TyKind::Tuple(l) => Ty::tuple(&l.iter().map(|t| self.ty(t)).collect::<Vec<_>>()),
-            TyKind::Fn(abi, l, r) => {
+            TyKind::Fn(abi, l, r, lives) => self.any(lives, true, || {
                 let l: Vec<Ty> = l.iter().map(|t| self.ty(t)).collect();
+                self.one_of(&l);
                 mk(Kind::Fn(abi_of(abi), list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
-            }
+            }),
             TyKind::Never => Ty::never(),
             TyKind::Infer => self.hole(t.span),
             TyKind::SelfTy => self.me.unwrap_or_else(|| {
                 error(t.span, "there is no `Self` here");
                 Ty::error()
             }),
-            TyKind::Dyn(b) => self.dynamic(b, t.span),
-            TyKind::Impl(bounds) => match &self.impl_trait {
+            TyKind::Dyn(b, life) => {
+                let d = self.dynamic(b, t.span);
+                self.lives.map_or(d, |l| mk(Kind::In(l.life(Some(life.unwrap_or(kw::static_life)), t.span), d)))
+            }
+            TyKind::Impl(bounds, life) => match &self.impl_trait {
                 ImplTrait::No => {
                     error(t.span, "`impl` can't be a type here");
                     Ty::error()
@@ -1217,6 +1323,9 @@ impl<'a> Scope<'a> {
                     let mut out = vec![];
                     bounds.iter().for_each(|b| self.bound(b, me, &mut out));
                     made.borrow_mut().1.extend(out);
+                    if let (Some(l), Some(_)) = (self.lives, life) {
+                        l.outlives.borrow_mut().push((me, l.life(life, t.span)));
+                    }
                     me
                 }
                 ImplTrait::Returned(f, args, made) => {
@@ -1225,13 +1334,49 @@ impl<'a> Scope<'a> {
                     let me = mk(Kind::Opaque(*f, n as u32, args));
                     let mut out = vec![];
                     bounds.iter().for_each(|b| self.bound(b, me, &mut out));
-                    made.borrow_mut()[n] = out;
-                    me
+                    let Some(l) = self.lives else {
+                        made.borrow_mut()[n] = out;
+                        return me;
+                    };
+                    // It can hold what is borrowed for as long as the lifetimes that it names.
+                    let life = life.map(|_| l.life(life, t.span));
+                    let mut held = life.filter(|l| **l != Kind::Life(0)).into_iter().collect::<Vec<_>>();
+                    for p in &out {
+                        p.each(&mut |t| if matches!(*t, Kind::Param(i, _) if i >= LIVES && i != u32::MAX) && !held.contains(&t) { held.push(t) });
+                    }
+                    if !module(self.module).rust {
+                        held.extend(l.seen.borrow().iter().filter(|t| !held.contains(t)).copied().collect::<Vec<_>>());
+                    }
+                    let full = mk(Kind::Opaque(*f, n as u32, list(&[args, &held[..]].concat())));
+                    made.borrow_mut()[n] = out.iter().map(|p| p.fold(&mut |t| (t == me).then_some(full))).collect();
+                    if let Some(life) = life {
+                        l.outlives.borrow_mut().push((full, life));
+                    }
+                    full
                 }
             },
         }
     }
-    fn dynamic(&self, bounds: &[ast::Bound], span: Span) -> Ty {
+    /// What `f` makes, where these lifetimes, and with `unnamed` those without a name, can be any.
+    fn any(&self, lives: &[Sym], unnamed: bool, f: impl FnOnce() -> Ty) -> Ty {
+        let Some(l) = self.lives else { return f() };
+        let n = l.binders.borrow().len();
+        l.binders.borrow_mut().extend(lives.iter().map(|s| (*s, any_life())));
+        let was = if unnamed { l.unnamed.replace(Unnamed::Any) } else { l.unnamed.get() };
+        let r = f();
+        l.unnamed.set(was);
+        l.binders.borrow_mut().truncate(n);
+        r
+    }
+    /// What a function returns without saying for how long borrows from the only thing that it can.
+    fn one_of(&self, given: &[Ty]) {
+        if let Some(l) = self.lives {
+            let mut all = vec![];
+            given.iter().for_each(|t| t.walk(&mut |t| if t.is_life() && !all.contains(&t) { all.push(t) }));
+            l.unnamed.set(if let [one] = all[..] { Unnamed::Is(one) } else { Unnamed::No });
+        }
+    }
+    pub fn dynamic(&self, bounds: &[ast::Bound], span: Span) -> Ty {
         // Any type will do for `Self`, because it's taken out again.
         let me = mk(Kind::Param(u32::MAX, kw::Self_));
         let mut preds = vec![];
@@ -1276,6 +1421,10 @@ impl<'a> Scope<'a> {
             }
         }
     }
+    pub fn trait_args(&self, t: u32, me: Option<Ty>, given: Option<&ast::GArgs>, span: Span) -> Tys {
+        let g = &trait_(t).generics;
+        self.all_args(g, || g.lives.len(), me, given, span)
+    }
     /// The arguments for something generic, from what is written. `me` goes first, if it's a trait.
     pub fn args(&self, g: &Generics, me: Option<Ty>, given: Option<&ast::GArgs>, span: Span) -> Tys {
         let mut out: Vec<Ty> = me.into_iter().collect();
@@ -1294,11 +1443,11 @@ impl<'a> Scope<'a> {
                     let own: Vec<&ast::GParam> = g.ast.iter().flat_map(|a| a.params).collect();
                     match own.get(i - skip).and_then(|p| p.default) {
                         Some(GArg::Ty(t)) if self.fresh.is_none() || !given.is_empty() || skip > 0 => {
-                            let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None };
+                            let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None, lives: self.lives };
                             home.ty(t).subst(&out)
                         }
                         Some(GArg::Const(e)) if self.fresh.is_none() || !given.is_empty() || skip > 0 => {
-                            let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None };
+                            let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, fresh: None, inside: None, lives: self.lives };
                             home.number(e).subst(&out)
                         }
                         _ if self.fresh.is_some() => self.hole(span),
@@ -1316,12 +1465,28 @@ impl<'a> Scope<'a> {
         }
         list(&out)
     }
+    /// The same, and with the lifetimes behind the types, if they are kept.
+    pub fn all_args(&self, g: &Generics, lives: impl FnOnce() -> usize, me: Option<Ty>, given: Option<&ast::GArgs>, span: Span) -> Tys {
+        let args = self.args(g, me, given, span);
+        let Some(l) = self.lives else { return args };
+        let n = lives();
+        if n == 0 {
+            return args;
+        }
+        let named = given.map_or(&[][..], |g| g.lives);
+        if named.len() > n {
+            error(span, "these are more lifetimes than it has");
+        }
+        let lives: Vec<Ty> = (0..n).map(|i| l.life(named.get(i).copied(), span)).collect();
+        list(&[args, &lives[..]].concat())
+    }
     pub fn def_ty(&self, d: Def, seg: &ast::Seg) -> Option<Ty> {
         Some(match d {
-            Def::Adt(a) => mk(Kind::Adt(a, self.args(&adt(a).generics, None, seg.args, seg.name.span))),
+            Def::Adt(a) => mk(Kind::Adt(a, self.all_args(&adt(a).generics, || crate::lives::adt_lives(a), None, seg.args, seg.name.span))),
             Def::Alias(a) => {
-                let args = self.args(&alias(a).generics, None, seg.args, seg.name.span);
-                alias_ty(a).subst(args)
+                let g = &alias(a).generics;
+                let args = self.all_args(g, || g.lives.len(), None, seg.args, seg.name.span);
+                if self.lives.is_some() { crate::lives::alias_ty(a).put(args, g.names.len()) } else { alias_ty(a).subst(args) }
             }
             Def::Prim(p) => match p {
                 kw::f32_ => mk(Kind::Float(32)),
@@ -1347,8 +1512,8 @@ impl<'a> Scope<'a> {
                 error(span, "there is no such trait here");
                 return Ty::error();
             };
-            let args = self.args(&trait_(tr).generics, Some(me), segs[n - 1].args, span);
-            return self.rest(self.assoc(tr, args, segs[n].name), &segs[n + 1..], false);
+            let args = self.trait_args(tr, Some(me), segs[n - 1].args, span);
+            return self.rest(self.assoc(tr, args, &segs[n]), &segs[n + 1..], false);
         }
         let first = segs[0].name.sym;
         if !p.global {
@@ -1377,10 +1542,19 @@ impl<'a> Scope<'a> {
             }
         }
     }
+    /// The lifetimes that a type of a trait is generic over itself, as they are given.
+    fn own_lives(&self, n: usize, seg: &ast::Seg) -> Vec<Ty> {
+        let Some(l) = self.lives else { return vec![] };
+        (0..n).map(|i| l.life(seg.args.and_then(|a| a.lives.get(i).copied()), seg.name.span)).collect()
+    }
     /// The type with this name of a trait. What the trait inherits from can have it too.
-    fn assoc(&self, tr: u32, args: Tys, name: Name) -> Ty {
-        match owner_of_type(tr, args, name.sym) {
-            Some((t, args)) => mk(Kind::Proj(t, name.sym, args)),
+    fn assoc(&self, tr: u32, args: Tys, seg: &ast::Seg) -> Ty {
+        let name = seg.name;
+        match owner_of_type_in(tr, args, name.sym, self.lives.is_some()) {
+            Some((t, args)) => {
+                let own = self.own_lives(crate::lives::type_lives(t, name.sym).len(), seg);
+                mk(Kind::Proj(t, name.sym, if own.is_empty() { args } else { list(&[args, &own[..]].concat()) }))
+            }
             None => {
                 error(name.span, format!("`{}` has no type `{}`", trait_(tr).name.sym, name.sym));
                 Ty::error()
@@ -1390,16 +1564,26 @@ impl<'a> Scope<'a> {
     /// `T::A::B`, from `T` on.
     fn rest(&self, mut t: Ty, segs: &[ast::Seg], own: bool) -> Ty {
         for (i, s) in segs.iter().enumerate() {
-            t = self.member(t, s.name, own && i == 0);
+            t = self.member(t, s, own && i == 0);
         }
         t
     }
-    fn member(&self, t: Ty, name: Name, own: bool) -> Ty {
+    fn member(&self, t: Ty, seg: &ast::Seg, own: bool) -> Ty {
+        let name = seg.name;
         if t.has(ERROR) {
             return t;
         }
         // In an impl, its own types come first.
         if let (Some(i), true) = (self.inside, own) {
+            if self.lives.is_some() {
+                if let Some(ty) = crate::lives::impl_type(i, name.sym) {
+                    let it = crate::lives::impl_in(i);
+                    let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
+                    let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
+                    let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(self.own_lives(own, seg)).collect();
+                    return ty.put(&all, it.bounds.types);
+                }
+            }
             if let Some((_, a, ty)) = impl_(i).types.iter().find(|x| x.0 == name.sym) {
                 return *ty.get_or_init(|| self.ty(a.ty.unwrap()));
             }
@@ -1407,8 +1591,8 @@ impl<'a> Scope<'a> {
             if let Some(p) = impl_(i).ast.of {
                 if let Ok((Def::Trait(tr), _)) = resolve(self.module, p, Space::Types) {
                     if type_in_supers(tr, name.sym) {
-                        let args = self.args(&trait_(tr).generics, Some(t), p.segs.last().unwrap().args, p.span);
-                        return self.assoc(tr, args, name);
+                        let args = self.trait_args(tr, Some(t), p.segs.last().unwrap().args, p.span);
+                        return self.assoc(tr, args, seg);
                     }
                 }
             }
@@ -1418,7 +1602,7 @@ impl<'a> Scope<'a> {
                 if let Some(tr) = self.generics.of_trait {
                     if type_in_supers(tr, name.sym) {
                         let g = &trait_(tr).generics;
-                        return self.assoc(tr, list(&g.identity()[..g.names.len()]), name);
+                        return self.assoc(tr, if self.lives.is_some() { g.full_identity() } else { g.identity() }, seg);
                     }
                 }
             }
@@ -1430,8 +1614,8 @@ impl<'a> Scope<'a> {
             for b in own.chain(wheres).filter(|b| !b.maybe) {
                 if let Ok((Def::Trait(tr), _)) = resolve(self.module, b.path, Space::Types) {
                     if type_in_supers(tr, name.sym) {
-                        let args = self.args(&trait_(tr).generics, Some(t), b.path.segs.last().unwrap().args, b.path.span);
-                        return self.assoc(tr, args, name);
+                        let args = self.trait_args(tr, Some(t), b.path.segs.last().unwrap().args, b.path.span);
+                        return self.assoc(tr, args, seg);
                     }
                 }
             }
@@ -1442,9 +1626,10 @@ impl<'a> Scope<'a> {
             for b in bounds {
                 if let Ok((Def::Trait(of), _)) = resolve(trait_(tr).module, b.path, Space::Types) {
                     if type_in_supers(of, name.sym) {
-                        let home = Scope::of(trait_(tr).module, &trait_(tr).generics, Owner::Trait(tr));
-                        let made = home.args(&trait_(of).generics, Some(t), b.path.segs.last().unwrap().args, name.span);
-                        return self.assoc(of, subst_all(made, args), name);
+                        let mut home = Scope::of(trait_(tr).module, &trait_(tr).generics, Owner::Trait(tr));
+                        home.lives = self.lives;
+                        let made = home.trait_args(of, Some(t), b.path.segs.last().unwrap().args, name.span);
+                        return self.assoc(of, put_in(made, args, trait_(tr).generics.names.len()), seg);
                     }
                 }
             }
@@ -1472,15 +1657,20 @@ impl<'a> Scope<'a> {
     fn same(&self, w: L<ast::Ty>, t: Ty) -> bool {
         match (&w.kind, *t) {
             (TyKind::Path(p), Kind::Param(_, n)) => p.of.is_none() && p.segs.len() == 1 && p.segs[0].name.sym == n,
-            (TyKind::Path(p), Kind::Proj(_, n, _)) => p.segs.len() > 1 && p.segs.last().unwrap().name.sym == n && quietly(|| self.path(p)) == t,
+            (TyKind::Path(p), Kind::Proj(_, n, _)) => p.segs.len() > 1 && p.segs.last().unwrap().name.sym == n && quietly(|| self.path(p)).erase() == t.erase(),
             _ => false,
         }
     }
     /// What a bound means for a type.
     pub fn bound(&self, b: &ast::Bound, me: Ty, out: &mut Vec<Pred>) {
-        if b.maybe {
-            return;
+        if !b.maybe {
+            self.any(b.lives, false, || {
+                self.bound_inner(b, me, out);
+                me
+            });
         }
+    }
+    fn bound_inner(&self, b: &ast::Bound, me: Ty, out: &mut Vec<Pred>) {
         let tr = match resolve(self.module, b.path, Space::Types) {
             Ok((Def::Trait(t), _)) => t,
             Ok(_) => return error(b.path.span, "this isn't a trait"),
@@ -1490,10 +1680,16 @@ impl<'a> Scope<'a> {
             return;
         }
         let last = b.path.segs.last().unwrap();
-        let args = self.args(&trait_(tr).generics, Some(me), last.args, b.path.span);
+        // `Fn(&A) -> &B` can be called with any lifetime.
+        let calls = trait_(tr).lang.is_some_and(|l| matches!(l.str(), "fn" | "fn_mut" | "fn_once"));
+        let was = self.lives.filter(|_| calls).map(|l| l.unnamed.replace(Unnamed::Any));
+        let args = self.trait_args(tr, Some(me), last.args, b.path.span);
         out.push(Pred::Trait(tr, args));
+        if calls {
+            self.one_of(&args[1..]);
+        }
         for (name, bind) in last.args.map_or(&[][..], |a| a.binds) {
-            let Kind::Proj(t, n, a) = *self.assoc(tr, args, *name) else { continue };
+            let Kind::Proj(t, n, a) = *self.assoc(tr, args, &ast::Seg { name: *name, args: None }) else { continue };
             match bind {
                 ast::Bind::Is(ty) => {
                     let ty = self.ty(ty);
@@ -1505,16 +1701,34 @@ impl<'a> Scope<'a> {
                 }
             }
         }
+        if let (Some(l), Some(was)) = (self.lives, was) {
+            l.unnamed.set(was);
+        }
     }
-    fn preds(&self, g: &ast::Generics, out: &mut Vec<Pred>) {
+    pub fn preds(&self, g: &ast::Generics, out: &mut Vec<Pred>) {
         for p in g.params {
             if let Some(t) = self.param(p.name.sym) {
                 p.bounds.iter().for_each(|b| self.bound(b, t, out));
             }
         }
         for w in g.wheres {
-            let t = self.ty(w.ty);
-            w.bounds.iter().for_each(|b| self.bound(b, t, out));
+            self.any(w.lives, false, || {
+                let was = self.lives.map(|l| l.unnamed.replace(Unnamed::Any));
+                let t = self.ty(w.ty);
+                self.lives.zip(was).map(|(l, was)| l.unnamed.set(was));
+                w.bounds.iter().for_each(|b| self.bound(b, t, out));
+                t
+            });
+        }
+        if let Some(l) = self.lives {
+            for (what, life) in g.outlives {
+                let at = g.wheres.first().map_or(Span(0), |w| w.ty.span);
+                let what = match what {
+                    ast::Lived::Life(n) => l.life(Some(*n), at),
+                    ast::Lived::Ty(t) => self.ty(t),
+                };
+                l.outlives.borrow_mut().push((what, l.life(Some(*life), at)));
+            }
         }
     }
 }
@@ -1527,13 +1741,16 @@ pub fn sizes_fit(g: &Generics, args: &[Ty]) -> bool {
 pub fn is_marker(t: u32) -> bool {
     trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "unpin" | "sized"))
 }
-fn type_in_supers(tr: u32, name: Sym) -> bool {
+pub fn type_in_supers(tr: u32, name: Sym) -> bool {
     let t = trait_(tr);
     t.types.iter().any(|a| a.name == name)
         || t.ast.supers.iter().any(|b| matches!(resolve(t.module, b.path, Space::Types), Ok((Def::Trait(s), _)) if type_in_supers(s, name)))
 }
 /// Which trait really has a type of this name, and its arguments.
 pub fn owner_of_type(tr: u32, args: Tys, name: Sym) -> Option<(u32, Tys)> {
+    owner_of_type_in(tr, args, name, false)
+}
+pub fn owner_of_type_in(tr: u32, args: Tys, name: Sym, lives: bool) -> Option<(u32, Tys)> {
     let t = trait_(tr);
     if t.types.iter().any(|a| a.name == name) {
         return Some((tr, args));
@@ -1541,7 +1758,8 @@ pub fn owner_of_type(tr: u32, args: Tys, name: Sym) -> Option<(u32, Tys)> {
     if !type_in_supers(tr, name) {
         return None;
     }
-    supers(tr).iter().find_map(|p| if let Pred::Trait(s, a) = p { owner_of_type(*s, subst_all(a, args), name) } else { None })
+    let all = if lives { crate::lives::supers(tr) } else { supers(tr) };
+    all.iter().find_map(|p| if let Pred::Trait(s, a) = p { owner_of_type_in(*s, put_in(a, args, t.generics.names.len()), name, lives) } else { None })
 }
 
 // ---- What declarations mean ----
@@ -1612,14 +1830,14 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static [Pred] {
         out
     })
 }
-fn impl_head(i: u32) -> &'static (Ty, Option<(u32, Tys)>) {
+pub fn impl_head(i: u32) -> &'static (Ty, Option<(u32, Tys)>) {
     let it = impl_(i);
     it.head.get_or_init(|| {
         let mut s = Scope::new(it.module, &it.generics);
         let me = s.ty(it.ast.ty);
         s.me = Some(me);
         let of = it.ast.of.and_then(|p| match resolve(it.module, p, Space::Types) {
-            Ok((Def::Trait(t), _)) => Some((t, s.args(&trait_(t).generics, Some(me), p.segs.last().unwrap().args, p.span))),
+            Ok((Def::Trait(t), _)) => Some((t, s.trait_args(t, Some(me), p.segs.last().unwrap().args, p.span))),
             Ok(_) => {
                 error(p.span, "this isn't a trait");
                 None
@@ -1736,6 +1954,7 @@ pub fn head_of(t: Ty) -> Head {
         Kind::Tuple(l) => Head::Tuple(l.len()),
         Kind::Fn(..) => Head::Fn,
         Kind::Dyn(b) => Head::Dyn(b[0].of),
+        Kind::In(_, t) => head_of(t),
         Kind::FnDef(..) | Kind::Closure(..) => Head::Other,
         Kind::Const(_) => Head::Other,
         _ => Head::Any,

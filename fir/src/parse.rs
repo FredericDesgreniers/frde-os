@@ -398,6 +398,7 @@ impl Parser {
                 self.item(attrs)
             }
             kw::impl_ => {
+                let is_unsafe = self.at > 0 && self.toks[self.at - 1].t == T::Ident && self.toks[self.at - 1].sym == kw::unsafe_;
                 self.at += 1;
                 let mut generics = if self.is(P::Lt) { self.generics()? } else { Generics::default() };
                 self.eat_kw(kw::const_);
@@ -414,7 +415,7 @@ impl Parser {
                 };
                 self.wheres(&mut generics)?;
                 let items = self.members()?;
-                item(nothing, ItemKind::Impl(keep(Impl { generics, of, negative, ty, items })))
+                item(nothing, ItemKind::Impl(keep(Impl { generics, of, negative, is_unsafe, ty, items })))
             }
             kw::const_ | kw::static_ => {
                 self.at += 1;
@@ -435,12 +436,12 @@ impl Parser {
                 self.at += 1;
                 let name = self.name()?;
                 let mut generics = self.generics()?;
-                let bounds = if self.eat(P::Colon) { self.bounds()? } else { &[] };
+                let (bounds, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
                 self.wheres(&mut generics)?;
                 let ty = if self.eat(P::Eq) { Some(self.ty()?) } else { None };
                 self.wheres(&mut generics)?;
                 self.expect(P::Semi)?;
-                item(name, ItemKind::Alias(keep(Alias { generics, bounds, ty })))
+                item(name, ItemKind::Alias(keep(Alias { generics, bounds, lasts, ty })))
             }
             kw::extern_ if self.is_kw_ahead(1, kw::crate_) => {
                 self.at += 2;
@@ -493,10 +494,10 @@ impl Parser {
     fn traits(&mut self, attrs: Attrs, public: bool) -> R<Option<Item>> {
         let name = self.name()?;
         let mut generics = self.generics()?;
-        let supers = if self.eat(P::Colon) { self.bounds()? } else { &[] };
+        let (supers, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
         self.wheres(&mut generics)?;
         let items = self.members()?;
-        Ok(Some(Item { attrs, public, name, kind: ItemKind::Trait(keep(Trait { generics, supers, items })) }))
+        Ok(Some(Item { attrs, public, name, kind: ItemKind::Trait(keep(Trait { generics, supers, lasts, items })) }))
     }
     fn members(&mut self) -> R<Ls<Item>> {
         self.expect(P::LBrace)?;
@@ -598,8 +599,8 @@ impl Parser {
         let span = self.span();
         let mut reference = None;
         if self.eat(P::And) {
-            self.lifetime()?;
-            reference = Some(self.eat_kw(kw::mut_));
+            let life = if self.eat_kw(kw::static_) { Some(kw::static_life) } else { self.lifetime() };
+            reference = Some((self.eat_kw(kw::mut_), life));
         }
         let mutable = reference.is_none() && self.eat_kw(kw::mut_);
         if !self.is_kw(kw::self_) {
@@ -610,7 +611,7 @@ impl Parser {
         let name = Name { sym: kw::self_, ctx: 0, span: t.span };
         let me = keep(Ty { kind: TyKind::SelfTy, span });
         let ty = match reference {
-            Some(m) => keep(Ty { kind: TyKind::Ref(m, false, me), span }),
+            Some((m, life)) => keep(Ty { kind: TyKind::Ref(m, life, me), span }),
             None if self.eat(P::Colon) => self.ty()?,
             None => me,
         };
@@ -669,27 +670,28 @@ impl Parser {
 
     // ---- Generics ----
 
-    /// Skip a lifetime. Only what comes from Rust has them.
-    fn lifetime(&mut self) -> R<bool> {
+    fn lifetime(&mut self) -> Option<Sym> {
         let t = self.tok();
-        if t.t != T::Life {
-            return Ok(false);
+        (t.t == T::Life).then(|| {
+            self.at += 1;
+            t.sym
+        })
+    }
+    /// What each of the lifetimes that follow is shorter than.
+    fn outlives(&mut self, what: Lived, out: &mut Vec<(Lived, Sym)>) {
+        while let Some(l) = self.lifetime() {
+            out.push((what, l));
+            self.eat(P::Plus);
         }
-        if !self.rust && t.sym != kw::static_life {
-            error(t.span, "there are no lifetimes in Fir: what a function returns can borrow from all that it's given");
-        }
-        self.at += 1;
-        Ok(true)
     }
     fn generics(&mut self) -> R<Generics> {
-        let mut params = vec![];
+        let (mut params, mut lives, mut outlives) = (vec![], vec![], vec![]);
         if self.eat(P::Lt) {
             while !self.is(P::Gt) {
-                if self.lifetime()? {
+                if let Some(l) = self.lifetime() {
+                    lives.push(l);
                     if self.eat(P::Colon) {
-                        while self.lifetime()? {
-                            self.eat(P::Plus);
-                        }
+                        self.outlives(Lived::Life(l), &mut outlives);
                     }
                 } else if self.eat_kw(kw::const_) {
                     let name = self.name()?;
@@ -699,7 +701,12 @@ impl Parser {
                     params.push(GParam { name, konst: Some(ty), bounds: &[], default });
                 } else {
                     let name = self.name()?;
-                    let bounds = if self.eat(P::Colon) { self.bounds()? } else { &[] };
+                    let (bounds, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
+                    if !lasts.is_empty() {
+                        let path = keep(Path { segs: keep_all(vec![Seg { name, args: None }]), of: None, global: false, span: name.span });
+                        let me = keep(Ty { kind: TyKind::Path(path), span: name.span });
+                        outlives.extend(lasts.iter().map(|l| (Lived::Ty(me), *l)));
+                    }
                     let default = if self.eat(P::Eq) { Some(self.garg()?) } else { None };
                     params.push(GParam { name, konst: None, bounds, default });
                 }
@@ -709,50 +716,56 @@ impl Parser {
             }
             self.close()?;
         }
-        Ok(Generics { params: keep_all(params), wheres: &[] })
+        Ok(Generics { params: keep_all(params), wheres: &[], lives: keep_all(lives), outlives: keep_all(outlives) })
     }
     fn wheres(&mut self, g: &mut Generics) -> R<()> {
         if !self.eat_kw(kw::where_) {
             return Ok(());
         }
         let mut out = g.wheres.to_vec();
+        let mut outlives = g.outlives.to_vec();
         while !self.is(P::LBrace) && !self.is(P::Semi) && !self.is(P::Eq) && !self.done() {
-            if self.lifetime()? {
+            if let Some(l) = self.lifetime() {
                 self.expect(P::Colon)?;
-                while self.lifetime()? {
-                    self.eat(P::Plus);
-                }
+                self.outlives(Lived::Life(l), &mut outlives);
             } else {
-                self.for_lifetimes()?;
+                let lives = self.for_lifetimes()?;
                 let ty = self.ty()?;
                 self.expect(P::Colon)?;
-                out.push(Where { ty, bounds: self.bounds()? });
+                let (bounds, lasts) = self.bounds()?;
+                outlives.extend(lasts.iter().map(|l| (Lived::Ty(ty), *l)));
+                out.push(Where { lives, ty, bounds });
             }
             if !self.eat(P::Comma) {
                 break;
             }
         }
         g.wheres = keep_all(out);
+        g.outlives = keep_all(outlives);
         Ok(())
     }
-    fn for_lifetimes(&mut self) -> R<()> {
+    /// `for<'a>`: what follows holds for any.
+    fn for_lifetimes(&mut self) -> R<Ls<Sym>> {
         if self.is_kw(kw::for_) && self.is_ahead(1, P::Lt) {
             self.at += 1;
-            self.generics()?;
+            return Ok(self.generics()?.lives);
         }
-        Ok(())
+        Ok(&[])
     }
-    fn bounds(&mut self) -> R<Ls<Bound>> {
-        let mut out = vec![];
+    /// Traits, and the lifetimes among them.
+    fn bounds(&mut self) -> R<(Ls<Bound>, Ls<Sym>)> {
+        let (mut out, mut lasts) = (vec![], vec![]);
         loop {
-            if !self.lifetime()? {
+            if let Some(l) = self.lifetime() {
+                lasts.push(l);
+            } else {
                 let paren = self.eat(P::LParen);
                 let maybe = self.eat(P::Question);
-                self.for_lifetimes()?;
+                let lives = self.for_lifetimes()?;
                 if !(self.tok().t == T::Ident && (!self.tok().sym.is_keyword() || matches!(self.tok().sym, kw::crate_ | kw::self_ | kw::super_)) || self.is(P::PathSep) || matches!(self.tok().t, T::Done)) {
                     break;
                 }
-                out.push(Bound { path: self.path(false)?, maybe });
+                out.push(Bound { path: self.path(false)?, maybe, lives });
                 if paren {
                     self.expect(P::RParen)?;
                 }
@@ -761,7 +774,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(keep_all(out))
+        Ok((keep_all(out), keep_all(lasts)))
     }
     fn garg(&mut self) -> R<GArg> {
         let t = self.tok();
@@ -786,12 +799,13 @@ impl Parser {
     }
     /// After the `<`.
     fn gargs(&mut self) -> R<L<GArgs>> {
-        let (mut args, mut binds) = (vec![], vec![]);
+        let (mut lives, mut args, mut binds) = (vec![], vec![], vec![]);
         while !matches!(self.tok().t, T::P(P::Gt | P::Ge)) {
-            if self.lifetime()? {
+            if let Some(l) = self.lifetime() {
+                lives.push(l);
             } else if self.tok().t == T::Ident && (self.is_ahead(1, P::Eq) || self.is_ahead(1, P::Colon)) {
                 let name = self.name()?;
-                let bind = if self.eat(P::Eq) { Bind::Is(self.ty()?) } else { self.bump(); Bind::Bounds(self.bounds()?) };
+                let bind = if self.eat(P::Eq) { Bind::Is(self.ty()?) } else { self.bump(); Bind::Bounds(self.bounds()?.0) };
                 binds.push((name, bind));
             } else {
                 args.push(self.garg()?);
@@ -801,7 +815,7 @@ impl Parser {
             }
         }
         self.close()?;
-        Ok(keep(GArgs { args: keep_all(args), binds: keep_all(binds) }))
+        Ok(keep(GArgs { lives: keep_all(lives), args: keep_all(args), binds: keep_all(binds) }))
     }
     /// In an expression, arguments need `::` before them.
     pub fn path(&mut self, expr: bool) -> R<L<Path>> {
@@ -883,7 +897,7 @@ impl Parser {
             let inputs = self.comma_until(P::RParen, |p| p.ty().map(|t| *t))?;
             let ret = if self.eat(P::Arrow) { self.ty_no_plus()? } else { keep(Ty { kind: TyKind::Tuple(&[]), span }) };
             let inputs = Ty { kind: TyKind::Tuple(keep_all(inputs)), span };
-            args = Some(keep(GArgs { args: keep_all(vec![GArg::Ty(keep(inputs))]), binds: keep_all(vec![(Name { sym: kw::Output, ctx: 0, span }, Bind::Is(ret))]) }));
+            args = Some(keep(GArgs { lives: &[], args: keep_all(vec![GArg::Ty(keep(inputs))]), binds: keep_all(vec![(Name { sym: kw::Output, ctx: 0, span }, Bind::Is(ret))]) }));
         }
         Ok(Seg { name, args })
     }
@@ -913,14 +927,10 @@ impl Parser {
             T::P(P::And | P::AndAnd) => {
                 let twice = self.is(P::AndAnd);
                 self.at += 1;
-                let mut fixed = self.eat_kw(kw::static_);
-                if self.tok().t == T::Life {
-                    fixed |= self.tok().sym == kw::static_life;
-                    self.lifetime()?;
-                }
+                let life = if self.eat_kw(kw::static_) { Some(kw::static_life) } else { self.lifetime() };
                 let m = self.eat_kw(kw::mut_);
-                let inner = keep(Ty { kind: TyKind::Ref(m, fixed, self.ty_no_plus()?), span });
-                if twice { TyKind::Ref(false, false, inner) } else { inner.kind }
+                let inner = keep(Ty { kind: TyKind::Ref(m, life, self.ty_no_plus()?), span });
+                if twice { TyKind::Ref(false, None, inner) } else { inner.kind }
             }
             T::P(P::Star) => {
                 self.at += 1;
@@ -965,14 +975,16 @@ impl Parser {
             }
             T::Ident if t.sym == kw::dyn_ => {
                 self.at += 1;
-                TyKind::Dyn(self.bounds()?)
+                let (b, l) = self.bounds()?;
+                TyKind::Dyn(b, l.first().copied())
             }
             T::Ident if t.sym == kw::impl_ => {
                 self.at += 1;
-                TyKind::Impl(self.bounds()?)
+                let (b, l) = self.bounds()?;
+                TyKind::Impl(b, l.first().copied())
             }
             T::Ident if matches!(t.sym, kw::fn_ | kw::unsafe_ | kw::extern_) || t.sym == kw::for_ => {
-                self.for_lifetimes()?;
+                let lives = self.for_lifetimes()?;
                 self.eat_kw(kw::unsafe_);
                 let abi = if self.eat_kw(kw::extern_) { Some(self.abi()) } else { None };
                 if !self.eat_kw(kw::fn_) {
@@ -987,7 +999,7 @@ impl Parser {
                     p.ty().map(|t| *t)
                 })?;
                 let ret = if self.eat(P::Arrow) { Some(self.ty_no_plus()?) } else { None };
-                TyKind::Fn(abi, keep_all(params), ret)
+                TyKind::Fn(abi, keep_all(params), ret, lives)
             }
             _ => TyKind::Path(self.path(false)?),
         };

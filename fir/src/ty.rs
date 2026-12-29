@@ -73,6 +73,10 @@ pub enum Kind {
     /// What a function returns if it only says which traits that has.
     Opaque(u32, u32, Tys),
     Infer(u32),
+    /// How long something may be used. Only `lives` and `borrow` work with types that have these.
+    Life(u32),
+    /// A reference or a `dyn` with its lifetime.
+    In(Ty, Ty),
     /// The value of a constant, where that is an argument.
     Const(i128),
     Error,
@@ -105,6 +109,9 @@ pub const PARAM: u8 = 2;
 pub const PROJ: u8 = 4;
 pub const OPAQUE: u8 = 8;
 pub const ERROR: u8 = 16;
+pub const LIFE: u8 = 32;
+/// A parameter that is a lifetime has its number after this.
+pub const LIVES: u32 = 1 << 16;
 
 impl PartialEq for Ty {
     #[inline]
@@ -185,7 +192,9 @@ fn flags(k: &Kind) -> u8 {
         Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) => all(l),
         Kind::Fn(_, l, r) => all(l) | r.flags(),
         Kind::Dyn(b) => b.iter().fold(0, |f, b| f | all(b.args) | b.binds.iter().fold(0, |f, b| f | b.1.flags())),
-        Kind::Param(..) => PARAM,
+        Kind::Param(i, _) => if *i >= LIVES && *i != u32::MAX { PARAM | LIFE } else { PARAM },
+        Kind::Life(_) => LIFE,
+        Kind::In(l, t) => LIFE | l.flags() | t.flags(),
         Kind::Proj(_, _, l) => PROJ | all(l),
         Kind::Opaque(_, _, l) => OPAQUE | all(l),
         Kind::Infer(_) => INFER,
@@ -265,6 +274,10 @@ impl Ty {
             Kind::Proj(d, n, l) => mk(Kind::Proj(d, n, fold_all(l, f))),
             Kind::Opaque(d, n, l) => mk(Kind::Opaque(d, n, fold_all(l, f))),
             Kind::Fn(a, l, r) => mk(Kind::Fn(a, fold_all(l, f), r.fold(f))),
+            Kind::In(l, t) => {
+                let l = l.fold(f);
+                mk(Kind::In(l, t.fold(f)))
+            }
             Kind::Dyn(b) => {
                 let new: Vec<DynBound> = b
                     .iter()
@@ -284,6 +297,43 @@ impl Ty {
             _ => (!t.has(PARAM)).then_some(t),
         })
     }
+    /// As `subst`, for arguments with lifetimes behind the first `n`, which are types.
+    pub fn put(self, args: &[Ty], n: usize) -> Ty {
+        if !self.has(PARAM) {
+            return self;
+        }
+        self.fold(&mut |t| match *t {
+            Kind::Param(u32::MAX, _) => None,
+            Kind::Param(i, _) if i >= LIVES => Some(args.get(n + (i - LIVES) as usize).copied().unwrap_or(t)),
+            Kind::Param(i, _) => Some(args.get(i as usize).copied().unwrap_or(t)),
+            _ => (!t.has(PARAM)).then_some(t),
+        })
+    }
+    /// Without lifetimes.
+    pub fn erase(self) -> Ty {
+        if !self.has(LIFE) {
+            return self;
+        }
+        match *self {
+            Kind::In(_, t) => t.erase(),
+            Kind::Dyn(b) => mk(Kind::Dyn(keep_all(b.iter().map(|b| DynBound { of: b.of, args: erase_all(b.args), binds: keep_all(b.binds.iter().map(|(n, t)| (*n, t.erase())).collect()) }).collect()))),
+            Kind::Tuple(l) => mk(Kind::Tuple(erase_all(l))),
+            Kind::Adt(d, l) => mk(Kind::Adt(d, erase_all(l))),
+            Kind::FnDef(d, l) => mk(Kind::FnDef(d, erase_all(l))),
+            Kind::Closure(d, l) => mk(Kind::Closure(d, erase_all(l))),
+            Kind::Proj(d, n, l) => mk(Kind::Proj(d, n, erase_all(l))),
+            Kind::Opaque(d, n, l) => mk(Kind::Opaque(d, n, erase_all(l))),
+            Kind::Ref(m, t) => mk(Kind::Ref(m, t.erase())),
+            Kind::Ptr(m, t) => mk(Kind::Ptr(m, t.erase())),
+            Kind::Slice(t) => mk(Kind::Slice(t.erase())),
+            Kind::Array(t, n) => mk(Kind::Array(t.erase(), n)),
+            Kind::Fn(a, l, r) => mk(Kind::Fn(a, erase_all(l), r.erase())),
+            _ => self,
+        }
+    }
+    pub fn is_life(self) -> bool {
+        matches!(*self, Kind::Life(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
+    }
     pub fn walk(self, f: &mut dyn FnMut(Ty)) {
         self.fold(&mut |t| {
             f(t);
@@ -294,6 +344,15 @@ impl Ty {
 pub fn fold_all(l: Tys, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Tys {
     let new: Vec<Ty> = l.iter().map(|t| t.fold(f)).collect();
     if new == l { l } else { list(&new) }
+}
+pub fn put_in(l: Tys, args: &[Ty], n: usize) -> Tys {
+    list(&l.iter().map(|t| t.put(args, n)).collect::<Vec<_>>())
+}
+pub fn erase_all(l: Tys) -> Tys {
+    if l.iter().all(|t| !t.has(LIFE)) {
+        return l;
+    }
+    list(&l.iter().filter(|t| !t.is_life()).map(|t| t.erase()).collect::<Vec<_>>())
 }
 pub fn subst_all(l: Tys, args: &[Ty]) -> Tys {
     if l.iter().all(|t| !t.has(PARAM)) {
@@ -372,6 +431,9 @@ impl fmt::Display for Ty {
                 args(f, l)
             }
             Kind::Infer(_) => f.write_str("_"),
+            Kind::Life(0) => f.write_str("'static"),
+            Kind::Life(n) => write!(f, "'{n}"),
+            Kind::In(l, t) => write!(f, "{l} {t}"),
             Kind::Const(v) => write!(f, "{v}"),
             Kind::Error => f.write_str("?"),
         }

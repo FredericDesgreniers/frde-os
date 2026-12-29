@@ -42,9 +42,9 @@ impl PartialEq<Cow<str>> for String { fn eq(&self, o: &Cow<str>) -> bool { **sel
 impl<B: ToOwned + fmt::Display + ?Sized> fmt::Display for Cow<B> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }
 impl<B: ToOwned + fmt::Debug + ?Sized> fmt::Debug for Cow<B> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }
 impl<B: ToOwned + crate::hash::Hash + ?Sized> crate::hash::Hash for Cow<B> { fn hash<H: crate::hash::Hasher>(&self, h: &mut H) { (**self).hash(h) } }
-impl From<&str> for Cow<str> { fn from(s: &str) -> Self { Borrowed(s) } }
+impl<'a> From<&'a str> for Cow<'a, str> { fn from(s: &'a str) -> Self { Borrowed(s) } }
 impl From<String> for Cow<str> { fn from(s: String) -> Self { Owned(s) } }
-impl From<&String> for Cow<str> { fn from(s: &String) -> Self { Borrowed(s.as_str()) } }
-impl<T: Clone> From<&[T]> for Cow<[T]> { fn from(s: &[T]) -> Self { Borrowed(s) } }
+impl<'a> From<&'a String> for Cow<'a, str> { fn from(s: &'a String) -> Self { Borrowed(s.as_str()) } }
+impl<'a, T: Clone> From<&'a [T]> for Cow<'a, [T]> { fn from(s: &'a [T]) -> Self { Borrowed(s) } }
 impl<T: Clone> From<Vec<T>> for Cow<[T]> { fn from(s: Vec<T>) -> Self { Owned(s) } }
 impl<B: ToOwned + ?Sized> Default for Cow<B> where B::Owned: Default { fn default() -> Self { Owned(B::Owned::default()) } }

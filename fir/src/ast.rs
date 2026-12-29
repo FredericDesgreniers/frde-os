@@ -119,6 +119,8 @@ pub struct Variant {
 pub struct Trait {
     pub generics: Generics,
     pub supers: Ls<Bound>,
+    /// The lifetimes that it outlives.
+    pub lasts: Ls<Sym>,
     pub items: Ls<Item>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -126,6 +128,8 @@ pub struct Impl {
     pub generics: Generics,
     pub of: Option<L<Path>>,
     pub negative: bool,
+    /// `unsafe impl`
+    pub is_unsafe: bool,
     pub ty: L<Ty>,
     pub items: Ls<Item>,
 }
@@ -139,6 +143,7 @@ pub struct Const {
 pub struct Alias {
     pub generics: Generics,
     pub bounds: Ls<Bound>,
+    pub lasts: Ls<Sym>,
     pub ty: Option<L<Ty>>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +163,14 @@ pub enum UseKind {
 pub struct Generics {
     pub params: Ls<GParam>,
     pub wheres: Ls<Where>,
+    pub lives: Ls<Sym>,
+    /// What the first is outlives the second.
+    pub outlives: Ls<(Lived, Sym)>,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Lived {
+    Life(Sym),
+    Ty(L<Ty>),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct GParam {
@@ -169,14 +182,18 @@ pub struct GParam {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Where {
+    pub lives: Ls<Sym>,
     pub ty: L<Ty>,
     pub bounds: Ls<Bound>,
 }
+/// Lifetimes among bounds are kept elsewhere.
 #[derive(Clone, Copy, Debug)]
 pub struct Bound {
     pub path: L<Path>,
     /// `?Sized`
     pub maybe: bool,
+    /// It holds for any of these.
+    pub lives: Ls<Sym>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +211,7 @@ pub struct Seg {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct GArgs {
+    pub lives: Ls<Sym>,
     pub args: Ls<GArg>,
     pub binds: Ls<(Name, Bind)>,
 }
@@ -216,17 +234,18 @@ pub struct Ty {
 #[derive(Clone, Copy, Debug)]
 pub enum TyKind {
     Path(L<Path>),
-    /// Mutable, and whether it says `static`.
-    Ref(bool, bool, L<Ty>),
+    /// Mutable, and its lifetime if it has a name.
+    Ref(bool, Option<Sym>, L<Ty>),
     Ptr(bool, L<Ty>),
     Slice(L<Ty>),
     Array(L<Ty>, L<Expr>),
     Tuple(Ls<Ty>),
-    Fn(Option<Sym>, Ls<Ty>, Option<L<Ty>>),
+    /// The last ones can be any.
+    Fn(Option<Sym>, Ls<Ty>, Option<L<Ty>>, Ls<Sym>),
     Never,
     Infer,
-    Dyn(Ls<Bound>),
-    Impl(Ls<Bound>),
+    Dyn(Ls<Bound>, Option<Sym>),
+    Impl(Ls<Bound>, Option<Sym>),
     /// What `self` is without a type.
     SelfTy,
 }

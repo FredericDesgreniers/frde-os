@@ -64,7 +64,7 @@ pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
 }
 pub fn format(a: Arguments) -> String { if let Some(s) = a.as_str() { return String::from(s) } let mut s = String::with_capacity(a.template.len()); write(&mut s, a).expect("a formatting trait implementation returned an error"); s }
 
-impl Formatter {
+impl<'a> Formatter<'a> {
     #[inline] pub fn write_str(&mut self, s: &str) -> Result { self.out.write_str(s) }
     #[inline] pub fn write_char(&mut self, c: char) -> Result { self.out.write_char(c) }
     pub fn write_fmt(&mut self, a: Arguments) -> Result { write(self.out, a) }
@@ -98,11 +98,11 @@ impl Formatter {
         if self.o.zero { self.out.write_str(sign)?; self.out.write_str(prefix)?; for _ in n..self.o.width.unwrap_or(0) { self.out.write_char('0')?; } return self.out.write_str(s) }
         self.padded(n, 2, |f| { f.out.write_str(sign)?; f.out.write_str(prefix)?; f.out.write_str(s) })
     }
-    pub fn debug_struct(&mut self, name: &str) -> DebugStruct { let ok = self.write_str(name); DebugStruct { f: self, ok, any: false } }
-    pub fn debug_tuple(&mut self, name: &str) -> DebugTuple { let ok = self.write_str(name); DebugTuple { f: self, ok, n: 0, unnamed: name.is_empty() } }
-    pub fn debug_list(&mut self) -> DebugList { let ok = self.write_str("["); DebugList { f: self, ok, any: false, end: "]" } }
-    pub fn debug_set(&mut self) -> DebugList { let ok = self.write_str("{"); DebugList { f: self, ok, any: false, end: "}" } }
-    pub fn debug_map(&mut self) -> DebugMap { let ok = self.write_str("{"); DebugMap { f: self, ok, any: false } }
+    pub fn debug_struct<'b>(&'b mut self, name: &str) -> DebugStruct<'b, 'a> { let ok = self.write_str(name); DebugStruct { f: self, ok, any: false } }
+    pub fn debug_tuple<'b>(&'b mut self, name: &str) -> DebugTuple<'b, 'a> { let ok = self.write_str(name); DebugTuple { f: self, ok, n: 0, unnamed: name.is_empty() } }
+    pub fn debug_list<'b>(&'b mut self) -> DebugList<'b, 'a> { let ok = self.write_str("["); DebugList { f: self, ok, any: false, end: "]" } }
+    pub fn debug_set<'b>(&'b mut self) -> DebugList<'b, 'a> { let ok = self.write_str("{"); DebugList { f: self, ok, any: false, end: "}" } }
+    pub fn debug_map<'b>(&'b mut self) -> DebugMap<'b, 'a> { let ok = self.write_str("{"); DebugMap { f: self, ok, any: false } }
 }
 impl Write for Formatter { fn write_str(&mut self, s: &str) -> Result { self.out.write_str(s) } fn write_char(&mut self, c: char) -> Result { self.out.write_char(c) } }
 
@@ -200,7 +200,7 @@ tuple!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 struct Indented { out: &mut dyn Write, start: bool }
 impl Write for Indented { fn write_str(&mut self, s: &str) -> Result { for l in s.split_inclusive('\n') { if self.start { self.out.write_str("    ")?; } self.start = l.ends_with('\n'); self.out.write_str(l)?; } Ok(()) } }
 fn inside(f: &mut Formatter, g: &mut dyn FnMut(&mut Formatter) -> Result) -> Result { let o = f.o; let mut out = Indented { out: &mut *f.out, start: true }; let mut f = Formatter { out: &mut out, o }; g(&mut f)?; f.write_str(",\n") }
-pub struct DebugStruct { f: &mut Formatter, ok: Result, any: bool }
+pub struct DebugStruct<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool }
 impl DebugStruct {
     pub fn field(&mut self, name: &str, v: &dyn Debug) -> &mut Self {
         if self.ok.is_ok() { self.ok = if self.f.o.alt { let first = if self.any { Ok(()) } else { self.f.write_str(" {\n") }; first.and_then(|_| inside(self.f, &mut |f| { f.write_str(name)?; f.write_str(": ")?; v.fmt(f) })) } else { self.short(name, v) }; }
@@ -211,13 +211,13 @@ impl DebugStruct {
     pub fn finish_non_exhaustive(&mut self) -> Result { self.ok?; self.f.write_str(if self.any { ", .. }" } else { " { .. }" }) }
     pub fn finish(&mut self) -> Result { self.ok?; if self.any { self.f.write_str(if self.f.o.alt { "}" } else { " }" }) } else { Ok(()) } }
 }
-pub struct DebugTuple { f: &mut Formatter, ok: Result, n: usize, unnamed: bool }
+pub struct DebugTuple<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, n: usize, unnamed: bool }
 impl DebugTuple {
     pub fn field(&mut self, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(v); } self.n += 1; self }
     fn one(&mut self, v: &dyn Debug) -> Result { if self.f.o.alt { if self.n == 0 { self.f.write_str("(\n")?; } inside(self.f, &mut |f| v.fmt(f)) } else { self.f.write_str(if self.n == 0 { "(" } else { ", " })?; v.fmt(self.f) } }
     pub fn finish(&mut self) -> Result { self.ok?; if self.n > 0 { if self.n == 1 && self.unnamed && !self.f.o.alt { self.f.write_str(",")?; } self.f.write_str(")") } else { Ok(()) } }
 }
-pub struct DebugList { f: &mut Formatter, ok: Result, any: bool, end: &static str }
+pub struct DebugList<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool, end: &static str }
 pub type DebugSet = DebugList;
 impl DebugList {
     pub fn entry(&mut self, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(v); } self.any = true; self }
@@ -225,7 +225,7 @@ impl DebugList {
     pub fn entries<D: Debug, I: IntoIterator<Item = D>>(&mut self, i: I) -> &mut Self { for v in i { self.entry(&v); } self }
     pub fn finish(&mut self) -> Result { self.ok?; let end = self.end; self.f.write_str(end) }
 }
-pub struct DebugMap { f: &mut Formatter, ok: Result, any: bool }
+pub struct DebugMap<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool }
 impl DebugMap {
     pub fn entry(&mut self, k: &dyn Debug, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(k, v); } self.any = true; self }
     fn one(&mut self, k: &dyn Debug, v: &dyn Debug) -> Result { if self.f.o.alt { if !self.any { self.f.write_str("\n")?; } inside(self.f, &mut |f| { k.fmt(f)?; f.write_str(": ")?; v.fmt(f) }) } else { if self.any { self.f.write_str(", ")?; } k.fmt(self.f)?; self.f.write_str(": ")?; v.fmt(self.f) } }
