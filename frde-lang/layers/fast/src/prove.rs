@@ -11,53 +11,70 @@ use crate::*;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Atom(V, bool);
 /// A sum of numbers, each some times over, and a constant. As a fact: it's not below zero.
-#[derive(Clone, PartialEq, Default)]
+/// It's made so often that all of it is in one place, and a sum that has no room here counts as unknown.
+#[derive(Clone, Copy)]
 struct Sum {
-    all: Vec<(Atom, i128)>,
+    parts: [(Atom, i64); MOST],
+    n: usize,
     k: i128,
+}
+const MOST: usize = 8;
+impl PartialEq for Sum {
+    fn eq(&self, o: &Sum) -> bool {
+        self.k == o.k && self.all() == o.all()
+    }
 }
 impl std::fmt::Debug for Sum {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        self.all.iter().try_for_each(|(a, n)| write!(f, "{n:+}{}{} ", if a.1 { "s" } else { "v" }, a.0))?;
+        self.all().iter().try_for_each(|(a, n)| write!(f, "{n:+}{}{} ", if a.1 { "s" } else { "v" }, a.0))?;
         write!(f, "{:+}", self.k)
     }
 }
 impl Sum {
     fn int(k: i128) -> Sum {
-        Sum { all: vec![], k }
+        Sum { parts: [(Atom(0, false), 0); MOST], n: 0, k }
     }
     fn one(a: Atom) -> Sum {
-        Sum { all: vec![(a, 1)], k: 0 }
+        let mut s = Sum::int(0);
+        s.parts[0] = (a, 1);
+        s.n = 1;
+        s
+    }
+    fn all(&self) -> &[(Atom, i64)] {
+        &self.parts[..self.n]
     }
     /// `self + o * n`, unless it gets out of hand.
     fn plus(&self, o: &Sum, n: i128) -> Option<Sum> {
-        let mut all = Vec::with_capacity(self.all.len() + o.all.len());
+        let by = i64::try_from(n).ok()?;
+        let mut out = Sum::int(self.k.checked_add(if n == 1 { o.k } else { o.k.checked_mul(n)? })?);
+        let (a, b) = (self.all(), o.all());
         let (mut i, mut j) = (0, 0);
-        while i < self.all.len() || j < o.all.len() {
-            let x = if j == o.all.len() || i < self.all.len() && self.all[i].0 <= o.all[j].0 {
+        while i < a.len() || j < b.len() {
+            let x = if j == b.len() || i < a.len() && a[i].0 < b[j].0 {
                 i += 1;
-                if j < o.all.len() && self.all[i - 1].0 == o.all[j].0 {
-                    j += 1;
-                    (self.all[i - 1].0, self.all[i - 1].1.checked_add(o.all[j - 1].1.checked_mul(n)?)?)
-                } else {
-                    self.all[i - 1]
-                }
+                a[i - 1]
             } else {
                 j += 1;
-                (o.all[j - 1].0, o.all[j - 1].1.checked_mul(n)?)
+                let (v, m) = (b[j - 1].0, b[j - 1].1.checked_mul(by)?);
+                if i < a.len() && a[i].0 == v {
+                    i += 1;
+                    (v, a[i - 1].1.checked_add(m)?)
+                } else {
+                    (v, m)
+                }
             };
             if x.1 != 0 {
-                all.push(x);
+                *out.parts.get_mut(out.n)? = x;
+                out.n += 1;
             }
         }
-        (all.len() <= 8).then_some(())?;
-        Some(Sum { all, k: self.k.checked_add(o.k.checked_mul(n)?)? })
+        Some(out)
     }
     fn times(&self, n: i128) -> Option<Sum> {
-        Sum::default().plus(self, n)
+        Sum::int(0).plus(self, n)
     }
     fn less(&self, n: i128) -> Sum {
-        Sum { all: self.all.clone(), k: self.k - n }
+        Sum { k: self.k - n, ..*self }
     }
 }
 fn limits(t: T, signed: bool) -> (i128, i128) {
@@ -69,6 +86,7 @@ struct Fact {
     /// After which step of the block.
     at: u32,
     what: What,
+    near: u64,
 }
 #[derive(Clone, Copy)]
 enum What {
@@ -79,11 +97,35 @@ enum What {
     /// This was worked out, and fits.
     Fits(V),
 }
+/// One bit for each value that this one comes from, or a few more: what has none of the bits of a question has
+/// nothing to do with it.
+fn near(f: &Func, v: V, deep: u32) -> u64 {
+    let mut all = 1 << (v & 63);
+    if deep > 0 && matches!(f.op(v), Op::Bin(..) | Op::Over(..) | Op::Conv(..)) {
+        f.uses(v, &mut |u| all |= near(f, u, deep - 1));
+    }
+    all
+}
+fn near_what(f: &Func, w: What) -> u64 {
+    match w {
+        What::Is(c, _) => match f.op(c) {
+            Op::Cmp(_, x, y) => near(f, x, LOOK) | near(f, y, LOOK),
+            _ => 0,
+        },
+        What::Below(x, y) => near(f, x, LOOK) | near(f, y, LOOK),
+        What::Fits(v) => match f.op(v) {
+            Op::Over(_, _, x, y, _) => near(f, x, LOOK) | near(f, y, LOOK),
+            _ => 0,
+        },
+    }
+}
+/// How far to look for what a value comes from.
+const LOOK: u32 = 3;
 struct Prover<'a> {
     f: &'a Func,
-    over: Over,
+    over: &'a Over,
     home: Vec<B>,
-    facts: Vec<Vec<Fact>>,
+    facts: &'a [Vec<Fact>],
     /// How many steps are left for this question.
     left: u32,
     /// What is taken to have been so the time before.
@@ -91,25 +133,15 @@ struct Prover<'a> {
     /// What is so on the way that is being looked at, but not for everything that comes from there.
     extra: Vec<What>,
     cut: Map<(V, bool), Option<Sum>>,
+    /// The least and the most that each value can be, for each way to read it, if that was asked before.
+    spans: Vec<u32>,
+    found: Vec<(i128, i128)>,
 }
 /// Where in the program something is asked: in which block, and after how many steps.
 #[derive(Clone, Copy, PartialEq)]
 struct Here(B, u32);
 
 impl Prover<'_> {
-    /// All tests that every way to this place went through, the nearest ones first.
-    fn known(&self, at: Here) -> Vec<What> {
-        let mut out = self.extra.clone();
-        let (mut b, mut to) = (at.0, at.1);
-        loop {
-            out.extend(self.facts[b as usize].iter().rev().filter(|f| f.at <= to).map(|f| f.what));
-            if b == 0 || out.len() > 60 {
-                return out;
-            }
-            b = self.over.parent[b as usize];
-            to = u32::MAX;
-        }
-    }
     fn whole(&self, v: V) -> bool {
         !matches!(self.f.t(v), T::F32 | T::F64 | T::No)
     }
@@ -173,7 +205,7 @@ impl Prover<'_> {
     /// number is made.
     fn never_cut(&mut self, v: V, signed: bool) -> Option<Sum> {
         if let Some(known) = self.cut.get(&(v, signed)) {
-            return known.clone();
+            return *known;
         }
         let b = self.home[v as usize];
         if b == NONE {
@@ -187,7 +219,7 @@ impl Prover<'_> {
         let was = (std::mem::replace(&mut self.left, 60), std::mem::take(&mut self.taken), std::mem::take(&mut self.extra));
         let r = self.worked(v, signed, at, 3).filter(|r| self.fits(r, low, high, at, 6));
         (self.left, self.taken, self.extra) = was;
-        self.cut.insert((v, signed), r.clone());
+        self.cut.insert((v, signed), r);
         r
     }
     fn fits(&mut self, s: &Sum, low: i128, high: i128, at: Here, deep: u32) -> bool {
@@ -255,15 +287,28 @@ impl Prover<'_> {
         // In one reading it fits and in the other it doesn't, or it was cut off. Or it's never made, as the program always stops there.
         if r.0 < all.0 || r.1 > all.1 || r.0 > r.1 { all } else { r }
     }
+    /// The same, looking as far as that is worth it.
+    fn span(&mut self, a: Atom, at: Here) -> (i128, i128) {
+        let k = a.0 as usize * 2 + a.1 as usize;
+        if self.spans[k] == NONE {
+            let r = self.range(a.0, a.1, at, 4);
+            self.spans[k] = self.found.len() as u32;
+            self.found.push(r);
+        }
+        self.found[self.spans[k] as usize]
+    }
     /// Whether this can be shown to be zero or more.
     fn never_below(&mut self, goal: &Sum, at: Here, deep: u32) -> bool {
-        if goal.all.is_empty() {
+        if goal.all().is_empty() {
             return goal.k >= 0;
         }
-        let part = goal.all.iter().fold(0, |a, x| common(a, x.1.abs()));
+        let part = if goal.all().iter().any(|x| matches!(x.1, 1 | -1)) { 1 } else { goal.all().iter().fold(0, |a, x| common(a, (x.1 as i128).abs())) };
         let less;
         let goal = if part > 1 {
-            less = Sum { all: goal.all.iter().map(|x| (x.0, x.1 / part)).collect(), k: goal.k.div_euclid(part) };
+            let mut l = Sum { k: goal.k.div_euclid(part), ..*goal };
+            // Divided by more than one, they still fit.
+            l.parts[..l.n].iter_mut().for_each(|x| x.1 = (x.1 as i128 / part) as i64);
+            less = l;
             &less
         } else {
             goal
@@ -274,9 +319,13 @@ impl Prover<'_> {
         self.left -= 1;
         // From what each number can be at all.
         let mut least = Some(goal.k);
-        for (a, n) in &goal.all {
-            let r = self.range(a.0, a.1, at, 4);
-            least = least.and_then(|l| l.checked_add(n.checked_mul(if *n > 0 { r.0 } else { r.1 })?));
+        for (a, n) in goal.all() {
+            let r = self.span(*a, at);
+            least = least.and_then(|l| l.checked_add(match n {
+                1 => r.0,
+                -1 => r.1.checked_neg()?,
+                _ => (*n as i128).checked_mul(if *n > 0 { r.0 } else { r.1 })?,
+            }));
         }
         if least.is_some_and(|l| l >= 0) {
             return true;
@@ -285,12 +334,12 @@ impl Prover<'_> {
             return false;
         }
         for (b, s) in &self.taken {
-            if *b == NONE - 1 && s.all == goal.all && s.k >= goal.k {
+            if *b == NONE - 1 && s.all() == goal.all() && s.k >= goal.k {
                 return false;
             }
         }
         // The same question further down would only go around in circles.
-        self.taken.push((NONE - 1, goal.clone()));
+        self.taken.push((NONE - 1, *goal));
         if TRACE.get() {
             eprintln!("{:1$}{goal:?} >= 0 in {2} after {3}?", "", 20 - deep.min(20) as usize, at.0, at.1);
         }
@@ -301,81 +350,108 @@ impl Prover<'_> {
         self.taken.pop();
         r
     }
-    fn search(&mut self, goal: &Sum, at: Here, deep: u32) -> bool {
-        // From the tests on the way here: if the rest without a known part is so, then so is this.
-        for w in self.known(at) {
-            if self.left == 0 {
-                return false;
-            }
-            let touches = |p: &Self, v: V| p.touches(goal, v);
-            match w {
-                What::Is(c, yes) => {
-                    let Op::Cmp(cc, x, y) = self.f.op(c) else { continue };
-                    if !self.whole(x) || !(touches(self, x) || touches(self, y)) {
-                        continue;
-                    }
-                    let cc = if yes { cc } else { cc.not() };
-                    let signs: &[bool] = match cc {
-                        Cc::Eq | Cc::Ne => &[false, true],
-                        Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS => &[true],
-                        _ => &[false],
-                    };
-                    for s in signs {
-                        let (p, q) = (self.sum(x, *s, at, 2.min(deep)), self.sum(y, *s, at, 2.min(deep)));
-                        let Some(up) = q.plus(&p, -1) else { continue };
-                        let Some(down) = p.plus(&q, -1) else { continue };
-                        let facts: [Option<Sum>; 2] = match cc {
-                            Cc::Eq => [Some(up), Some(down)],
-                            Cc::LtS | Cc::LtU => [Some(up.less(1)), None],
-                            Cc::LeS | Cc::LeU => [Some(up), None],
-                            Cc::GtS | Cc::GtU => [Some(down.less(1)), None],
-                            Cc::GeS | Cc::GeU => [Some(down), None],
-                            Cc::Ne => {
-                                // Not the same, and not below, so it's above.
-                                for d in [up, down] {
-                                    if d.less(1) == *goal && self.never_below(&d, at, deep - 1) {
-                                        return true;
-                                    }
+    /// Whether it's so because of this test: that's if the rest without a known part is so.
+    fn follows(&mut self, goal: &Sum, w: What, at: Here, deep: u32) -> bool {
+        let touches = |p: &Self, v: V| p.touches(goal, v);
+        match w {
+            What::Is(c, yes) => {
+                let Op::Cmp(cc, x, y) = self.f.op(c) else { return false };
+                if !self.whole(x) || !(touches(self, x) || touches(self, y)) {
+                    return false;
+                }
+                let cc = if yes { cc } else { cc.not() };
+                let signs: &[bool] = match cc {
+                    Cc::Eq | Cc::Ne => &[false, true],
+                    Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS => &[true],
+                    _ => &[false],
+                };
+                for s in signs {
+                    let (p, q) = (self.sum(x, *s, at, 2.min(deep)), self.sum(y, *s, at, 2.min(deep)));
+                    let Some(up) = q.plus(&p, -1) else { continue };
+                    let Some(down) = p.plus(&q, -1) else { continue };
+                    let facts: [Option<Sum>; 2] = match cc {
+                        Cc::Eq => [Some(up), Some(down)],
+                        Cc::LtS | Cc::LtU => [Some(up.less(1)), None],
+                        Cc::LeS | Cc::LeU => [Some(up), None],
+                        Cc::GtS | Cc::GtU => [Some(down.less(1)), None],
+                        Cc::GeS | Cc::GeU => [Some(down), None],
+                        Cc::Ne => {
+                            // Not the same, and not below, so it's above.
+                            for d in [up, down] {
+                                if d.less(1) == *goal && self.never_below(&d, at, deep - 1) {
+                                    return true;
                                 }
-                                continue;
                             }
-                        };
-                        for x in facts.into_iter().flatten() {
-                            if self.without(goal, &x, at, deep) {
-                                return true;
-                            }
+                            continue;
                         }
-                    }
-                }
-                What::Below(x, y) => {
-                    if touches(self, x) || touches(self, y) {
-                        let (p, q) = (self.sum(x, false, at, 2.min(deep)), self.sum(y, false, at, 2.min(deep)));
-                        if let Some(s) = q.plus(&p, -1) {
-                            if self.without(goal, &s.less(1), at, deep) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                What::Fits(v) => {
-                    let Op::Over(b, s, x, y, _) = self.f.op(v) else { continue };
-                    if b == Bin::Mul && self.f.as_int(y).is_none() || !(touches(self, x) || touches(self, y)) {
-                        continue;
-                    }
-                    let (p, q) = (self.sum(x, s, at, 2.min(deep)), self.sum(y, s, at, 2.min(deep)));
-                    let Some(r) = made(b, &p, &q) else { continue };
-                    let (low, high) = limits(self.f.t(v), s);
-                    let top = Sum::int(high).plus(&r, -1);
-                    for x in [Some(r.less(low)), top].into_iter().flatten() {
+                    };
+                    for x in facts.into_iter().flatten() {
                         if self.without(goal, &x, at, deep) {
                             return true;
                         }
                     }
                 }
             }
+            What::Below(x, y) => {
+                if touches(self, x) || touches(self, y) {
+                    let (p, q) = (self.sum(x, false, at, 2.min(deep)), self.sum(y, false, at, 2.min(deep)));
+                    if let Some(s) = q.plus(&p, -1) {
+                        if self.without(goal, &s.less(1), at, deep) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            What::Fits(v) => {
+                let Op::Over(b, s, x, y, _) = self.f.op(v) else { return false };
+                if b == Bin::Mul && self.f.as_int(y).is_none() || !(touches(self, x) || touches(self, y)) {
+                    return false;
+                }
+                let (p, q) = (self.sum(x, s, at, 2.min(deep)), self.sum(y, s, at, 2.min(deep)));
+                let Some(r) = made(b, &p, &q) else { return false };
+                let (low, high) = limits(self.f.t(v), s);
+                let top = Sum::int(high).plus(&r, -1);
+                for x in [Some(r.less(low)), top].into_iter().flatten() {
+                    if self.without(goal, &x, at, deep) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    fn search(&mut self, goal: &Sum, at: Here, deep: u32) -> bool {
+        // From the tests that every way to this place went through, the nearest ones first.
+        let bits = goal.all().iter().fold(0, |b, a| b | 1 << (a.0 .0 & 63));
+        for k in 0..self.extra.len() {
+            if self.left == 0 {
+                return false;
+            }
+            if self.follows(goal, self.extra[k], at, deep) {
+                return true;
+            }
+        }
+        let (facts, mut seen) = (self.facts, self.extra.len());
+        let (mut b, mut to) = (at.0, at.1);
+        loop {
+            for x in facts[b as usize].iter().rev().filter(|x| x.at <= to) {
+                if self.left == 0 {
+                    return false;
+                }
+                seen += 1;
+                if x.near & bits != 0 && self.follows(goal, x.what, at, deep) {
+                    return true;
+                }
+            }
+            if b == 0 || seen > 60 {
+                break;
+            }
+            b = self.over.parent[b as usize];
+            to = u32::MAX;
         }
         // How many zeros a number starts or ends with is about how large it is.
-        if let [(a, n)] = goal.all[..] {
+        if let [(a, n)] = *goal.all() {
+            let n = n as i128;
             if let Op::Un(u @ (Un::Leading | Un::Trailing), x) = self.f.op(a.0) {
                 let bits = self.f.t(x).size() as i128 * 8;
                 let x = self.sum(x, false, at, 2);
@@ -399,7 +475,8 @@ impl Prover<'_> {
             }
         }
         // From how a number was made.
-        for (a, n) in goal.all.clone() {
+        for (a, n) in goal.all() {
+            let (a, n) = (*a, *n as i128);
             let mine = Sum::one(a);
             let ways: Vec<Sum> = match self.f.op(a.0) {
                 Op::Bin(Bin::And, x, y) if !a.1 => [x, y].into_iter().filter_map(|x| self.sum(x, false, at, 2).plus(&mine, -1)).collect(),
@@ -446,12 +523,12 @@ impl Prover<'_> {
             }
         }
         // What can't be much is as large as it gets.
-        for (a, n) in &goal.all {
-            if goal.all.len() > 1 && !matches!(self.f.op(a.0), Op::Param(_)) {
-                let (r, all) = (self.range(a.0, a.1, at, 4), limits(self.f.t(a.0), a.1));
+        for (a, n) in goal.all() {
+            if goal.all().len() > 1 && !matches!(self.f.op(a.0), Op::Param(_)) {
+                let (r, all) = (self.span(*a, at), limits(self.f.t(a.0), a.1));
                 let most = if *n > 0 { r.0 } else { r.1 };
                 if r != all || self.f.t(a.0).size() < 4 {
-                    let rest = goal.plus(&Sum::one(*a), -n).and_then(|g| g.plus(&Sum::int(most), *n));
+                    let rest = goal.plus(&Sum::one(*a), -(*n as i128)).and_then(|g| g.plus(&Sum::int(most), *n as i128));
                     if rest.is_some_and(|g| self.never_below(&g, at, deep - 1)) {
                         return true;
                     }
@@ -462,10 +539,10 @@ impl Prover<'_> {
     }
     /// Whether a value has anything to do with the question.
     fn touches(&self, goal: &Sum, v: V) -> bool {
-        self.comes_from(goal, v, 3)
+        self.comes_from(goal, v, LOOK)
     }
     fn comes_from(&self, goal: &Sum, v: V, deep: u32) -> bool {
-        let mut any = goal.all.iter().any(|a| a.0 .0 == v);
+        let mut any = goal.all().iter().any(|a| a.0 .0 == v);
         if !any && deep > 0 && matches!(self.f.op(v), Op::Bin(..) | Op::Over(..) | Op::Conv(..)) {
             self.f.uses(v, &mut |u| any = any || self.comes_from(goal, u, deep - 1));
         }
@@ -473,9 +550,10 @@ impl Prover<'_> {
     }
     /// The question, less something that is known not to be below zero.
     fn without(&mut self, goal: &Sum, fact: &Sum, at: Here, deep: u32) -> bool {
-        for (a, n) in &goal.all {
-            let Some((_, m)) = fact.all.iter().find(|x| x.0 == *a) else { continue };
-            if (*n > 0) != (*m > 0) {
+        for (a, n) in goal.all() {
+            let Some((_, m)) = fact.all().iter().find(|x| x.0 == *a) else { continue };
+            let (n, m) = (*n as i128, *m as i128);
+            if (n > 0) != (m > 0) {
                 continue;
             }
             // So many times the question is no less a question, and these are whole numbers.
@@ -491,7 +569,7 @@ impl Prover<'_> {
     fn around(&mut self, goal: &Sum, deep: u32) -> bool {
         // The last block that gives any of these a value. Everything else has to be there before it.
         let mut at = NONE;
-        for (a, _) in &goal.all {
+        for (a, _) in goal.all() {
             let h = self.home[a.0 as usize];
             if h == NONE || h == 0 {
                 continue;
@@ -500,26 +578,25 @@ impl Prover<'_> {
                 at = h;
             }
         }
-        if at == NONE || !goal.all.iter().any(|a| self.home[a.0 .0 as usize] == at && matches!(self.f.op(a.0 .0), Op::Param(_))) {
+        if at == NONE || !goal.all().iter().any(|a| self.home[a.0 .0 as usize] == at && matches!(self.f.op(a.0 .0), Op::Param(_))) {
             return false;
         }
-        if goal.all.iter().any(|a| self.home[a.0 .0 as usize] == at && !matches!(self.f.op(a.0 .0), Op::Param(_))) {
+        if goal.all().iter().any(|a| self.home[a.0 .0 as usize] == at && !matches!(self.f.op(a.0 .0), Op::Param(_))) {
             return false;
         }
         // It was so the time before, if this is that time.
-        if self.taken.iter().any(|t| t.0 == at && t.1.all == goal.all && t.1.k <= goal.k) {
+        if self.taken.iter().any(|t| t.0 == at && t.1.all() == goal.all() && t.1.k <= goal.k) {
             return true;
         }
         if self.taken.iter().filter(|t| t.0 != NONE - 1).count() > 3 {
             return false;
         }
-        self.taken.push((at, goal.clone()));
-        let hidden: Vec<(B, Sum)> = self.taken.iter().filter(|t| t.0 == NONE - 1).cloned().collect();
+        self.taken.push((at, *goal));
+        let hidden: Vec<(B, Sum)> = self.taken.iter().filter(|t| t.0 == NONE - 1).copied().collect();
         self.taken.retain(|t| t.0 != NONE - 1);
         // That was another time, when other tests may have come out differently.
         let extra = std::mem::take(&mut self.extra);
-        let mut from = self.over.before[at as usize].clone();
-        from.sort_unstable();
+        let mut from = self.over.before[at as usize].to_vec();
         from.dedup();
         let mut ok = true;
         'all: for q in from {
@@ -542,12 +619,12 @@ impl Prover<'_> {
                     self.extra.push(What::Is(c, yes));
                 }
                 let mut g = Some(Sum::int(goal.k));
-                for (a, n) in &goal.all {
+                for (a, n) in goal.all() {
                     let s = match self.f.op(a.0) {
                         Op::Param(i) if self.home[a.0 as usize] == at => self.sum(t.args[i as usize], a.1, end, 3),
                         _ => self.sum(a.0, a.1, end, 1),
                     };
-                    g = g.and_then(|g| g.plus(&s, *n));
+                    g = g.and_then(|g| g.plus(&s, *n as i128));
                 }
                 ok = g.is_some_and(|g| self.never_below(&g, end, deep - 1));
                 self.extra.clear();
@@ -629,8 +706,8 @@ fn made(b: Bin, x: &Sum, y: &Sum) -> Option<Sum> {
     match b {
         Bin::Add => x.plus(y, 1),
         Bin::Sub => x.plus(y, -1),
-        Bin::Mul if y.all.is_empty() => x.times(y.k),
-        Bin::Mul if x.all.is_empty() => y.times(x.k),
+        Bin::Mul if y.all().is_empty() => x.times(y.k),
+        Bin::Mul if x.all().is_empty() => y.times(x.k),
         _ => None,
     }
 }
@@ -647,9 +724,12 @@ fn spread(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
 
 /// Leaves out every check that can be shown never to fail, and every choice that is always the same.
 pub fn prove(f: &mut Func) -> bool {
+    if !f.careful && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::Check(..) | Op::Bound(..) | Op::Over(..))) {
+        return false;
+    }
     let over = Over::new(f);
-    let mut asks = f.careful;
     let mut home = vec![NONE; f.all.len()];
+    let known = |at: u32, what: What| Fact { at, what, near: near_what(f, what) };
     let mut facts: Vec<Vec<Fact>> = (0..f.blocks.len()).map(|_| vec![]).collect();
     for b in &over.order {
         let x = &f.blocks[*b as usize];
@@ -658,30 +738,25 @@ pub fn prove(f: &mut Func) -> bool {
         if let [q] = over.before[*b as usize][..] {
             if let End::If(c, x, y) = &f.blocks[q as usize].end {
                 if x.b != y.b {
-                    l.push(Fact { at: 0, what: What::Is(*c, x.b == *b) });
+                    l.push(known(0, What::Is(*c, x.b == *b)));
                 }
             }
         }
         for (k, i) in x.all.iter().enumerate() {
             let at = k as u32 + 1;
             match f.op(*i) {
-                Op::Check(c, ..) => l.push(Fact { at, what: What::Is(c, false) }),
-                Op::Bound(x, y, _) => l.push(Fact { at, what: What::Below(x, y) }),
-                Op::Over(..) => l.push(Fact { at, what: What::Fits(*i) }),
-                Op::Spills(..) => {}
-                _ => continue,
+                Op::Check(c, ..) => l.push(known(at, What::Is(c, false))),
+                Op::Bound(x, y, _) => l.push(known(at, What::Below(x, y))),
+                Op::Over(..) => l.push(known(at, What::Fits(*i))),
+                _ => {}
             }
-            asks = true;
         }
-    }
-    if !asks {
-        return false;
     }
     let mut found: Vec<(V, Op)> = vec![];
     let mut ends: Vec<(B, V, bool)> = vec![];
-    let mut p = Prover { f, over, home, facts, left: 0, taken: vec![], extra: vec![], cut: Map::default() };
-    for b in p.over.order.clone() {
-        let x = &f.blocks[b as usize];
+    let mut p = Prover { f, over: &over, home, facts: &facts, left: 0, taken: vec![], extra: vec![], cut: Map::default(), spans: vec![NONE; f.all.len() * 2], found: vec![] };
+    for b in &over.order {
+        let (b, x) = (*b, &f.blocks[*b as usize]);
         if x.cold {
             continue;
         }
@@ -710,6 +785,10 @@ pub fn prove(f: &mut Func) -> bool {
         }
         if let End::If(c, ..) = &x.end {
             if let Op::Cmp(cc, x, y) = f.op(*c) {
+                // That two numbers can't be the same is asked often, and nearly never found.
+                if !f.careful && matches!(cc, Cc::Eq | Cc::Ne) && f.as_int(y).is_none() {
+                    continue;
+                }
                 if let Some(r) = p.test(cc, x, y, Here(b, u32::MAX)) {
                     ends.push((b, *c, r));
                 }
