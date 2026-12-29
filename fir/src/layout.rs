@@ -287,6 +287,18 @@ fn shape(parts: &[(u64, T)], size: u64) -> Shape_ {
         _ => Shape_::Memory,
     }
 }
+/// Whether a pointer to one of these can become a pointer to one without a size that is known. Then
+/// the last field has to be last in both.
+fn loses_size(a: u32) -> bool {
+    let free = &adt(a).generics.unsized_;
+    let mut found = false;
+    if free.iter().any(|f| *f) {
+        if let Some(t) = field_types(a)[0].last() {
+            t.walk(&mut |t| if let Kind::Param(i, _) = *t { found |= free[i as usize] });
+        }
+    }
+    found
+}
 fn of_adt(t: Ty, a: u32) -> Layout {
     let it = adt(a);
     let r = it.repr;
@@ -304,7 +316,7 @@ fn of_adt(t: Ty, a: u32) -> Layout {
         return Layout { size, align, shape, at: vec![vec![0; all[0].len()]], tag: Tag::Only(0), gap: None, never: false, used: 0 };
     }
     if it.shape == Shape::Struct {
-        let way = if r.packed { Way::Packed } else if r.c || r.transparent { Way::Written } else if tail(t) != Tail::None { Way::Tail } else { Way::Free };
+        let way = if r.packed { Way::Packed } else if r.c || r.transparent { Way::Written } else if tail(t) != Tail::None || loses_size(a) { Way::Tail } else { Way::Free };
         let mut l = together(&all[0], way, 0);
         if r.align > l.align {
             l.align = r.align;

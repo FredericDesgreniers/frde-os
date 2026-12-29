@@ -195,6 +195,89 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
         c.borrows();
     }
 }
+/// What an impl says has to go for the lifetimes that its trait says it for.
+pub fn check_impl(i: u32) {
+    let it = lives::impl_in(i);
+    let Some((t, args)) = it.of else { return };
+    if impl_(i).ast.negative {
+        return;
+    }
+    let tr = trait_(t);
+    let n = tr.generics.names.len();
+    let at = impl_(i).span;
+    let name = tr.name.sym;
+    let mut cx = Infer::new(impl_preds(i).clone());
+    // What the trait asks for itself, and of its types.
+    if args.iter().any(|t| t.has(LIFE)) || !impl_(i).types.is_empty() {
+        let mut net = Net::new(&mut cx, Some(&it.bounds), at);
+        let args: Vec<Ty> = args.iter().map(|t| net.own_put(*t)).collect();
+        for t in &args {
+            net.implied(*t, &mut |n, t, l| n.know(t, l));
+        }
+        let b = lives::trait_bounds(t);
+        // That it has the trait is what is said here.
+        let asks = lives::Bounds { types: b.types, lives: vec![], preds: lives::supers(t).to_vec(), outlives: b.outlives.clone() };
+        net.need(&asks, &args);
+        for (x, ..) in &impl_(i).types {
+            // Those with lifetimes of their own have more to say than fits in here.
+            if tr.types.iter().any(|y| y.name == *x && y.ast.generics.lives.is_empty()) {
+                net.need(lives::type_bounds(t, *x), &args);
+            }
+        }
+        if !net.wrong().is_empty() {
+            error(at, format!("`{name}` asks for something here to last longer than it's said to"));
+        }
+    }
+    for (x, f) in &impl_(i).fns {
+        let Some((_, g)) = tr.fns.iter().find(|y| y.0 == *x) else { continue };
+        let (mine, said) = (lives::sig(*f), lives::sig(*g));
+        if !mine.params.iter().chain([&mine.ret]).any(|t| t.has(LIFE)) && mine.bounds.outlives.is_empty() || said.ret.has(OPAQUE) {
+            continue;
+        }
+        let at = func(*f).name.span;
+        // As the trait says it, for this impl: its lifetimes, and then those of the function there.
+        let types = sig(*f).generics.identity();
+        let (around, inner) = (it.bounds.lives.len(), tr.generics.lives.len());
+        let own = (inner..said.bounds.lives.len()).map(|k| mk(Kind::Param(LIVES + (around + k - inner) as u32, kw::Under)));
+        let all: Vec<Ty> = args[..n].iter().chain(&types[it.bounds.types..]).chain(&args[n..]).copied().chain(own).collect();
+        let put = |t: Ty| t.put(&all, said.bounds.types);
+        let known = lives::Bounds {
+            types: types.len(),
+            lives: [&it.bounds.lives[..], &said.bounds.lives[inner..]].concat(),
+            preds: it.bounds.preds.iter().copied().chain(said.bounds.preds[lives::trait_bounds(t).preds.len()..].iter().map(|p| put_pred(*p, &all, said.bounds.types))).collect(),
+            outlives: it.bounds.outlives.iter().copied().chain(said.bounds.outlives.iter().map(|(a, b)| (put(*a), put(*b)))).collect(),
+        };
+        let mut net = Net::new(&mut cx, Some(&known), at);
+        let inside = |net: &mut Net, t: Ty| {
+            let t = net.own_put(t);
+            net.norm(t)
+        };
+        let params: Vec<Ty> = said.params.iter().map(|t| inside(&mut net, put(*t))).collect();
+        for t in args.iter().map(|t| net.own_put(*t)).collect::<Vec<_>>().iter().chain(&params) {
+            net.implied(*t, &mut |n, t, l| n.know(t, l));
+        }
+        // The one here is used like that.
+        let mut with = types.to_vec();
+        with.extend((0..around).map(|k| mk(Kind::Life(1 + k as u32))));
+        with.extend((around..mine.bounds.lives.len()).map(|_| net.fresh()));
+        net.need(&mine.bounds, &with);
+        for (a, b) in params.iter().zip(mine.params) {
+            let b = net.norm(b.put(&with, mine.bounds.types));
+            net.flow(*a, b, 1);
+        }
+        if !mine.ret.has(OPAQUE) {
+            let (a, b) = (net.norm(mine.ret.put(&with, mine.bounds.types)), inside(&mut net, put(said.ret)));
+            net.flow(a, b, 1);
+        }
+        let wrong = net.wrong();
+        if !wrong.is_empty() {
+            if odd() {
+                eprintln!("{at}: {wrong:?}\n  {params:?} {:?}\n  {:?} {:?}", put(said.ret), mine.params, mine.ret);
+            }
+            error(at, format!("in `{name}`, `{x}` is said to work for other lifetimes than this does"));
+        }
+    }
+}
 /// A type of a closure as others see it.
 fn named(t: Ty, ours: &[u32]) -> Ty {
     t.fold(&mut |t| match *t {

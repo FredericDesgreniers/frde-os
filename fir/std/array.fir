@@ -40,7 +40,7 @@ impl<T: Clone, const N: usize> Clone for IntoIter<T, N> {
         out
     }
 }
-impl<T, const N: usize> Drop for IntoIter<T, N> { fn drop(&mut self) { while self.at < self.end { unsafe { self.ptr().add(self.at).drop_in_place() }; self.at += 1; } } }
+unsafe impl<T, const N: usize> Drop for IntoIter<T, N> { fn drop(&mut self) { while self.at < self.end { unsafe { self.ptr().add(self.at).drop_in_place() }; self.at += 1; } } }
 impl<T, const N: usize> IntoIterator for [T; N] { type Item = T; type IntoIter = IntoIter<T, N>; #[inline] fn into_iter(self) -> IntoIter<T, N> { IntoIter { all: MaybeUninit::new(self), at: 0, end: N } } }
 impl<T, const N: usize> IntoIterator for &[T; N] { type Item = &T; type IntoIter = slice::Iter<T>; #[inline] fn into_iter(self) -> slice::Iter<T> { self.iter() } }
 impl<T, const N: usize> IntoIterator for &mut [T; N] { type Item = &mut T; type IntoIter = slice::IterMut<T>; #[inline] fn into_iter(self) -> slice::IterMut<T> { self.iter_mut() } }

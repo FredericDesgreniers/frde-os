@@ -318,7 +318,19 @@ impl<'a> Check<'a> {
                 let fewer = a.len() > b.len() && a[0].of == b[0].of && b.iter().all(|b| a.iter().any(|a| a.of == b.of));
                 fewer.then(|| self.cx.unify_all(a[0].args, b[0].args) && a[0].binds.iter().zip(b[0].binds).all(|(a, b)| self.cx.unify(a.1, b.1)))
             }
-            (Kind::Infer(_), Kind::Dyn(_)) => None,
+            (Kind::Infer(_), Kind::Dyn(_)) if self.cx.unknown(a) => None,
+            // A struct loses its size with its last field.
+            (Kind::Adt(d, x), Kind::Adt(e, y)) if d == e && x != y && adt(d).shape == Shape::Struct => {
+                let mut k = None;
+                field_types(d)[0].last()?.walk(&mut |t| if let Kind::Param(n, _) = *t { k = Some(n as usize) });
+                let k = k?;
+                let to = self.cx.look(y[k]);
+                if !matches!(*to, Kind::Slice(_) | Kind::Dyn(_)) || *self.cx.look(x[k]) == *to {
+                    return None;
+                }
+                let ok = self.unsizes(x[k], to, at)?;
+                Some(ok && (0..x.len()).all(|i| i == k || self.cx.unify(x[i], y[i])))
+            }
             (_, Kind::Dyn(bounds)) => {
                 for b in bounds {
                     let args = list(&[&[a], b.args].concat());
@@ -2071,7 +2083,7 @@ impl<'a> Check<'a> {
         if let Some(w) = want.ty() {
             // What is wanted can say what it's generic over.
             if let Kind::Adt(b, _) = *self.cx.look(w) {
-                if a == b && !args.is_empty() {
+                if a == b && !args.is_empty() && self.cx.is_sized(w) {
                     self.cx.commit(|c| c.unify(ty, w).then_some(()));
                 }
             }

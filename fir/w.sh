@@ -17,6 +17,9 @@ one() {
   case $b in *+more) [ $w = right ] || { echo "$(basename $b): Fir refuses it now"; head -4 $b.err; }; return;; esac
   [ $e -gt 1 ] && w="crash"
   [ $w = $r ] || { echo "$(basename $b): rustc says $r, and Fir says $w"; [ $w = wrong ] && head -4 $b.err; }
+  # And what is right does the same.
+  case $b in *right-*) [ $w$r = rightright ] && { [ -f $c/$h.out ] || { ~/.cargo/bin/rustc -A warnings --edition 2021 -o $b.r $f 2> /dev/null; $b.r > $c/$h.out 2>&1; }
+    timeout -s KILL 10 $b.out 2>&1 | cmp -s - $c/$h.out || echo "$(basename $b): prints something else"; };; esac
   case $b in *right-*) [ $r = right ] || echo "$(basename $b): rustc refuses it";; *) [ $r = wrong ] || echo "$(basename $b): rustc accepts it";; esac
 }
 for f in $d/*.rs; do one $f > ${f%.rs}.say & n=$((n+1)); [ $((n%16)) = 0 ] && wait; done; wait

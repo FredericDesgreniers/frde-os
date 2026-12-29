@@ -51,11 +51,11 @@ macro_rules! counted {
         impl<T: Clone> $Rc<T> { pub fn make_mut(me: &mut $Rc<T>) -> &mut T { if $Rc::get_mut(me).is_none() { let v = (**me).clone(); *me = $Rc::new(v); } unsafe { &mut (*me.p.as_ptr()).v } } }
         impl<T: Clone> $Rc<[T]> { pub fn make_mut(me: &mut $Rc<[T]>) -> &mut [T] { if $Rc::get_mut(me).is_none() { *me = $Rc::from(&me[..]); } unsafe { &mut (*me.p.as_ptr()).v } } }
         #[may_dangle]
-        impl<T: ?Sized> Drop for $Rc<T> {
+        unsafe impl<T: ?Sized> Drop for $Rc<T> {
             #[inline]
             fn drop(&mut self) { unsafe { let p = self.p.as_ptr(); if (*p).n.down() { let l = Layout::for_value(&*p); (&raw mut (*p).v).drop_in_place(); if (*p).n.weak_down() { alloc::dealloc(p as *mut u8, l) } } } }
         }
-        impl<T: ?Sized> Drop for $Weak<T> { fn drop(&mut self) { unsafe { let p = self.p.as_ptr(); if self.dangles() { return } if (*p).n.weak_down() { alloc::dealloc(p as *mut u8, Layout::for_value(&*p)) } } } }
+        unsafe impl<T: ?Sized> Drop for $Weak<T> { fn drop(&mut self) { unsafe { let p = self.p.as_ptr(); if self.dangles() { return } if (*p).n.weak_down() { alloc::dealloc(p as *mut u8, Layout::for_value(&*p)) } } } }
         impl<T> $Weak<T> { pub const fn new() -> $Weak<T> { $Weak { p: unsafe { NonNull::new_unchecked(!0usize as *mut $Inner<T>) } } } }
         impl<T: ?Sized> $Weak<T> {
             /// Made by `new`, so there was never anything there.

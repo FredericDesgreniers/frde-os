@@ -403,6 +403,9 @@ impl Infer {
                 _ => {}
             },
             "send" | "sync" => {
+                if int_or_float(self.var_of(me)) {
+                    return Has::Yes(From::Known);
+                }
                 if impls_for(t, head_of(me)).next().is_none() {
                     return self.auto(t, me, lang == "sync");
                 }
@@ -547,6 +550,9 @@ impl Infer {
             Kind::Adt(a, args) => {
                 if self.depth > 24 {
                     return Has::Yes(From::Known);
+                }
+                if adt(a).lang.is_some_and(|l| l.str() == "phantom") {
+                    return self.all_have(t, args);
                 }
                 let all: Vec<Ty> = field_types(a).iter().flatten().map(|f| self.normal(f.subst(args), Span(0))).collect();
                 self.all_have(t, list(&all))
@@ -809,6 +815,9 @@ pub fn show_pred(p: &Pred) -> String {
         Pred::Trait(t, a) => format!("`{}` is not `{}{}`", a[0], trait_(*t).name.sym, with(a)),
         Pred::Proj(t, n, a, ty) => format!("`<{} as {}{}>::{n}` is not `{ty}`", a[0], trait_(*t).name.sym, with(a)),
     }
+}
+fn int_or_float(v: Option<Var>) -> bool {
+    matches!(v, Some(Var::Int | Var::Float))
 }
 fn lang_as_trait(name: &str) -> u32 {
     if name == "fn" { t_fn() } else { t_fn_mut() }

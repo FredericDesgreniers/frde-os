@@ -96,6 +96,7 @@ fn run() {
     each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
+    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| if !util::failed() { borrow::check_impl(*i) });
     clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);
     while f < defs::funcs() || k < defs::konsts() {

@@ -44,7 +44,7 @@ fn f(x: &i32) -> impl Fn() -> i32 + 'static { move || *x }
 //# closure_mut_conflict
 fn main() { let mut x = 1; let mut f = || x += 1; println!("{x}"); f(); }
 //# closure_escapes_arg
-fn main() { let mut keep: Vec<&String> = vec![]; let mut f = |s: &String| keep.push(s); f(&String::new()); }
+fn main() { let mut keep: Vec<&String> = vec![]; let mut f = |s: &String| keep.push(s); f(&String::new()); println!("{}", keep.len()); }
 //# closure_returns_captured
 fn call(mut f: impl FnMut() -> &'static mut i32) { let a = f(); let b = f(); *a = 1; *b = 2; }
 fn main() { let mut x = 1; call(|| &mut x); }

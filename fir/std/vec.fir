@@ -152,7 +152,7 @@ impl<T> Vec<T> {
 pub struct TryReserveError;
 impl fmt::Display for TryReserveError { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("memory allocation failed") } }
 #[may_dangle]
-impl<T> Drop for Vec<T> {
+unsafe impl<T> Drop for Vec<T> {
     #[inline]
     fn drop(&mut self) {
         if mem::needs_drop::<T>() { let p = self.p.as_ptr(); let mut i = 0; while i < self.len { unsafe { p.add(i).drop_in_place(); } i += 1; } }
@@ -218,7 +218,7 @@ impl<T> Iterator for IntoIter<T> {
 impl<T> DoubleEndedIterator for IntoIter<T> { #[inline] fn next_back(&mut self) -> Option<T> { if self.at == self.v.len { return None } self.v.pop() } }
 impl<T> ExactSizeIterator for IntoIter<T> {}
 #[may_dangle]
-impl<T> Drop for IntoIter<T> { #[inline] fn drop(&mut self) { if mem::needs_drop::<T>() { while self.at < self.v.len { let p = unsafe { self.v.p.as_ptr().add(self.at) }; self.at += 1; unsafe { p.drop_in_place() } } } self.v.len = 0; } }
+unsafe impl<T> Drop for IntoIter<T> { #[inline] fn drop(&mut self) { if mem::needs_drop::<T>() { while self.at < self.v.len { let p = unsafe { self.v.p.as_ptr().add(self.at) }; self.at += 1; unsafe { p.drop_in_place() } } } self.v.len = 0; } }
 impl<T: Clone> Clone for IntoIter<T> { fn clone(&self) -> Self { self.as_slice().to_vec().into_iter() } }
 impl<T: fmt::Debug> fmt::Debug for IntoIter<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_tuple("IntoIter").field(&self.as_slice()).finish() } }
 impl<T> IntoIterator for Vec<T> { type Item = T; type IntoIter = IntoIter<T>; #[inline] fn into_iter(self) -> IntoIter<T> { IntoIter { v: self, at: 0 } } }
