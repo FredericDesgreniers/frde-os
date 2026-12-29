@@ -6,7 +6,7 @@ pub trait Iterator {
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
     #[inline]
-    fn count(self) -> usize where Self: Sized { self.fold(0, |n, _| n + 1) }
+    fn count(self) -> usize where Self: Sized { self.fold(0usize, |n, _| n.wrapping_add(1)) }
     #[inline]
     fn last(self) -> Option<Self::Item> where Self: Sized { self.fold(None, |_, v| Some(v)) }
     #[inline]
@@ -86,7 +86,7 @@ pub trait Iterator {
     #[inline]
     fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, mut f: F) -> Option<B> where Self: Sized { while let Some(v) = self.next() { if let Some(b) = f(v) { return Some(b) } } None }
     #[inline]
-    fn position<P: FnMut(Self::Item) -> bool>(&mut self, mut f: P) -> Option<usize> where Self: Sized { let mut n = 0; while let Some(v) = self.next() { if f(v) { return Some(n) } n += 1; } None }
+    fn position<P: FnMut(Self::Item) -> bool>(&mut self, mut f: P) -> Option<usize> where Self: Sized { let mut n = 0; while let Some(v) = self.next() { if f(v) { return Some(n) } n = n.wrapping_add(1); } None }
     #[inline]
     fn rposition<P: FnMut(Self::Item) -> bool>(&mut self, mut f: P) -> Option<usize> where Self: Sized + ExactSizeIterator + DoubleEndedIterator { let mut n = self.len(); while let Some(v) = self.next_back() { n -= 1; if f(v) { return Some(n) } } None }
     fn max(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { self.reduce(|a, b| if b < a { a } else { b }) }

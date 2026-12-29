@@ -882,7 +882,9 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
             sweep(&mut f);
             trace("after unrolling", &f);
         }
-        if !crate::loops::before(&mut f) {
+        let more = crate::recall::recall(&mut f);
+        trace("recalled", &f);
+        if !(crate::loops::before(&mut f) | more) {
             break;
         }
         trace("before loops", &f);
@@ -977,6 +979,7 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
                     None => {
                         i -= 1;
                         f.blocks[at].all.remove(i);
+                        f.all[c as usize].op = Op::Int(1);
                     }
                 }
                 continue;
@@ -1278,6 +1281,11 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         let below = shift(f, &mut step, Bin::ShrU, w, 63);
         let q = step(f, Op::Bin(Bin::Add, p, below), T::I64);
         if sign(by, t) < 0 { step(f, Op::Un(Un::Neg, q), T::I64) } else { q }
+    } else if bits == 64 && d > 1 << 63 {
+        // It fits once at most.
+        let k = f.int(t, by);
+        let q = step(f, Op::Cmp(Cc::GeU, x, k), T::I8);
+        step(f, Op::Conv(Conv::Zero, q), T::I64)
     } else {
         let find = |bits: u32| (0..=bits).map(|s| (s, (1u128 << (bits + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (bits + s)) <= 1 << s).unwrap();
         let (s, m) = if small { find(bits) } else { (0..=63).map(|s| (s, (1u128 << (64 + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (64 + s)) <= 1 << s).unwrap() };

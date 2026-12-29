@@ -1848,7 +1848,7 @@ pub fn numbers(a: u32) -> &'static Vec<i128> {
             .iter()
             .map(|v| {
                 if let Some(e) = v.value {
-                    next = crate::konst::number(&s, e.expr).unwrap_or_else(|at| {
+                    next = crate::konst::number_as(&s, e.expr, it.repr.int.or(Some(Int::Isize))).unwrap_or_else(|at| {
                         error(at, "this number has to be known when it's compiled");
                         0
                     });

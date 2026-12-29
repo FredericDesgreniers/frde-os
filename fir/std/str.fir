@@ -245,8 +245,8 @@ impl DoubleEndedIterator for Chars {
 #[derive(Clone)]
 pub struct CharIndices { of: Chars, at: usize }
 impl CharIndices { pub fn offset(&self) -> usize { self.at } pub fn as_str(&self) -> &str { self.of.as_str() } }
-impl Iterator for CharIndices { type Item = (usize, char); #[inline] fn next(&mut self) -> Option<(usize, char)> { let c = self.of.next()?; let i = self.at; self.at += c.len_utf8(); Some((i, c)) } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl DoubleEndedIterator for CharIndices { #[inline] fn next_back(&mut self) -> Option<(usize, char)> { let c = self.of.next_back()?; Some((self.at + self.of.b.len(), c)) } }
+impl Iterator for CharIndices { type Item = (usize, char); #[inline] fn next(&mut self) -> Option<(usize, char)> { let c = self.of.next()?; let i = self.at; self.at = i.wrapping_add(c.len_utf8()); Some((i, c)) } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
+impl DoubleEndedIterator for CharIndices { #[inline] fn next_back(&mut self) -> Option<(usize, char)> { let c = self.of.next_back()?; Some((self.at.wrapping_add(self.of.b.len()), c)) } }
 #[derive(Clone)]
 pub struct EncodeUtf16 { of: Chars, more: u16 }
 impl Iterator for EncodeUtf16 { type Item = u16; fn next(&mut self) -> Option<u16> { if self.more != 0 { return Some(mem::take(&mut self.more)) } let mut b = [0u16; 2]; let c = self.of.next()?; if c.encode_utf16(&mut b).len() == 2 { self.more = b[1]; } Some(b[0]) } }

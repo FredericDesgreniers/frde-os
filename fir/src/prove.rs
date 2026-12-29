@@ -128,15 +128,22 @@ impl Prover<'_> {
             }
             Op::Conv(Conv::Zero, x) if t != self.f.t(x) => self.sum(x, false, at, deep - 1),
             Op::Conv(Conv::Sign, x) if signed => self.sum(x, true, at, deep - 1),
-            Op::Bin(Bin::Add | Bin::Sub | Bin::Shl | Bin::Mul, ..) | Op::Conv(Conv::Cut, _) => {
+            Op::Bin(Bin::Add | Bin::Sub | Bin::Shl | Bin::Mul | Bin::And, ..) | Op::Conv(Conv::Cut, _) => {
                 if let Some(r) = self.never_cut(v, signed) {
                     return r;
                 }
                 let Some(r) = self.worked(v, signed, at, deep) else { return me };
-                let (low, high) = limits(t, signed);
+                let (low, high) = self.room(v, signed);
                 if self.fits(&r, low, high, at, deep - 1) { r } else { me }
             }
             _ => me,
+        }
+    }
+    /// What a number has to be between for nothing to be cut off.
+    fn room(&self, v: V, signed: bool) -> (i128, i128) {
+        match self.f.op(v) {
+            Op::Bin(Bin::And, _, y) => (0, self.f.as_int(y).unwrap_or(0) as i128),
+            _ => limits(self.f.t(v), signed),
         }
     }
     /// What a number is if nothing is cut off.
@@ -157,6 +164,8 @@ impl Prover<'_> {
                 self.sum(x, signed, at, deep - 1).times(n)
             }
             Op::Conv(Conv::Cut, x) if self.whole(x) => Some(self.sum(x, signed, at, deep - 1)),
+            // The lowest bits are all of it if it's small enough.
+            Op::Bin(Bin::And, x, y) if self.f.as_int(y).is_some_and(|n| n > 0 && n & (n + 1) == 0) => Some(self.sum(x, signed, at, deep - 1)),
             _ => None,
         }
     }
@@ -172,7 +181,7 @@ impl Prover<'_> {
         }
         // Not known, for as long as that is being found out.
         self.cut.insert((v, signed), None);
-        let (low, high) = limits(self.f.t(v), signed);
+        let (low, high) = self.room(v, signed);
         let at = Here(b, self.f.blocks[b as usize].all.iter().position(|x| *x == v).unwrap_or(0) as u32);
         // Nothing may be taken for granted here that is only so for the question that led here.
         let was = (std::mem::replace(&mut self.left, 60), std::mem::take(&mut self.taken), std::mem::take(&mut self.extra));
@@ -225,10 +234,21 @@ impl Prover<'_> {
             Op::Conv(Conv::Zero, x) if self.f.t(x) != t => self.range(x, false, at, deep - 1),
             Op::Conv(Conv::Sign, x) => self.range(x, true, at, deep - 1),
             Op::Conv(Conv::Cut, x) if self.whole(x) => self.range(x, signed, at, deep - 1),
-            Op::Un(Un::Leading | Un::Trailing | Un::Ones, x) => (0, self.f.t(x).size() as i128 * 8),
-            Op::Select(_, x, y) => {
-                let (x, y) = (self.range(x, signed, at, deep - 1), self.range(y, signed, at, deep - 1));
-                (x.0.min(y.0), x.1.max(y.1))
+            Op::Un(Un::Leading, x) => {
+                let zeros = |n: i128| self.f.t(x).size() as i128 * 8 - (128 - n.leading_zeros() as i128);
+                let r = self.range(x, false, at, deep - 1);
+                (zeros(r.1), zeros(r.0))
+            }
+            Op::Un(Un::Trailing, x) => (0, self.f.t(x).size() as i128 * 8 - (self.range(x, false, at, deep - 1).0 > 0) as i128),
+            Op::Un(Un::Ones, x) => (0, self.f.t(x).size() as i128 * 8),
+            Op::Select(c, x, y) => {
+                let (p, q) = (self.range(x, signed, at, deep - 1), self.range(y, signed, at, deep - 1));
+                match self.f.op(c) {
+                    // The larger or the smaller one of both.
+                    Op::Cmp(cc, a, b) if (a, b) == (x, y) && cc == (if signed { Cc::GtS } else { Cc::GtU }) || (a, b) == (y, x) && cc == (if signed { Cc::LtS } else { Cc::LtU }) => (p.0.max(q.0), p.1.max(q.1)),
+                    Op::Cmp(cc, a, b) if (a, b) == (x, y) && cc == (if signed { Cc::LtS } else { Cc::LtU }) || (a, b) == (y, x) && cc == (if signed { Cc::GtS } else { Cc::GtU }) => (p.0.min(q.0), p.1.min(q.1)),
+                    _ => (p.0.min(q.0), p.1.max(q.1)),
+                }
             }
             _ => all,
         };
@@ -352,6 +372,30 @@ impl Prover<'_> {
                         }
                     }
                 }
+            }
+        }
+        // How many zeros a number starts or ends with is about how large it is.
+        if let [(a, n)] = goal.all[..] {
+            if let Op::Un(u @ (Un::Leading | Un::Trailing), x) = self.f.op(a.0) {
+                let bits = self.f.t(x).size() as i128 * 8;
+                let x = self.sum(x, false, at, 2);
+                let ask = match (u, n > 0) {
+                    // At least so many: it's less than this.
+                    (Un::Leading, true) => {
+                        let m = (-goal.k + n - 1).div_euclid(n);
+                        if (1..=bits).contains(&m) { Sum::int((1 << (bits - m)) - 1).plus(&x, -1) } else { None }
+                    }
+                    (_, false) => {
+                        let m = goal.k.div_euclid(-n);
+                        if !(0..bits).contains(&m) || u == Un::Trailing && m != bits - 1 {
+                            None
+                        } else {
+                            Some(x.less(if u == Un::Leading { 1 << (bits - 1 - m) } else { 1 }))
+                        }
+                    }
+                    _ => None,
+                };
+                return ask.is_some_and(|g| self.never_below(&g, at, deep - 1));
             }
         }
         // From how a number was made.

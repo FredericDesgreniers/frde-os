@@ -41,14 +41,14 @@ impl Pool {
     pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; 12], counts: [0; 12] } }
     /// Gives some back to all.
     #[cold]
-    unsafe fn give(&mut self, c: usize, n: u32) {
+    unsafe fn give(&mut self, c: usize, n: u32) requires c < 12 {
         let first = self.lists[c];
         if first.is_null() || n == 0 { return }
         let mut last = first;
         let mut had = 1;
-        while had < n && !(*last).next.is_null() { last = (*last).next; had += 1; }
+        while had < n && !(*last).next.is_null() { last = (*last).next; had = had.wrapping_add(1); }
         self.lists[c] = (*last).next;
-        self.counts[c] -= had;
+        self.counts[c] = self.counts[c].wrapping_sub(had);
         lock();
         (*last).next = LISTS[c];
         LISTS[c] = first;
@@ -57,7 +57,7 @@ impl Pool {
     pub(crate) unsafe fn end(&mut self) { for c in 0..12 { let n = self.counts[c]; self.give(c, n); } }
     /// One to use, and some more to keep.
     #[cold]
-    unsafe fn fill(&mut self, c: usize) -> *mut u8 {
+    unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < 12 {
         let n = 16usize << c;
         lock();
         let mut out = 0 as *mut u8;
@@ -65,11 +65,11 @@ impl Pool {
             let mut p = LISTS[c] as *mut u8;
             if !p.is_null() { LISTS[c] = (*(p as *mut Free)).next; } else {
                 // Every block starts at a multiple of its own size.
-                let at = AT.next_multiple_of(n);
-                if at + n > END { let m = map(1 << 22); if m.is_null() { break } AT = m as usize; END = AT + (1 << 22); p = m; } else { p = at as *mut u8; }
-                AT = p as usize + n;
+                let at = AT.wrapping_add(n.wrapping_sub(1)) & n.wrapping_neg();
+                if at.wrapping_add(n) > END { let m = map(1 << 22); if m.is_null() { break } AT = m as usize; END = AT.wrapping_add(1 << 22); p = m; } else { p = at as *mut u8; }
+                AT = (p as usize).wrapping_add(n);
             }
-            if out.is_null() { out = p; } else { (*(p as *mut Free)).next = self.lists[c]; self.lists[c] = p as *mut Free; self.counts[c] += 1; }
+            if out.is_null() { out = p; } else { (*(p as *mut Free)).next = self.lists[c]; self.lists[c] = p as *mut Free; self.counts[c] = self.counts[c].wrapping_add(1); }
         }
         unlock();
         out
@@ -95,7 +95,7 @@ unsafe impl GlobalAlloc for System {
         let p = pool.lists[c];
         if p.is_null() { return pool.fill(c) }
         pool.lists[c] = (*p).next;
-        pool.counts[c] -= 1;
+        pool.counts[c] = pool.counts[c].wrapping_sub(1);
         p as *mut u8
     }
     #[inline]
@@ -105,7 +105,7 @@ unsafe impl GlobalAlloc for System {
         let pool = crate::thread::pool();
         (*(p as *mut Free)).next = pool.lists[c];
         pool.lists[c] = p as *mut Free;
-        pool.counts[c] += 1;
+        pool.counts[c] = pool.counts[c].wrapping_add(1);
         if pool.counts[c] > 256 { pool.give(c, 128); }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
@@ -299,7 +299,7 @@ pub fn arg(n: usize) -> Option<&static str> {
         let p = *ARGS.add(n + 1) as *const u8;
         let mut len = 0;
         while *p.add(len) != 0 { len += 1; }
-        crate::str::from_utf8(crate::slice::from_raw_parts(p, len)).ok()
+        Some(crate::str::from_utf8(crate::slice::from_raw_parts(p, len)).expect("what the program was started with isn't text"))
     }
 }
 

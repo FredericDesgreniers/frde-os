@@ -1685,7 +1685,7 @@ impl<'a> Build<'a> {
         let mut yes = 0;
         for (lo, hi) in &ranges {
             let b = self.block();
-            to.push((*lo, b));
+            to.push((in_order(ty, *lo), b));
             yes = b;
             self.at = b;
             let left: Vec<Case> = cases.iter().filter_map(|c| self.with_range(c, p, *lo, *hi)).collect();
@@ -1730,7 +1730,7 @@ impl<'a> Build<'a> {
         for (op, end, needed) in [(BinOp::Ge, lo, min < lo), (BinOp::Le, hi, max > hi)] {
             if needed {
                 let ok = self.local(Ty::bool(), pat.span);
-                self.set(Place::of(ok), Rv::Bin(op, v, Val::Con(Con::Int(end), ty), ty, ty), pat.span);
+                self.set(Place::of(ok), Rv::Bin(op, v, Val::Con(Con::Int(in_order(ty, end)), ty), ty, ty), pat.span);
                 let on = self.block();
                 self.temp_value(Val::Copy(Place::of(ok)), on, other);
                 self.at = on;
@@ -1889,11 +1889,16 @@ impl<'a> Build<'a> {
         match p.kind {
             PK::Fields(v, _) => Test::Variant(v),
             PK::Is(e) => match self.number(e) {
-                Some(v) => Test::Range(false, v, v),
+                Some(v) => {
+                    let v = in_order(self.ty(p.ty), v);
+                    Test::Range(false, v, v)
+                }
                 None => Test::Same(e),
             },
             PK::Range(a, b, closed) => {
-                let all = whole(self.ty(p.ty));
+                let t = self.ty(p.ty);
+                let all = whole(t);
+                let (a, b) = (a.map(|a| in_order(t, a)), b.map(|b| in_order(t, b)));
                 let hi = b.map_or(all.last().unwrap().1, |b| if closed { b } else { b - 1 });
                 Test::Range(false, a.unwrap_or(all[0].0), hi)
             }
@@ -1912,10 +1917,8 @@ impl<'a> Build<'a> {
             EK::Neg(a) => self.number(a).map(|v| -v),
             EK::Block([], Some(a)) => self.number(a),
             EK::Const(c, args) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
-                crate::konst::value_of(c, args).or_else(|| {
-                    error(e.span, "the value of this has to be known when it's compiled");
-                    Some(0)
-                })
+                // One that takes more work is compared while the program runs.
+                crate::konst::value_of(c, args)
             }
             _ => None,
         }
@@ -1997,6 +2000,11 @@ fn spread(c: Case, at: usize) -> impl Iterator<Item = Case> {
         c.tests[at] = (p, q);
         c
     })
+}
+/// The numbers of `u128` don't fit in ours, so while they're compared the lowest stands for 0. Done
+/// twice, it's the number itself again.
+fn in_order(t: Ty, v: i128) -> i128 {
+    if *t == Kind::Int(Int::U128) { v ^ i128::MIN } else { v }
 }
 fn whole(t: Ty) -> Rest {
     match *t {

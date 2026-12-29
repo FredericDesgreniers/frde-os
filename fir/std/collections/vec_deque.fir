@@ -8,7 +8,7 @@ impl<T> VecDeque<T> {
     #[inline] pub fn len(&self) -> usize { self.len }
     #[inline] pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn capacity(&self) -> usize { self.b.len() }
-    #[inline] fn at(&self, i: usize) -> usize { let k = self.start + i; if k >= self.b.len() { k - self.b.len() } else { k } }
+    #[inline] fn at(&self, i: usize) -> usize { let k = self.start.wrapping_add(i); if k >= self.b.len() { k - self.b.len() } else { k } }
     fn room(&mut self, n: usize) { if n <= self.b.len() { return } let mut b = Vec::with_capacity(n.max(self.b.len() * 2).max(4)); while let Some(v) = self.pop_front() { b.push(Some(v)); } self.len = b.len(); self.start = 0; let cap = b.capacity().min(n.max(self.b.len() * 2).max(4)); while b.len() < cap { b.push(None); } self.b = b; }
     pub fn reserve(&mut self, n: usize) { self.room(self.len + n) }
     pub fn push_back(&mut self, v: T) { self.room(self.len + 1); let i = self.at(self.len); self.b[i] = Some(v); self.len += 1; }

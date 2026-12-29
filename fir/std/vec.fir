@@ -8,7 +8,8 @@ unsafe impl<T: Sync> Sync for Vec<T> {}
 /// Room for `new` values instead of `old`, with what was there still there.
 unsafe fn resize(p: *mut u8, size: usize, align: usize, old: usize, new: usize) -> *mut u8 {
     let l = match size.checked_mul(new) { Some(s) if s <= isize::MAX as usize - 15 => Layout::from_size_align_unchecked(s, align), _ => alloc::no_room() };
-    let had = Layout::from_size_align_unchecked(size * old, align);
+    // It fit when it was asked for.
+    let had = Layout::from_size_align_unchecked(size.wrapping_mul(old), align);
     if l.size() == 0 { alloc::free(p, had); return align as *mut u8 }
     if had.size() == 0 { return alloc::must(l) }
     let q = alloc::realloc(p, had, l.size());
@@ -35,7 +36,7 @@ impl<T> Vec<T> {
         let Some(need) = self.len.checked_add(more) else { return Err(TryReserveError) };
         let Ok(l) = Layout::array::<T>(need) else { return Err(TryReserveError) };
         unsafe {
-            let p = if self.cap == 0 { alloc::alloc(l) } else { alloc::realloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap * mem::size_of::<T>(), mem::align_of::<T>()), l.size()) };
+            let p = if self.cap == 0 { alloc::alloc(l) } else { alloc::realloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap.wrapping_mul(mem::size_of::<T>()), mem::align_of::<T>()), l.size()) };
             if p.is_null() { return Err(TryReserveError) }
             self.p = NonNull::new_unchecked(p as *mut T);
         }
@@ -72,12 +73,12 @@ impl<T> Vec<T> {
     pub fn swap_remove(&mut self, i: usize) -> T { let n = self.len; if i >= n { panic!("swap_remove index (is {i}) should be < len (is {n})") } self.swap(i, n - 1); self.pop().unwrap() }
     pub fn truncate(&mut self, n: usize) { while self.len > n { self.len -= 1; unsafe { self.p.as_ptr().add(self.len).drop_in_place() } } }
     #[inline] pub fn clear(&mut self) { if mem::needs_drop::<T>() { self.truncate(0) } else { self.len = 0 } }
-    pub fn append(&mut self, o: &mut Vec<T>) { self.reserve(o.len); unsafe { ptr::copy_nonoverlapping(o.as_ptr(), self.p.as_ptr().add(self.len), o.len); } self.len += o.len; o.len = 0; }
+    pub fn append(&mut self, o: &mut Vec<T>) { self.reserve(o.len); unsafe { ptr::copy_nonoverlapping(o.as_ptr(), self.p.as_ptr().add(self.len), o.len); } self.len = self.len.wrapping_add(o.len); o.len = 0; }
     pub fn split_off(&mut self, i: usize) -> Vec<T> { let n = self.len; if i > n { panic!("`at` split index (is {i}) should be <= len (is {n})") } let mut v = Vec::with_capacity(n - i); unsafe { ptr::copy_nonoverlapping(self.as_ptr().add(i), v.p.as_ptr(), n - i); } v.len = n - i; self.len = i; v }
     pub fn extend_from_slice(&mut self, s: &[T]) where T: Clone {
         self.reserve(s.len());
-        if unsafe { crate::intrinsics::is_copy::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len += s.len(); return }
-        for v in s { unsafe { self.p.as_ptr().add(self.len).write(v.clone()); } self.len += 1; }
+        if unsafe { crate::intrinsics::is_copy::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len = self.len.wrapping_add(s.len()); return }
+        for v in s { unsafe { self.p.as_ptr().add(self.len).write(v.clone()); } self.len = self.len.wrapping_add(1); }
     }
     pub fn extend_from_within(&mut self, r: impl RangeBounds<usize>) where T: Clone { let r = slice::range(r, self.len); self.reserve(r.len()); for i in r { let v = self[i].clone(); self.push(v); } }
     /// There has to be room for them.
@@ -156,7 +157,7 @@ unsafe impl<T> Drop for Vec<T> {
     #[inline]
     fn drop(&mut self) {
         if mem::needs_drop::<T>() { let p = self.p.as_ptr(); let mut i = 0; while i < self.len { unsafe { p.add(i).drop_in_place(); } i += 1; } }
-        if mem::size_of::<T>() != 0 && self.cap != 0 { unsafe { alloc::dealloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap * mem::size_of::<T>(), mem::align_of::<T>())) } }
+        if mem::size_of::<T>() != 0 && self.cap != 0 { unsafe { alloc::dealloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap.wrapping_mul(mem::size_of::<T>()), mem::align_of::<T>())) } }
     }
 }
 pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); out.add_same(v, n); out }

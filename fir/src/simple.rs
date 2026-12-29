@@ -235,6 +235,13 @@ impl Func {
                     return None;
                 }
                 Op::Un(u, x) => {
+                    if let (Un::Trailing, Op::Bin(Bin::Shl, one, by)) = (u, self.op(x)) {
+                        if self.as_int(one) == Some(1) && self.t(x) == t && self.t(by) == t {
+                            let mask = self.int(t, t.size() as i64 * 8 - 1);
+                            *op = Op::Bin(Bin::And, by, mask);
+                            continue;
+                        }
+                    }
                     let n = self.as_int(x)?;
                     let r = un(u, n, self.t(x))?;
                     return Some(self.int(t, r));
@@ -247,8 +254,9 @@ impl Func {
                     if let Some(n) = self.as_int(x) {
                         return Some(self.int(t, conv(c, n, from, t)));
                     }
+                    // Even when nobody knows what is in it, the bits that are added are known.
                     if self.op(x) == Op::Undef {
-                        return Some(self.add(Op::Undef, t));
+                        return Some(if matches!(c, Conv::Zero | Conv::Sign) { self.int(t, 0) } else { self.add(Op::Undef, t) });
                     }
                     match (c, self.op(x)) {
                         (Conv::Zero, Op::Conv(Conv::Zero, y)) | (Conv::Sign, Op::Conv(Conv::Sign, y)) | (Conv::Cut, Op::Conv(Conv::Cut, y)) => *op = Op::Conv(c, y),

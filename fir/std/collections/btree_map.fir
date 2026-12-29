@@ -103,12 +103,12 @@ macro_rules! walk {
         impl<K, V> Iterator for $n<K, V> {
             type Item = $item;
             #[inline]
-            fn next(&mut self) -> Option<$item> { loop { if let Some($e) = self.front.next() { $(self.$count -= 1;)? return Some($out) } match self.parts.next() { Some(p) => self.front = p.into_iter(), None => return match self.back.next() { Some($e) => { $(self.$count -= 1;)? Some($out) } None => None } } } }
+            fn next(&mut self) -> Option<$item> { loop { if let Some($e) = self.front.next() { $(self.$count = self.$count.wrapping_sub(1);)? return Some($out) } match self.parts.next() { Some(p) => self.front = p.into_iter(), None => return match self.back.next() { Some($e) => { $(self.$count = self.$count.wrapping_sub(1);)? Some($out) } None => None } } } }
             fn size_hint(&self) -> (usize, Option<usize>) { $(return (self.$count, Some(self.$count));)? (0, None) }
         }
         impl<K, V> DoubleEndedIterator for $n<K, V> {
             #[inline]
-            fn next_back(&mut self) -> Option<$item> { loop { if let Some($e) = self.back.next_back() { $(self.$count -= 1;)? return Some($out) } match self.parts.next_back() { Some(p) => self.back = p.into_iter(), None => return match self.front.next_back() { Some($e) => { $(self.$count -= 1;)? Some($out) } None => None } } } }
+            fn next_back(&mut self) -> Option<$item> { loop { if let Some($e) = self.back.next_back() { $(self.$count = self.$count.wrapping_sub(1);)? return Some($out) } match self.parts.next_back() { Some(p) => self.back = p.into_iter(), None => return match self.front.next_back() { Some($e) => { $(self.$count = self.$count.wrapping_sub(1);)? Some($out) } None => None } } } }
         }
         $(impl<K, V> ExactSizeIterator for $n<K, V> { fn len(&self) -> usize { self.$count } })?
     };

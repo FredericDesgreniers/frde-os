@@ -18,7 +18,8 @@ impl Layout_ {
     pub const fn from_size_align(size: usize, align: usize) -> Result<Layout, LayoutError> { if align.is_power_of_two() && size <= isize::MAX as usize - (align - 1) { Ok(Layout_ { size, align }) } else { Err(LayoutError) } }
     #[inline] pub const unsafe fn from_size_align_unchecked(size: usize, align: usize) -> Layout { Layout_ { size, align } }
     pub fn array<T>(n: usize) -> Result<Layout, LayoutError> { match crate::mem::size_of::<T>().checked_mul(n) { Some(s) => Layout::from_size_align(s, crate::mem::align_of::<T>()), None => Err(LayoutError) } }
-    #[inline] pub const fn size(&self) -> usize { self.size }
+    #[inline] /// Never more than half of all addresses: whoever made it had to see to that.
+    #[inline] pub const fn size(&self) -> usize { crate::rt::assume(|| self.size <= isize::MAX as usize); self.size }
     #[inline] pub const fn align(&self) -> usize { self.align }
 }
 extern "fir" {
@@ -34,13 +35,16 @@ extern "fir" {
 #[inline] pub unsafe fn realloc(p: *mut u8, l: Layout, n: usize) -> *mut u8 { the_realloc(p, l.size, l.align, n) }
 #[cold]
 #[lang = "no_memory"]
+#[cold]
+#[inline(never)]
 pub fn handle_alloc_error(l: Layout) -> ! { panic!("memory allocation of {} bytes failed", l.size) }
-/// Memory for this, or an end to the program. Nothing takes no memory.
-#[inline]
 /// More was asked for than there can ever be.
 #[cold]
 #[lang = "no_room"]
+#[inline(never)]
 pub(crate) fn no_room() -> ! { panic!("capacity overflow") }
+/// Memory for this, or an end to the program. Nothing takes no memory.
+#[inline]
 pub(crate) unsafe fn must(l: Layout) -> *mut u8 { if l.size == 0 { return l.align as *mut u8 } let p = alloc(l); if p.is_null() { handle_alloc_error(l) } p }
 #[inline]
 pub(crate) unsafe fn free(p: *mut u8, l: Layout) { if l.size != 0 { dealloc(p, l) } }

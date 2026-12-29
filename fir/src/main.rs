@@ -32,6 +32,7 @@ mod parse;
 mod placed;
 mod promote;
 mod prove;
+mod recall;
 mod regs;
 mod run;
 mod simple;
@@ -61,21 +62,42 @@ impl Clock {
 }
 
 fn run() {
-    let all: Vec<String> = std::env::args().skip(1).collect();
+    let mut all: Vec<String> = std::env::args().skip(1).collect();
+    let word = all.first().filter(|w| ["build", "check", "run", "test"].contains(&w.as_str())).cloned();
+    // What comes after the file belongs to the program, with `run` and `test`.
+    let mut its = vec![];
+    if let Some(word) = &word {
+        all.remove(0);
+        if let (Some(at), "run" | "test") = (all.iter().position(|a| is_file(a)), word.as_str()) {
+            its = all.split_off(at + 1);
+        }
+    }
+    if all.is_empty() {
+        eprintln!("{HELP}");
+        std::process::exit(2);
+    }
+    let made = std::env::temp_dir().join(format!("fir-{}", std::process::id())).to_string_lossy().into_owned();
     let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![] }];
     let mut out = None;
     let mut with = vec![];
+    let mut sure = false;
+    let mut proven = String::new();
     let mut target = link::Target::Linux;
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
-            out = rest.next();
+            out = rest.next().cloned();
         } else if a == "--with" {
-            let p = rest.next().unwrap();
+            let Some(p) = rest.next() else { return wrong("--with needs a file") };
             match std::fs::read(p).ok().and_then(|b| link::Piece::read(&b)) {
                 Some(p) => with.push(p),
                 None => error(Span(0), format!("{p} isn't something that can be linked")),
             }
+        } else if a == "--proven" {
+            let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--proven needs a file with names") };
+            proven = names;
+        } else if a == "--sure" {
+            sure = true;
         } else if a == "--efi" {
             target = link::Target::Efi;
         } else if let Some((name, path)) = a.split_once('=') {
@@ -85,7 +107,21 @@ fn run() {
                 whole::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect() });
+        } else if is_file(a) {
+            let name = std::path::Path::new(a).file_stem().unwrap().to_string_lossy().replace('-', "_");
+            let test = word.as_deref() == Some("test");
+            whole::TESTING.store(test, std::sync::atomic::Ordering::Relaxed);
+            if word.as_deref() == Some("build") && out.is_none() {
+                out = Some(name.clone());
+            }
+            sources.push(defs::Source { name: name.leak(), root: a.into(), features: if test { vec!["test".into()] } else { vec![] } });
+        } else {
+            return wrong(&format!("`{a}` isn't a file of Fir, or something to choose"));
         }
+    }
+    let go = matches!(word.as_deref(), Some("run" | "test"));
+    if go {
+        out = Some(made.clone());
     }
     let mut clock = Clock(Instant::now(), std::env::var("FIR_TIMES").is_ok());
     parse::configure(&[], &[("target_os", "linux"), ("target_arch", "x86_64"), ("target_pointer_width", "64"), ("target_endian", "little")]);
@@ -140,6 +176,13 @@ fn run() {
     stop_if_failed();
     let left = whole::optimise(&all, &roots);
     whole::check_proofs(&all);
+    // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
+    if !proven.is_empty() && !cfg!(feature = "doubt") {
+        whole::check_listed(&all, &proven);
+    }
+    if sure {
+        whole::tell_sure(&all);
+    }
     let all = left;
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&all)));
@@ -158,11 +201,35 @@ fn run() {
         let bytes = link::link(&roots, target, &with);
         stop_if_failed();
         clock.lap(&format!("link {} kB", bytes.len() / 1024));
-        std::fs::write(p, bytes).unwrap();
+        if let Err(e) = std::fs::write(&p, bytes) {
+            return wrong(&format!("{p} can't be written: {e}"));
+        }
         #[cfg(unix)]
-        std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         clock.lap("write");
     }
+    if go {
+        let end = std::process::Command::new(&made).args(its).status();
+        let _ = std::fs::remove_file(&made);
+        // A program that was stopped has no number of its own.
+        std::process::exit(end.map_or(1, |e| e.code().unwrap_or(101)));
+    }
+}
+
+const HELP: &str = "fir run <file> [words for it]    compile a program and run it
+fir test <file> [names]          run its tests
+fir check <file>                 only look for mistakes, and prove what has to be proven
+fir build <file> [-o <program>]  compile it to a program
+--sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
+More files: put name=path[:feature,feature] in front, for each library that it uses.
+--efi makes a program that starts without a system, --with <file> puts something finished in it.";
+
+fn is_file(a: &str) -> bool {
+    !a.starts_with('-') && !a.contains('=') && (a.ends_with(".fir") || a.ends_with(".rs"))
+}
+fn wrong(why: &str) {
+    eprintln!("error: {why}\n\n{HELP}");
+    std::process::exit(2);
 }
 
 fn main() {

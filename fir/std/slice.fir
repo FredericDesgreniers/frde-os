@@ -117,16 +117,16 @@ impl<T> [T] {
     pub fn binary_search_by<F: FnMut(&T) -> Ordering>(&self, mut f: F) -> Result<usize, usize> {
         let mut n = self.len();
         if n == 0 { return Err(0) }
-        let mut at = 0;
+        let mut at = 0usize;
         // Which half it is can't be guessed, so nothing jumps here.
         while n > 1 {
             let half = n / 2;
-            let m = at + half;
+            let m = at.wrapping_add(half);
             // SAFETY: `at + n` is never more than there are.
             at = if f(unsafe { self.get_unchecked(m) }) == Greater { at } else { m };
-            n -= half;
+            n = n.wrapping_sub(half);
         }
-        match f(unsafe { self.get_unchecked(at) }) { Equal => Ok(at), Less => Err(at + 1), Greater => Err(at) }
+        match f(unsafe { self.get_unchecked(at) }) { Equal => Ok(at), Less => Err(at.wrapping_add(1)), Greater => Err(at) }
     }
     #[inline] pub fn binary_search(&self, v: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|x| x.cmp(v)) }
     #[inline] pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, k: &B, mut f: F) -> Result<usize, usize> { self.binary_search_by(|x| f(x).cmp(k)) }

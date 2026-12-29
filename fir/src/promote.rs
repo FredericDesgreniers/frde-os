@@ -20,19 +20,19 @@ struct Uses {
 }
 const MOST_PARTS: usize = 40;
 
-struct Ssa<'a> {
-    f: &'a mut Func,
+pub struct Ssa<'a> {
+    pub f: &'a mut Func,
     /// The value of each variable at the end of each block, as far as it's known.
-    now: Vec<V>,
-    vars: usize,
-    types: Vec<T>,
-    before: Vec<Vec<B>>,
+    pub now: Vec<V>,
+    pub vars: usize,
+    pub types: Vec<T>,
+    pub before: Vec<Vec<B>>,
     /// All blocks before it are done.
-    sealed: Vec<bool>,
-    waiting: Vec<Vec<(u32, V)>>,
+    pub sealed: Vec<bool>,
+    pub waiting: Vec<Vec<(u32, V)>>,
 }
 impl Ssa<'_> {
-    fn write(&mut self, var: u32, b: B, v: V) {
+    pub fn write(&mut self, var: u32, b: B, v: V) {
         self.now[b as usize * self.vars + var as usize] = v;
     }
     fn param(&mut self, var: u32, b: B) -> V {
@@ -41,7 +41,7 @@ impl Ssa<'_> {
         self.f.blocks[b as usize].params.push(v);
         v
     }
-    fn read(&mut self, var: u32, b: B) -> V {
+    pub fn read(&mut self, var: u32, b: B) -> V {
         let v = self.now[b as usize * self.vars + var as usize];
         if v != NONE {
             return v;
@@ -94,7 +94,7 @@ impl Ssa<'_> {
         }
         self.before[b as usize] = before;
     }
-    fn seal(&mut self, b: B) {
+    pub fn seal(&mut self, b: B) {
         self.sealed[b as usize] = true;
         let mut i = 0;
         while i < self.waiting[b as usize].len() {

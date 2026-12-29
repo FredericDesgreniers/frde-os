@@ -17,7 +17,7 @@ impl dyn Write { pub fn write_fmt(&mut self, a: Arguments) -> Result { write(sel
 #[derive(Clone, Copy)]
 pub struct Arguments { template: &[u8], args: &[Argument] }
 impl Arguments {
-    pub fn as_str(&self) -> Option<&static str> { if self.template.is_empty() { return Some("") } if self.args.is_empty() && self.template[0] == 0 && self.template.len() == 3 + (self.template[1] as usize | (self.template[2] as usize) << 8) { Some(unsafe { crate::str::from_utf8_unchecked(crate::slice::from_raw_parts(self.template.as_ptr().add(3), self.template.len() - 3)) }) } else { None } }
+    pub fn as_str(&self) -> Option<&static str> { if self.template.is_empty() { return Some("") } if self.args.is_empty() && self.template.len() >= 3 && self.template[0] == 0 && self.template.len() == 3 + (self.template[1] as usize | (self.template[2] as usize) << 8) { Some(unsafe { crate::str::from_utf8_unchecked(crate::slice::from_raw_parts(self.template.as_ptr().add(3), self.template.len() - 3)) }) } else { None } }
 }
 impl Display for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(f.out, *self) } }
 impl Debug for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(f.out, *self) } }
@@ -179,7 +179,7 @@ pub(crate) fn escape(c: char, quote: char, out: &mut dyn Write) -> Result {
         '"' if quote == '"' || quote == '\0' => out.write_str("\\\""),
         '\'' if quote == '\'' || quote == '\0' => out.write_str("\\'"),
         ' '..='~' => out.write_char(c),
-        _ if c.is_control() || (c.is_whitespace()) || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{300}'..='\u{36f}' | '\u{e000}'..='\u{f8ff}') => write(out, format_args!("\\u{{{:x}}}", c as u32)),
+        _ if crate::unicode::has(&crate::unicode::HIDDEN, c) => write(out, format_args!("\\u{{{:x}}}", c as u32)),
         _ => out.write_char(c),
     }
 }

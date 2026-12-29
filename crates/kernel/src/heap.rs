@@ -70,7 +70,8 @@ impl State {
         ptr::null_mut()
     }
 
-    /// This range is free again. It joins those that it touches.
+    /// This range is free again. It joins those that it touches. Both are memory that is there, so
+    /// their lengths together are never too much.
     unsafe fn give(&mut self, p: *mut u8, len: usize) {
         let span = p.cast::<Span>();
         let (mut before, mut next) = (ptr::null_mut::<Span>(), self.spans);
@@ -79,12 +80,12 @@ impl State {
         }
         span.write(Span { len, next });
         if !next.is_null() && p.add(len) == next.cast() {
-            span.write(Span { len: len + (*next).len, next: (*next).next });
+            span.write(Span { len: len.wrapping_add((*next).len), next: (*next).next });
         }
         if before.is_null() {
             self.spans = span;
         } else if before.cast::<u8>().add((*before).len) == p {
-            before.write(Span { len: (*before).len + (*span).len, next: (*span).next });
+            before.write(Span { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
         } else {
             (*before).next = span;
         }

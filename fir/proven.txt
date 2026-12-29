@@ -1,0 +1,22 @@
+# These functions of the system can never panic, whatever they are given. k.sh proves it each time, and
+# refuses to build the kernel when it's no longer so. `sure.sh` shows which others could be here.
+
+# Memory: every other proof stands on this.
+<Heap as GlobalAlloc>::alloc
+<Heap as GlobalAlloc>::dealloc
+<Heap as GlobalAlloc>::realloc
+
+# What the devices see.
+Queue<N>::submit<8>
+Queue<N>::submit<32>
+Queue<N>::submit<128>
+Queue<N>::ring<8>
+Decoder::travel
+Decoder::keyboard
+
+# What is read from a disk that may be broken.
+Header::blocks
+split
+split_prologue
+Heads::decode
+History::decode

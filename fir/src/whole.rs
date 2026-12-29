@@ -235,6 +235,49 @@ pub fn check_proofs(all: &[Gid]) {
         }
     }
 }
+/// The functions of the program itself: where they are, their names, and why they could fail, if they could.
+fn own(all: &[Gid]) -> Vec<(&'static str, u32, String, Option<(Span, &'static str)>)> {
+    let mut seen = Map::default();
+    let std = crate::std_root().parent().unwrap().to_str().unwrap().to_string();
+    let mut list: Vec<_> = all
+        .iter()
+        .filter_map(|g| {
+            let Global::Code(i @ Inst::Fn(f, _)) = get(*g) else { return None };
+            let (file, line, _) = func(f).name.span.place();
+            (!file.starts_with(&std) && !file.contains("/.cargo/")).then(|| (file, line, crate::mono::inst_name(i), fails(*g, &mut seen)))
+        })
+        .collect();
+    list.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    list
+}
+/// Tells which functions can never fail, and why others could.
+pub fn tell_sure(all: &[Gid]) {
+    let list = own(all);
+    for (file, line, name, why) in &list {
+        match why {
+            None => println!("{file}:{line} {name}: never fails"),
+            Some((at, what)) => println!("{file}:{line} {name}: it isn't clear that {what}, {}:{}", at.place().0, at.place().1),
+        }
+    }
+    println!("{} of {} functions never fail", list.iter().filter(|x| x.3.is_none()).count(), list.len());
+}
+/// The functions named in `names`, one on each line, have to be shown to never fail, as if each was a `prove fn`.
+/// This is for sources that rustc reads too.
+pub fn check_listed(all: &[Gid], names: &str) {
+    let list = own(all);
+    for n in names.lines().map(str::trim).filter(|n| !n.is_empty() && !n.starts_with('#')) {
+        let mut any = false;
+        for (.., why) in list.iter().filter(|x| x.2 == n) {
+            any = true;
+            if let Some((at, what)) = why {
+                error(*at, format!("it isn't clear that {what}, which `{n}` has to be proven for"));
+            }
+        }
+        if !any {
+            error(Span(0), format!("`{n}` has to be proven, but there is no such function"));
+        }
+    }
+}
 /// What could still go wrong in this, or in what it calls.
 fn fails(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Span, &'static str)> {
     if let Some(r) = seen.get(&g) {
@@ -253,7 +296,7 @@ fn find(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Sp
             return None;
         }
     }
-    let f = optimised(g)?;
+    let Some(f) = optimised(g) else { return Some((Span(0), "this was compiled")) };
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
             // What was shown is only looked at again to test the one who shows it.

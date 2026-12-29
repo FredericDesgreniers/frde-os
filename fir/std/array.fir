@@ -27,7 +27,7 @@ impl<T, const N: usize> IntoIter<T, N> { fn ptr(&self) -> *mut T { self.all.as_p
 impl<T, const N: usize> Iterator for IntoIter<T, N> {
     type Item = T;
     #[inline]
-    fn next(&mut self) -> Option<T> { if self.at == self.end { return None } let i = self.at; self.at = i + 1; Some(unsafe { self.ptr().add(i).read() }) }
+    fn next(&mut self) -> Option<T> { if self.at == self.end { return None } let i = self.at; self.at = i.wrapping_add(1); Some(unsafe { self.ptr().add(i).read() }) }
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.at; (n, Some(n)) }
 }
