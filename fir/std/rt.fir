@@ -275,6 +275,11 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
         while i::sub_wrap(n, o) >= 8 { let (x, y) = (word(a, o), word(b, o)); if x != y { return order(x, y) } o = i::add_wrap(o, 8); }
         return order(word(a, n - 8), word(b, n - 8));
     }
+    if n >= 4 {
+        let four = |p: *const u8, o: usize| i::read(p.add(o) as *const u32) as u64;
+        let (x, y) = (four(a, 0), four(b, 0));
+        return if x != y { order(x, y) } else { order(four(a, n - 4), four(b, n - 4)) }
+    }
     let mut o = 0;
     while o < n { let (x, y) = (i::read(a.add(o)), i::read(b.add(o))); if x != y { return if x < y { -1 } else { 1 } } o = i::add_wrap(o, 1); }
     0

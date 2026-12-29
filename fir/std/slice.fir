@@ -296,6 +296,8 @@ impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
     fn eq(&self, o: &[B]) -> bool {
         let n = self.len();
         if n != o.len() { return false }
+        // Numbers can only be compared with their own kind.
+        if unsafe { i::is_number::<A>() } { return unsafe { i::compare_bytes(self.as_ptr() as *const u8, o.as_ptr() as *const u8, n * mem::size_of::<A>()) } == 0 }
         let mut i = 0;
         while i < n { if !(self[i] == o[i]) { return false } i += 1; }
         true

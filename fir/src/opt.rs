@@ -261,6 +261,11 @@ fn round(f: &mut Func) -> bool {
                         *c = f.int(T::I8, n);
                     }
                 }
+                Op::Compare(_, _, n) | Op::Move(_, _, n) | Op::Fill(_, _, n) => {
+                    if let Some(k) = fact(&facts, *n, b) {
+                        *n = f.int(T::I64, k);
+                    }
+                }
                 _ => {}
             }
             let same = f.simple(&mut op, t);
@@ -838,9 +843,11 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
             }
             let size = inner.steps();
             let args = f.calls[n as usize].args.len();
+            // What is known of the arguments makes some of it go away.
+            let sure = f.calls[n as usize].args.iter().filter(|a| matches!(f.op(**a), Op::Int(_) | Op::Global(..))).count();
             let ok = match inner.inline {
                 Inline::Want => size <= WANTED,
-                _ => size <= SMALL + args * 2,
+                _ => size <= SMALL + args * 2 + sure * 6,
             } || once(g) && size < 400;
             if !ok || total + size > LARGEST && size > SMALL {
                 continue;
@@ -960,6 +967,28 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
 
 /// Work on memory that takes a loop becomes a call.
 pub fn settle(f: &mut Func) {
+    // Short pieces of which only matters whether they are the same are read as numbers.
+    let mut asked: Map<V, Vec<V>> = Map::default();
+    for b in &f.blocks {
+        for i in &b.all {
+            if let Op::Compare(_, _, n) = f.op(*i) {
+                if f.as_int(n).is_some_and(|n| (1..=16).contains(&n)) {
+                    asked.insert(*i, vec![]);
+                }
+            }
+        }
+    }
+    if !asked.is_empty() {
+        for b in &f.blocks {
+            for i in &b.all {
+                match f.op(*i) {
+                    Op::Cmp(Cc::Eq | Cc::Ne, v, z) if f.as_int(z) == Some(0) && asked.contains_key(&v) => asked.get_mut(&v).unwrap().push(*i),
+                    _ => f.uses(*i, &mut |v| drop(asked.remove(&v))),
+                }
+            }
+            b.end.uses(&mut |v| drop(asked.remove(&v)));
+        }
+    }
     for b in 0..f.blocks.len() {
         let old = std::mem::take(&mut f.blocks[b].all);
         let mut new = Vec::with_capacity(old.len());
@@ -977,6 +1006,32 @@ pub fn settle(f: &mut Func) {
                         continue;
                     }
                     ("mem_fill", vec![p, v, n], T::No)
+                }
+                Op::Compare(p, q, n) if asked.contains_key(&i) => {
+                    let n = f.as_int(n).unwrap();
+                    let t = match n { 8.. => T::I64, 4.. => T::I32, 2.. => T::I16, _ => T::I8 };
+                    // The second pair starts so that it ends with the last byte.
+                    let mut all = vec![];
+                    for o in [0, n - t.size() as i64] {
+                        if o > 0 || all.is_empty() {
+                            let x = f.add(Op::Load(p, o as i32), t);
+                            let y = f.add(Op::Load(q, o as i32), t);
+                            all.push((x, y));
+                            new.extend([x, y]);
+                        }
+                    }
+                    let (x, y) = if let [one] = all[..] { one } else {
+                        let l: Vec<V> = all.iter().map(|(x, y)| f.add(Op::Bin(Bin::Xor, *x, *y), t)).collect();
+                        let o = f.add(Op::Bin(Bin::Or, l[0], l[1]), t);
+                        new.extend(l);
+                        new.push(o);
+                        (o, f.int(t, 0))
+                    };
+                    for u in &asked[&i] {
+                        let Op::Cmp(c, ..) = f.op(*u) else { unreachable!() };
+                        f.all[*u as usize].op = Op::Cmp(c, x, y);
+                    }
+                    continue;
                 }
                 Op::Move(p, q, n) => ("mem_move", vec![p, q, n], T::No),
                 Op::Compare(p, q, n) => ("mem_compare", vec![p, q, n], T::I32),

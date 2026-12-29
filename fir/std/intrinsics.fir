@@ -5,6 +5,8 @@ extern "fir" {
     pub fn size_of_val<T: ?Sized>(v: *const T) -> usize;
     pub fn align_of_val<T: ?Sized>(v: *const T) -> usize;
     pub fn needs_drop<T: ?Sized>() -> bool;
+    /// A whole number, a letter or a truth value: the same if the bytes are.
+    pub fn is_number<T>() -> bool;
     /// A copy of it is the same bytes.
     pub fn is_copy<T>() -> bool;
     pub fn type_name<T: ?Sized>() -> &static str;
