@@ -46,22 +46,41 @@ fn review_file(dir: &Path, commit: &str) -> Res<PathBuf> {
     Ok(dir.join("run/review").join(format!("{}.md", id.trim())))
 }
 
-/// The latest review of what lands, if there is one. When main has changed the same files
-/// since, it still counts if nobody had a hand in that: the reviewed commit and main, merged
-/// by git alone and without a conflict, have to be exactly what is here.
+/// Which commits were given to a reviewer, the latest last, each with the name of its review.
+fn asked(dir: &Path) -> PathBuf {
+    dir.join("run/review/asked")
+}
+
+/// Remember that this version goes to a reviewer, and return where the review goes.
+fn ask(dir: &Path) -> Res<PathBuf> {
+    let (file, commit) = (review_file(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
+    let before = fs::read_to_string(asked(dir)).unwrap_or_default();
+    fs::create_dir_all(dir.join("run/review")).map_err(|e| e.to_string())?;
+    fs::write(asked(dir), format!("{before}{commit} {}\n", file.file_name().unwrap().display())).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// The review that decides about what lands, if there is one. When main has changed the same
+/// files since, the latest one still counts if nobody had a hand in that: the commit that was
+/// reviewed and main, merged by git alone and without a conflict, have to be exactly what is here.
 fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     let own = review_file(dir, "HEAD")?;
     if own.exists() {
         return Ok(Some(own));
     }
-    for commit in git(dir, &["rev-list", "--topo-order", "main..HEAD"])?.lines() {
-        let Some(file) = review_file(dir, commit).ok().filter(|f| f.exists()) else { continue };
+    let asked = fs::read_to_string(asked(dir)).unwrap_or_default();
+    let mut reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, file)| (commit, dir.join("run/review").join(file)));
+    // Only the latest: an earlier one that passed says nothing when this one found something.
+    let Some((commit, file)) = reviews.find(|(_, file)| file.exists()) else { return Ok(None) };
+    let untouched = || -> Res<bool> {
+        // With more than one, git brings changes that the reviewer couldn't see.
+        let bases = git(dir, &["merge-base", "--all", "main", commit])?;
         // This fails if there is a conflict.
-        let merged = git(dir, &["merge-tree", "--write-tree", "main", commit]);
-        let same = merged.is_ok_and(|tree| git(dir, &["rev-parse", "HEAD^{tree}"]) == Ok(tree));
-        return Ok(same.then_some(file));
-    }
-    Ok(None)
+        let merged = git(dir, &["merge-tree", "--write-tree", "main", commit])?;
+        let same_change = review_file(dir, commit)? == file;
+        Ok(bases.lines().count() == 1 && same_change && merged == git(dir, &["rev-parse", "HEAD^{tree}"])?)
+    };
+    Ok(untouched().unwrap_or(false).then_some(file))
 }
 
 /// What in this change only the owner may decide: what stands, who uses what,
@@ -138,8 +157,7 @@ pub fn or_stop<T>(r: Res<T>) -> T {
 pub fn review() {
     let dir = root();
     or_stop(head(&dir));
-    let (file, changed) = (or_stop(review_file(&dir, "HEAD")), or_stop(changed(&dir)));
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (file, changed) = (or_stop(ask(&dir)), or_stop(changed(&dir)));
     println!("{}", include_str!("review.md"));
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
     if changed.iter().any(|f| f == "layers.toml") {
@@ -232,9 +250,7 @@ fn only_reviewed_and_current_work_lands() {
     };
     let refused = |r: Res<String>, why: &str| assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
     let pass = || {
-        let f = review_file(&dir, "HEAD").unwrap();
-        fs::create_dir_all(f.parent().unwrap()).unwrap();
-        fs::write(f, "PASS\n").unwrap();
+        fs::write(ask(&dir).unwrap(), "PASS\n").unwrap();
     };
     g(&["init", "-qb", "main"]);
     g(&["config", "user.name", "test"]);
@@ -309,9 +325,10 @@ fn only_reviewed_and_current_work_lands() {
     refused(prepare(&dir, false), "Nobody has reviewed");
     // A later review that found something counts more than an earlier one.
     g(&["reset", "-q", "--hard", &merged]);
-    fs::write(review_file(&dir, "HEAD").unwrap(), "FAIL\nnot together").unwrap();
-    main_has(&lines("1", "4"));
+    fs::write(ask(&dir).unwrap(), "FAIL\nnot together").unwrap();
     refused(prepare(&dir, false), "not together");
+    main_has(&lines("1", "4"));
+    prepare(&dir, false).unwrap_err();
     // Someone has to solve a conflict, and that is new.
     g(&["reset", "-q", "--hard", &merged]);
     main_has(&lines("theirs", "4"));
@@ -346,4 +363,58 @@ fn only_reviewed_and_current_work_lands() {
     assert_eq!(g(&["rev-parse", "main"]), checked);
     assert!(main.join("layers.toml").exists());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A branch can have another one in it that lands first. Then main and the branch meet in ways
+/// that nobody saw, and it needs a new review.
+#[cfg(test)]
+#[test]
+fn a_branch_in_a_branch_is_reviewed_again() {
+    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+    for hidden in [true, false] {
+        let dir = std::env::temp_dir().join(format!("fos-stack-{}-{hidden}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args).unwrap();
+        let commit = |file: &str, text: &str| {
+            fs::write(dir.join(file), text).unwrap();
+            g(&["add", "."]);
+            g(&["commit", "-qm", "x"]);
+        };
+        let say = |verdict: &str| fs::write(ask(&dir).unwrap(), verdict).unwrap();
+        g(&["init", "-qb", "main"]);
+        g(&["config", "user.name", "test"]);
+        g(&["config", "user.email", "test@localhost"]);
+        commit(".gitignore", "/run\n");
+        commit("f", &lines("a", "a"));
+        g(&["checkout", "-qb", "other"]);
+        commit("f", &lines("a", "fixed"));
+        if hidden {
+            // The branch passed, and then failed together with the other one.
+            g(&["checkout", "-qb", "topic", "main"]);
+            commit("f", &lines("ours", "a"));
+            say("PASS\n");
+            g(&["merge", "-q", "--no-edit", "other"]);
+            say("FAIL\nnot together\n");
+        } else {
+            // It takes the fix of the other one back, which can't be seen before that lands.
+            g(&["checkout", "-qb", "topic"]);
+            commit("f", &lines("a", "a"));
+            g(&["checkout", "-q", "main"]);
+            commit("g", "new");
+            for branch in ["other", "topic"] {
+                g(&["checkout", "-q", branch]);
+                g(&["merge", "-q", "--no-edit", "main"]);
+            }
+            commit("h", "ours");
+            say("PASS\n");
+            prepare(&dir, false).unwrap();
+        }
+        g(&["checkout", "-q", "main"]);
+        g(&["merge", "-q", "--ff-only", "other"]);
+        g(&["checkout", "-q", "topic"]);
+        let r = prepare(&dir, false);
+        assert!(r.as_ref().is_err_and(|e| e.contains("Nobody has reviewed")), "{hidden}: {r:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
