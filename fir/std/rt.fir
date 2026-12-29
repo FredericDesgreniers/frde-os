@@ -339,6 +339,8 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
         let mut o = 0;
         if n >= 64 {
             // Where two times 16 bytes aren't the same is found below.
+            let whole = n & !63;
+            while i::x86_same64(a.add(o), b.add(o)) { o = i::add_wrap(o, 64); if o == whole { break } }
             while i::sub_wrap(n, o) >= 32 && i::x86_same(a.add(o), b.add(o)) & i::x86_same(a.add(o + 16), b.add(o + 16)) == 0xffff { o = i::add_wrap(o, 32); }
         }
         while i::sub_wrap(n, o) >= 8 { let (x, y) = (word(a, o), word(b, o)); if x != y { return order(x, y) } o = i::add_wrap(o, 8); }

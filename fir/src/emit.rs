@@ -1644,6 +1644,24 @@ impl Emit<'_> {
                 self.a.rr(0x66, false, &[0x0f, 0xd7], S1, F1 - X, false);
                 self.done(v, S1);
             }
+            X86::Same64 => {
+                // Every bit that differs somewhere, all together.
+                let t = X + 13;
+                for k in 0..4 {
+                    let (a, b) = if k == 0 { (F1, F2) } else { (F2, t) };
+                    let m = self.mem(l[0], k * 16, S2);
+                    self.a.load16(a, m);
+                    let m = self.mem(l[1], k * 16, S2);
+                    self.a.load16(b, m);
+                    self.a.rr(0x66, false, &[0x0f, 0xef], a - X, b - X, false);
+                    if k > 0 {
+                        self.a.rr(0x66, false, &[0x0f, 0xeb], F1 - X, F2 - X, false);
+                    }
+                }
+                self.a.rr(0x66, false, &[0x0f, 0x38, 0x17], F1 - X, F1 - X, false);
+                self.a.setcc(E, S1);
+                self.done(v, S1);
+            }
             X86::Fs => {
                 raw(self, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
                 self.done(v, RAX);

@@ -70,6 +70,8 @@ extern "fir" {
     pub fn x86_high(p: *const u8) -> bool;
     /// Which of the 16 bytes here and there are the same, with the lowest bit for the first one.
     pub fn x86_same(a: *const u8, b: *const u8) -> u32;
+    /// Whether 64 bytes are the same.
+    pub fn x86_same64(a: *const u8, b: *const u8) -> bool;
     pub fn hide<T>(v: T) -> T;
 }
 #[inline]

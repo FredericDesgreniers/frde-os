@@ -107,6 +107,7 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
             X86::Rdmsr | X86::Wrmsr => m(RAX) | m(RDX) | m(RCX),
             X86::Cpuid => m(RAX) | m(RBX) | m(RCX) | m(RDX),
             X86::Fs => m(RAX),
+            X86::Same64 => m(X + 13),
             X86::Syscall | X86::Clone => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
             X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
             X86::RepStos => m(RDI) | m(RAX) | m(RCX),
