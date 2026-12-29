@@ -154,6 +154,7 @@ impl<T> [T] {
     pub fn concat<Item: ?Sized>(&self) -> <[T] as Concat<Item>>::Output where [T]: Concat<Item> { Concat::concat(self) }
     pub fn join<S>(&self, by: S) -> <[T] as Join<S>>::Output where [T]: Join<S> { Join::join(self, by) }
     pub fn is_sorted(&self) -> bool where T: PartialOrd { self.windows(2).all(|w| w[0] <= w[1]) }
+    pub fn is_sorted_by(&self, mut f: impl FnMut(&T, &T) -> bool) -> bool { self.windows(2).all(|w| f(&w[0], &w[1])) }
     pub fn is_sorted_by_key<K: PartialOrd>(&self, mut f: impl FnMut(&T) -> K) -> bool { self.windows(2).all(|w| f(&w[0]) <= f(&w[1])) }
     pub fn sort(&mut self) where T: Ord { sort(self, &mut |a, b| a < b) }
     pub fn sort_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a, b) == Less) }

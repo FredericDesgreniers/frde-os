@@ -252,3 +252,7 @@ struct S<'a>(&'a str); impl<'a> T for S<'a> { type A = &'a str; }
 //# impl_super_static
 trait T: 'static {}
 struct S<'a>(&'a str); impl<'a> T for S<'a> {}
+//# closure_result_too_long
+fn a() -> impl Fn(&String) -> &'static str { |w| w.as_str() }
+//# closure_keeps_what_it_is_given
+fn a<'a>(v: &'a mut Vec<&'a String>) -> impl FnMut(&String) + 'a { |w| v.push(w) }

@@ -837,6 +837,8 @@ impl<'a> Net<'a> {
             if t != t_fn_once() {
                 self.often(args[0]);
             }
+            // What is given for any lifetime was there before what is found to take it.
+            args[1].walk(&mut |t| drop(t.is_life().then(|| self.number(t))));
             if let Some((params, _)) = self.call(args[0]) {
                 if let Kind::Tuple(l) = *args[1] {
                     l.iter().zip(params).for_each(|(a, p)| self.flow(*a, p, CO));

@@ -135,4 +135,6 @@ pub fn read_to_string(mut r: impl Read) -> Result<String> { let mut s = String::
 
 /// Written at once, so that lines of several threads don't mix.
 pub fn print_args(a: fmt::Arguments) { stdout().write_fmt(a).ok(); }
+/// What `dbg!` says.
+pub fn say_value(file: &str, line: u32, what: &str, v: &impl fmt::Debug) { eprintln!("[{file}:{line}] {what} = {v:#?}"); }
 pub fn eprint_args(a: fmt::Arguments) { stderr().write_fmt(a).ok(); }

@@ -1,3 +1,5 @@
+/// Goes on with what stopped another thread. Here a thread that panics ends the whole program, so there is never anything.
+pub fn resume_unwind(_: Box<dyn crate::any::Any + Send>) -> ! { panic!("another thread stopped") }
 /// What went wrong, and where.
 pub struct PanicInfo { pub message: crate::fmt::Arguments, pub file: &static str, pub line: u32 }
 impl PanicInfo {

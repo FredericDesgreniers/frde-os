@@ -83,9 +83,10 @@ fn digits(mut d: u64) -> i32 { let mut n = 1; while d >= 10 { d /= 10; n += 1; }
 fn plain(d: u64, p: i32, s: &mut String) {
     let mut b = fmt::Digits::new();
     let t = b.decimal(d);
-    if p >= 0 { s.push_str(t); if d != 0 { for _ in 0..p { s.push('0') } } return }
+    let zeros = |s: &mut String, n: i32| s.push_str(&"0".repeat(n as usize));
+    if p >= 0 { s.push_str(t); if d != 0 { zeros(s, p); } return }
     let point = t.len() as i32 + p;
-    if point > 0 { s.push_str(&t[..point as usize]); s.push('.'); s.push_str(&t[point as usize..]); } else { s.push_str("0."); for _ in point..0 { s.push('0') } s.push_str(t); }
+    if point > 0 { s.push_str(&t[..point as usize]); s.push('.'); s.push_str(&t[point as usize..]); } else { s.push_str("0."); zeros(s, -point); s.push_str(t); }
 }
 fn scientific(d: u64, p: i32, s: &mut String) {
     let mut b = fmt::Digits::new();
@@ -180,6 +181,7 @@ fn shortest(v: f64, m: u64, e: i32, edge: bool, single: bool) -> (u64, i32) {
         p *= 10.0;
         k += 1;
     }
+    if let Some(r) = short(m, e, edge) { return r }
     // Steele and White's way, with numbers of any size: r / s is what is left, and low and high are how far off it may be.
     let even = m % 2 == 0;
     let (mut r, mut s, mut low, mut high) = (Big::new(m), Big::new(1), Big::new(1), Big::new(1));
@@ -232,6 +234,95 @@ fn read(s: &str) -> Result<(bool, Read), ParseFloatError> {
     while d.last() == Some(&0) { d.pop(); e += 1; }
     Ok((minus, Read::Number(d, e)))
 }
+/// All powers of five that fit.
+const FIVES: [u128; 56] = { let mut all = [1u128; 56]; let mut i = 1; while i < 56 { all[i] = all[i - 1] * 5; i += 1; } all };
+/// The last of them and one divided by it, both with their first bit set.
+const FAR: (u128, u128) = {
+    let p = FIVES[55] << FIVES[55].leading_zeros();
+    let (mut r, mut q, mut i) = (1u128 << 127, 0u128, 0);
+    while i < 128 { let over = r >> 127 == 1; r = r << 1; q <<= 1; if over || r >= p { r = r.wrapping_sub(p); q |= 1; } i += 1; }
+    (p, q)
+};
+/// The first half of a product.
+fn high(a: u128, b: u128) -> u128 {
+    let (al, ah, bl, bh) = (a as u64 as u128, a >> 64, b as u64 as u128, b >> 64);
+    let (x, y) = (ah * bl, al * bh);
+    let mid = (al * bl >> 64) + (x as u64 as u128) + (y as u64 as u128);
+    ah * bh + (x >> 64) + (y >> 64) + (mid >> 64)
+}
+/// That with its first bit set, and by how much it was moved.
+fn times(a: u128, b: u128) -> (u128, i32) {
+    let h = high(a, b);
+    let by = h.leading_zeros();
+    (h << by, 128 - by as i32)
+}
+/// The same as the rest of `shortest` for nearly all numbers, but with 128 bits instead of all of them.
+/// Nothing if what is left out could matter.
+fn short(m: u64, e: i32, edge: bool) -> Option<(u64, i32)> {
+    // Times this power of ten it has about 17 digits before the point.
+    let k = 16 - ((63 - m.leading_zeros() as i32 + e) * 78_913 >> 18);
+    let (p, x) = power(k);
+    // All in quarters of what the last bit is worth. Closer than halfway to the next float is still this one.
+    let m = m * 4;
+    let by = (m as u128).leading_zeros() - 1;
+    let n = -(128 + x + e - 2 - by as i32);
+    if n < 64 || n > 120 { return None }
+    let one = 1u128 << n;
+    let at = |m: u64| { let v = high(p, (m as u128) << by); let rest = v & (one - 1); ((v >> n) as u64, rest, rest < 4096 || one - rest < 4096) };
+    let ((lo, _, a), (v, rest, _), (hi, _, b)) = (at(m - if edge { 1 } else { 2 }), at(m), at(m + 2));
+    if a || b || lo == hi { return None }
+    let lo = lo + 1;
+    // With as many zeros at the end as there can be.
+    let (mut t, mut z) = (1u64, 0);
+    while hi / (t * 10) * (t * 10) >= lo { t *= 10; z += 1; }
+    let (down, r) = (v / t, v % t);
+    let far = 2 * r as i64 - t as i64;
+    let up = if far.abs() <= 2 {
+        let far = far as i128 * one as i128 + 2 * rest as i128;
+        if far.abs() < 16384 { return None }
+        far > 0
+    } else { far > 0 };
+    let d = if up && (down + 1) * t <= hi || down * t < lo { down + 1 } else { down };
+    Some((d, z - k))
+}
+/// Ten to the `e` is about the first times two to the second.
+fn power(mut e: i32) -> (u128, i32) {
+    static ALL: [u128; 56] = FIVES;
+    let up = ALL[55].leading_zeros() as i32;
+    let (mut m, mut x) = (1u128 << 127, e - 127);
+    while e < 0 { let (h, by) = times(m, FAR.1); m = h; x += by - 255 + up; e += 55; }
+    while e >= 55 { let (h, by) = times(m, FAR.0); m = h; x += by - up; e -= 55; }
+    let p = ALL[e as usize];
+    let (h, by) = times(m, p << p.leading_zeros());
+    (h, x + by - p.leading_zeros() as i32)
+}
+/// The same as `nearest` for nearly all numbers, but with 128 bits instead of all of them. Nothing if
+/// what is left out could matter.
+fn near(d: &[u8], e: i64, mant: u32, exp: u32) -> Option<u64> {
+    let first = &d[..d.len().min(38)];
+    let mut m = 0u128;
+    for x in first { m = m * 10 + *x as u128; }
+    // It's m * 2^x.
+    let (p, up) = power((e + (d.len() - first.len()) as i64) as i32);
+    let by = m.leading_zeros();
+    let (m, down) = times(m << by, p);
+    let x = up + down - by as i32;
+    let bias = (1 << (exp - 1)) - 1;
+    // What the last bit that fits is worth.
+    let mut unit = (x + 127 - mant as i32).max(1 - bias - mant as i32);
+    let cut = unit - x;
+    if cut > 130 { return Some(0) }
+    if cut >= 128 { return None }
+    let (mut v, rest, half) = ((m >> cut) as u64, m & ((1 << cut) - 1), 1u128 << (cut - 1));
+    // Each product is wrong by a few at most.
+    if rest.abs_diff(half) < 4096 { return None }
+    if rest > half { v += 1; }
+    if v >> (mant + 1) != 0 { v >>= 1; unit += 1; }
+    if v >> mant == 0 { return Some(v) }
+    let biased = unit + bias + mant as i32;
+    if biased >= (1 << exp) - 1 { return Some(((1 << exp) - 1) << mant) }
+    Some((biased as u64) << mant | v & ((1 << mant) - 1))
+}
 /// The bits of the float that is closest.
 fn nearest(d: &[u8], e: i64, mant: u32, exp: u32) -> u64 {
     if d.is_empty() || (d.len() as i64 + e) < -400 { return 0 }
@@ -245,6 +336,7 @@ fn nearest(d: &[u8], e: i64, mant: u32, exp: u32) -> u64 {
         for _ in 0..e.unsigned_abs() { p *= 10.0; }
         return (if e < 0 { n as f64 / p } else { n as f64 * p }).to_bits();
     }
+    if let Some(v) = near(d, e, mant, exp) { return v }
     let (mut n, mut q) = (Big { w: Vec::new() }, Big::new(1));
     for x in d { n.mul(10); if n.w.is_empty() { if *x > 0 { n.w.push(*x as u32); } } else { n.add(*x as u32); } }
     if e >= 0 { n.pow10(e as u32); } else { q.pow10((-e) as u32); }

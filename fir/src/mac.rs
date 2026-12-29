@@ -467,16 +467,32 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
     let panic = |message: Expr| call(&["rt", "panic_at"], [vec![message], place().to_vec()].concat(), span);
     let not = |c: Expr| expr(ExprKind::Not(expr(ExprKind::Paren(keep(c)), span)), span);
     let when = |c: L<Expr>, then: Expr| Expr { kind: ExprKind::If(c, keep(Block { stmts: keep_all(vec![Stmt::Expr(keep(then), true)]), last: None, items: &[], span, end: span }), None), span };
+    // What is only used in there goes away before what is around it goes on.
+    let steps = |first: Stmt, last| Expr { kind: ExprKind::Block(keep(Block { stmts: keep_all(vec![first]), last, items: &[], span, end: span }), None), span };
+    let alone = |e: Expr| steps(Stmt::Expr(keep(e), true), None);
+    let bind = |n| Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name: local(n, span), sub: None }, span };
     let mut out = || -> R<Option<Expr>> {
         Ok(Some(match name.str() {
             "format_args" => format(&mut p, span, false)?,
             "format" => {
                 let f = format(&mut p, span, false)?;
-                call(&["fmt", "format"], vec![f], span)
+                let made = Stmt::Let { pat: keep(bind("made")), ty: None, init: Some(keep(call(&["fmt", "format"], vec![f], span))), els: None, span };
+                steps(made, Some(local_expr("made", span)))
             }
             "print" | "println" | "eprint" | "eprintln" => {
                 let f = format(&mut p, span, name.str().ends_with("ln"))?;
-                call(&["io", if name.str().starts_with('e') { "eprint_args" } else { "print_args" }], vec![f], span)
+                alone(call(&["io", if name.str().starts_with('e') { "eprint_args" } else { "print_args" }], vec![f], span))
+            }
+            "dbg" => {
+                let from = p.place();
+                let e = p.expr()?;
+                let said = tokens_text(p.since(from));
+                p.eat(P::Comma);
+                let [file, line] = place();
+                let v = local_expr("value", span);
+                let say = call(&["io", "say_value"], vec![file, line, text(&said, span), Expr { kind: ExprKind::Ref(false, v), span }], span);
+                let body = keep(steps(Stmt::Expr(keep(say), true), Some(v)));
+                Expr { kind: ExprKind::Match(keep(e), keep_all(vec![Arm { pat: keep(bind("value")), guard: None, body }])), span }
             }
             "write" | "writeln" => {
                 let to = p.expr()?;
@@ -531,9 +547,8 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                 });
                 given.extend(place());
                 let refer = |e: Expr| Expr { kind: ExprKind::Ref(false, keep(e)), span };
-                let bind = |n| Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name: local(n, span), sub: None }, span };
                 let arm = Arm { pat: keep(Pat { kind: PatKind::Tuple(keep_all(vec![bind("left"), bind("right")])), span }), guard: None, body: keep(when(c, call(&["rt", "assert_failed"], given, span))) };
-                Expr { kind: ExprKind::Match(expr(ExprKind::Tuple(keep_all(vec![refer(a), refer(b)])), span), keep_all(vec![arm])), span }
+                alone(Expr { kind: ExprKind::Match(expr(ExprKind::Tuple(keep_all(vec![refer(a), refer(b)])), span), keep_all(vec![arm])), span })
             }
             "matches" => {
                 let e = p.expr()?;

@@ -69,7 +69,6 @@ index! {
 impl<I: SliceIndex<str>> Index<I> for str { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<I: SliceIndex<str>> IndexMut<I> for str { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
 
-/// What a string can be searched for. Both give the bytes where it starts and ends.
 /// Where this byte is for the first time from there on. Looks at eight at a time.
 pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     const ONES: u64 = 0x0101010101010101;
@@ -85,6 +84,7 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     while i < n { if s[i] == x { return Some(i) } i += 1; }
     None
 }
+/// What a string can be searched for. Both give the bytes where it starts and ends.
 pub trait Pattern: Sized {
     fn find_in(&mut self, s: &str, from: usize) -> Option<(usize, usize)>;
     fn rfind_in(&mut self, s: &str, to: usize) -> Option<(usize, usize)>;
@@ -133,12 +133,13 @@ impl Pattern for &str {
         let (p, s) = (self.as_bytes(), s.as_bytes());
         if p.is_empty() { return if from <= s.len() { Some((from, from)) } else { None } }
         let mut i = from;
-        while let Some(k) = find_byte(s, i, p[0]) {
+        loop {
+            // Often the next one is right behind the last.
+            let k = if i < s.len() && s[i] == p[0] { i } else { find_byte(s, i, p[0])? };
             if s.len() - k < p.len() { return None }
-            if s[k..k + p.len()] == *p { return Some((k, k + p.len())) }
+            if p.len() == 1 || s[k + p.len() - 1] == p[p.len() - 1] && s[k..k + p.len()] == *p { return Some((k, k + p.len())) }
             i = k + 1;
         }
-        None
     }
     fn rfind_in(&mut self, s: &str, to: usize) -> Option<(usize, usize)> {
         let (p, s) = (self.as_bytes(), s.as_bytes());
@@ -224,8 +225,8 @@ impl str {
         out
     }
     pub fn to_uppercase(&self) -> String { let mut out = String::with_capacity(self.len()); for c in self.chars() { out.extend(c.to_uppercase()) } out }
-    pub fn replace<P: Pattern>(&self, p: P, to: &str) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p) { out.push_str(&self[at..i]); out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
-    pub fn replacen<P: Pattern>(&self, p: P, to: &str, n: usize) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p).take(n) { out.push_str(&self[at..i]); out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
+    pub fn replace<P: Pattern>(&self, p: P, to: &str) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
+    pub fn replacen<P: Pattern>(&self, p: P, to: &str, n: usize) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p).take(n) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
     pub fn repeat(&self, n: usize) -> String { unsafe { String::from_utf8_unchecked(self.as_bytes().repeat(n)) } }
     pub fn into_string(self: Box<str>) -> String { let n = self.len(); let p = Box::into_raw(self) as *mut u8; unsafe { String::from_utf8_unchecked(Vec::from_raw_parts(p, n, n)) } }
     pub fn escape_debug(&self) -> String { let mut s = String::new(); for c in self.chars() { fmt::escape(c, '\0', &mut s).ok(); } s }
@@ -335,7 +336,7 @@ impl Iterator for SplitWhitespace { type Item = &str; fn next(&mut self) -> Opti
 impl DoubleEndedIterator for SplitWhitespace { fn next_back(&mut self) -> Option<&str> { let s = self.s.trim_end(); if s.is_empty() { self.s = s; return None } let i = s.char_indices().rfind(|c| c.1.is_whitespace()).map_or(0, |c| c.0 + c.1.len_utf8()); let (a, b) = s.split_at(i); self.s = a; Some(b) } }
 #[derive(Clone)]
 pub struct MatchIndices<P> { s: &str, at: usize, p: P }
-impl<P: Pattern> Iterator for MatchIndices<P> { type Item = (usize, &str); fn next(&mut self) -> Option<(usize, &str)> { if self.at > self.s.len() { return None } let (a, b) = self.p.find_in(self.s, self.at)?; self.at = if a == b { b + self.s[b..].chars().next().map_or(1, char::len_utf8) } else { b }; Some((a, &self.s[a..b])) } }
+impl<P: Pattern> Iterator for MatchIndices<P> { type Item = (usize, &str); #[inline] fn next(&mut self) -> Option<(usize, &str)> { if self.at > self.s.len() { return None } let (a, b) = self.p.find_in(self.s, self.at)?; self.at = if a == b { b + self.s[b..].chars().next().map_or(1, char::len_utf8) } else { b }; Some((a, &self.s[a..b])) } }
 #[derive(Clone)]
 pub struct Matches<P> { s: &str, at: usize, p: P }
-impl<P: Pattern> Iterator for Matches<P> { type Item = &str; fn next(&mut self) -> Option<&str> { if self.at > self.s.len() { return None } let (a, b) = self.p.find_in(self.s, self.at)?; self.at = if a == b { b + self.s[b..].chars().next().map_or(1, char::len_utf8) } else { b }; Some(&self.s[a..b]) } }
+impl<P: Pattern> Iterator for Matches<P> { type Item = &str; #[inline] fn next(&mut self) -> Option<&str> { if self.at > self.s.len() { return None } let (a, b) = self.p.find_in(self.s, self.at)?; self.at = if a == b { b + self.s[b..].chars().next().map_or(1, char::len_utf8) } else { b }; Some(&self.s[a..b]) } }

@@ -54,14 +54,14 @@ What is different:
 
 ## Why you can trust it
 
-- **As safe as Rust.** `w.sh` has 345 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
-- **It does the same as Rust.** `fuzz.py` makes random programs and compares what they say. `less.py` makes
+- **As safe as Rust.** `w.sh` has 348 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
+- **It does the same as Rust.** `fuzz.py` makes random programs and compares what they say, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
   stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
-- `d.sh` runs programs with both compilers, `p.sh` looks at contracts, `tests.sh` runs the layers' own tests, and
-  `e2e.sh` boots the system.
+- `d.sh` runs programs with both compilers, `p.sh` looks at contracts, `tests.sh` runs the layers' own tests,
+  `sim.sh` runs those of whole simulated machines that lose power anywhere, and `e2e.sh` boots the system.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 

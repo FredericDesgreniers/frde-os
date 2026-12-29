@@ -1347,6 +1347,20 @@ impl Parser {
             }
             let e = self.stmt_expr()?;
             let e = keep(e);
+            // This one declares something.
+            if let ExprKind::Macro(path, toks) = e.kind {
+                if path.segs.last().is_some_and(|s| s.name.sym.str() == "thread_local") {
+                    let toks = crate::mac::thread_locals(toks)?;
+                    let (was, at) = (std::mem::replace(&mut self.toks, toks), std::mem::replace(&mut self.at, 0));
+                    let more = self.items();
+                    (self.toks, self.at) = (was, at);
+                    if there {
+                        items.extend(more?);
+                    }
+                    self.eat(P::Semi);
+                    continue;
+                }
+            }
             if self.eat(P::Semi) {
                 if there {
                     stmts.push(Stmt::Expr(e, true));

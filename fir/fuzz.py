@@ -39,7 +39,7 @@ class Make:
         if have and r.random() < .5: return f"{r.choice(have)}.clone()"
         if t == "char": return r.choice(["'a'", "'é'", "'\\u{10ffff}'", f"(({e('u8')}) as char)"])
         if t == "String": return r.choice(["String::new()", "String::from(\"añb\")", f"format!(\"{{:?}}\", {e(r.choice(INTS))})"])
-        if t == "Loud": return f"Loud({e('u8')})"
+        if t == "Loud": return self.loud(scope, d)
         if t.startswith("Option<"): return "None" if r.random() < .3 else f"Some({e(t[7:-1])})"
         if t.startswith("Box<"): return f"Box::new({e(t[4:-1])})"
         if t.startswith("Vec<"): return f"vec![{', '.join(e(t[4:-1]) for _ in range(r.randint(0, 3)))}]" if r.random() < .9 else "Vec::new()"
@@ -47,6 +47,19 @@ class Make:
         fs = [f for f in self.fns if f[2] == t]
         if fs and d > 0 and r.random() < .3: n, args, _ = r.choice(fs); return f"{n}({', '.join(e(a) for a in args)})"
         v, f = r.choice(self.data[t]); return self.put(t, v, [e(x) for x in f])
+    def loud(self, scope, d):
+        """Something that says when it goes away, made with others that are only there for that."""
+        r = self.r; l = lambda: self.loud(scope, d - 1); have = [n for n, (u, _) in scope.items() if u == "Loud"]
+        k = r.randrange(9) if d > 0 else 9
+        if k < 2: return f"{l()}.on(&{l()})"
+        if k == 2: return f"mix(&{l()}, {l()}, &{l()})"
+        if k == 3: return f"{l()}.me().on({l()}.me())"
+        if k == 4: return f"half({l()}).unwrap_or({l()})"
+        if k == 5: return f"(|| {{ let x = half({l()})?.on(&half({l()})?); Some(x.on(&half({l()})?)) }})().unwrap_or_else(|| {l()})"
+        if k == 6: return f"match {l()}.n() {{ 0..=99 => {l()}, _ => {l()} }}"
+        if k == 7: return f"{{ let x = &{l()}; {l()}.on(x) }}"
+        if have and r.random() < .6: return f"{r.choice(have)}.me().clone()"
+        return f"Loud({r.randrange(256)})"
     def look(self, scope, t, d):
         """Takes something apart to get a number out of it."""
         r = self.r; have = [(n, u) for n, (u, _) in scope.items() if u in self.data]
@@ -68,6 +81,7 @@ class Make:
         if d > 0 and r.random() < .06:
             x = self.look(scope, t, d)
             if x: return x
+        if d > 0 and r.random() < .03 and t in INTS: return f"({self.loud(scope, d)}.n() as {t})"
         if d > 0 and r.random() < .03 and t in INTS:
             n = self.name("c"); u = r.choice(INTS); return f"(({self.expr(u, scope, d-1)})..({self.expr(u, scope, 0)})).take({r.randint(0, 9)}).map(|{n}| {self.expr(t, {**scope, n: (u, False)}, d-1)}).fold({self.number(t)}, |a, b| a.wrapping_mul(31{t if BITS[t] > 8 else ''}) ^ b)".replace("wrapping_mul(31)", "wrapping_mul(31)")
         if t == "bool":
@@ -110,6 +124,12 @@ class Make:
     def body(self, scope, d, loop):
         r = self.r; o = []; scope = dict(scope)
         for _ in range(r.randint(1, 5)):
+            if r.random() < .15:
+                n = self.name("l"); l = lambda: self.loud(scope, 2); k = r.randrange(9)
+                o.append([f"{l()};", f"let _ = {l()};", f"let {n} = {l()};", f"let {n} = &{l()};", f"if {l()}.n() > {l()}.n() {{ note(&1); }}", f"if let Loud(0..=128) = {l()} {{ note(&2); }}",
+                    f"match ({l()}, {l()}) {{ (Loud(0..=99), b) => note(&b), (a, _) => note(&a) }}", f"let ({n}, _) = ({l()}, {l()});", f"for x in [{l()}, {l()}].iter().map(|x| x.on(&{l()})) {{ note(&x.n()); }}"][k])
+                if k in (2, 3, 7): scope[n] = ("Loud", False)
+                continue
             k = r.randrange(13); t = r.choice(INTS + ["bool", "f64"])
             if k < 2 and self.data:
                 t = r.choice(list(self.data)); n = self.name("d"); o.append(f"let mut {n}: {t} = {self.expr(t, scope, 3)};"); scope[n] = (t, True)
@@ -145,7 +165,9 @@ class Make:
         o = ["use std::{cell::Cell, fmt::Debug};", "thread_local!(static LEFT: Cell<u32> = Cell::new(400); static STEPS: Cell<u32> = Cell::new(20000));",
              "fn note<T: Debug>(x: &T) { LEFT.with(|l| if l.get() > 0 { l.set(l.get() - 1); println!(\"{x:?}\"); }); }",
              "fn step() { STEPS.with(|l| { if l.get() == 0 { println!(\"enough\"); std::process::exit(0); } l.set(l.get() - 1); }); }",
-             "#[derive(Clone, Debug, PartialEq, PartialOrd)] struct Loud(u8);", "impl Drop for Loud { fn drop(&mut self) { note(&(\"gone\", self.0)); } }"] + types
+             "#[derive(Clone, Debug, PartialEq, PartialOrd)] struct Loud(u8);", "impl Drop for Loud { fn drop(&mut self) { note(&(\"gone\", self.0)); } }",
+             "impl Loud { fn on(&self, o: &Loud) -> Loud { Loud(self.0.wrapping_mul(3) ^ o.0) } fn n(&self) -> u8 { self.0 } fn me(&self) -> &Loud { self } }",
+             "fn mix(a: &Loud, b: Loud, c: &Loud) -> Loud { Loud(a.0 ^ b.0.wrapping_add(c.0)) }", "fn half(x: Loud) -> Option<Loud> { if x.0 & 3 == 1 { None } else { Some(x) } }"] + types
         for _ in range(self.r.randint(1, 5)):
             n = self.name("f"); args = [self.r.choice(INTS + ["bool", "f64"] + list(self.data) * 3) for _ in range(self.r.randint(0, 7))]; t = self.r.choice(INTS + list(self.data) * 2)
             scope = {self.name("p"): (a, False) for a in args}

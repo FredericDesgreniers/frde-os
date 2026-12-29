@@ -680,9 +680,11 @@ impl<'a> Build<'a> {
         self.vars.push(Var { ty, name: None, mutable: true, span });
         self.vars.len() as Loc - 1
     }
-    /// A local that lasts until the end of the statement, or longer if that was found before.
-    fn temp(&mut self, e: E, ty: Ty, span: Span) -> Loc {
-        let l = self.local(ty, span);
+    /// Works something out and keeps it until the end of the statement, or longer if that was found before.
+    /// It goes away before what it was made with, which was there first.
+    fn temp(&mut self, e: E, ty: Ty) -> Loc {
+        let l = self.local(ty, e.span);
+        self.make(Place::of(l), e);
         let long = self.extended.iter().any(|x| std::ptr::eq(*x, e));
         if long && self.env.lasting {
             return l;
@@ -860,9 +862,7 @@ impl<'a> Build<'a> {
             return self.place(e);
         }
         let ty = self.ty(e.ty);
-        let l = self.temp(e, ty, e.span);
-        self.make(Place::of(l), e);
-        Place::of(l)
+        Place::of(self.temp(e, ty))
     }
     /// A reference to this, as an argument.
     fn borrow(&mut self, m: bool, e: E) -> Val {
@@ -948,8 +948,7 @@ impl<'a> Build<'a> {
             }
             EK::Assign(..) | EK::AssignOp(..) | EK::Block(..) | EK::If(..) | EK::Loop(..) | EK::Match(..) | EK::Label(..) | EK::Return(_) | EK::Break(..) | EK::Continue(_) => {
                 let t = self.ty(e.ty);
-                let l = self.temp(e, t, e.span);
-                self.make(Place::of(l), e);
+                self.temp(e, t);
             }
             _ => {
                 self.held(e);
@@ -1294,8 +1293,8 @@ impl<'a> Build<'a> {
             EK::Tuple(l) | EK::Array(l) => l.iter().all(|a| self.keeps(a)),
             EK::Repeat(a, _) => self.keeps(a),
             EK::Ref(false, a) => !is_place(a) && self.keeps(a) || matches!(a.kind, EK::Deref(b) if self.keeps(b)),
-            EK::Adt(a, _, l, None) => adt(a).lang.is_none_or(|l| l.str() != "unsafe_cell") && adt(a).shape != Shape::Union && l.iter().all(|a| self.keeps(a.1)) && impls_for(t_drop(), head_of(e.ty)).next().is_none(),
-            EK::Call(f, l) => matches!(*self.cx.full(f.ty), Kind::FnDef(n, _) if as_ctor(n).is_some_and(|(a, _)| adt(a).lang.is_none_or(|l| l.str() != "unsafe_cell"))) && l.iter().all(|a| self.keeps(a)),
+            EK::Adt(a, _, l, None) => adt(a).lang.is_none_or(|l| l.str() != "unsafe_cell") && adt(a).shape != Shape::Union && l.iter().all(|a| self.keeps(a.1)) && impls_for(t_drop(), head_of(self.cx.full(e.ty))).next().is_none(),
+            EK::Call(f, l) => matches!(*self.cx.full(f.ty), Kind::FnDef(n, _) if as_ctor(n).is_some_and(|(a, _)| adt(a).lang.is_none_or(|l| l.str() != "unsafe_cell"))) && impls_for(t_drop(), head_of(self.cx.full(e.ty))).next().is_none() && l.iter().all(|a| self.keeps(a)),
             EK::Block([], Some(a)) => self.keeps(a),
             _ => false,
         }

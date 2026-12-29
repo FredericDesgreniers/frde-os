@@ -118,3 +118,22 @@ fn main() {
     let r: Rc<W<dyn Display>> = Rc::new(W { n: 7, t: 5u8 }); println!("{} {}", r.n, &r.t);
     let r: Box<RefCell<dyn Display>> = Box::new(RefCell::new(5)); println!("{}", r.borrow());
 }
+//# returned_closures
+fn counts(v: &mut Vec<String>) -> impl FnMut(&String) -> usize + '_ { |w: &String| { v.push(w.clone()); v.len() } }
+fn part() -> impl Fn(&String) -> &str { |w| &w[1..] }
+struct D<'a>(&'a usize);
+impl Drop for D<'_> { fn drop(&mut self) { println!("gone {}", self.0); } }
+fn lent(v: &usize) -> D<'_> { D(v) }
+fn more<'a>(v: &'a usize) -> impl Fn(usize) -> usize + 'a { move |w| w + *v }
+fn pick<'a, T>(l: &'a [T]) -> &'a T { &l[0] }
+fn say(s: &str) { println!("{s}") }
+fn main() {
+    let mut v = vec![];
+    { let mut f = counts(&mut v); f(&"x".to_string()); println!("{}", f(&"y".to_string())); }
+    println!("{v:?} {}", part()(&"abc".to_string()));
+    lent(&vec![1, 2][0]);
+    println!("{}", more(&vec![1][0])(1));
+    say(pick(&["a", "b"]));
+    let s: &str = pick(&["c"]);
+    say(s);
+}

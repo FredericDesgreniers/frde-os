@@ -101,6 +101,8 @@ macro_rules! walk { ($($n:ident $e:ident => $out:expr, $item:ty;)*) => { $(
 walk! { Iter e => (&e.k, &e.v), (&K, &V); IterMut e => (&e.k, &mut e.v), (&K, &mut V); IntoIter e => (e.k, e.v), (K, V); Keys e => e.0, &K; Values e => e.1, &V; ValuesMut e => e.1, &mut V; }
 impl<K, V> Clone for Iter<K, V> { fn clone(&self) -> Self { Iter { of: self.of.clone() } } }
 impl<K, V> Clone for Keys<K, V> { fn clone(&self) -> Self { Keys { of: self.of.clone() } } }
+impl<K: fmt::Debug, V> fmt::Debug for Keys<K, V> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().entries(self.clone()).finish() } }
+impl<K, V: fmt::Debug> fmt::Debug for Values<K, V> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().entries(self.clone()).finish() } }
 impl<K, V> Clone for Values<K, V> { fn clone(&self) -> Self { Values { of: self.of.clone() } } }
 impl<K, V, S> IntoIterator for HashMap<K, V, S> { type Item = (K, V); type IntoIter = IntoIter<K, V>; fn into_iter(self) -> IntoIter<K, V> { IntoIter { of: self.all.into_iter() } } }
 impl<K, V, S> IntoIterator for &HashMap<K, V, S> { type Item = (&K, &V); type IntoIter = Iter<K, V>; fn into_iter(self) -> Iter<K, V> { self.iter() } }

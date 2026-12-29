@@ -127,6 +127,8 @@ macro_rules! one { ($($n:ident $of:ident $i:tt $item:ty;)*) => { $(
 )* } }
 one! { Keys Iter 0 &K; Values Iter 1 &V; ValuesMut IterMut 1 &mut V; }
 impl<K, V> Clone for Keys<K, V> { fn clone(&self) -> Self { Keys { of: self.of.clone() } } }
+impl<K: fmt::Debug, V> fmt::Debug for Keys<K, V> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().entries(self.clone()).finish() } }
+impl<K, V: fmt::Debug> fmt::Debug for Values<K, V> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().entries(self.clone()).finish() } }
 impl<K, V> Clone for Values<K, V> { fn clone(&self) -> Self { Values { of: self.of.clone() } } }
 pub struct IntoIter<K, V> { front: vec::IntoIter<(K, V)>, parts: vec::IntoIter<Vec<(K, V)>>, back: vec::IntoIter<(K, V)>, n: usize }
 impl<K, V> Iterator for IntoIter<K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { loop { if let Some(e) = self.front.next() { self.n -= 1; return Some(e) } match self.parts.next() { Some(p) => self.front = p.into_iter(), None => { let e = self.back.next()?; self.n -= 1; return Some(e) } } } } fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }

@@ -1249,7 +1249,9 @@ impl<'a> Check<'a> {
             }
             ExprKind::For(p, of, b, label) => {
                 let of = self.expr(of, Nothing);
-                self.for_loop(p, of, b, label, at)
+                let all = self.for_loop(p, of, b, label, at);
+                // What it goes through is gone when it ends, also where it's the last thing in a block.
+                ex(EK::Block(keep_all(vec![St::Expr(all)]), None), all.ty, at)
             }
             ExprKind::Break(label, value) => {
                 let Some(i) = self.find_label(label, value.is_some(), at) else { return ex(EK::Error, Ty::never(), at) };
@@ -1718,7 +1720,14 @@ impl<'a> Check<'a> {
         let mut hints: Vec<Ty> = params.to_vec();
         if let Is(w) = want {
             let w = self.cx.look(w);
-            if !self.cx.unknown(w) && ret.has(INFER) && self.cx.full(ret).has(INFER) {
+            // `&T` that has to become `&str` is likely a `&&str` or `&String`, because a `T` has a size.
+            let reached = match (*w, *self.cx.look(ret)) {
+                (Kind::Ref(_, w), Kind::Ref(_, r)) => {
+                    self.cx.unknown(r) && matches!(*self.cx.look(w), Kind::Str | Kind::Slice(_))
+                }
+                _ => false,
+            };
+            if !reached && !self.cx.unknown(w) && ret.has(INFER) && self.cx.full(ret).has(INFER) {
                 self.settle();
                 let first = self.cx.vars.len() as u32;
                 let found = self.cx.attempt(|c| {

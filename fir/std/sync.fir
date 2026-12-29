@@ -72,12 +72,16 @@ pub struct Mutex<T: ?Sized> { taken: AtomicBool, v: UnsafeCell<T> }
 unsafe impl<T: Send + ?Sized> Sync for Mutex<T> {}
 unsafe impl<T: Send + ?Sized> Send for Mutex<T> {}
 pub struct MutexGuard<T: ?Sized> { m: &Mutex<T>, of: PhantomData<*const u8> }
+/// Never happens, because a panic with the lock held ends the program.
+pub struct PoisonError<G> { of: G }
+impl<G> PoisonError<G> { pub fn into_inner(self) -> G { self.of } }
+impl<G> fmt::Debug for PoisonError<G> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("PoisonError") } }
 #[derive(Debug)]
-pub struct PoisonError;
-impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { taken: AtomicBool::new(false), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError> { Ok(self.v.into_inner()) } }
+pub enum TryLockError { WouldBlock }
+impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { taken: AtomicBool::new(false), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> Mutex<T> {
-    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError> { while self.taken.swap(true, SeqCst) { while self.taken.load(Relaxed) { crate::hint::spin_loop() } } Ok(MutexGuard { m: self, of: PhantomData }) }
-    pub fn try_lock(&self) -> Result<MutexGuard<T>, PoisonError> { if self.taken.swap(true, SeqCst) { Err(PoisonError) } else { Ok(MutexGuard { m: self, of: PhantomData }) } }
+    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { while self.taken.swap(true, SeqCst) { while self.taken.load(Relaxed) { crate::hint::spin_loop() } } Ok(MutexGuard { m: self, of: PhantomData }) }
+    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { if self.taken.swap(true, SeqCst) { Err(TryLockError::WouldBlock) } else { Ok(MutexGuard { m: self, of: PhantomData }) } }
 }
 impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.taken.store(false, SeqCst) } }
 impl<T: ?Sized> Deref for MutexGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.m.v.get() } } }
