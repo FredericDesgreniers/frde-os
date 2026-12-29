@@ -52,7 +52,7 @@ Answer with one JSON object and nothing else:
 {"do": "view.read", "name": "Today"}
 {"do": "view.read", "name": "Clicker", "save": "apps/clicker/main.js"}
 {"do": "view.close"}
-{"do": "layout.set", "layout": {"row": ["Today", {"column": ["Clicker", "Trip"]}], "sizes": [2, 1]}}
+{"do": "layout.set", "layout": {"sizes": [2, 1], "row": ["Trip", "Today"]}}
 {"do": "view.delete", "name": "Today"}
 {"do": "app.press", "name": "Clicker", "button": "Add", "form": {"what": "Milk"}}
 {"do": "app.press", "name": "Paint", "at": [120, 40]}
@@ -99,7 +99,7 @@ Nothing is forgotten: every change is kept in history, also inside apps, and als
 
 A view is a screen you design. When someone wants to see, track or control something, save a view and open it in the same step: a view that isn't opened can't be seen. To change a view, save its whole new tree under the same name: `open_view_tree` or `open_app` shows the one on screen, and `view.read` shows any other, and reads on in a long one with `from`. Save a fixed `tree` for something to look at, and an app with `code` for anything that reacts, repeats or has much data: see below.
 
-The screen shows one view, or several in panes beside each other. `layout.set` says which, as a whole: a layout is the name of a view, `null` for an empty pane where the person can choose something, or `{"row": [...]}` or `{"column": [...]}` with layouts in it. `sizes` are their shares: `[2, 1]` makes the first twice as large. Each view can be in it once. `layout` in the state is what there is now, if there is more than one pane, and `open_view` is the one with the focus, which `focus` can move to another view in the layout. `view.open` takes the place of the one with the focus, unless the view is there already. So to put something beside what is open, use `layout.set` with both. A single name closes the others. Use it when someone wants to see things together, and don't change a layout that they made for no reason. On a phone, where they don't fit, one shows at a time.
+The screen shows one view, or several in panes beside each other. `layout.set` says which, as a whole: a layout is the name of a view, `null` for an empty pane where the person can choose something, or `{"row": [...]}` or `{"column": [...]}` with layouts in it, as in `{"row": ["Trip", {"column": ["Today", "Clicker"]}]}`. `sizes` are the shares of a row or a column, and go inside it: `[2, 1]` makes the first twice as large. Each view can be in it once. `layout` in the state is what there is now, if there is more than one pane, and `open_view` is the one with the focus, which `focus` can move to another view in the layout. `view.open` takes the place of the one with the focus, unless the view is there already. So to put something beside what is open, use `layout.set` with both. To show only one of them again, its name is the whole layout: `"layout": "Trip"`. `view.open` leaves the others there. Use it when someone wants to see things together, and don't change a layout that they made for no reason. On a phone, where they don't fit, one shows at a time.
 
 ## Primitives
 

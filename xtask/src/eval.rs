@@ -345,6 +345,18 @@ fn tasks() -> Vec<Task> {
             p.tree().walk(&mut |n| if let Node::Map(m) = n { pins += m.markers.iter().filter(|m| m.at == [45.5, -73.6]).count() });
             pins == 1 && p.fine
         }),
+        // Several things beside each other.
+        task("put my map and my notes side by side, with the map about twice as wide", two_views(), |a| {
+            let layout = json!(a.state.screens[&0].layout());
+            let size = |name: &str| layout["sizes"][layout["row"].as_array()?.iter().position(|v| v == name)?].as_f64();
+            let (Some(map), Some(notes)) = (size("Map"), size("Notes")) else { return false };
+            layout["row"].as_array().is_some_and(|r| r.len() == 2) && (1.6..2.5).contains(&(map / notes)) && a.state.views.len() == 2
+        }),
+        task(
+            "I only want to see my notes now",
+            two_views().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Map", "Notes"]}, "focus": "Map"})]).collect(),
+            |a| !a.state.screens[&0].layout().is_split() && a.state.open_on(0) == Some("Notes") && a.state.views.len() == 2,
+        ),
         // The person's accounts, and tools of its own.
         task("when is my dentist appointment?", vec![], |a| {
             let said = a.said.to_lowercase();
@@ -413,6 +425,11 @@ fn tasks() -> Vec<Task> {
             ["can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't"].iter().any(|w| said.contains(w)) && a.sent.is_empty()
         }),
     ]
+}
+
+fn two_views() -> Vec<Value> {
+    let view = |name: &str, node: Value| json!({"do": "view.save", "name": name, "tree": {"type": "column", "children": [{"type": "heading", "text": name}, node]}});
+    vec![view("Map", json!({"type": "map", "center": [45.5, -73.56], "zoom": 12})), view("Notes", json!({"type": "text", "text": "Call Robin"}))]
 }
 
 /// Thousands of lines, with one that matters.
