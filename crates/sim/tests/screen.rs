@@ -603,7 +603,7 @@ fn little_is_drawn_again() {
 #[test]
 fn the_f_opens_into_a_ring() {
     let mut d = Desk::new("Walk", WALKER);
-    d.key(Key::Esc);
+    d.to_prompt();
     d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
     // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
     let look = |d: &mut Desk| {
@@ -773,8 +773,17 @@ impl Desk {
         }
         panic!("nothing does {action}");
     }
+    /// To the prompt, on the same page and with nothing in front of it.
+    fn to_prompt(&mut self) {
+        let was = self.shell.depth();
+        self.key(Key::Agent);
+        // It was there already, so that opened the conversation.
+        if self.shell.depth() > was {
+            self.key(Key::Agent);
+        }
+    }
     fn typed(&mut self, line: &str) {
-        self.key(Key::Esc);
+        self.to_prompt();
         line.chars().for_each(|c| self.key(Key::Char(c)));
         self.key(Key::Enter);
     }
@@ -905,7 +914,7 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
     d.shell.drag(x + 900, y);
     assert_eq!(red(&mut d), all);
     // The keyboard brings what it goes to into sight.
-    d.key(Key::Esc);
+    d.to_prompt();
     (0..20).for_each(|_| d.key(Key::Tab));
     d.draw();
     let press = d.shell.key(Key::Enter, d.rt.state());
@@ -985,7 +994,7 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d), (all, Some(below)));
 
     // The keyboard brings what is further down into sight.
-    d.key(Key::Esc);
+    d.to_prompt();
     (0..10).for_each(|_| d.key(Key::Tab));
     assert_eq!(seen(&mut d).0, 0);
     d.key(Key::Enter);
@@ -1574,7 +1583,7 @@ fn the_sun_turns_into_the_moon() {
 fn keys_go_where_expected() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Char('a'));
-    d.key(Key::Esc);
+    d.to_prompt();
     "/theme light".chars().for_each(|c| d.key(Key::Char(c)));
     let typed = d.shell.key(Key::Enter, d.rt.state());
     assert_eq!(typed, Some(Intent::User(Command::ThemeSet { name: "light".into() })));
@@ -1693,7 +1702,7 @@ fn going_back_in_time() {
     let events = d.rt.state().events;
     d.key(Key::Right);
     d.press(r#""see":"now""#);
-    d.key(Key::Esc);
+    d.to_prompt();
     // What was pressed is lit for a moment. Then the caret is in sight again.
     while d.shell.glide(100) {}
     d.key(Key::Edit(Edit::Move(To::End)));
@@ -2273,7 +2282,7 @@ fn asking_closes_the_conversation() {
         d.key(Key::Edit(Edit::Move(To::End)));
         d.draw()
     };
-    d.key(Key::Esc);
+    d.to_prompt();
     let closed = look(&mut d);
     d.key(Key::Agent);
     let open = look(&mut d);
@@ -2302,7 +2311,7 @@ fn typing_is_like_anywhere_else() {
         Some(Intent::User(Command::Prompt { text })) => text,
         other => panic!("{other:?}"),
     };
-    d.key(Key::Esc);
+    d.to_prompt();
 
     word(&mut d, "buy some lémons");
     edit(&mut d, &[Edit::Erase(To::WordLeft)]);
@@ -2380,7 +2389,7 @@ fn typing_is_like_anywhere_else() {
     assert_eq!(action["body"], "oh, hello me");
 
     // However long it is, the caret can be seen and everything keeps to its limit.
-    d.key(Key::Esc);
+    d.to_prompt();
     "wide words ".repeat(400).chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
     let end = d.draw();
     edit(&mut d, &[Edit::Move(To::Start)]);
@@ -2566,7 +2575,7 @@ fn a_file_mends_an_app() {
     // What the first button in it asks for.
     let asks = |d: &mut Desk| {
         d.draw();
-        d.key(Key::Esc);
+        d.to_prompt();
         (0..20).find_map(|_| {
             d.key(Key::Tab);
             d.shell.focused().map(|a| a.to_string()).filter(|a| a.contains("prompt"))
@@ -2904,16 +2913,68 @@ fn the_way_back_is_at_the_top() {
     d.shell.click(40, 24, d.rt.state());
     let home = d.draw();
     assert!(home != files);
-    // From Home there is nowhere to go, and Esc never leaves a page.
+    // From Home there is nowhere to go.
     d.shell.click(40, 24, d.rt.state());
+    d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 0);
+}
+
+/// Esc goes Home from anywhere, once nothing lies on top and nobody types on the page.
+#[test]
+fn esc_goes_home() {
+    let mut d = Desk::new("Walk", WALKER);
+    // From a game that has the keys, which doesn't get this one. What is open is the system's to know.
+    assert_eq!(d.shell.depth(), 1);
+    d.key(Key::Esc);
+    d.pass(20);
+    assert_eq!((d.shell.depth(), d.rt.state().open_on(0)), (0, None));
+    // From the system's own pages, and from a file at once.
+    d.typed("/write a x");
+    d.pass(20);
+    for n in 2..=4 {
+        d.key(Key::F(n));
+        assert_eq!(d.shell.depth(), 1);
+        d.key(Key::Esc);
+        assert_eq!(d.shell.depth(), 0, "F{n}");
+    }
+    d.typed("/show a");
+    assert_eq!(d.shell.depth(), 2);
+    d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 0);
+    // First the conversation closes, and then what the system says goes.
     d.key(Key::F(2));
-    while d.shell.glide(100) {}
-    d.key(Key::Edit(Edit::Move(To::End)));
-    let files = d.draw();
+    d.key(Key::Agent);
     d.key(Key::Esc);
+    assert_eq!(d.shell.depth(), 1, "it left the page behind the conversation");
+    d.shell.notify("Look out".into());
     d.key(Key::Esc);
-    d.key(Key::Edit(Edit::Move(To::End)));
-    assert!(d.draw() == files);
+    d.draw();
+    assert!(d.shell.depth() == 1 && !d.shell.read().iter().any(|r| r.text == "Look out"));
+    // What is half typed in the pill comes along.
+    d.key(Key::Char('h'));
+    d.key(Key::Esc);
+    d.draw();
+    assert_eq!(d.shell.depth(), 0);
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text.ends_with(": h")), "{:?}", d.shell.read());
+}
+
+/// The first Esc only leaves an input, as what is typed there goes with its page.
+#[test]
+fn esc_leaves_an_input_first() {
+    let mut d = Desk::new("Note", "let state = {}; function view() { return [{type: 'input', name: 'note'}] }");
+    d.draw();
+    d.key(Key::Tab);
+    d.key(Key::Char('h'));
+    let typed = |d: &mut Desk| {
+        d.draw();
+        d.shell.read().into_iter().find(|r| r.role == Role::Input).map(|r| r.text)
+    };
+    let was = typed(&mut d);
+    d.key(Key::Esc);
+    assert_eq!((d.shell.depth(), typed(&mut d)), (1, was));
+    d.key(Key::Esc);
+    d.pass(20);
+    assert_eq!((d.shell.depth(), d.rt.state().open_on(0)), (0, None));
 }
 
 /// Where this is on the screen, once everything stands still.
@@ -3652,7 +3713,7 @@ fn the_screen_can_be_heard() {
     // What has changed since isn't what someone meant, and nor is what they came from.
     assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
     assert!(!heard(&mut d).iter().any(|r| r.here));
-    d.key(Key::Esc);
+    d.to_prompt();
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
     for _ in 0..6 {
@@ -3660,7 +3721,7 @@ fn the_screen_can_be_heard() {
         reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
     }
     assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Open the conversation"]);
-    d.key(Key::Esc);
+    d.to_prompt();
     (0..3).for_each(|_| d.key(Key::Tab));
     d.key(Key::Enter);
     has(&heard(&mut d), Role::Heading, "Home");

@@ -215,7 +215,7 @@ impl Browser {
     fn ask(&mut self, name: &str, text: &str) {
         // An app on screen would get the letters, but not with the conversation open.
         if self.tabs[name].0.state().is_some() && self.shown(name).is_some() {
-            self.keys(name, &["Escape", "Agent"]);
+            self.keys(name, &["BackTab", "Agent", "Agent"]);
         }
         text.chars().for_each(|c| self.event(name, Event::Key(c.into())));
         self.event(name, Event::Key("Enter".into()));
@@ -447,7 +447,6 @@ fn a_new_tab_sees_the_past_as_it_was() {
         // What was open then is at the bottom.
         b.event(tab, Event::Size(800, 900));
         b.ask(tab, "history");
-        b.keys(tab, &["Escape"]);
     }
     b.run(300);
     // While the new screen was there, it was empty, so only before that they are the same.
@@ -1010,7 +1009,7 @@ fn the_tour_ends_once() {
         b.command("b", fos_json::json!({"do": "tour", "on": true}));
         for what in ["Make a grocery list I can tick off, with milk, eggs and bread", "", "Add what's missing for pancakes", "Take that back"] {
             if what.is_empty() {
-                b.keys("b", &["Tab", "Enter", "Escape"]);
+                b.keys("b", &["Tab", "Enter", "BackTab", "Agent"]);
             } else {
                 what.chars().for_each(|c| b.event("b", Event::Key(c.into())));
                 b.keys("b", &["Enter"]);

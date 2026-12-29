@@ -751,9 +751,13 @@ impl Shell {
                 self.agent.set_open(false);
             }
             Key::Esc => {
-                self.agent.hush();
+                // What is typed in an input goes with its page, so the first one only leaves the input.
+                let typing = self.keys.page().is_some() && !self.on_button();
                 self.keys = Keys::Prompt;
-                self.notice = None;
+                let told = self.agent.hush() | self.notice.take().is_some();
+                if !typing && !told && self.page != Page::Home {
+                    return self.go(Page::Home);
+                }
             }
             Key::Tab | Key::BackTab => {
                 // First the page, then what is at the top, then the agent's buttons, and then the prompt again.

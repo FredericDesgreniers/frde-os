@@ -1208,7 +1208,7 @@ impl Agent {
             }
             if talk.prompt.is_empty() {
                 let hint = match () {
-                    _ if talk.playing => "Press Esc to ask for something",
+                    _ if talk.playing => "Press Ctrl+K to ask for something",
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
                     _ if talk.asks => "Waiting for you",

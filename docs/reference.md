@@ -266,8 +266,9 @@ The page fills the screen, and the agent is a layer on top of it.
   On a touch screen, swipe it down to put it away, also an answer that is still coming. What
   the agent said is still in the conversation. A step of the tour is gone until the next one,
   and for a question it means "Not now".
-- The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
-  that lie on top, and never leaves a page. A page remembers how far it was scrolled.
+- The way back is at the top left: to Home, or to Files from a file. Esc puts away
+  what lies on top, or leaves an input so that nothing typed in it is lost. If there is nothing like that, it goes Home,
+  also from a game or a file. What is typed in the pill stays. A page remembers how far it was scrolled.
 - Scrolling follows a finger or a touchpad at once, and goes on when a finger lets go. The wheel of a mouse and
   the keys glide. One movement stays with the box or the page it began on, until the hand rests for 0.3 seconds
   or is somewhere else. When something comes or goes further up in an app, the words you're reading stay where they are.
