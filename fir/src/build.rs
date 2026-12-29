@@ -96,6 +96,11 @@ pub fn build(mut c: Checked, lasting: bool) -> (Body, Vec<(u32, Body)>) {
         let full = |t: Ty| cx.full(t);
         for c in &mut out {
             let t = full(c.path.last().map_or(c.ty, |p| p.1));
+            // A reference that is only looked at is held itself, so that the closure can outlive the
+            // variable that it was in.
+            if let (By::Ref, Kind::Ref(false, _)) = (c.by, *t) {
+                c.by = By::Value;
+            }
             c.ty = match c.by {
                 By::Value => t,
                 by => t.refer(by == By::Mut),

@@ -26,6 +26,7 @@ fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
         8 => panic_at(format_args!("attempt to negate with overflow"), file, line),
         9 => panic_at(format_args!("a requirement of this function was not met"), file, line),
         10 => panic_at(format_args!("this function broke its promise"), file, line),
+        12 => panic_at(format_args!("the compiler showed something that isn't so"), file, line),
         _ => panic_at(format_args!("a loop broke its invariant"), file, line),
     }
 }

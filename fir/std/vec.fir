@@ -82,7 +82,7 @@ impl<T> Vec<T> {
     pub fn extend_from_within(&mut self, r: impl RangeBounds<usize>) where T: Clone { let r = slice::range(r, self.len); self.reserve(r.len()); for i in r { let v = self[i].clone(); self.push(v); } }
     /// There has to be room for them.
     #[inline]
-    fn repeat(&mut self, v: T, n: usize) where T: Clone {
+    fn add_same(&mut self, v: T, n: usize) where T: Clone {
         let p = unsafe { self.p.as_ptr().add(self.len) };
         if unsafe { crate::intrinsics::is_copy::<T>() } {
             unsafe {
@@ -99,7 +99,7 @@ impl<T> Vec<T> {
             self.push(v);
         }
     }
-    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } let more = n - self.len; self.reserve(more); self.repeat(v, more); }
+    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } let more = n - self.len; self.reserve(more); self.add_same(v, more); }
     pub fn resize_with(&mut self, n: usize, mut f: impl FnMut() -> T) { if n <= self.len { return self.truncate(n) } self.reserve(n - self.len); while self.len < n { self.push(f()); } }
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { self.retain_mut(|v| f(v)) }
     pub fn retain_mut(&mut self, mut f: impl FnMut(&mut T) -> bool) {
@@ -159,7 +159,7 @@ impl<T> Drop for Vec<T> {
         if mem::size_of::<T>() != 0 && self.cap != 0 { unsafe { alloc::dealloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap * mem::size_of::<T>(), mem::align_of::<T>())) } }
     }
 }
-pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); out.repeat(v, n); out }
+pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); out.add_same(v, n); out }
 #[inline]
 pub fn from_array<T, const N: usize>(v: [T; N]) -> Vec<T> { let v = mem::ManuallyDrop::new(v); let mut out = Vec::with_capacity(N); unsafe { ptr::copy_nonoverlapping(&*v as *const [T; N] as *const T, out.p.as_ptr(), N); } out.len = N; out }
 impl<T> Deref for Vec<T> { type Target = [T]; #[inline] fn deref(&self) -> &[T] { self.as_slice() } }

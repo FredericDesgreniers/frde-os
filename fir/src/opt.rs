@@ -781,6 +781,18 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         }
         trace("before loops", &f);
     }
+    for _ in 0..2 {
+        if !crate::prove::prove(&mut f) {
+            break;
+        }
+        trace("proven", &f);
+        round(&mut f);
+        sweep(&mut f);
+        crate::loops::before(&mut f);
+        round(&mut f);
+        sweep(&mut f);
+        trace("after proofs", &f);
+    }
     trace("done", &f);
     chill(&mut f);
     f.compact();

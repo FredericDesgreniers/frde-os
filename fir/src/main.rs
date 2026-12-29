@@ -24,6 +24,7 @@ mod own;
 mod own_fns;
 mod parse;
 mod promote;
+mod prove;
 mod regs;
 mod run;
 mod simple;
