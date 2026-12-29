@@ -198,18 +198,23 @@ impl Account {
         Ok(format!("{text}.{}", base64url(signed.as_ref())))
     }
 
-    /// One request, and the status and text of its answer. The text may hold a secret.
-    fn ask(&self, method: &str, path: &str, token: Option<&str>, form: &[(&str, &str)]) -> Result<(u16, String), String> {
+    /// What everything that is asked of T3 Code goes through, with the address and the name to ask for.
+    fn way(&self, path: &str, long: Duration) -> Result<(ureq::Agent, String, String), String> {
         let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
         // A proxy that is meant for the web would be told what isn't encrypted.
-        let config = ureq::Agent::config_builder().proxy(None).tls_config(tls).timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).max_redirects(0).build();
-        let agent = ureq::Agent::from(config);
+        let config = ureq::Agent::config_builder().proxy(None).tls_config(tls).timeout_connect(Some(REACH)).timeout_global(Some(long)).http_status_as_error(false).max_redirects(0).build();
         // Unencrypted, it goes to a place that was checked, and not to what the name means a moment later.
         let at = match self.site.secure {
             true => format!("{}{path}", self.site.origin()),
             false => format!("http://{}{path}", self.site.places()?[0]),
         };
         let host = self.site.origin().split_once("://").map(|(_, h)| h.to_string()).unwrap_or_default();
+        Ok((ureq::Agent::from(config), at, host))
+    }
+
+    /// One request, and the status and text of its answer. The text may hold a secret.
+    fn ask(&self, method: &str, path: &str, token: Option<&str>, form: &[(&str, &str)]) -> Result<(u16, String), String> {
+        let (agent, at, host) = self.way(path, Duration::from_secs(20))?;
         let proof = self.proof(method, path.split('?').next().unwrap_or(path), token)?;
         let bearer = token.map(|t| format!("DPoP {t}")).unwrap_or_default();
         let failed = |e: ureq::Error| format!("{} can't be reached: {e}", self.site.origin());
@@ -257,14 +262,8 @@ impl Account {
     /// Send a file to where T3 Code said that it can go. That address is what lets it in, so
     /// nothing of the sign-in goes along, and no error repeats it.
     fn carry(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
-        let config = ureq::Agent::config_builder().proxy(None).tls_config(tls).timeout_connect(Some(REACH)).timeout_global(Some(CARRIED)).http_status_as_error(false).max_redirects(0).build();
-        let at = match self.site.secure {
-            true => format!("{}{path}", self.site.origin()),
-            false => format!("http://{}{path}", self.site.places()?[0]),
-        };
-        let host = self.site.origin().split_once("://").map(|(_, h)| h.to_string()).unwrap_or_default();
-        let r = ureq::Agent::from(config).post(at).header("host", host).header("content-type", "application/octet-stream").send(bytes);
+        let (agent, at, host) = self.way(path, CARRIED)?;
+        let r = agent.post(at).header("host", host).header("content-type", "application/octet-stream").send(bytes);
         match r.map(|r| r.status().as_u16()) {
             Ok(200..=299) => Ok(()),
             Ok(404) => Err("T3 Code keeps no place for it any more. Add it once more".into()),
