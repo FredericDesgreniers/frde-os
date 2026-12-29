@@ -46,7 +46,10 @@ impl Updates {
     pub fn want(&self, from: &str) -> (&'static str, String) {
         let Some(folder) = self.folder.get() else { return ("404 Not Found", "nobody updates this machine".into()) };
         let said: Value = self.said().and_then(|t| fos_json::from_str(&t).ok()).unwrap_or_default();
-        if said["now"]["name"].as_str() != Some(from) {
+        let Some(now) = said["now"]["name"].as_str() else {
+            return ("503 Service Unavailable", "the updater doesn't say which version this is".into());
+        };
+        if now != from {
             return ("200 OK", "That was done already.".into());
         }
         match fs::write(folder.join("wanted"), "") {
@@ -67,7 +70,7 @@ mod tests {
         let (u, none) = (Updates::default(), Duration::ZERO);
         assert_eq!((u.versions_within(none, "").0, u.want("one").0), ("404 Not Found", "404 Not Found"));
         u.are_in(folder.clone());
-        assert_eq!(u.versions_within(none, "").0, "204 No Content");
+        assert_eq!((u.versions_within(none, "").0, u.want("one").0), ("204 No Content", "503 Service Unavailable"));
         let text = r#"{"now": {"name": "one"}}"#;
         fs::write(folder.join("versions.json"), text).unwrap();
         assert_eq!(u.versions_within(none, ""), ("200 OK", text.into()));

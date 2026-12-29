@@ -74,13 +74,14 @@ pure = true
 uses = ["fos-app", "fos-json", "fos-log", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs fuzz_replies",
+    "crates/sim/tests/effects.rs hostile_versions",
     "crates/sim/tests/world_chaos.rs chaos_a",
 ]
 
 [fos-effects]
 pure = true
 uses = ["fos-harness", "fos-json", "fos-net"]
-attacks = ["crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.rs hostile_a", "crates/sim/tests/effects.rs hostile_versions"]
+attacks = ["crates/sim/tests/effects.rs a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.rs hostile_a", "crates/sim/tests/effects.rs hostile_answers_about_versions"]
 
 # Runs next to the machine, in `xtask`, and in the simulator.
 [fos-t3]

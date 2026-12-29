@@ -547,16 +547,41 @@ pub struct Attempt {
     pub failed: Option<String>,
 }
 
+/// What someone learns from hearing about versions again.
+pub(crate) enum Heard<'a> {
+    Updated(&'a Release),
+    Failed(&'a str),
+    Newest,
+    Ready(&'a Release),
+    /// What was ready no longer is.
+    Withdrawn,
+    Nothing,
+}
+
 impl Versions {
-    /// The same, with no more than we keep and show.
-    pub(crate) fn tidy(self) -> Versions {
-        let line = |s: String, most| crate::state::kept(&s.split_whitespace().collect::<Vec<_>>().join(" "), most);
+    /// The same, with no more than we keep and show. A name has to come back as it was, so one
+    /// that isn't fit to show makes it as if nobody had spoken of that version.
+    pub(crate) fn tidy(self) -> Option<Versions> {
+        let line = |s: &str, most| crate::state::kept(&s.split_whitespace().collect::<Vec<_>>().join(" "), most);
         let release = |r: Release| {
             let more = r.more.saturating_add(r.news.len().saturating_sub(MAX_NEWS) as u64);
-            Release { name: line(r.name, 80), news: r.news.into_iter().take(MAX_NEWS).map(|n| line(n, 200)).collect(), more }
+            let news = r.news.iter().take(MAX_NEWS).map(|n| line(n, 200)).collect();
+            (!r.name.is_empty() && line(&r.name, 80) == r.name).then_some(Release { name: r.name, news, more })
         };
-        let last = self.last.map(|a| Attempt { at: a.at, failed: a.failed.map(|why| line(why, 300)) });
-        Versions { now: release(self.now), ready: self.ready.map(release), last }
+        let last = self.last.map(|a| Attempt { at: a.at, failed: a.failed.map(|why| line(&why, 300)) });
+        Some(Versions { now: release(self.now)?, ready: self.ready.and_then(release), last })
+    }
+
+    /// What is new in this for who heard `before`.
+    pub(crate) fn since(&self, before: Option<&Versions>) -> Heard<'_> {
+        let ready = before.and_then(|b| b.ready.as_ref());
+        match (&self.last, &self.ready) {
+            _ if before.is_some_and(|b| b.now.name != self.now.name) => Heard::Updated(&self.now),
+            (Some(last), _) if before.is_some_and(|b| b.last.as_ref() != Some(last)) => last.failed.as_deref().map_or(Heard::Newest, Heard::Failed),
+            (_, Some(r)) if ready.is_none_or(|b| b.name != r.name) => Heard::Ready(r),
+            (_, None) if ready.is_some() => Heard::Withdrawn,
+            _ => Heard::Nothing,
+        }
     }
 }
 

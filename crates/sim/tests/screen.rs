@@ -5801,6 +5801,13 @@ fn an_update_of_the_system() {
     hear(&mut d, &v);
     assert_eq!(said(&d), ["An update is ready. Home says what's new."]);
 
+    // One that turned out to be bad is gone everywhere.
+    let good = v.ready.take();
+    hear(&mut d, &v);
+    assert!(said(&d).is_empty());
+    v.ready = good;
+    hear(&mut d, &v);
+
     // The line leads Home, where the button is.
     settle(&mut d);
     let at = find(&d, "An update is ready. Home").expect("it's said");
@@ -5850,6 +5857,18 @@ fn an_update_of_the_system() {
     hear(&mut d, &v);
     assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. It doesn't start."]);
     assert!(!d.rt.state().updating);
+
+    // History says each of these, and nothing twice.
+    let diary: Vec<_> = d.rt.state().diary.iter().map(|t| t.what.clone()).filter(|w| w.contains("pdate") && !w.contains("itself")).collect();
+    assert_eq!(diary, ["An update was ready", "An update was ready", "Updated to version two", "Looked for an update. There was none", "Couldn't update: It doesn't start"]);
+
+    // The answer came while it was off, before it knew that it had asked. So it doesn't ask again.
+    assert!(matches!(d.rt.submit(d.now, Actor::User, Command::Update).unwrap(), Outcome::Done(_)));
+    d.rt.pump(d.now).unwrap();
+    let mut d = d.restart();
+    v.last = Some(Attempt { at: 3, failed: None });
+    hear(&mut d, &v);
+    assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
 
     // Nobody updates it any more.
     ask(&mut d);

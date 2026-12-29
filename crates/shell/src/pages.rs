@@ -289,12 +289,11 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
 
 /// What there is to say about a newer version of the system.
 fn update(s: &State) -> Option<Node> {
-    let ready = s.versions.as_ref()?.ready.as_ref();
     if s.updating {
-        let about = if ready.is_some() { "The system restarts in a moment, and comes back with everything as it is." } else { "Looking for a newer version. If there is one, it's tested first, which can take several minutes. Then the system restarts with it." };
+        let about = "The system restarts once the newest version is there and tested. That can take from a few seconds to several minutes. Everything stays.";
         return Some(card("Updating", vec![text(about, Tone::Muted)]));
     }
-    let ready = ready?;
+    let ready = s.versions.as_ref()?.ready.as_ref()?;
     let shown = ready.news.len().min(6);
     let rest = ready.more.saturating_add((ready.news.len() - shown) as u64);
     let mut inside: Vec<Node> = ready.news[..shown].iter().map(|n| text(format!("• {n}"), Tone::Normal)).collect();

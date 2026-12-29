@@ -1,5 +1,5 @@
 //! What happened, in words for people.
-use crate::{
+use crate::{types::{Heard, Versions}, 
     state::{changed, clip, describe, State, DIARY_KEPT},
     types::{Actor, Body, EffectResult, Event},
 };
@@ -55,8 +55,8 @@ fn line(ev: &Event, what: String) -> Told {
 }
 
 /// `None` for what only says how the system went about it, since what came of that has a line of
-/// its own.
-pub(crate) fn told(ev: &Event) -> Option<Told> {
+/// its own. `before` is what was known about versions until then.
+pub(crate) fn told(ev: &Event, before: Option<&Versions>) -> Option<Told> {
     let what = match &ev.body {
         Body::Booted => "Started up".into(),
         Body::TurnStarted { prompt, .. } => format!("Asked: {}", clip(prompt)),
@@ -82,9 +82,12 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::BudgetChanged { millionths } => format!("Let each request cost up to {}", crate::state::dollars(*millionths)),
         Body::NetworkChanged { address: Some(_) } => "Connected".into(),
         Body::NetworkChanged { address: None } => "Lost the network".into(),
-        Body::VersionsChanged { versions: Some(v) } => match &v.ready {
-            Some(_) => "An update was ready".into(),
-            None => format!("Ran version {}", v.now.name),
+        Body::VersionsChanged { versions: Some(v) } => match v.since(before) {
+            Heard::Updated(now) => format!("Updated to version {}", now.name),
+            Heard::Failed(why) => format!("Couldn't update: {}", clip(why)),
+            Heard::Newest => "Looked for an update. There was none".into(),
+            Heard::Ready(_) => "An update was ready".into(),
+            Heard::Withdrawn | Heard::Nothing => return None,
         },
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),
         Body::EffectFinished { result, of, .. } => match result {
@@ -106,7 +109,7 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
 
 /// The same for something that was looked for, which can be anything.
 pub(crate) fn told_at_all(ev: &Event) -> Told {
-    told(ev).unwrap_or_else(|| line(ev, describe(&ev.body, None)))
+    told(ev, None).unwrap_or_else(|| line(ev, describe(&ev.body, None)))
 }
 
 /// From before the diary was kept, there are only lines for the agent.
@@ -131,7 +134,7 @@ mod tests {
         let told = |by: fos_json::Value, body: fos_json::Value| {
             let mut ev = body;
             (ev["at"], ev["by"]) = (json!(1), by);
-            told(&fos_json::from_value(ev).unwrap()).map(|t| (t.who.unwrap(), t.what))
+            told(&fos_json::from_value(ev).unwrap(), None).map(|t| (t.who.unwrap(), t.what))
         };
         let says = |who: Who, what: &str| Some((who, what.to_string()));
         let press = json!({"press": {"view": "Kyoto trip wrote a.md"}});

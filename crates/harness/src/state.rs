@@ -791,7 +791,7 @@ impl State {
         } {
             return;
         }
-        self.diary.extend(diary::told(ev));
+        self.diary.extend(diary::told(ev, self.versions.as_ref()));
         while self.diary.len() > DIARY_KEPT {
             self.diary.pop_front();
         }
@@ -966,26 +966,23 @@ impl State {
     }
 
     fn hear_of_versions(&mut self, versions: Option<Versions>) {
-        let before = core::mem::replace(&mut self.versions, versions);
-        let Some(v) = self.versions.clone() else {
+        let before = core::mem::replace(&mut self.versions, versions.clone());
+        let heard = versions.as_ref().map(|v| v.since(before.as_ref()));
+        // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
+        let over = matches!(heard, None | Some(Heard::Updated(_) | Heard::Failed(_) | Heard::Newest));
+        let asked = self.updating;
+        if over {
             self.updating = false;
-            return;
-        };
-        let before = before.unwrap_or_else(|| Versions { ready: None, ..v.clone() });
-        if v.now.name != before.now.name {
-            // Whoever still asks for it has it.
             self.effects.retain(|_, e| !matches!(e.kind, EffectKind::Update { .. }));
-            self.updating = false;
-            self.announce(v.now.arrived());
-        } else if let Some(last) = v.last.filter(|l| before.last.as_ref() != Some(l)) {
-            let asked = core::mem::take(&mut self.updating);
-            match last.failed {
-                Some(why) => self.announce(format!("The update didn't work, so everything stayed as it was. {}.", why.trim_end_matches('.'))),
-                None if asked => self.announce("This is the newest version.".into()),
-                None => {}
-            }
-        } else if !self.updating && v.ready.is_some_and(|r| before.ready.is_none_or(|b| b.name != r.name)) {
-            self.announce("An update is ready. Home says what's new.".into());
+        }
+        match heard {
+            Some(Heard::Updated(now)) => self.announce(now.arrived()),
+            Some(Heard::Failed(why)) => self.announce(format!("The update didn't work, so everything stayed as it was. {}.", why.trim_end_matches('.'))),
+            Some(Heard::Newest) if asked => self.announce("This is the newest version.".into()),
+            Some(Heard::Ready(_)) if !asked => self.announce("An update is ready. Home says what's new.".into()),
+            // What was said about it isn't true any more.
+            None | Some(Heard::Withdrawn) => self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM)),
+            _ => {}
         }
     }
 
@@ -1810,8 +1807,13 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
-        Body::VersionsChanged { versions: Some(Versions { ready: Some(r), .. }) } => format!("version {} is ready", r.name),
-        Body::VersionsChanged { versions: Some(v) } => format!("runs version {}", v.now.name),
+        Body::VersionsChanged { versions: Some(v) } => match v.since(before.and_then(|s| s.versions.as_ref())) {
+            Heard::Failed(why) => format!("the update failed: {}", clip(why)),
+            Heard::Newest => format!("version {} is the newest", v.now.name),
+            Heard::Ready(r) => format!("version {} is ready", r.name),
+            Heard::Withdrawn => "no other version is ready any more".to_string(),
+            Heard::Updated(_) | Heard::Nothing => format!("runs version {}", v.now.name),
+        },
         Body::VersionsChanged { versions: None } => "versions are unknown".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect, of, .. } => {

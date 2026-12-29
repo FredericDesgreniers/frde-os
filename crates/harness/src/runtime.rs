@@ -1996,7 +1996,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// The computer that runs this one said which versions of the system there are, or that it doesn't know of any.
     pub fn versions(&mut self, now: u64, versions: Option<Versions>) -> Result<(), Fatal> {
-        let versions = versions.map(Versions::tidy);
+        let versions = versions.and_then(Versions::tidy);
         if self.state.versions != versions {
             self.tick(now);
             self.emit(&Actor::System, Body::VersionsChanged { versions });

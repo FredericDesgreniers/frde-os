@@ -743,7 +743,7 @@ connects the two through a folder:
 - After the restart, `now` has another name, and the system says that it was updated and what is new. If the new one didn't start, the
   updater puts the old one and its disk back, and `last` says why.
 - A request that a power cut interrupts is made again, with the name of the version that it's from. If that isn't `now` any more, it's done and nothing happens.
-- The system reads the folder within a second or so, and keeps 20 things that are new. A name has to be another one for each version.
+- The system reads the folder within a second or so, and keeps 20 things that are new. A name is one line of up to 80 characters, and another one for each version.
 - Without `--updates`, nothing about this shows, and `/update` says so. The website always has the newest version anyway.
 
 ## Large things
