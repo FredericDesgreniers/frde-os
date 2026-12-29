@@ -318,8 +318,18 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                     break;
                 };
                 partial += (r[0].w * r[0].h < w * h / 2) as u32;
-                let same = |i: usize| r.iter().any(|r| r.contains(i as i32 % (w * n) / n, i as i32 / (w * n) / n)) || px[i] == before[i];
-                assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
+                // By whole rows, because it's millions of pixels.
+                let wide = (w * n) as usize;
+                let same = |(y, (new, old)): (usize, (&[u32], &[u32]))| {
+                    let mut old = old.to_vec();
+                    for r in r.iter().filter(|r| (r.y..r.y + r.h).contains(&(y as i32 / n))) {
+                        let from = (r.x * n).clamp(0, w * n) as usize;
+                        let to = ((r.x + r.w) * n).clamp(from as i32, w * n) as usize;
+                        old[from..to].copy_from_slice(&new[from..to]);
+                    }
+                    new == old
+                };
+                assert!(px.chunks(wide).zip(before.chunks(wide)).enumerate().all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
                 shell.forget();
                 shell.draw_moved(rt.state(), &mut Canvas::sharp(&mut whole, w, h, (w * n) as usize, n), &mut fonts);
@@ -737,13 +747,17 @@ struct Desk {
 }
 impl Desk {
     fn new(name: &str, code: &str) -> Desk {
+        Desk::with(name, code, Fonts::new())
+    }
+    /// With the fonts of one that is gone, for many in a row: reading them takes long.
+    fn with(name: &str, code: &str, fonts: Fonts) -> Desk {
         let mut rt = runtime();
         let save = Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None };
         let done = rt.submit(1000, Actor::User, save).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
         let shell = Shell::new(rt.state());
-        let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts: Fonts::new() };
+        let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts };
         d.pass(0);
         d
     }
@@ -3069,14 +3083,17 @@ fn the_round_button_stops_the_agent() {
 #[test]
 fn enter_never_presses_another_one() {
     let kept: u32 = std::thread::scope(|all| {
-        let some = (0..4).map(|n| all.spawn(move || (n..1200).step_by(4).map(enter_after_changes).sum::<u32>())).collect::<Vec<_>>();
+        let some = (0..4).map(|n| all.spawn(move || {
+            let mut fonts = None;
+            (n..1200).step_by(4).map(|seed| enter_after_changes(seed, &mut fonts)).sum::<u32>()
+        })).collect::<Vec<_>>();
         some.into_iter().map(|one| one.join().unwrap()).sum()
     });
     assert!(kept > 100, "the focus stayed only {kept} times");
 }
 
 /// Whether the focus stayed.
-fn enter_after_changes(seed: u64) -> u32 {
+fn enter_after_changes(seed: u64, fonts: &mut Option<Fonts>) -> u32 {
     let mut rng = Rng::new(seed);
     let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "grouped", "above", "box", "icons", "slots"]);
     let mut next = 4;
@@ -3111,7 +3128,7 @@ fn enter_after_changes(seed: u64) -> u32 {
             if (state.look === 'box') return {{type: 'box', scroll: true, height: 90, children: all}};
             return state.look === 'shared' ? {{type: 'card', children: all}} : {{type: 'column', children: all}};
         }}", now(&rows));
-    let mut d = Desk::new("Rows", &code);
+    let mut d = Desk::with("Rows", &code, fonts.take().unwrap_or_default());
     d.draw();
     let on = rng.below(if look == "grouped" { 8 } else { 4 }) as usize;
     let moved = if look == "slots" { rows[0].1 as usize % 2 } else { 0 };
@@ -3155,6 +3172,7 @@ fn enter_after_changes(seed: u64) -> u32 {
     let pressed = d.data("Rows")["pressed"].clone();
     assert!(pressed == fos_json::json!([]) || pressed == fos_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
     assert_eq!(heard, pressed != fos_json::json!([]), "seed {seed}, {look}");
+    *fonts = Some(d.fonts);
     heard as u32
 }
 

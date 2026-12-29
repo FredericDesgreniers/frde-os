@@ -109,11 +109,30 @@ impl SimDisk {
     /// Whether some text can still be found anywhere, also inside packed history.
     pub fn holds(&mut self, text: &str) -> bool {
         let text = text.as_bytes();
+        assert!(!text.is_empty() && !text.contains(&0), "what was never written is full of zeros");
         // Looking at one byte first is many times faster, and this reads whole disks.
         let has = |b: &[u8]| b.windows(text.len()).any(|w| w[0] == text[0] && w == text);
-        let mut all = vec![0; self.blocks as usize * BLOCK];
-        self.read(0, &mut all).expect("a working disk");
-        has(&all) || (0..all.len()).step_by(BLOCK).filter_map(|at| content_at(&all[at..])).any(|content| has(&content))
+        assert!(!self.crashed && self.broken.is_empty() && self.read_error_permille == 0, "a working disk");
+        // Most of a disk was never written, so it's only zeros. Filling in the rest is much
+        // quicker than going through all of it, and so is emptying it for the next time.
+        thread_local!(static EMPTY: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(vec![]) });
+        let mut all = EMPTY.take();
+        all.resize(all.len().max(self.blocks as usize * BLOCK), 0);
+        let end = self.blocks as usize * BLOCK;
+        let written: BTreeMap<usize, &[u8; SECTOR]> = self.media.iter().chain(self.cache.iter().map(|(s, d)| (s, d))).map(|(s, d)| (*s as usize * SECTOR, d)).collect();
+        written.iter().for_each(|(at, data)| all[*at..at + SECTOR].copy_from_slice(*data));
+        let mut parts: Vec<std::ops::Range<usize>> = vec![];
+        for at in written.keys() {
+            match parts.last_mut() {
+                Some(p) if p.end == *at => p.end += SECTOR,
+                _ => parts.push(*at..at + SECTOR),
+            }
+        }
+        let found = parts.into_iter().any(|p| has(&all[p]))
+            || written.keys().filter(|at| at.is_multiple_of(BLOCK)).filter_map(|at| content_at(&all[*at..end])).any(|content| has(&content));
+        written.keys().for_each(|at| all[*at..at + SECTOR].fill(0));
+        EMPTY.set(all);
+        found
     }
 
     fn has_any(blocks: &[u64], block: u64, buf: &[u8]) -> bool {

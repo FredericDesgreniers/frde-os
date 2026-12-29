@@ -315,6 +315,10 @@ impl World {
             Ok(v) => {
                 // Until ticks are written, a power cut may take them back.
                 if self.rt().settled() {
+                    // Most of the time nothing happened, and then this has been acknowledged before.
+                    if self.rt.as_ref().is_some_and(|rt| *rt.state() == self.acked) {
+                        return Some(v);
+                    }
                     let state = self.rt().state().clone();
                     let long = |s: &State| s.files.values().filter(|f| f.fetched).count();
                     self.stats.filed += (long(&state) > long(&self.acked)) as u64;

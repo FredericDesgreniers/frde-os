@@ -1,17 +1,18 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
     e2e, names,
-    passed::{hash, turn, Passed},
+    passed::{built, each, hash, turn, Passed, Turn},
     rules, site,
     vm::{root, TARGET},
 };
 use fos_json::{json, FromJson, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs,
     path::Path,
     process::Command,
     thread,
+    time::Instant,
 };
 
 #[derive(FromJson)]
@@ -157,9 +158,26 @@ fn looks_outside(code: &str) -> bool {
         .any(|word| code.contains(word))
 }
 
-/// Whether this code encrypts, for which both sides choose new keys in every run.
-fn uses_chance(code: &str) -> bool {
-    ["fos_net", "net::", "net}", "net,"].iter().any(|word| code.contains(word))
+/// Whether this program encrypts, for which both sides choose new keys in every run. The
+/// names of its functions say so: what it never calls isn't in it.
+fn encrypts(program: &[u8]) -> bool {
+    // Every program has the first one, unless the names were left out. Then nobody knows.
+    !names(program, "4main") || ENCRYPTION.iter().any(|name| names(program, name))
+}
+const ENCRYPTION: [&str; 3] = ["7fos_net3tls", "7fos_net7quantum", "6rustls6client"];
+
+fn names(program: &[u8], name: &str) -> bool {
+    program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
+}
+
+/// Tests that surely encrypt. If one of the names isn't in them, it wouldn't be found in others either.
+fn unseen(programs: &[Program]) -> Vec<String> {
+    let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.rs"));
+    let seen = |file: &String| programs.iter().any(|p| p.file == *file && {
+        let program = fs::read(&p.path).unwrap();
+        ENCRYPTION.iter().all(|name| names(&program, name))
+    });
+    known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there.")).collect()
 }
 
 fn code(folder: &Path) -> String {
@@ -171,13 +189,16 @@ fn code(folder: &Path) -> String {
 
 /// Whether running the test program with this source again can't tell anything new:
 /// its seeds are always the same, and it sees nothing else that changes.
-pub fn repeats(file: &str) -> bool {
+pub fn repeats(file: &str, program: &Path) -> bool {
+    sees_nothing_else(file) && fs::read(program).is_ok_and(|p| !encrypts(&p))
+}
+
+fn sees_nothing_else(file: &str) -> bool {
     let of = |folder: &str| code(&root().join(folder));
-    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
     let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
     // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
     let all = ["crates/sim/src", "crates/web/src", &format!("{its}/src"), &format!("{its}/tests")].map(of);
-    !all.iter().any(|c| looks_outside(c)) && !uses_chance(&own)
+    !all.iter().any(|c| looks_outside(c))
 }
 
 /// Without these, which ask for other runs than usual.
@@ -185,36 +206,75 @@ pub fn usual() -> bool {
     ["CHAOS_RUNS", "SEED"].iter().all(|v| std::env::var_os(v).is_none())
 }
 
-/// Run the test programs that haven't passed exactly as they are now, and those
-/// that can end differently. `turn` waits until we may use the whole computer.
-fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<File>) -> bool {
-    let built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
-    // Only then look at what passed, because it can fail for someone else while we wait.
-    let _turn = turn();
-    let (mut ok, mut ran) = (true, 0);
-    for (p, before) in built {
+/// Test programs running at once. Most use all cores for a while, and then wait for one
+/// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
+const PROGRAMS: usize = 3;
+/// Whether a test program measures how long something takes. It runs alone, because
+/// others on the same cores make everything slower, and then it fails for nothing.
+fn measures_time(file: &str) -> bool {
+    // The tests in `src` are one program, and each file in `tests` is one.
+    let own = match file.rsplit_once("/src/") {
+        Some((its, _)) => code(&root().join(its).join("src")),
+        None => fs::read_to_string(root().join(file)).unwrap_or_default(),
+    };
+    ["mod cost", "worked()", "Instant::now", "elapsed()", "schedstat"].iter().any(|word| own.contains(word))
+}
+
+/// The cores for those, where a processor has fast and slow ones: the same work takes a slow
+/// one up to twice the time, and which one it gets is luck.
+fn fast_cores() -> Option<String> {
+    Some(fs::read_to_string("/sys/devices/cpu_core/cpus").ok()?.trim().into())
+}
+
+/// They start first, so that none of them is left to run alone at the end. Of those that need
+/// much memory, only two start together. If this is out of date, it only takes longer.
+const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
+
+/// Run the test programs whose code hasn't passed exactly as it is now, in any checkout, and
+/// those that can end differently. `turn` waits until we may use the whole computer.
+fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
+    let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
+    built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.rs")).unwrap_or(SLOWEST.len()));
+    let turn = turn();
+    let start = Instant::now();
+    let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
+    let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
-        let remember = usual() && repeats(&p.file);
-        if remember && passed.has(&name, &before) {
-            continue;
+        let remember = usual() && repeats(&p.file, p.path.as_ref());
+        // Only now, because it can fail for someone else while we wait for our turn.
+        if remember && passed.has(&name, code) {
+            return None;
         }
-        ran += 1;
         // Also when someone stops us, an earlier pass says nothing any more.
-        passed.remove(&name);
-        let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
+        passed.remove(&name, code);
+        let mut run = match fast_cores().filter(|_| measures_time(&p.file)) {
+            Some(cores) => {
+                let mut run = nice("taskset");
+                run.args(["-c", &cores, &p.path]);
+                run
+            }
+            None => nice(&p.path),
+        };
+        let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
-            ok = false;
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-        } else if hash(&[p.path.as_ref()]) != before {
-            // Someone built another one while we waited or ran, so it's not known which one passed.
-            ok = false;
-            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
-        } else if remember {
-            passed.add(&name, &before);
+            return Some(false);
         }
-    }
+        if hash(&[p.path.as_ref()]) != *before {
+            // Someone built another one while we waited or ran, so it's not known which one passed.
+            println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+            return Some(false);
+        }
+        if remember {
+            passed.add(&name, code);
+        }
+        Some(true)
+    };
+    let all = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
+    let ran = all.iter().flatten().count();
+    let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
-        println!("ok     tests ({ran} programs ran, {} are the same as when they passed)", programs.len() - ran);
+        println!("ok     tests ({ran} programs ran, {} are the same as when they passed, {} s)", programs.len() - ran, start.elapsed().as_secs());
     }
     ok
 }
@@ -302,7 +362,8 @@ fn layers() -> Layers {
     from_toml(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
 }
 
-pub fn run() {
+/// `landing` goes before the checks of others.
+pub fn run(landing: bool) {
     stop_if("layers", &problems(&layers(), &crates()));
     // Side by side, because each spends much of its time waiting.
     let strict = ["--", "-D", "warnings"];
@@ -328,7 +389,7 @@ pub fn run() {
         });
         let programs = programs();
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests"))),
+            Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -337,13 +398,14 @@ pub fn run() {
         (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() && tests, programs)
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
+    stop_if("tests that encrypt", &unseen(&programs));
     stop_if("attacks", &missing(&layers(), &running(&programs)));
-    rules_only();
+    rules_only(landing);
 }
 
 /// Only the last part, for whoever works on a rule or its test.
-pub fn rules_only() {
-    stop_if("rules", &rules::problems(&root()));
+pub fn rules_only(landing: bool) {
+    stop_if("rules", &rules::problems(&root(), landing));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
@@ -400,10 +462,22 @@ mod tests {
     /// These may be remembered as passed, and our own tests never.
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
-        assert!(!repeats("xtask/src/main.rs"));
-        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("extensions", true), ("browser", false), ("net", false), ("effects", false)] {
-            assert_eq!(repeats(&format!("crates/sim/tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!sees_nothing_else("xtask/src/main.rs"));
+        assert!(sees_nothing_else("crates/sim/tests/history.rs"), "If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!encrypts(b"_RNvC5tests4main _RNvC7history3new"));
+        for new_keys in ["_RNvC5tests4main _RNvNtC7fos_net7quantum5start", "_RNvC5tests4main _RNvNtC6rustls6client3new", "no names at all"] {
+            assert!(encrypts(new_keys.as_bytes()), "{new_keys}");
         }
+        assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of `net`");
+        // Each of the names has to be in both of them.
+        let path = std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id()));
+        let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.rs"), folder: String::new(), path: path.to_str().unwrap().into() });
+        let wrong = |names: &[&str]| {
+            fs::write(&path, names.join(" ")).unwrap();
+            unseen(&both).len()
+        };
+        assert_eq!((wrong(&ENCRYPTION), unseen(&both[..1]).len(), wrong(&ENCRYPTION[1..]), wrong(&ENCRYPTION[..2])), (0, 1, 2, 2));
+        fs::remove_file(&path).unwrap();
     }
 
     /// While we wait for our turn, others can change what we were about to rely on.
@@ -413,13 +487,14 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (path, ran) = (dir.join("program"), dir.join("ran"));
         // Another process writes it, because a file that we have open can't be started.
-        let build = |end: &str| {
-            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+        let build = |end: &str, names: &str| {
+            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
         };
         let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
         // One that is remembered, and one that never is.
-        for file in ["crates/sim/tests/history.rs", "crates/sim/tests/net.rs"] {
+        for (file, names) in [("crates/sim/tests/history.rs", "4main"), ("crates/sim/tests/net.rs", "4main 7fos_net3tls")] {
+            let build = |end: &str| build(end, names);
             let passed = Passed::at(dir.join("passed"));
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
@@ -430,12 +505,12 @@ mod tests {
                 });
                 (ok, runs() - before)
             };
-            let remembered = usual() && repeats(file);
+            let remembered = usual() && names == "4main";
             build("exit 0");
             assert_eq!(look(&|| {}), (true, 1));
             assert_eq!(look(&|| {}), (true, !remembered as usize));
             // It fails for someone else.
-            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"))), (true, 1));
+            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"), &built(&path).1)), (true, 1));
             // A fix comes while the broken one waits, and is taken back.
             build("exit 1");
             assert_eq!(look(&|| build("exit 0")), (false, 1), "{file}");
@@ -444,6 +519,14 @@ mod tests {
             assert_eq!(look(&|| {}), (false, 1), "{file}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_measures_time_runs_alone() {
+        for (file, alone) in [("xtask/src/main", true), ("crates/sim/tests/tools", true), ("crates/app/tests/language", true), ("crates/json/tests/hostile", true),
+            ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
+            assert_eq!(measures_time(&format!("{file}.rs")), alone, "{file}");
+        }
     }
 
     #[test]
