@@ -357,7 +357,53 @@ impl Bits {
     }
 }
 
+/// What is only counted up for the next time around is counted up last. Until then the old number is
+/// needed, so both can only share a register this way.
+fn sink(f: &mut Func) {
+    let mut last = vec![NONE; f.all.len()];
+    for b in 0..f.blocks.len() {
+        if f.blocks[b].params.is_empty() || f.blocks[b].all.len() > 400 {
+            continue;
+        }
+        let all = &f.blocks[b].all;
+        // Where what goes in is needed for the last time.
+        for (k, i) in all.iter().enumerate() {
+            f.uses(*i, &mut |v| last[v as usize] = k as u32);
+        }
+        let mut goes: Vec<V> = vec![];
+        for (k, i) in all.iter().enumerate() {
+            if let Op::Bin(Bin::Add | Bin::Sub, x, y) = f.op(*i) {
+                if f.as_int(y).is_some() && matches!(f.op(x), Op::Param(_)) && last[x as usize] > k as u32 && !f.t(*i).is_float() {
+                    goes.push(*i);
+                }
+            }
+        }
+        if goes.is_empty() {
+            continue;
+        }
+        let old = std::mem::take(&mut f.blocks[b].all);
+        let mut new = Vec::with_capacity(old.len());
+        for i in old {
+            if goes.contains(&i) {
+                continue;
+            }
+            goes.retain(|g| {
+                let mut asks = false;
+                f.uses(i, &mut |v| asks |= v == *g);
+                if asks {
+                    new.push(*g);
+                }
+                !asks
+            });
+            new.push(i);
+        }
+        new.extend(goes);
+        f.blocks[b].all = new;
+    }
+}
+
 pub fn plan(f: &mut Func) -> Plan {
+    sink(f);
     split(f);
     let depth = depths(f);
     let order = arrange(f, &depth);

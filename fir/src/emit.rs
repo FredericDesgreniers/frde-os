@@ -30,8 +30,44 @@ enum From {
     In(i32),
 }
 
+/// Blocks in which nothing is left to do are gone past.
+fn straighten(f: &mut Func, p: &mut Plan) {
+    let mut to: Vec<Option<To>> = vec![None; f.blocks.len()];
+    for b in &p.order {
+        let x = &f.blocks[*b as usize];
+        if *b == 0 || !x.all.iter().all(|i| p.fold[*i as usize]) {
+            continue;
+        }
+        if let End::Goto(t) = &x.end {
+            let still = f.blocks[t.b as usize].params.iter().zip(&t.args).all(|(q, a)| {
+                p.loc[*q as usize] == Loc::No || !f.op(*a).floats() && p.loc[*q as usize] == p.loc[*a as usize]
+            });
+            if still && t.b != *b {
+                to[*b as usize] = Some(t.clone());
+            }
+        }
+    }
+    for b in &p.order {
+        for t in f.blocks[*b as usize].end.targets_mut() {
+            for _ in 0..9 {
+                match &to[t.b as usize] {
+                    Some(n) if t.args.is_empty() => *t = n.clone(),
+                    _ => break,
+                }
+            }
+        }
+    }
+    let mut used = vec![false; f.blocks.len()];
+    used[0] = true;
+    for b in &p.order {
+        f.blocks[*b as usize].end.targets().for_each(|t| used[t.b as usize] = true);
+    }
+    p.order.retain(|b| used[*b as usize]);
+}
+
 pub fn emit(mut f: Func, me: Gid) -> Code {
-    let p = plan(&mut f);
+    let mut p = plan(&mut f);
+    straighten(&mut f, &mut p);
     let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
     // The registers for fractions that others under this ABI expect to stay.
     let floats: Vec<R> = if f.abi == Abi::Efi { (X + 6..X + 16).collect() } else { vec![] };
