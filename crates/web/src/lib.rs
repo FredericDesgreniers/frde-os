@@ -51,8 +51,12 @@ pub enum Event {
     Stand(usize, String),
     /// The pointer moved with its button down.
     Drag(i32, i32),
-    /// A wheel or a finger here moves things by this many pixels, to the right and downwards.
+    /// A touchpad or a finger here moves things by this many pixels, to the right and downwards.
     Pan(i32, i32, i32, i32),
+    /// The same for the wheel of a mouse, which turns in steps.
+    Wheel(i32, i32, i32, i32),
+    /// A finger let go here while it moved this fast, in pixels in a second.
+    Fling(i32, i32, i32, i32),
     /// Two fingers here spread, or a wheel turned with Ctrl held. A hundred is twice as close, and less than 0 is further away.
     Zoom(i32, i32, i32),
     /// How large the page is, in its own units.
@@ -139,8 +143,8 @@ fn edit(name: &str) -> Option<Key> {
 #[derive(Default)]
 pub struct Step {
     pub requests: Vec<(u64, Request)>,
-    /// The part of the picture that changed.
-    pub drawn: Option<Rect>,
+    /// The parts of the picture that changed.
+    pub drawn: Vec<Rect>,
     /// Where the texts are that can be typed in, if that changed.
     pub texts: Option<Vec<Rect>>,
     /// Where the maps are, if that changed.

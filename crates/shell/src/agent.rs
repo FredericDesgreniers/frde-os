@@ -479,7 +479,7 @@ impl Agent {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
         let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.sunk, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
         for scroll in [&mut self.scroll, &mut self.strip] {
-            moved |= if calm { scroll.arrive() } else { scroll.step(ms, crate::GLIDE_MS) };
+            moved |= go(scroll, crate::GLIDE_MS);
         }
         moved |= go(&mut self.opened, PACE) | self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
         moved |= self.orbit.spring(ms, ORBIT_MS) | self.sends.spring(ms, PACE);
@@ -600,6 +600,12 @@ impl Agent {
     pub fn uncovered(&self, r: Rect) -> Vec<Rect> {
         let bubble = if self.bubble.target() > 0 { self.bubble_at } else { Rect::default() };
         around(r, self.panel).into_iter().flat_map(|part| around(part, bubble)).collect()
+    }
+
+    /// Whether nothing of this layer can come here on a screen of this size, not even its shadow.
+    pub fn leaves(&self, r: &Rect, full: Rect) -> bool {
+        let pill = Rect::new((full.w - PILL_W) / 2, 0, PILL_W, full.h);
+        !self.open && self.opened.get() == 0 && self.w.get() <= PILL_W && reach(pill).intersect(r).is_empty()
     }
 
     /// Whether it's what the pointer is on, and not the page.

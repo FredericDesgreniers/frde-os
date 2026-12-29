@@ -214,7 +214,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
         for _ in 0..120 {
             now += rng.below(900);
             match rng.below(6) {
-                0 => shell.wheel(rng.below(4000) as i32 - 2000),
+                0 => shell.wheel(-1, -1, 0, rng.below(4000) as i32 - 2000),
                 1 if !scrolls => shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, rng.below(400) as i32 - 200, rng.below(4000) as i32 - 2000),
                 1 => {
                     // Back to it, as what happens here soon leads elsewhere.
@@ -231,7 +231,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                     shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, 0);
                     // Only a box takes the inputs along sideways.
                     moved += (before != inputs(&mut shell, &mut px)) as u32;
-                    shell.pan(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, dy);
+                    shell.wheel(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dx, dy);
+                    shell.fling(rng.below(W as u64) as i32, rng.below(H as u64) as i32, dy, dx);
                 }
                 _ => {}
             }
@@ -307,14 +308,17 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                 } else {
                     break;
                 };
-                partial += (r.w * r.h < w * h / 2) as u32;
+                partial += (r[0].w * r[0].h < w * h / 2) as u32;
                 // By whole rows, because it's millions of pixels.
                 let wide = (w * n) as usize;
-                let from = (r.x * n).clamp(0, w * n) as usize;
-                let to = ((r.x + r.w) * n).clamp(from as i32, w * n) as usize;
                 let same = |(y, (new, old)): (usize, (&[u32], &[u32]))| {
-                    let (from, to) = if (r.y..r.y + r.h).contains(&(y as i32 / n)) { (from, to) } else { (0, 0) };
-                    new[..from] == old[..from] && new[to..] == old[to..]
+                    let mut old = old.to_vec();
+                    for r in r.iter().filter(|r| (r.y..r.y + r.h).contains(&(y as i32 / n))) {
+                        let from = (r.x * n).clamp(0, w * n) as usize;
+                        let to = ((r.x + r.w) * n).clamp(from as i32, w * n) as usize;
+                        old[from..to].copy_from_slice(&new[from..to]);
+                    }
+                    new == old
                 };
                 assert!(px.chunks(wide).zip(before.chunks(wide)).enumerate().all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
@@ -508,7 +512,7 @@ fn scrolling_glides_to_its_place() {
     while shell.glide(100) {}
     let start = picture(&mut shell);
     assert!(!shell.glide(8));
-    shell.wheel(400);
+    shell.wheel(-1, -1, 0, 400);
     assert!(shell.glide(8));
     let mut last = picture(&mut shell);
     assert!(last != start);
@@ -524,7 +528,7 @@ fn scrolling_glides_to_its_place() {
     last = picture(&mut shell);
     assert!((15..80).contains(&frames), "{frames} frames");
     // One big step ends in the same place.
-    shell.wheel(-400);
+    shell.wheel(-1, -1, 0, -400);
     // The bar at the side stays for a moment.
     let settle = |shell: &mut Shell| {
         while shell.glide(100) {}
@@ -533,7 +537,7 @@ fn scrolling_glides_to_its_place() {
     };
     settle(&mut shell);
     assert!(picture(&mut shell) == start);
-    shell.wheel(400);
+    shell.wheel(-1, -1, 0, 400);
     settle(&mut shell);
     assert!(picture(&mut shell) == last);
 }
@@ -550,7 +554,7 @@ fn little_is_drawn_again() {
         match d.shell.glide(ms) {
             _ if new => d.shell.draw(d.rt.state(), now, STATUS, &mut c, &mut d.fonts),
             true => d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts),
-            false => fos_ui::Rect::default(),
+            false => Default::default(),
         }
     };
     let mut settle = |d: &mut Desk| {
@@ -559,7 +563,9 @@ fn little_is_drawn_again() {
             frame(d, 50, false);
         }
         frame(d, 0, true);
-        frame(d, 0, true)
+        let [r, bar] = frame(d, 0, true);
+        assert!(bar.is_empty());
+        r
     };
     let pill = |r: fos_ui::Rect| r.w <= 440 && r.h <= 54 && r.y > H - 80;
     // Nothing is new, except the light on the ring.
@@ -634,7 +640,7 @@ fn the_caret_blinks() {
         for _ in 0..1000 {
             if d.shell.glide(10) {
                 let mut c = Canvas::new(&mut d.px, W, H, W as usize);
-                let r = d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
+                let [r, _] = d.shell.draw_moved(d.rt.state(), &mut c, &mut d.fonts);
                 seen.push((r, d.px == shown));
             }
         }
@@ -919,9 +925,18 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d), (60, Some(below)));
     d.shell.pan(200, 300, 0, 9000);
     assert_eq!(seen(&mut d), (0, Some(below)));
+    // The same movement stays with the box, and only the next one is for the page.
+    d.shell.pan(200, 300, 0, 50);
+    assert_eq!(seen(&mut d), (0, Some(below)));
+    let rests = |d: &mut Desk| while !(0..5).all(|_| !d.shell.glide(100)) {};
+    rests(&mut d);
     d.shell.pan(200, 300, 0, 50);
     assert_eq!(seen(&mut d), (0, Some(below - 50)));
-    d.shell.pan(200, 300, 0, -9000);
+    // So does one that began on the page, though it can bring the box under the hand.
+    d.shell.pan(200, 300, 0, -30);
+    assert_eq!(seen(&mut d), (0, Some(below - 20)));
+    d.shell.pan(200, 300, 0, -20);
+    rests(&mut d);
     d.shell.pan(200, 300, 0, -9000);
     assert_eq!(seen(&mut d), (all, Some(below)));
     // Next to the box it's the page.
@@ -2910,14 +2925,14 @@ fn a_page_remembers_how_far_it_was_scrolled() {
     d.key(Key::F(2));
     d.pass(20);
     let top = place(&mut d, "Files").unwrap();
-    d.shell.wheel(300);
+    d.shell.wheel(-1, -1, 0, 300);
     let left = place(&mut d, "Files").unwrap();
     assert_eq!(top.y - left.y, 300);
     d.typed("/show 7.md");
     d.pass(20);
     d.draw();
     assert_eq!((page(&d).as_str(), d.shell.ends().0), ("7.md", true));
-    d.shell.wheel(500);
+    d.shell.wheel(-1, -1, 0, 500);
     let back = d.shell.back();
     d.carry_out(back);
     d.pass(20);
@@ -3409,13 +3424,13 @@ fn it_can_be_calm() {
     let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: ['#ff0000', '#0000ff']}] }");
     while d.shell.glide(100) {}
     d.shell.calm(true);
-    d.shell.wheel(400);
+    d.shell.wheel(-1, -1, 0, 400);
     d.shell.glide(1);
     let at = d.draw();
     let column = |px: &[u32]| (60..H - 200).map(|y| px[(y * W + W / 2) as usize]).collect::<Vec<_>>();
     while d.shell.glide(100) {}
     assert!(column(&at) == column(&d.draw()), "it still moved");
-    d.shell.wheel(-4000);
+    d.shell.wheel(-1, -1, 0, -4000);
     d.shell.glide(1);
     // And never past the end.
     d.shell.pan(300, 300, 0, -40);
@@ -3652,7 +3667,7 @@ fn nothing_stays_hidden_on_a_phone() {
         while shell.glide(50) {}
     };
     settle(&mut shell, &mut px);
-    shell.wheel(9000);
+    shell.wheel(-1, -1, 0, 9000);
     settle(&mut shell, &mut px);
     let all = shell.read();
     let said = all.iter().find(|r| r.role == Role::Said).expect("the tour says nothing").rect;
@@ -3666,6 +3681,134 @@ fn nothing_stays_hidden_on_a_phone() {
     let beyond = words.clone().flat_map(|y| (right..w - 17).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
     let inside = words.flat_map(|y| (36..right).map(move |x| (x, y))).filter(|(x, y)| bright(px[(y * w + x) as usize])).count();
     assert!(beyond == 0 && inside > 500, "{beyond} beyond, {inside} inside");
+}
+
+/// A touchpad and a finger have the page at once, however far they go. A wheel only says how far,
+/// so the page glides there, and turning on makes it faster without a jolt.
+#[test]
+fn a_wheel_glides_and_a_hand_holds() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 700}, {type: 'box', height: 3000, fill: '#0000ff'}] }");
+    d.draw();
+    while d.shell.glide(100) {}
+    // Only what moved is drawn, as in every picture of a scroll.
+    let top = |d: &mut Desk| {
+        d.shell.draw_moved(d.rt.state(), &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
+        d.px.iter().skip((W / 2) as usize).step_by(W as usize).position(|p| *p == 0x0000ff).map_or(H, |y| y as i32)
+    };
+    d.shell.pan(600, 300, 0, 200);
+    assert!(d.shell.glide(16));
+    let first = top(&mut d);
+    d.shell.pan(600, 300, 0, 150);
+    d.shell.glide(16);
+    assert_eq!(top(&mut d), first - 150);
+    d.shell.pan(600, 300, 0, -150);
+    d.shell.glide(16);
+    assert_eq!(top(&mut d), first);
+    let mut at = vec![first];
+    for i in 0..40 {
+        if i == 0 || i == 5 {
+            d.shell.wheel(600, 300, 0, 100);
+        }
+        d.shell.glide(8);
+        at.push(top(&mut d));
+    }
+    assert_eq!(at[40], first - 200);
+    let steps: Vec<i32> = at.windows(2).map(|w| w[0] - w[1]).collect();
+    assert!(steps.iter().all(|s| (0..20).contains(s)) && steps.windows(2).all(|w| (w[0] - w[1]).abs() < 6), "{steps:?}");
+    // A hand that goes back doesn't have to wait for the wheel.
+    d.shell.wheel(600, 300, 0, 100);
+    d.shell.pan(600, 300, 0, -10);
+    while d.shell.glide(100) {}
+    assert_eq!(top(&mut d), first - 190);
+}
+
+/// What a finger threw goes on ever slower, as far however often it's drawn, and until a finger catches it.
+#[test]
+fn a_fling_runs_out() {
+    let code = "let state = {}; function view() { return [{type: 'box', height: 2500}, {type: 'box', height: 9000, fill: '#0000ff'}] }";
+    let far = |ms: u64, caught: bool| {
+        let mut d = Desk::new("Long", code);
+        d.draw();
+        while d.shell.glide(100) {}
+        let top = |d: &mut Desk| d.draw().iter().skip((W / 2) as usize).step_by(W as usize).position(|p| *p == 0x0000ff);
+        d.shell.finger(Some((600, 300)));
+        d.shell.pan(600, 300, 0, 1900);
+        d.shell.finger(None);
+        let from = top(&mut d).unwrap() as i32;
+        d.shell.fling(600, 300, 0, 1000);
+        let mut at = vec![from];
+        for _ in 0..4000 / ms {
+            d.shell.glide(ms);
+            at.push(top(&mut d).unwrap() as i32);
+            if caught && at.len() == 10 {
+                d.shell.finger(Some((600, 300)));
+                d.shell.finger(None);
+            }
+        }
+        at.iter().map(|y| from - y).collect::<Vec<_>>()
+    };
+    let fast = far(8, false);
+    // 1000 pixels in a second, a five hundredth less with every millisecond.
+    assert!((470..=500).contains(fast.last().unwrap()), "{fast:?}");
+    assert!(fast[1] >= 7 && fast.windows(2).all(|w| w[1] >= w[0]), "{fast:?}");
+    assert!((fast.last().unwrap() - far(33, false).last().unwrap()).abs() < 3);
+    let caught = far(8, true);
+    assert_eq!(caught[9], *caught.last().unwrap());
+}
+
+/// In a box, a fling is over where the box ends, and nothing is drawn for it after that.
+#[test]
+fn a_fling_ends_with_its_box() {
+    let mut d = Desk::new("Box", "let state = {}; function view() { return [{type: 'box', scroll: true, height: 400, children: [{type: 'box', height: 700}, {type: 'box', height: 100, fill: '#0000ff'}]}, {type: 'box', height: 3000}] }");
+    let settle = |d: &mut Desk| (0..200).filter(|_| { let moves = d.shell.glide(16); d.draw(); moves }).count();
+    d.draw();
+    settle(&mut d);
+    let blue = |d: &mut Desk| d.draw().iter().filter(|p| **p == 0x0000ff).count();
+    assert_eq!(blue(&mut d), 0);
+    d.shell.finger(Some((600, 200)));
+    d.shell.pan(600, 200, 0, 10);
+    d.shell.finger(None);
+    d.shell.fling(600, 200, 0, 20_000);
+    let moves = settle(&mut d);
+    assert!(blue(&mut d) > 1000, "it didn't get there");
+    assert!((2..30).contains(&moves), "it moved in {moves} pictures");
+}
+
+/// Whoever reads further up keeps the same words in sight, also when something above them comes or goes.
+#[test]
+fn what_someone_reads_stays() {
+    let code = "let state = {from: 20, tall: 40}; function view() { return {type: 'box', follow: 'talk', gap: 0, children: [
+        {type: 'button', label: 'Shorter', action: () => { state.from = 25 }}, {type: 'button', label: 'Taller', action: () => { state.tall = 300 }}, {type: 'box', height: state.tall},
+        ...Array.from({length: 60 - state.from}, (_, i) => ({type: 'box', height: 60, children: [{type: 'text', text: 'Message ' + (i + state.from)}]}))]} }";
+    let mut d = Desk::new("Talk", code);
+    d.draw();
+    while d.shell.glide(100) {}
+    let (shorter, taller) = {
+        d.shell.wheel(600, 300, 0, -9000);
+        while d.shell.glide(100) {}
+        d.draw();
+        let all = d.shell.read();
+        let at = |name: &str| all.iter().position(|r| r.text == name).map(|n| (n, all[n].key.clone())).unwrap();
+        (at("Shorter"), at("Taller"))
+    };
+    let place = |d: &mut Desk, name: &str| {
+        d.draw();
+        d.shell.read().iter().find(|r| r.text == name).unwrap_or_else(|| panic!("{name} is out of sight")).rect.y
+    };
+    let press = |d: &mut Desk, (n, key): &(usize, String)| d.shell.choose(*n, key, d.rt.state());
+    // The presses come from elsewhere, such as the agent, so they are carried out once someone reads on.
+    let (first, second) = (press(&mut d, &shorter), press(&mut d, &taller));
+    d.shell.wheel(600, 300, 0, 1000);
+    while d.shell.glide(100) {}
+    let before = place(&mut d, "Message 40");
+    d.carry_out(first);
+    assert_eq!(place(&mut d, "Message 40"), before, "five went above it");
+    d.carry_out(second);
+    assert_eq!(place(&mut d, "Message 40"), before, "something above it grew");
+    // At the end, that is what stays in sight.
+    d.shell.wheel(600, 300, 0, 9000);
+    while d.shell.glide(100) {}
+    assert_eq!(d.shell.ends(), (false, true));
 }
 
 /// The conversation goes with a finger as a page does: at once, less and less past its end, and
@@ -3790,7 +3933,7 @@ fn what_is_said_can_be_swiped_away() {
         pull(d, at, way);
         d.shell.finger(None);
     };
-    d.shell.wheel(400);
+    d.shell.wheel(-1, -1, 0, 400);
     // The tour says something about what is in the prompt.
     d.key(Key::Char('h'));
     let (hint, at) = look(&mut d, None, false).expect("the tour says nothing");
@@ -3804,6 +3947,8 @@ fn what_is_said_can_be_swiped_away() {
     swipe(&mut d, at, &[10, 40, -45]);
     assert_eq!(look(&mut d, None, false).unwrap().0, hint, "someone thought better of it");
     swipe(&mut d, at, &[10, 40]);
+    d.shell.fling(at.0, at.1, 0, -4000);
+    (0..5).for_each(|_| { d.shell.glide(16); });
     // What is left of a flick isn't for the page.
     (0..20).for_each(|_| { d.shell.pan(at.0, at.1, 0, -60); d.shell.glide(16); });
     assert_eq!(d.shell.ends(), page, "the page went along");
@@ -3825,7 +3970,7 @@ fn what_is_said_can_be_swiped_away() {
     // Up is for the page, and stays so.
     d.typed("/nonsense");
     let (_, at) = look(&mut d, None, false).unwrap();
-    d.shell.wheel(-99999);
+    d.shell.wheel(-1, -1, 0, -99999);
     look(&mut d, None, false);
     assert!(d.shell.ends().0);
     swipe(&mut d, at, &[-90, 40]);
@@ -4826,7 +4971,7 @@ fn a_page_can_follow_its_end() {
         d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
     };
     assert_eq!(seen(&mut d), (true, None));
-    d.shell.wheel(100);
+    d.shell.wheel(-1, -1, 0, 100);
     assert_eq!(seen(&mut d), (false, None));
     set(&mut d, fos_json::json!({"state.on": "one"}));
     let (_, end) = seen(&mut d);
@@ -4840,7 +4985,7 @@ fn a_page_can_follow_its_end() {
     assert_eq!(d.data("Talk")["open"], true);
     assert_eq!(seen(&mut d), (false, Some(end.unwrap() + 200)).min((false, None)), "it's below what was opened");
     // Further up, nothing moves.
-    d.shell.wheel(-300);
+    d.shell.wheel(-1, -1, 0, -300);
     let green = |d: &mut Desk| {
         seen(d);
         let px = d.draw();
@@ -4856,7 +5001,7 @@ fn a_page_can_follow_its_end() {
     set(&mut d, fos_json::json!({"state.on": "", "state.n": 30}));
     let (first, _) = seen(&mut d);
     assert!(!first);
-    d.shell.wheel(-100);
+    d.shell.wheel(-1, -1, 0, -100);
     assert!(seen(&mut d).0, "100 pixels down, as before");
 }
 
@@ -4888,7 +5033,7 @@ fn the_foot_of_a_page_stays() {
     assert!(find(&mut d, 0x00ff00).1.unwrap() < top);
     // However far the page is scrolled.
     for by in [-300, -7, -99999] {
-        d.shell.wheel(by);
+        d.shell.wheel(-1, -1, 0, by);
         assert_eq!(find(&mut d, 0x0000ff), foot, "{by}");
         assert!(find(&mut d, 0x00ff00).1.unwrap() < top, "nothing shows behind it or below it");
     }
@@ -4937,7 +5082,7 @@ fn the_foot_of_a_page_stays() {
     d.key(Key::Esc);
     d.key(Key::Char('x'));
     assert_eq!(find(&mut d, 0x0000ff), foot);
-    d.shell.wheel(99999);
+    d.shell.wheel(-1, -1, 0, 99999);
     let below = find(&mut d, 0x00ff00).1.unwrap();
     let last = d.shell.read().into_iter().rfind(|r| r.text.starts_with("Row ")).unwrap().rect;
     assert!(below < end - 40 && last.y + last.h <= below + 25, "{last:?} is seen down to {below}");
@@ -4953,7 +5098,7 @@ fn the_foot_of_a_page_stays() {
     // One that would hide the page is a part of it.
     set(&mut d, fos_json::json!({"state.n": 40, "state.high": H - 150}));
     assert!(find(&mut d, 0x0000ff).0.is_some());
-    d.shell.wheel(-99999);
+    d.shell.wheel(-1, -1, 0, -99999);
     assert_eq!(find(&mut d, 0x0000ff), (None, None));
 }
 
@@ -4967,10 +5112,10 @@ fn the_end_of_a_conversation_is_one_press_away() {
     let way = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "To the end").map(|r| r.rect);
     still(&mut d);
     assert_eq!(way(&d), None, "it's there already");
-    d.shell.wheel(-100);
+    d.shell.wheel(-1, -1, 0, -100);
     still(&mut d);
     assert_eq!(way(&d), None, "only a glance away");
-    d.shell.wheel(-500);
+    d.shell.wheel(-1, -1, 0, -500);
     still(&mut d);
     let r = way(&d).unwrap();
     let before = d.draw();
@@ -4981,7 +5126,7 @@ fn the_end_of_a_conversation_is_one_press_away() {
     still(&mut d);
     assert!(d.shell.ends().1 && way(&d).is_none());
     assert_eq!(d.data("Talk")["got"], 0);
-    d.shell.wheel(-900);
+    d.shell.wheel(-1, -1, 0, -900);
     still(&mut d);
     let n = d.shell.read().iter().position(|r| r.text == "To the end").unwrap();
     let key = d.shell.read()[n].key.clone();
@@ -5042,7 +5187,7 @@ fn a_page_opens_where_someone_reads() {
     };
     let first = |d: &Desk| d.shell.read().into_iter().filter(|r| r.text.starts_with("Row ")).min_by_key(|r| (r.rect.y - 80).abs()).map(|r| r.text);
     d.draw();
-    d.shell.wheel(-700);
+    d.shell.wheel(-1, -1, 0, -700);
     while d.shell.glide(100) { d.draw(); }
     let there = first(&d);
     set(&mut d, fos_json::json!({"state.page": "other"}));
@@ -5058,7 +5203,7 @@ fn a_page_opens_where_someone_reads() {
     let row = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).unwrap().rect;
     assert!((150..300).contains(&row.y), "{row:?}");
     // From there on, it's a page like any other.
-    d.shell.wheel(300);
+    d.shell.wheel(-1, -1, 0, 300);
     while d.shell.glide(100) { d.draw(); }
     assert!(d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).is_none_or(|r| r.rect.y < 0 || r.rect.is_empty()));
 }

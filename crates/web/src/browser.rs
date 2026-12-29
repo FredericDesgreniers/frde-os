@@ -297,7 +297,7 @@ extern "C" fn step(now: f64, up: f64) {
         Some(Outside::StartOver) => unsafe { start_over() },
         None => {}
     }
-    if let Some(r) = out.drawn {
+    for r in out.drawn {
         TAB.with_borrow(|t| {
             let (frame, w) = t.as_ref().expect("the tab is on").frame();
             PIXELS.with_borrow_mut(|p| {
