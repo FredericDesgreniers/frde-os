@@ -195,6 +195,18 @@ const MAX_ASKED: u32 = 40;
 /// After this many in one step, the turn no longer waits for what they ask, or one that always asks again would keep it forever.
 const MAX_AWAITED: u32 = 80;
 
+/// How things were, to be brought back. What someone had called like an app of the system comes
+/// back with the name that it has since.
+struct Before(State);
+impl Before {
+    fn new(mut then: State) -> Before {
+        for (name, to) in then.in_our_place() {
+            then.rename_view(&name, &to);
+        }
+        Before(then)
+    }
+}
+
 impl<D: BlockDevice> Runtime<D> {
     /// Set up an empty system on a blank device.
     pub fn format(dev: D, salt: u64) -> Result<D, Fatal> {
@@ -235,9 +247,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Someone may have named a view like an app of the system before that had a name.
     fn make_room_for_ours(&mut self) {
-        let taken: Vec<String> = self.state.views.keys().filter(|v| system_app(v).is_some()).cloned().collect();
-        for name in taken {
-            let to = (2..).map(|n| format!("{name} {n}")).find(|to| !self.state.views.contains_key(to)).unwrap_or_default();
+        for (name, to) in self.state.in_our_place() {
             self.emit(&Actor::System, Body::ViewRenamed { name, to });
         }
     }
@@ -464,7 +474,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
+    fn restore(&mut self, by: &Actor, Before(then): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -497,7 +507,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Bring something back as it was. The past itself stays as it is.
     fn rewind(&mut self, by: &Actor, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
-        let then = self.state_at(p)?;
+        let before = Before::new(self.state_at(p)?);
+        let then = &before.0;
         let when = format!("event {}, on {}", then.events, date(then.now));
         let one = file.is_some() || view.is_some();
         if let Some(missing) = file.iter().find(|f| !then.files.contains_key(*f)).or(view.iter().find(|v| !then.views.contains_key(*v))) {
@@ -507,9 +518,9 @@ impl<D: BlockDevice> Runtime<D> {
             return Err(format!("{path} is being erased for good"));
         }
         let (changed, back) = if one {
-            self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
+            self.restore(by, &before, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
         } else {
-            let restored = self.restore(by, &then, None, None)?;
+            let restored = self.restore(by, &before, None, None)?;
             if self.state.theme != then.theme {
                 self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
             }
@@ -599,7 +610,7 @@ impl<D: BlockDevice> Runtime<D> {
             let rest = if self.state.undoable(turn) { ". The rest can still be undone" } else { "" };
             return Err(format!("what was there before request {turn} isn't kept any more: {}{rest}", clip(&names)));
         }
-        self.restore(by, &then, None, None)?;
+        self.restore(by, &Before::new(then), None, None)?;
         // Also what the request wrote just as it was already.
         let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
         let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -1339,7 +1350,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewClose { .. } | Command::Tour { .. } => Ok(()),
             Command::LayoutSet { layout, focus, .. } => {
-                if let Some(name) = layout.views().find(|v| !s.can_open(v)) {
+                if let Some(name) = layout.views().find(|v| !s.can_open(v) || *v == HOME) {
                     return Err(format!("there's no view called {}", clip(name)));
                 }
                 let there = focus.as_deref().is_none_or(|f| layout.has(leaf(f)));
@@ -2321,24 +2332,5 @@ mod tests {
         let done = rt.submit(1000, Actor::User, Command::Undo { turn: None }).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         assert_eq!(&*rt.state.files["a"].content, "mine");
-    }
-
-    /// Before the system's apps had names, anyone could take those.
-    #[test]
-    fn a_view_makes_room_for_the_systems() {
-        let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
-        for name in ["Files", "Files 2", "history"] {
-            rt.emit(&Actor::User, Body::ViewSaved { name: name.into(), tree: Node::text(name, fos_ui::Tone::Normal), code: String::new(), vars: Value::Null, data: Value::Null, source: None });
-        }
-        let layout = fos_json::from_str(r#"{"row": ["Files", "history"]}"#).unwrap();
-        rt.emit(&Actor::User, Body::LaidOut { layout, open: Some("Files".into()) });
-        rt.commit().unwrap();
-        for _ in 0..2 {
-            rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0;
-            assert_eq!(rt.state.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "history 2"]);
-            assert_eq!(rt.state.views["Files 3"].tree, Node::text("Files", fos_ui::Tone::Normal));
-            assert_eq!((rt.state.open_on(0), rt.state.layout_on(0).views().collect::<Vec<_>>()), (Some("Files 3"), vec!["Files 3", "history 2"]));
-        }
     }
 }

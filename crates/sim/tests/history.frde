@@ -1023,3 +1023,44 @@ fn a_damaged_old_disk_is_never_trusted() {
     println!("{whole} whole, {refused} refused");
     assert!(whole > 20 && refused > 20);
 }
+
+/// Before the system's apps had names, anyone could take those. Such a view keeps all that it had,
+/// but for its name, also when an old state or an old layout has it.
+#[test]
+fn a_view_makes_room_for_the_systems() {
+    let layout = |s: &str| fos_json::from_str::<Layout>(s).unwrap();
+    for kept in ["events", "snapshot"] {
+        let mut events: Vec<String> = ["Files", "Files 2", "history", "Home"].iter()
+            .map(|name| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{name}"}}}}"#)).collect();
+        events.push(r#"{"at": 1000, "by": "user", "event": "laid_out", "layout": {"row": ["Files", {"column": ["history", "Home", null]}]}, "open": "Files"}"#.into());
+        let mut old = State::default();
+        if kept == "snapshot" {
+            events.iter().for_each(|ev| old.apply(&fos_json::from_str(ev).unwrap()));
+        }
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        if kept == "events" {
+            log.append(&events).unwrap();
+        }
+        let mut disk = log.into_device();
+        for _ in 0..2 {
+            let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+            let ours = |rt: &Runtime<Mem>| {
+                let s = rt.state();
+                assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+                assert_eq!(s.views["Files 3"].tree, fos_ui::Node::text("Files", fos_ui::Tone::Normal));
+                assert_eq!((s.open_on(0), s.layout_on(0)), (Some("Files 3"), layout(r#"{"row": ["Files 3", {"column": ["history 2", "Home 2", null]}]}"#)));
+            };
+            ours(&rt);
+            // Nobody gets one of those names by going back to when it was free.
+            let then = When { event: Some(events.len() as u64), ..Default::default() };
+            let back = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: None }).unwrap();
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
+            rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
+            disk = rt.into_device();
+        }
+    }
+}

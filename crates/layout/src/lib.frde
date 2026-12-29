@@ -6,8 +6,9 @@
 //! {"row": ["Maps", {"column": ["Threads", "Home"]}], "sizes": [2, 1]}
 //! ```
 //!
-//! A pane that nothing else is in shows Home, so that is what an empty one is called. Older
-//! layouts say `null` there. Every name is there once, so that is all it takes to say which pane is meant.
+//! A pane that nothing else is in shows Home, so that is what an empty one is called. A layout is
+//! kept with `null` there, because a view could once be called Home too: [`asked`] and
+//! [`Layout::said`] are for the words. Every name is there once, so that is all it takes to say which pane is meant.
 //!
 //! Owns: that language, what it refuses, where each pane goes, and every way to change a layout.
 //! Never: knows what a view is, whether it exists, what has the focus, or how anything looks.
@@ -98,7 +99,7 @@ impl Part {
     fn read(v: Value, deep: usize) -> Result<Part, String> {
         let mut o = match v {
             Value::Null => return Ok(Part::Pane(None)),
-            Value::String(name) => return Ok(Part::Pane(Some(name).filter(|n| n != HOME))),
+            Value::String(name) => return Ok(Part::Pane(Some(name))),
             Value::Object(o) => o,
             other => return Err(format!("{} isn't a layout: use the name of a view, {{\"row\": [...]}} or {{\"column\": [...]}}", brief(&other))),
         };
@@ -133,12 +134,14 @@ impl Part {
         Ok(Part::Split { down, parts: parts.into_iter().zip(sizes).collect() }.simple())
     }
 
-    fn write(&self) -> Value {
+    /// `empty` is what an empty pane is called.
+    fn write(&self, empty: &Value) -> Value {
         match self {
-            Part::Pane(name) => name.as_deref().unwrap_or(HOME).into(),
+            Part::Pane(None) => empty.clone(),
+            Part::Pane(Some(name)) => name.as_str().into(),
             Part::Split { down, parts } => {
                 let mut o = Map::new();
-                let all: Vec<Value> = parts.iter().map(|(p, _)| p.write()).collect();
+                let all: Vec<Value> = parts.iter().map(|(p, _)| p.write(empty)).collect();
                 o.insert(if *down { "column" } else { "row" }.into(), Value::Array(all));
                 let sizes: Vec<i32> = parts.iter().map(|(_, s)| *s).collect();
                 if sizes != equal(sizes.len()) {
@@ -146,6 +149,14 @@ impl Part {
                 }
                 Value::Object(o)
             }
+        }
+    }
+
+    /// What is called Home is the empty pane.
+    fn named(&mut self) {
+        match self {
+            Part::Pane(name) => *name = name.take().filter(|n| n != HOME),
+            Part::Split { parts, .. } => parts.iter_mut().for_each(|(p, _)| p.named()),
         }
     }
 
@@ -306,6 +317,11 @@ impl Layout {
         }
     }
 
+    /// How to say it to someone who can ask for another one.
+    pub fn said(&self) -> Value {
+        self.0.write(&HOME.into())
+    }
+
     /// What is in it, in order.
     pub fn leaves(&self) -> Vec<Option<&str>> {
         let mut out = Vec::new();
@@ -381,6 +397,13 @@ impl Layout {
     }
 }
 
+/// One that someone asks for, by the names that things have now.
+pub fn asked(from: impl Source) -> fos_json::Result<Layout> {
+    let Layout(mut part) = Layout::read(from)?;
+    part.named();
+    Layout::checked(part).map_err(Error::new)
+}
+
 impl FromJson for Layout {
     fn read<S: Source>(from: S) -> fos_json::Result<Self> {
         Part::read(from.value()?, 0).and_then(Layout::checked).map_err(Error::new)
@@ -389,6 +412,6 @@ impl FromJson for Layout {
 
 impl ToJson for Layout {
     fn write<S: Sink>(&self, to: S) -> S::Done {
-        self.0.write().write(to)
+        self.0.write(&Value::Null).write(to)
     }
 }

@@ -118,7 +118,7 @@ impl Desk {
         self.shell.read().pop().unwrap().text
     }
     fn layout(&self) -> Value {
-        to_value(self.rt.state().layout_on(0))
+        self.rt.state().layout_on(0).said()
     }
     fn open(&self) -> Option<&str> {
         self.rt.state().open_on(0)

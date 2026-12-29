@@ -1,4 +1,4 @@
-use crate::{diary::{self, Told}, system::SYSTEM, tour::Tour, types::*};
+use crate::{diary::{self, Told}, system::{system_app, SYSTEM}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -696,12 +696,29 @@ impl State {
         self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len(), &f.of))
     }
 
-    /// Bytes of a view that make way for a new version of it. Where its maps are stays.
     /// Whether there is something with this name to open: a view, or an app that comes with the system.
     pub fn can_open(&self, name: &str) -> bool {
         self.views.contains_key(name) || SYSTEM.contains(&name)
     }
 
+    /// Someone may have named a view like an app of the system before that had a name: which, and what
+    /// it's called instead.
+    pub(crate) fn in_our_place(&self) -> Vec<(String, String)> {
+        let taken = self.views.keys().filter(|v| system_app(v).is_some());
+        taken.map(|name| (name.clone(), (2..).map(|n| format!("{name} {n}")).find(|to| !self.views.contains_key(to)).unwrap_or_default())).collect()
+    }
+
+    pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
+        let view = self.views.get(name).map(|v| (**v).clone());
+        self.set_view(name, None);
+        self.set_view(to, view);
+        for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+            let open = if s.open.as_deref() == Some(name) { Some(to.to_string()) } else { s.open.clone() };
+            s.lay_out(s.layout().put(Some(name), Some(to.into())), open, self.events);
+        }
+    }
+
+    /// Bytes of a view that make way for a new version of it. Where its maps are stays.
     pub(crate) fn kept_view(&self, name: &str) -> usize {
         self.views.get(name).map_or(0, |v| v.size - v.maps_size())
     }
@@ -1282,15 +1299,7 @@ impl State {
                     s.lay_out(left, open, events);
                 }
             }
-            Body::ViewRenamed { name, to } => {
-                let view = self.views.get(name).map(|v| (**v).clone());
-                self.set_view(name, None);
-                self.set_view(to, view);
-                for s in self.screens.values_mut().filter(|s| s.shows(name)) {
-                    let open = if s.open.as_ref() == Some(name) { Some(to.clone()) } else { s.open.clone() };
-                    s.lay_out(s.layout().put(Some(name), Some(to.clone())), open, self.events);
-                }
-            }
+            Body::ViewRenamed { name, to } => self.rename_view(name, to),
             Body::MapMoved { name, map, to, home } => {
                 self.change_view(name, |v| {
                     // The names of maps that are gone don't pile up.
@@ -1893,7 +1902,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenOpened => "screen opened".to_string(),
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
-        Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&json!(layout).to_string())),
+        Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&layout.said().to_string())),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
         Body::ViewRenamed { name, to } => format!("view {name} renamed to {to}"),
         Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),

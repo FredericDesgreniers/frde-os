@@ -1558,6 +1558,13 @@ code = "system_app(name)"
 without = "None::<&str>"
 test = "crates/sim/tests/panes.frde the_systems_apps_are_like_any_other"
 
+[[rule]]
+rule = "Going back in time brings no view back with the name of an app of the system"
+file = "crates/harness/src/runtime.frde"
+code = "then.in_our_place()"
+without = "Vec::<(String, String)>::new()"
+test = "crates/sim/tests/history.frde a_view_makes_room_for_the_systems"
+
 # Maps
 
 [[rule]]

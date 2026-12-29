@@ -254,6 +254,7 @@ pub enum Command {
     /// Show several views beside each other, or change how large they are. This replaces the whole layout.
     #[json(rename = "layout.set")]
     LayoutSet {
+        #[json(deserialize_with = "fos_layout::asked")]
         layout: Layout,
         /// The view in it that gets the focus. If not said, it stays where it is.
         #[json(default, skip_serializing_if = "Option::is_none")]
