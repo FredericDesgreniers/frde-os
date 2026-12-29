@@ -28,6 +28,40 @@ pub struct Plan {
     /// Where each slot is in the frame, and how large all of them are.
     pub slots: Vec<u32>,
     pub room: u32,
+    /// Where each block starts. Everything in it has two numbers after that.
+    pub start: Vec<u32>,
+    /// By value, and then by where they are.
+    pub pieces: Vec<Piece>,
+}
+/// A part of the program in which a value that is on the stack is in a register as well.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub v: V,
+    pub r: R,
+    pub from: u32,
+    pub to: u32,
+    /// It starts where the value is made. Otherwise it's read from the stack there.
+    pub made: bool,
+}
+impl Plan {
+    fn pieces(&self, v: V) -> &[Piece] {
+        let a = self.pieces.partition_point(|p| p.v < v);
+        &self.pieces[a..][..self.pieces[a..].partition_point(|p| p.v == v)]
+    }
+    /// Where it can be read at this place.
+    pub fn at(&self, v: V, at: u32) -> Loc {
+        let l = self.loc[v as usize];
+        if let (Loc::S(_), false) = (l, self.pieces.is_empty()) {
+            if let Some(p) = self.pieces(v).iter().find(|p| p.from <= at && at < p.to) {
+                return Loc::R(p.r);
+            }
+        }
+        l
+    }
+    /// The register in which it's made, next to its place on the stack.
+    pub fn made(&self, v: V) -> Option<R> {
+        self.pieces(v).iter().find(|p| p.made).map(|p| p.r)
+    }
 }
 
 /// What an instruction needs of the registers.
@@ -847,6 +881,8 @@ fn place(f: &mut Func) -> Plan {
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut loc = vec![Loc::No; n];
     let mut stack: Vec<Ranges> = vec![];
+    // When those are needed that are on the stack.
+    let mut away: Map<V, Ranges> = Map::default();
     let mut used = 0u32;
     let mut groups: Map<V, Vec<V>> = Map::default();
     for v in alone.keys() {
@@ -879,6 +915,7 @@ fn place(f: &mut Func) -> Plan {
                     parted[*u as usize] = true;
                 } else {
                     join(&mut mine, own);
+                    away.insert(*u, own.clone());
                 }
             }
         }
@@ -892,6 +929,9 @@ fn place(f: &mut Func) -> Plan {
                 Loc::R(r)
             }
             None => {
+                if !groups.contains_key(&v) {
+                    away.insert(v, mine.clone());
+                }
                 let s = match stack.iter().position(|s| !overlap(&mine, s)) {
                     Some(s) => s,
                     None => {
@@ -911,7 +951,140 @@ fn place(f: &mut Func) -> Plan {
         }
     }
     let (slots, room) = frame(f, &order, &start, &end);
-    Plan { order, loc, fold, spills: stack.len() as u32, used, slots, room }
+    let mut p = Plan { order, loc, fold, spills: stack.len() as u32, used, slots, room, start, pieces: vec![] };
+    if !away.is_empty() {
+        pieces(f, &mut p, &end, &depth, &away, &mut taken);
+    }
+    p
+}
+
+/// What is on the stack gets a register for as long as one is free and it's used more than once.
+fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Ranges>, taken: &mut [Ranges]) {
+    let n = p.order.len();
+    let mut index = vec![NONE; f.blocks.len()];
+    p.order.iter().enumerate().for_each(|(i, b)| index[*b as usize] = i as u32);
+    // The first and the last block that lead to each.
+    let mut before = vec![(NONE, 0u32); n];
+    for (i, b) in p.order.iter().enumerate() {
+        for t in f.blocks[*b as usize].end.targets() {
+            let x = &mut before[index[t.b as usize] as usize];
+            *x = (x.0.min(i as u32), x.1.max(i as u32));
+        }
+    }
+    struct Use {
+        at: u32,
+        to: u32,
+        cost: f32,
+        block: u32,
+        made: bool,
+    }
+    let mut uses: Map<V, Vec<Use>> = Map::default();
+    for (k, b) in p.order.iter().enumerate() {
+        let x = &f.blocks[*b as usize];
+        let cost = if x.cold { 0.001 } else { 8f32.powi(depth[*b as usize].min(6) as i32) };
+        let mut at = p.start[*b as usize] + 2;
+        for i in &x.all {
+            if !p.fold[*i as usize] {
+                let r = rule(f, &p.fold, *i);
+                reads(f, &p.fold, *i, &mut |v, n| if away.contains_key(&v) {
+                    uses.entry(v).or_default().push(Use { at, to: if r.late >> n & 1 == 1 { at + 2 } else { at + 1 }, cost, block: k as u32, made: false });
+                });
+                if away.contains_key(i) {
+                    let at = if r.after { at + 2 } else { at + 1 };
+                    uses.entry(*i).or_default().push(Use { at, to: at + 1, cost, block: k as u32, made: true });
+                }
+            }
+            at += 2;
+        }
+        let e = end[*b as usize];
+        end_reads(f, &p.fold, &x.end, &mut |v| if away.contains_key(&v) {
+            uses.entry(v).or_default().push(Use { at: e, to: e + 1, cost, block: k as u32, made: false });
+        });
+    }
+    let mut all: Vec<(f32, V)> = uses.iter().map(|(v, l)| (l.iter().map(|u| u.cost).sum(), *v)).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    // Up to where a register has to be kept if it's needed from one block to another one: around every loop on
+    // the way. Nothing may lead into the middle.
+    let whole = |a: u32, z: u32| -> Option<u32> {
+        let (mut k, mut last) = (a + 1, z);
+        while k <= last {
+            let (from, to) = before[k as usize];
+            if from < a {
+                return None;
+            }
+            last = last.max(if to >= k { to } else { 0 });
+            k += 1;
+        }
+        // Around a loop it's needed up to its very end.
+        let around = (a + 1..=last).map(|k| before[k as usize]).enumerate().filter(|(i, b)| b.1 >= a + 1 + *i as u32).map(|b| b.1.1).max();
+        Some(around.map_or(0, |b| end[p.order[b as usize] as usize] + 2))
+    };
+    let mut new: Vec<Piece> = vec![];
+    for (_, v) in all {
+        let (l, live) = (&uses[&v], &away[&v]);
+        let float = f.t(v).is_float();
+        let mut i = 0;
+        while i + 1 < l.len() {
+            let from = l[i].at;
+            // The register that is free for longest.
+            let (mut best, mut until) = (NONE as R, 0);
+            let range = if float { X..X + 14 } else { 0..16 };
+            for r in range.filter(|r| float || INTS.contains(r)) {
+                let t = &taken[r as usize];
+                let mut c = u32::MAX;
+                for (a, z) in &live[live.partition_point(|x| x.1 <= from)..] {
+                    let a = (*a).max(from);
+                    let k = t.partition_point(|x| x.1 <= a);
+                    if k < t.len() && t[k].0 < *z {
+                        c = t[k].0.max(a);
+                        break;
+                    }
+                }
+                // One that doesn't have to be saved for it is better.
+                let costs = p.used >> r & 1 == 0 && FREE >> r & 1 == 0;
+                if c > until || c == until && !costs {
+                    (best, until) = (r, c);
+                }
+            }
+            // The last use up to there that it can be kept for.
+            let mut j = l.partition_point(|u| u.to <= until);
+            let mut found = None;
+            for _ in 0..12 {
+                if j <= i + 1 {
+                    break;
+                }
+                j -= 1;
+                if let Some(to) = whole(l[i].block, l[j].block) {
+                    let to = to.max(l[j].to);
+                    if to <= until {
+                        found = Some(to);
+                        break;
+                    }
+                }
+            }
+            let Some(to) = found else {
+                i += 1;
+                continue;
+            };
+            let gain: f32 = l[i + 1..=j].iter().map(|u| u.cost).sum();
+            let costs = if p.used >> best & 1 == 0 && FREE >> best & 1 == 0 { 2.0 } else { 0.0 };
+            if gain <= costs {
+                i += 1;
+                continue;
+            }
+            let mine: Ranges = live.iter().filter(|x| x.1 > from && x.0 < to).map(|x| (x.0.max(from), x.1.min(to))).collect();
+            join(&mut taken[best as usize], &mine);
+            p.used |= 1 << best;
+            if l[i].made && j + 1 == l.len() && mine == *live {
+                p.loc[v as usize] = Loc::R(best);
+            } else {
+                new.push(Piece { v, r: best, from, to, made: l[i].made });
+            }
+            i = j + 1;
+        }
+    }
+    new.sort_by_key(|p| (p.v, p.from));
+    p.pieces = new;
 }
 
 /// Places the slots, where those that are never needed at the same time can share.

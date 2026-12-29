@@ -19,7 +19,9 @@ struct Emit<'a> {
     saved: Vec<R>,
     sites: Vec<(u8, Span)>,
     /// Checks that fail: where they start, which, and what is said about it.
-    stubs: Vec<(u32, u32, Option<(V, V)>)>,
+    stubs: Vec<(u32, u32, Option<(V, V)>, u32)>,
+    /// Which place this is, for `Plan::at`.
+    at: u32,
 }
 /// Where something comes from.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +37,8 @@ fn straighten(f: &mut Func, p: &mut Plan) {
     let mut to: Vec<Option<To>> = vec![None; f.blocks.len()];
     for b in &p.order {
         let x = &f.blocks[*b as usize];
-        if *b == 0 || !x.all.iter().all(|i| p.fold[*i as usize]) {
+        let own = p.start[*b as usize]..p.start[*b as usize] + 4 + x.all.len() as u32 * 2;
+        if *b == 0 || p.pieces.iter().any(|p| own.contains(&p.from)) || !x.all.iter().all(|i| p.fold[*i as usize]) {
             continue;
         }
         if let End::Goto(t) = &x.end {
@@ -95,7 +98,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     // Calls start with the stack at a multiple of 16, and this one came with 8 on top of it.
     let pushed = saved.len() as i32 * 8 + 8;
     frame = ((frame + pushed + 15) & !15) - pushed;
-    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![] };
+    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0 };
     e.a.labels = vec![0; f.blocks.len()];
     let thunk = if f.abi == Abi::Interrupt { e.interrupt(me) } else { None };
     for r in e.saved.clone() {
@@ -127,21 +130,28 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         (p.loc[*v as usize], from, f.t(*v))
     }).collect();
     e.moves(moves);
+    let mut fetch: Vec<Piece> = p.pieces.iter().filter(|p| !p.made).copied().collect();
+    fetch.sort_by_key(|p| p.from);
     for (n, b) in p.order.iter().enumerate() {
         e.a.label(*b);
         let next = p.order.get(n + 1).copied().unwrap_or(NONE);
         let x = &f.blocks[*b as usize];
         let mut done = false;
+        let start = p.start[*b as usize] + 2;
         for (k, i) in x.all.iter().enumerate() {
+            e.at = start + k as u32 * 2;
             if p.fold[*i as usize] {
                 continue;
             }
+            e.fetch(&fetch);
             e.step(*i, x.all.get(k + 1).copied());
             if let Op::Call(c) = f.op(*i) {
                 done = f.calls[c as usize].never;
             }
         }
+        e.at = start + x.all.len() as u32 * 2;
         if !done {
+            e.fetch(&fetch);
             e.end(&x.end, next, &floats, floats_at);
         } else {
             // Something has to be after the call, or it looks like it came from what is next.
@@ -168,7 +178,15 @@ impl Emit<'_> {
     // ---- Where things are ----
 
     fn loc(&self, v: V) -> Loc {
-        self.p.loc[v as usize]
+        self.p.at(v, self.at)
+    }
+    /// Where it goes when it's made.
+    fn goal(&self, v: V) -> Loc {
+        self.p.made(v).map_or(self.p.loc[v as usize], Loc::R)
+    }
+    /// All the places where it goes when it's made.
+    fn goals(&self, v: V, from: From, t: T) -> impl Iterator<Item = (Loc, From, T)> {
+        [Some(self.p.loc[v as usize]), self.p.made(v).map(Loc::R)].into_iter().flatten().map(move |l| (l, from, t))
     }
     fn spill(&self, s: u32) -> M {
         M::frame(self.spill_at + s as i32 * 8)
@@ -197,6 +215,14 @@ impl Emit<'_> {
             return M::at(r, off);
         }
         m.plus(off)
+    }
+    /// Reads what is in a register from here on.
+    fn fetch(&mut self, all: &[Piece]) {
+        for p in all[all.partition_point(|p| p.from < self.at)..].iter().take_while(|p| p.from == self.at) {
+            let Loc::S(s) = self.p.loc[p.v as usize] else { unreachable!() };
+            let m = self.spill(s);
+            if p.r >= X { self.a.sse_mem(0x10, self.wide(p.v), p.r, m) } else { self.a.load(8, p.r, m) }
+        }
     }
     /// Puts a value into this register.
     fn into(&mut self, r: R, v: V) {
@@ -252,14 +278,17 @@ impl Emit<'_> {
     }
     /// Where a result goes, and what to do once it's there.
     fn to(&self, v: V) -> R {
-        match self.loc(v) {
+        match self.goal(v) {
             Loc::R(r) => r,
             _ if self.t(v).is_float() => F1,
             _ => S1,
         }
     }
     fn done(&mut self, v: V, r: R) {
-        match self.loc(v) {
+        if let (Some(_), Loc::S(s)) = (self.p.made(v), self.p.loc[v as usize]) {
+            self.keep(s, r);
+        }
+        match self.goal(v) {
             Loc::R(q) if q >= X => self.a.movf(q, r),
             Loc::R(q) => {
                 if q != r {
@@ -441,11 +470,12 @@ impl Emit<'_> {
     fn guard(&mut self, c: u8, what: u8, at: Span, more: Option<(V, V)>) {
         let l = self.a.new_label();
         self.sites.push((what, at));
-        self.stubs.push((l, self.sites.len() as u32 - 1, more));
+        self.stubs.push((l, self.sites.len() as u32 - 1, more, self.at));
         self.a.jcc(c, l);
     }
     fn fails(&mut self) {
-        for (l, site, more) in std::mem::take(&mut self.stubs) {
+        for (l, site, more, at) in std::mem::take(&mut self.stubs) {
+            self.at = at;
             self.a.label(l);
             if let Some((x, y)) = more {
                 let mut up = 0;
@@ -801,10 +831,16 @@ impl Emit<'_> {
             Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor => {
                 // Somewhere else than where it was: the processor can add without changing what went in.
                 if b == Bin::Add && size >= 4 {
-                    if let (Loc::R(d), Loc::R(p)) = (self.loc(v), self.loc(x)) {
+                    if let (Loc::R(d), Loc::R(p)) = (self.goal(v), self.loc(x)) {
                         match (self.small(y), self.loc(y)) {
-                            (Some(n), _) if d != p => return self.a.rm(0, size == 8, &[0x8d], d, M::at(p, n), false, 0),
-                            (None, Loc::R(q)) if d != p && d != q => return self.a.rm(0, size == 8, &[0x8d], d, M { base: Base::R(p), index: Some((q, 0)), off: 0 }, false, 0),
+                            (Some(n), _) if d != p => {
+                                self.a.rm(0, size == 8, &[0x8d], d, M::at(p, n), false, 0);
+                                return self.done(v, d);
+                            }
+                            (None, Loc::R(q)) if d != p && d != q => {
+                                self.a.rm(0, size == 8, &[0x8d], d, M { base: Base::R(p), index: Some((q, 0)), off: 0 }, false, 0);
+                                return self.done(v, d);
+                            }
                             _ => {}
                         }
                     }
@@ -1318,9 +1354,9 @@ impl Emit<'_> {
         }
         if c.rets.0 != T::No {
             let r = rets(c.rets);
-            let mut back = vec![(self.loc(v), From::R(r[0]), c.rets.0)];
+            let mut back: Vec<(Loc, From, T)> = self.goals(v, From::R(r[0]), c.rets.0).collect();
             if let Some(n) = next.filter(|n| self.f.op(*n) == Op::Second(v)) {
-                back.push((self.loc(n), From::R(r[1]), c.rets.1));
+                back.extend(self.goals(n, From::R(r[1]), c.rets.1));
             }
             self.moves(back);
         }
@@ -1470,7 +1506,7 @@ impl Emit<'_> {
                 self.a.b(0x0b);
             }
             End::Goto(t) => {
-                let moves = self.f.blocks[t.b as usize].params.iter().zip(&t.args).map(|(p, a)| (self.loc(*p), From::V(*a), self.t(*p))).collect();
+                let moves = self.f.blocks[t.b as usize].params.iter().zip(&t.args).map(|(p, a)| (self.p.loc[*p as usize], From::V(*a), self.t(*p))).collect();
                 self.moves(moves);
                 if t.b != next {
                     self.a.jmp(t.b);

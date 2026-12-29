@@ -23,7 +23,18 @@ fn put(s: &mut State, at: Option<u32>, v: V) {
     }
 }
 pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
-    let holds = |s: &State, v: V| key(p.loc[v as usize]).is_some_and(|k| s.get(&k).is_some_and(|l| l.contains(&v)));
+    let holds = |s: &State, v: V, at: u32| key(p.at(v, at)).is_some_and(|k| s.get(&k).is_some_and(|l| l.contains(&v)));
+    // What is in a register from here on, next to where it is on the stack.
+    let fetch = |s: &mut State, at: u32| -> Result<(), String> {
+        for q in p.pieces.iter().filter(|q| q.from == at && !q.made) {
+            let home = s.get(&key(p.loc[q.v as usize]).unwrap()).cloned().unwrap_or_default();
+            if !home.contains(&q.v) {
+                return Err(format!("v{} isn't on the stack at {at}", q.v));
+            }
+            s.insert(q.r as u32, home);
+        }
+        Ok(())
+    };
     let mut into: Vec<Option<State>> = vec![None; f.blocks.len()];
     let mut start = State::default();
     for v in &f.blocks[0].params {
@@ -38,15 +49,17 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
     while let Some(b) = todo.pop() {
         let mut s = into[b as usize].clone().unwrap();
         let x = &f.blocks[b as usize];
-        for i in x.all.iter().copied().filter(|i| !p.fold[*i as usize]) {
+        for (k, i) in x.all.iter().copied().enumerate().filter(|i| !p.fold[i.1 as usize]) {
+            let at = p.start[b as usize] + 2 + k as u32 * 2;
+            fetch(&mut s, at)?;
             let rule = rule(f, &p.fold, i);
             let mut wrong = None;
             reads(f, &p.fold, i, &mut |v, n| {
-                if !holds(&s, v) {
+                if !holds(&s, v, at) {
                     wrong = Some(format!("v{i} in block {b} reads v{v}, which isn't in {:?}", p.loc[v as usize]));
                 }
-                if let Loc::R(r) = p.loc[v as usize] {
-                    if rule.late >> n.min(31) & 1 == 1 && !rule.after && p.loc[i as usize] == Loc::R(r) {
+                if let Loc::R(r) = p.at(v, at) {
+                    if rule.late >> n.min(31) & 1 == 1 && !rule.after && (p.loc[i as usize] == Loc::R(r) || p.made(i) == Some(r)) {
                         wrong = Some(format!("v{i} in block {b} is written over v{v} before that is read"));
                     }
                     if rule.late >> n.min(31) & 1 == 1 && rule.takes >> r & 1 == 1 {
@@ -60,11 +73,16 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
             (0..32).filter(|r| rule.takes >> r & 1 == 1).for_each(|r| drop(s.remove(&r)));
             if f.t(i) != crate::layout::T::No {
                 put(&mut s, key(p.loc[i as usize]), i);
+                if let Some(r) = p.made(i) {
+                    s.insert(r as u32, vec![i]);
+                }
             }
         }
+        let at = p.start[b as usize] + 2 + x.all.len() as u32 * 2;
+        fetch(&mut s, at)?;
         let mut wrong = None;
         end_reads(f, &p.fold, &x.end, &mut |v| {
-            if !holds(&s, v) {
+            if !holds(&s, v, at) {
                 wrong = Some(format!("the end of block {b} reads v{v}, which isn't in {:?}", p.loc[v as usize]));
             }
         });
@@ -74,7 +92,7 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
         for t in x.end.targets() {
             // All of them move at the same time.
             let params = &f.blocks[t.b as usize].params;
-            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.loc[*a as usize]).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).floats()).cloned().unwrap_or_default()).collect();
+            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.at(*a, at)).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).floats()).cloned().unwrap_or_default()).collect();
             let mut n = s.clone();
             n.values_mut().for_each(|l| l.retain(|x| !params.contains(x)));
             for ((q, _), mut same) in params.iter().zip(&t.args).zip(from) {
