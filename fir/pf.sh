@@ -1,8 +1,8 @@
 #!/bin/sh
 # Where one piece of work of os.sh spends its time: pf.sh name [r], with r for the one by rustc.
 cd "$(dirname "$0")"; o=/tmp/fir-run
-if [ "$2" = r ]; then taskset -c 2 sudo perf record -q -F 5000 -o /tmp/f1/perf target/speed/release/os "$1" > /dev/null 2>&1; sudo perf report -i /tmp/f1/perf --stdio --no-children 2>/dev/null | grep "%.*os  " | head -${N:-25} | cut -c1-130; exit; fi
-taskset -c 2 sudo perf record -q -F 5000 -o /tmp/f1/perf $o/os.f "$1" > /dev/null 2>&1; sudo perf script -i /tmp/f1/perf -F ip 2>/dev/null > /tmp/f1/ips
+if [ "$2" = r ]; then sudo nice -n -20 taskset -c 2 perf record -q -F 5000 -o /tmp/f1/perf target/speed/release/os "$1" > /dev/null 2>&1; sudo perf report -i /tmp/f1/perf --stdio --no-children 2>/dev/null | grep "%.*os  " | head -${N:-25} | cut -c1-130; exit; fi
+sudo nice -n -20 taskset -c 2 perf record -q -F 5000 -o /tmp/f1/perf $o/os.f "$1" > /dev/null 2>&1; sudo perf script -i /tmp/f1/perf -F ip 2>/dev/null > /tmp/f1/ips
 python3 - <<'P'
 import bisect,collections,os
 m=[]

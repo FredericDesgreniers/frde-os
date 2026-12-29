@@ -891,53 +891,60 @@ impl Build {
         }
     }
     /// What doesn't fit becomes the nearest that does, and what isn't a number becomes zero.
-    fn float_to_int(&mut self, x: V, i: Int) -> V {
+    fn float_to_int(&mut self, was: V, i: Int) -> V {
+        let x = was;
         let t = self.f.t(x);
         let to = T::int(i.size() as u64);
         let float = |b: &mut Build, v: f64| {
             let n = if t == T::F64 { v.to_bits() as i64 } else { (v as f32).to_bits() as i32 as i64 };
             b.int(t, n)
         };
-        if i == Int::U64 || i == Int::Usize {
-            // Below 2^63 it's as with a sign. Above, less 2^63.
-            let half = float(self, 9223372036854775808.0);
-            let end = float(self, 18446744073709551616.0);
-            let zero = float(self, 0.0);
-            let low = self.conv(Conv::ToI, x, T::I64);
-            let less = self.bin(Bin::Sub, x, half);
-            let high = self.conv(Conv::ToI, less, T::I64);
-            let top = self.word(1 << 63);
-            let high = self.bin(Bin::Xor, high, top);
-            let small = self.cmp(Cc::LtS, x, half);
-            let v = self.select(small, low, high);
-            let all = self.word(!0);
-            let fits = self.cmp(Cc::GeS, x, end);
-            let v = self.select(fits, all, v);
-            let some = self.cmp(Cc::GtS, x, zero);
-            let none = self.word(0);
-            return self.select(some, v, none);
-        }
-        let v = self.conv(Conv::ToI, x, T::I64);
         let bits = i.size() * 8;
-        let (lo, hi) = if i.signed() { (i64::MIN >> (64 - bits), i64::MAX >> (64 - bits)) } else { (0, ((1u64 << bits) - 1) as i64) };
-        let v = if bits == 64 {
-            let end = float(self, 9223372036854775808.0);
-            let over = self.cmp(Cc::GeS, x, end);
-            let most = self.word(hi as u64);
-            self.select(over, most, v)
-        } else {
-            // Too large for 64 bits looks like the smallest number, so look at the fraction for that.
-            let (l, h) = (self.word(lo as u64), self.word(hi as u64));
-            let c = self.cmp(Cc::LtS, v, l);
-            let v = self.select(c, l, v);
-            let c = self.cmp(Cc::GtS, v, h);
-            let v = self.select(c, h, v);
-            let end = float(self, hi as f64);
-            let over = self.cmp(Cc::GeS, x, end);
-            self.select(over, h, v)
+        let least = float(self, if i.signed() { -((1u64 << (bits - 1)) as f64) } else { 0.0 });
+        // Without a sign, what isn't a number becomes zero here too.
+        let x = if i.signed() && bits > 16 { x } else { self.put(Op::Bin(Bin::Max, x, least), t) };
+        let v = match bits {
+            8 | 16 => {
+                let most = float(self, ((1u64 << (bits - i.signed() as u32)) - 1) as f64);
+                let v = self.put(Op::Bin(Bin::Min, x, most), t);
+                self.conv(Conv::ToI, v, T::I32)
+            }
+            32 if !i.signed() => {
+                // Too large for 64 bits looks like 2^63.
+                let v = self.conv(Conv::ToI, x, T::I64);
+                let most = self.word(u32::MAX as u64);
+                let over = self.cmp(Cc::GtU, v, most);
+                self.select(over, most, v)
+            }
+            _ if !i.signed() => {
+                // Below 2^63 it's as with a sign. Above, less 2^63.
+                let half = float(self, 9223372036854775808.0);
+                let end = float(self, 18446744073709551616.0);
+                let low = self.conv(Conv::ToI, x, T::I64);
+                let less = self.bin(Bin::Sub, x, half);
+                let high = self.conv(Conv::ToI, less, T::I64);
+                let top = self.word(1 << 63);
+                let high = self.bin(Bin::Xor, high, top);
+                let small = self.cmp(Cc::LtS, x, half);
+                let v = self.select(small, low, high);
+                let all = self.word(!0);
+                let fits = self.cmp(Cc::GeS, x, end);
+                self.select(fits, all, v)
+            }
+            // What doesn't fit looks like the smallest number.
+            _ => {
+                let v = self.conv(Conv::ToI, x, to);
+                let end = float(self, (1u64 << (bits - 1)) as f64);
+                let over = self.cmp(Cc::GeS, x, end);
+                let most = self.f.int(to, i64::MAX >> (64 - bits));
+                self.select(over, most, v)
+            }
         };
-        let real = self.cmp(Cc::Eq, x, x);
-        let zero = self.word(0);
+        if !i.signed() {
+            return self.resize(v, false, to);
+        }
+        let real = self.cmp(Cc::Eq, was, was);
+        let zero = self.f.int(self.f.t(v), 0);
         let v = self.select(real, v, zero);
         self.resize(v, false, to)
     }

@@ -512,6 +512,13 @@ fn round(f: &mut Func) -> bool {
                 if same_way(x, y) {
                     end = End::Goto(x.clone());
                     more = true;
+                } else if let Some((k, op, t)) = least(f, *c, x, y) {
+                    let v = f.add(op, t);
+                    out.push(v);
+                    let mut to = x.clone();
+                    to.args[k] = v;
+                    end = End::Goto(to);
+                    more = true;
                 } else if x.args.iter().zip(&y.args).filter(|(a, b)| a != b).count() <= 2 && !x.args.iter().any(|v| f.t(*v).is_float()) {
                     // Both ways end at the same place, so only the values differ.
                     let mut args = vec![];
@@ -548,6 +555,47 @@ fn round(f: &mut Func) -> bool {
         f.blocks[b].end = end;
     }
     ways(f) | more
+}
+/// The smaller or the larger one of two fractions.
+fn least(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
+    let mut differ = (0..x.args.len()).filter(|k| x.args[*k] != y.args[*k]);
+    let (Some(k), None) = (differ.next(), differ.next()) else { return None };
+    let (Op::Cmp(cc @ (Cc::LtS | Cc::GtS), p, q), a, b) = (f.op(c), x.args[k], y.args[k]) else { return None };
+    let less = (cc == Cc::LtS) == ((a, b) == (p, q));
+    (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::Min } else { Bin::Max }, a, b), f.t(p)))
+}
+/// Bits of a fraction that are looked at as a whole number, and then as a fraction again, stay where they are.
+pub fn masks(f: &mut Func) {
+    fn make(f: &mut Func, x: V, t: T, deep: u32, new: &mut Vec<V>) -> Option<(V, bool)> {
+        match f.op(x) {
+            Op::Int(n) => Some((f.int(t, n), false)),
+            Op::Conv(Conv::Bits, y) if f.t(y) == t => Some((y, true)),
+            Op::Bin(b @ (Bin::And | Bin::Or | Bin::Xor), p, q) if deep > 0 => {
+                let (p, m) = make(f, p, t, deep - 1, new)?;
+                let (q, n) = make(f, q, t, deep - 1, new)?;
+                let v = f.add(Op::Bin(b, p, q), t);
+                new.push(v);
+                Some((v, m | n))
+            }
+            _ => None,
+        }
+    }
+    for b in f.order() {
+        let mut k = 0;
+        while let Some(i) = f.blocks[b as usize].all.get(k).copied() {
+            if let (Op::Conv(Conv::Bits, x), true) = (f.op(i), f.t(i).is_float()) {
+                let mut new = vec![];
+                if let (Op::Bin(..), Some((v, true))) = (f.op(x), make(f, x, f.t(i), 3, &mut new)) {
+                    f.all[i as usize].op = f.op(v);
+                    new.pop();
+                    let n = new.len();
+                    f.blocks[b as usize].all.splice(k..k, new);
+                    k += n;
+                }
+            }
+            k += 1;
+        }
+    }
 }
 fn same_way(a: &To, b: &To) -> bool {
     a.b == b.b && a.args == b.args
@@ -903,6 +951,9 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         sweep(&mut f);
         trace("after proofs", &f);
     }
+    masks(&mut f);
+    round(&mut f);
+    sweep(&mut f);
     for _ in 0..3 {
         if !crate::loops::choose(&mut f) {
             break;

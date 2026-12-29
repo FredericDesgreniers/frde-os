@@ -11,6 +11,8 @@ pub const NONE: V = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bin {
     Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrS, ShrU, Rol, HighU, HighS,
+    /// Of fractions: the first if it's the smaller or the larger one, and in all other cases the second.
+    Min, Max,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Un {

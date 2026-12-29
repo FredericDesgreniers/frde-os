@@ -2,6 +2,12 @@
 use crate::{ir::*, layout::T};
 
 pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
+    match b {
+        Bin::And if t.is_float() => return Some(x & y),
+        Bin::Or if t.is_float() => return Some(x | y),
+        Bin::Xor if t.is_float() => return Some(x ^ y),
+        _ => {}
+    }
     if t == T::F64 {
         let (x, y) = (f64::from_bits(x as u64), f64::from_bits(y as u64));
         return Some(match b {
@@ -9,6 +15,8 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
             Bin::Sub => x - y,
             Bin::Mul => x * y,
             Bin::DivS => x / y,
+            Bin::Min => if x < y { x } else { y },
+            Bin::Max => if x > y { x } else { y },
             _ => return None,
         }.to_bits() as i64);
     }
@@ -19,6 +27,8 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
             Bin::Sub => x - y,
             Bin::Mul => x * y,
             Bin::DivS => x / y,
+            Bin::Min => if x < y { x } else { y },
+            Bin::Max => if x > y { x } else { y },
             _ => return None,
         }.to_bits() as i32 as i64);
     }
@@ -42,6 +52,7 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
         Bin::Rol => if by == 0 { x } else { (ux << by | ux >> (bits as u32 - by)) as i64 },
         Bin::HighU => (ux as u128 * uy as u128 >> bits) as i64,
         Bin::HighS => (sx as i128 * sy as i128 >> bits) as i64,
+        Bin::Min | Bin::Max => return None,
     }, t))
 }
 /// The result, if it fits.

@@ -23,8 +23,8 @@ macro_rules! floats {
             #[inline] pub const fn abs(self) -> $t { $t::from_bits(self.to_bits() & !(1 << ($mant + $exp))) }
             #[inline] pub const fn signum(self) -> $t { if self.is_nan() { self } else if self.is_sign_negative() { -1.0 } else { 1.0 } }
             #[inline] pub const fn copysign(self, o: $t) -> $t { let s = 1 << ($mant + $exp); $t::from_bits(self.to_bits() & !s | o.to_bits() & s) }
-            #[inline] pub const fn max(self, o: $t) -> $t { if self > o || o.is_nan() { self } else { o } }
-            #[inline] pub const fn min(self, o: $t) -> $t { if self < o || o.is_nan() { self } else { o } }
+            #[inline] pub const fn max(self, o: $t) -> $t { let m = if self > o { self } else { o }; if o.is_nan() { self } else { m } }
+            #[inline] pub const fn min(self, o: $t) -> $t { let m = if self < o { self } else { o }; if o.is_nan() { self } else { m } }
             #[inline] pub const fn clamp(self, a: $t, b: $t) -> $t { assert!(a <= b); let mut v = self; if v < a { v = a; } if v > b { v = b; } v }
             #[inline] pub const fn recip(self) -> $t { 1.0 / self }
             #[inline] pub const fn to_degrees(self) -> $t { self * (180.0 / 3.14159265358979323846264338327950288) }

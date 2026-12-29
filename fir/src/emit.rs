@@ -233,8 +233,8 @@ impl Emit<'_> {
                 if n == 0 {
                     self.a.zerof(r);
                 } else {
-                    let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
-                    self.a.sse_mem(0x10, size, r, M { base: Base::G(g), index: None, off: 0 });
+                    let m = self.pool(n, size);
+                    self.a.sse_mem(0x10, size, r, m);
                 }
             }
             Op::Int(n) => {
@@ -307,9 +307,18 @@ impl Emit<'_> {
     fn away(&mut self, v: V, s: R) -> Option<M> {
         match self.loc(v) {
             Loc::S(n) => Some(self.spill(n)),
-            Loc::No => direct(self.f, &self.p.fold, v).map(|(p, o)| self.mem(p, o, s)),
+            Loc::No => match self.f.op(v) {
+                Op::Int(0) => None,
+                Op::Int(n) if self.t(v).is_float() => Some(self.pool(n, self.wide(v))),
+                _ => direct(self.f, &self.p.fold, v).map(|(p, o)| self.mem(p, o, s)),
+            },
             _ => None,
         }
+    }
+    /// A number that is kept with the program.
+    fn pool(&mut self, n: i64, size: u64) -> M {
+        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
+        M { base: Base::G(g), index: None, off: 0 }
     }
     /// An address, where `s` can be used to work it out.
     fn mem(&mut self, v: V, off: i32, s: R) -> M {
@@ -652,6 +661,9 @@ impl Emit<'_> {
                     Bin::Add => 0x58,
                     Bin::Sub => 0x5c,
                     Bin::Mul => 0x59,
+                    Bin::Min => 0x5d,
+                    Bin::Max => 0x5f,
+                    Bin::And | Bin::Or | Bin::Xor => return self.mask(v, b, x, y),
                     _ => 0x5e,
                 };
                 let (d, y, moved) = self.first(v, x, y, matches!(b, Bin::Add | Bin::Mul));
@@ -898,6 +910,7 @@ impl Emit<'_> {
                 }
                 self.done(v, d);
             }
+            Bin::Min | Bin::Max => unreachable!("only for fractions"),
             Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol => {
                 let k = match b {
                     Bin::Rol => 0,
@@ -1014,6 +1027,25 @@ impl Emit<'_> {
         }
         (S1, NE)
     }
+    /// Bits of fractions, all 16 bytes at once.
+    fn mask(&mut self, v: V, b: Bin, x: V, y: V) {
+        let op = [0x0f, match b { Bin::And => 0x54, Bin::Or => 0x56, _ => 0x57 }];
+        let (d, y, moved) = self.first(v, x, y, true);
+        debug_assert!(!moved);
+        if let Some(n) = self.int(y) {
+            let m = self.sixteen(n, self.wide(y));
+            self.a.rm(0, false, &op, d - X, m, false, 0);
+        } else {
+            let q = self.reg(y, F2);
+            self.a.rr(0, false, &op, d - X, q - X, false);
+        }
+        self.done(v, d)
+    }
+    /// The same number over and over, in 16 bytes.
+    fn sixteen(&mut self, n: i64, size: u64) -> M {
+        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
+        M { base: Base::G(g), index: None, off: 0 }
+    }
     fn un(&mut self, v: V, u: Un, x: V) {
         let t = self.t(v);
         let size = t.size();
@@ -1022,13 +1054,9 @@ impl Emit<'_> {
             let d = self.to(v);
             match u {
                 Un::Neg => {
-                    let from = self.reg(x, F2);
-                    self.a.movf(F2, from);
-                    self.a.set(S2, if size == 8 { i64::MIN } else { 1 << 31 });
-                    self.a.bits(size, F1, S2);
-                    // Turns only the sign around.
-                    self.a.rr(0, false, &[0x0f, 0x57], F1 - X, F2 - X, false);
-                    return self.done(v, F1);
+                    self.into(d, x);
+                    let m = self.sixteen(if size == 8 { i64::MIN } else { 1 << 31 }, size);
+                    self.a.rm(0, false, &[0x0f, 0x57], d - X, m, false, 0);
                 }
                 Un::Sqrt => {
                     let q = self.reg(x, F2);
