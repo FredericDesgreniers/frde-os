@@ -1,6 +1,19 @@
 //! A body as steps between blocks, still generic. `build` makes it, `own` checks who owns and
 //! borrows what in it, and `lower` turns it into values for one set of types.
-use crate::{ast::BinOp, infer::Fns, ty::*, util::*};
+use crate::ty::*;
+use frde_base::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BinOp {
+    Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge,
+}
+/// How something can be called: while others look at it, while nobody does, or once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Fns {
+    Ref,
+    Mut,
+    Once,
+}
 
 pub type Blk = u32;
 pub type Loc = u32;
@@ -173,5 +186,27 @@ impl std::fmt::Display for Body {
             writeln!(f, "  {:?}", b.end)?;
         }
         Ok(())
+    }
+}
+
+/// The values that a step uses.
+pub fn uses(s: &Step, f: &mut dyn FnMut(&Val)) {
+    match s {
+        Step::Set(_, r) => match r {
+            Rv::Use(v) | Rv::Neg(v, _) | Rv::Not(v, _) | Rv::Cast(v, ..) | Rv::Unsize(v, ..) | Rv::Repeat(v, _) => f(v),
+            Rv::Bin(_, a, b, ..) => {
+                f(a);
+                f(b);
+            }
+            Rv::Agg(_, _, l) => l.iter().for_each(f),
+            Rv::Ref(..) | Rv::Raw(..) | Rv::FnPtr(..) | Rv::Len(_) | Rv::Discr(_) => {}
+        },
+        Step::Call(_, c, l) => {
+            if let Callee::Ptr(v, _) = c {
+                f(v);
+            }
+            l.iter().for_each(f);
+        }
+        Step::Drop(_) | Step::Free(_) | Step::Dead(_) | Step::Bound(..) => {}
     }
 }

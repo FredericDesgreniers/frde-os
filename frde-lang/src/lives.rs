@@ -15,17 +15,15 @@ use std::cell::RefCell;
 
 pub const ANY: u32 = 1 << 30;
 pub fn fixed() -> Ty {
-    mk(Kind::Life(0))
+    mk(if new() { Kind::At(Life::Forever) } else { Kind::Life(0) })
+}
+/// Whether the new check looks at lifetimes, or the old one.
+pub fn new() -> bool {
+    static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEW.get_or_init(|| std::env::var("FRDE_LIVES").is_ok_and(|v| v == "new"))
 }
 
-/// What is generic, with its lifetimes and what is said of them.
-pub struct Bounds {
-    /// How many types and lifetimes it's generic over.
-    pub types: usize,
-    pub lives: Vec<Sym>,
-    pub preds: Vec<Pred>,
-    pub outlives: Vec<(Ty, Ty)>,
-}
+pub use frde_lives::Bounds;
 fn bounds(types: usize, l: Lives, preds: Vec<Pred>) -> Bounds {
     Bounds { types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner() }
 }
@@ -177,7 +175,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
 }
 /// Nothing is learned from two lifetimes where one can be any.
 fn fixed_or(t: Ty, l: Ty) -> Ty {
-    let any = |t: Ty| matches!(*t, Kind::Life(n) if n >= ANY);
+    let any = |t: Ty| t.has(FOR) || matches!(*t, Kind::Life(n) if n >= ANY);
     if any(t) || any(l) || t == fixed() { l } else { fixed() }
 }
 fn adt_said(a: u32) -> Bounds {

@@ -15,7 +15,14 @@ attacks = ["frde-lang/r.sh"]
 uses = ["frde-base", "frde-ir"]
 attacks = ["frde-lang/r.sh"]
 
+[frde-form]
+uses = ["frde-base", "frde-ir"]
+
+[frde-lives]
+uses = ["frde-base", "frde-form"]
+attacks = ["frde-lang/r.sh"]
+
 # All that isn't a layer of its own yet. Its attacks are programs that are wrong.
 [frde-lang]
-uses = ["frde-base", "frde-ir", "frde-fast", "frde-fast/doubt", "frde-fast/sound"]
+uses = ["frde-base", "frde-ir", "frde-fast", "frde-form", "frde-lives", "frde-fast/doubt", "frde-fast/sound"]
 attacks = ["frde-lang/w.sh", "frde-lang/p.sh"]

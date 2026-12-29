@@ -1,4 +1,5 @@
 //! What the source says, before anyone asks what it means. Everything lives as long as the compiler.
+pub use crate::mir::BinOp;
 use crate::{lex::Token, util::*};
 
 pub type L<T> = &'static T;
@@ -318,10 +319,6 @@ pub enum Stmt {
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BinOp {
-    Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lit {

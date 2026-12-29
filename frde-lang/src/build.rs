@@ -559,7 +559,7 @@ pub fn is_plain(t: Ty) -> bool {
 /// Whether something has to happen when a value of this type goes away, as far as can be said here.
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::Life(_) | Kind::In(..) => false,
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::Life(_) | Kind::At(_) | Kind::In(..) => false,
         Kind::Dyn(_) => true,
         Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
         Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),

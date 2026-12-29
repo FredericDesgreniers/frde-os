@@ -75,26 +75,6 @@ pub fn settle_drops(b: &mut Body, cx: &mut Infer) {
     }
     o.elaborate(&entry);
 }
-pub fn uses(s: &Step, f: &mut dyn FnMut(&Val)) {
-    match s {
-        Step::Set(_, r) => match r {
-            Rv::Use(v) | Rv::Neg(v, _) | Rv::Not(v, _) | Rv::Cast(v, ..) | Rv::Unsize(v, ..) | Rv::Repeat(v, _) => f(v),
-            Rv::Bin(_, a, b, ..) => {
-                f(a);
-                f(b);
-            }
-            Rv::Agg(_, _, l) => l.iter().for_each(f),
-            _ => {}
-        },
-        Step::Call(_, c, l) => {
-            if let Callee::Ptr(v, _) = c {
-                f(v);
-            }
-            l.iter().for_each(f);
-        }
-        _ => {}
-    }
-}
 
 impl Own<'_> {
     fn ty(&self, p: Place) -> Ty {

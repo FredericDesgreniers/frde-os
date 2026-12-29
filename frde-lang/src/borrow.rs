@@ -3,7 +3,7 @@
 //! For each body this works out where what is borrowed can end up (`flow`), and from that until
 //! when each borrow is needed. Whatever happens to the borrowed place before then has to go
 //! together with it. It accepts what Rust accepts.
-use crate::{defs::*, flow::*, infer::*, lives, mir::*, own::uses, ty::*, util::*};
+use crate::{defs::*, flow::*, infer::*, lives, mir::*, ty::*, util::*};
 
 /// How much of a place something needs.
 #[derive(Clone, Copy, PartialEq, Debug)]

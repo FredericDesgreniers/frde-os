@@ -4,7 +4,7 @@
 //! what has the second, so that the first has to last at least as long. Lifetimes that a function
 //! is generic over are `own`: nothing may flow between them unless it says so.
 use crate::{
-    defs::{a_box, adt, impl_, owner_of_type_in, t_clone, t_copy, t_fn, t_fn_mut, t_fn_once, trait_, Pred},
+    defs::{a_box, adt, impl_, owner_of_type_in, t_clone, t_copy, t_fn, t_fn_mut, t_fn_once, trait_},
     infer::*,
     lives::*,
     ty::*,

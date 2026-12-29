@@ -27,7 +27,6 @@ mod link;
 mod lives;
 mod lower;
 mod mac;
-mod mir;
 mod mono;
 mod own;
 mod own_fns;
@@ -37,11 +36,10 @@ mod placed;
 mod regs;
 mod run;
 mod tree;
-mod ty;
 mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_ir as ir};
+use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -249,6 +247,7 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let _ = ir::NAMES.set(globals::name);
+    let _ = ty::NAMES.set(defs::called);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);
