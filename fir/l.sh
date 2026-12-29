@@ -10,7 +10,7 @@ lib() {
 }
 a="fos_json_derive=std/json_derive.fir"
 want=$1; shift
-for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app harness net:rustls,getrandom effects link t3 shell kernel; do
+for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness net:rustls,getrandom effects link t3 shell kernel; do
   d=${l#*:}; n=${l%%:*}
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
