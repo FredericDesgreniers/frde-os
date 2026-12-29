@@ -2112,6 +2112,10 @@ fn what_works_is_quiet() {
     assert!(d.shows().contains("sleep 100"), "{}", d.shows());
     let all = blue(&d);
     assert!(all.len() == 2 && all[0].starts_with("Working (") && all[1].starts_with("Working, "), "{all:?}");
+    // One that is listed elsewhere says it itself.
+    d.tell(json!({"do": "app.set", "name": "Threads", "values": {"state.threads.b7f00000-0000-4000-8000-000000000001.snoozed": NOW + 1_000_000_000}}));
+    d.press("Settled and snoozed", json!({}));
+    assert!(blue(&d).iter().any(|t| t.starts_with("Working, ") && t.ends_with("shop")), "{:?}", blue(&d));
 }
 
 /// A list says how many threads it leaves out, and the one beside a thread leads to the one with more.

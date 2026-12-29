@@ -492,6 +492,8 @@ const mark = {
   plan: ["list", "blue"], idle: ["circle-check", "muted"]
 };
 function minutes(since) { return ago(since) === "now" ? "" : `, ${ago(since)}` }
+// Whether it's listed under the heading for those that work.
+function isTold(t) { return t.state === "works" && !t.settled && !asleep(t) }
 // With `told`, a heading above it already says that it works.
 function under(t, told) {
   if (t.state === "works" && told) return t.since && minutes(t.since) ? `For ${ago(t.since)}` : "Just started";
@@ -509,7 +511,7 @@ function lookIn(id, by) {
   if (words) { state.on.from = "found"; state.on.words = words.toLowerCase(); state.on.found = words; state.on.by = by }
 }
 function threadRow(t, named) {
-  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), told = !t.settled && page === "list", says = under(t, told);
+  const [look, color] = mark[t.state] || mark.idle, p = named && project(t.project), told = page === "list" && isTold(t), says = under(t, told);
   const asks = t.state === "asks", about = [p && p.title, t.branch, t.with].filter(x => x).join(", ");
   return withMenu(t, row([
     t.state === "works" ? calm(18) : icon(asks && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 18),
@@ -599,12 +601,12 @@ function sorted() {
 }
 // The list beside a thread, where there is room for it.
 function sideRow(t) {
-  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), says = under(t, true);
+  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), told = isTold(t), says = under(t, told);
   return withMenu(t, row([
     t.state === "works" ? calm(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
     col([
       text(t.title || "Untitled", {size: 13, bold: here || !!t.unread || t.state === "asks", lines: 1}),
-      text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
+      text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.state === "works" && !told ? "blue" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
     ], {gap: 0, width: "fill"})
   ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
 }
