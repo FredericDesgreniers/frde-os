@@ -5,6 +5,8 @@ use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    thread,
 };
 
 /// The exact content of these files, as one name.
@@ -43,30 +45,112 @@ impl Passed {
     }
 }
 
-/// Wait until no other checkout on this computer does the same. It's over when
-/// the result is dropped, or this program ends in any way.
-#[must_use]
-pub fn turn(what: &str) -> File {
-    let shared = git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo");
-    turn_at(&Path::new(&shared).join(format!("frde-os-{what}.lock")), what)
+/// The right to use the whole computer for something. It's over when this is dropped,
+/// or this program ends in any way.
+pub struct Turn {
+    file: File,
+    /// Locked by a landing while it waits, so that whoever has the turn can see that.
+    first: File,
+    what: String,
+    landing: bool,
 }
 
-fn turn_at(path: &Path, what: &str) -> File {
-    let file = File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            println!("waiting for another checkout to finish: {what}");
-            file.lock().unwrap();
+/// Wait until no other checkout on this computer does the same. A landing goes before
+/// what doesn't land, because everything else that lands waits for it.
+#[must_use]
+pub fn turn(what: &str, landing: bool) -> Turn {
+    let shared = git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo");
+    turn_at(&Path::new(&shared).join(format!("frde-os-{what}.lock")), what, landing)
+}
+
+fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
+    let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let turn = Turn { file: open(path), first: open(&path.with_extension("first.lock")), what: what.into(), landing };
+    turn.take();
+    turn
+}
+
+impl Turn {
+    fn take(&self) {
+        if !self.wanted() && free(self.file.try_lock()) {
+            return;
         }
-        Err(TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
+        println!("waiting for another checkout to finish: {}", self.what);
+        if self.landing {
+            self.first.lock().unwrap();
+            self.file.lock().unwrap();
+            self.first.unlock().unwrap();
+            return;
+        }
+        loop {
+            // Until no landing waits.
+            self.first.lock_shared().unwrap();
+            self.first.unlock().unwrap();
+            self.file.lock().unwrap();
+            if !self.wanted() {
+                return;
+            }
+            self.file.unlock().unwrap();
+        }
     }
-    file
+
+    /// Whether a landing waits for this, and we aren't one.
+    fn wanted(&self) -> bool {
+        // Shared, so that two who look at once don't take each other for a landing.
+        let wanted = !self.landing && !free(self.first.try_lock_shared());
+        if !wanted && !self.landing {
+            self.first.unlock().unwrap();
+        }
+        wanted
+    }
+
+    /// Let a landing that waits go first, and then go on.
+    fn give_way(&self) {
+        if self.wanted() {
+            self.file.unlock().unwrap();
+            self.take();
+        }
+    }
+}
+
+fn free(tried: Result<(), TryLockError>) -> bool {
+    match tried {
+        Ok(()) => true,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(e)) => panic!("a lock: {e}"),
+    }
+}
+
+/// Do all of these, `many` at a time, and give what came of each, in the same order.
+/// Nothing new starts while a landing waits for our turn: it goes first.
+pub fn each<T: Sync, R: Send>(all: &[T], many: usize, turn: Option<&Turn>, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let mut done = vec![];
+    while next.load(Relaxed) < all.len() {
+        turn.inspect(|t| t.give_way());
+        let some = || {
+            let mut some = vec![];
+            // One at least, or landings that keep coming would stop us forever.
+            while some.is_empty() || !turn.is_some_and(Turn::wanted) {
+                let n = next.fetch_add(1, Relaxed);
+                let Some(one) = all.get(n) else { break };
+                some.push((n, work(one)));
+            }
+            some
+        };
+        thread::scope(|s| {
+            let workers: Vec<_> = (0..many).map(|_| s.spawn(some)).collect();
+            done.extend(workers.into_iter().flat_map(|w| w.join().unwrap()));
+        });
+    }
+    done.sort_by_key(|(n, _)| *n);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::Mutex, time::Duration};
 
     #[test]
     fn only_the_very_same_thing_has_passed() {
@@ -96,17 +180,71 @@ mod tests {
     #[test]
     fn one_at_a_time() {
         let path = std::env::temp_dir().join(format!("fos-turn-{}", std::process::id()));
-        let first = turn_at(&path, "test");
-        let (send, came) = std::sync::mpsc::channel();
-        let at = path.clone();
-        let second = std::thread::spawn(move || {
-            let _turn = turn_at(&at, "test");
-            send.send(()).unwrap();
-        });
-        assert!(came.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "both had the turn");
-        drop(first);
-        second.join().unwrap();
-        came.recv().unwrap();
+        for landing in [false, true] {
+            let first = turn_at(&path, "test", !landing);
+            let (send, came) = std::sync::mpsc::channel();
+            let at = path.clone();
+            let second = thread::spawn(move || {
+                let _turn = turn_at(&at, "test", landing);
+                send.send(()).unwrap();
+            });
+            assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
+            drop(first);
+            second.join().unwrap();
+            came.recv().unwrap();
+        }
         fs::remove_file(&path).unwrap();
+        fs::remove_file(path.with_extension("first.lock")).unwrap();
+    }
+
+    /// It goes before those who waited longer, and between two things of whoever has the turn.
+    #[test]
+    fn a_landing_goes_first() {
+        let path = std::env::temp_dir().join(format!("fos-first-{}", std::process::id()));
+        let said = Mutex::new(vec![]);
+        let say = |what: String| said.lock().unwrap().push(what);
+        let until = |done: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(20), "stuck after {:?}", said.lock().unwrap());
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let running = AtomicUsize::new(0);
+        let mine = turn_at(&path, "test", false);
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = turn_at(&path, "test", false);
+                say("other".into());
+            });
+            thread::sleep(Duration::from_millis(100));
+            let all = each(&[0, 1, 2, 3, 4, 5], 2, Some(&mine), |n| {
+                running.fetch_add(1, Relaxed);
+                if *n == 1 {
+                    s.spawn(|| {
+                        let _turn = turn_at(&path, "test", true);
+                        // What had started is over, and nothing new starts.
+                        assert_eq!(running.load(Relaxed), 0);
+                        say("landing".into());
+                        thread::sleep(Duration::from_millis(50));
+                        assert_eq!(running.load(Relaxed), 0);
+                    });
+                }
+                if *n < 2 {
+                    until(&|| mine.wanted());
+                }
+                say(n.to_string());
+                running.fetch_sub(1, Relaxed);
+                n * 10
+            });
+            assert_eq!(all, [0, 10, 20, 30, 40, 50], "each once, in order");
+            drop(mine);
+        });
+        let said = said.into_inner().unwrap();
+        let at = |what: &str| said.iter().position(|s| s == what).unwrap();
+        assert_eq!(said.len(), 8, "{said:?}");
+        assert!(at("1") < at("landing") && at("landing") < at("5") && at("landing") < at("other"), "{said:?}");
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 }

@@ -5,15 +5,14 @@
 //! only the test that guards a rule has to run without it.
 use crate::{
     check::{from_toml, nice, repeats, usual},
-    passed::{hash_with, turn, Passed},
+    passed::{each, hash_with, turn, Passed, Turn},
 };
 use fos_json::FromJson;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -226,7 +225,7 @@ fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64)
 /// folder of its own: Cargo can't tell it from the real code, and would mix the two.
 /// What was fine with the same rules and the same program isn't tried again, if that
 /// program `repeats` what it did. `turn` waits until we may use the whole computer.
-fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&str) -> bool, turn: &dyn Fn() -> Option<File>) -> Result<Vec<String>, String> {
+fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&str) -> bool, turn: &dyn Fn() -> Option<Turn>) -> Result<Vec<String>, String> {
     let mut rules: Vec<(usize, Rule)> = parse(text)?.into_iter().enumerate().collect();
     let to = own.join("code");
     let all: Vec<Rule> = rules.iter().map(|(_, r)| r.clone()).collect();
@@ -248,23 +247,15 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
     // Each test also runs with all rules in place: if it fails then, it says nothing.
     let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|(_, r)| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
     runs.extend(rules.iter().map(|(n, r)| (r.test.as_str(), Some(*n))));
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut done = vec![];
-        while let Some((which, off)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (file, name) = which.split_once(' ').unwrap_or((which, ""));
-            let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
-            let ran = programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, name, *off, secs));
-            done.push(((*which, *off), ran));
-        }
-        done
+    // Without giving way, or what someone else finds meanwhile is lost when we say that all is fine.
+    let work = |(which, off): &(&str, Option<usize>)| {
+        let (file, name) = which.split_once(' ').unwrap_or((which, ""));
+        let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
+        programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, name, *off, secs))
     };
     // Some tests use several threads themselves.
     let many = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
-    let ran: BTreeMap<_, _> = thread::scope(|s| {
-        let all: Vec<_> = (0..many).map(|_| s.spawn(work)).collect();
-        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
-    });
+    let ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, many, None, work)).collect();
     let mut wrong = vec![];
     let mut fine: BTreeSet<String> = rules.iter().map(|(_, r)| program(r)).collect();
     for (n, r) in &rules {
@@ -297,9 +288,9 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
     Ok(wrong)
 }
 
-pub fn problems(root: &Path) -> Vec<String> {
+pub fn problems(root: &Path, landing: bool) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
-    unguarded(root, &root.join("target/rules"), &text, TEST_SECS, &|file| usual() && repeats(file), &|| Some(turn("tests"))).unwrap_or_else(|e| vec![e])
+    unguarded(root, &root.join("target/rules"), &text, TEST_SECS, &|file| usual() && repeats(file), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]

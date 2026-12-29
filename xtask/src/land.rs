@@ -1,5 +1,5 @@
 //! The way into main: up to date, reviewed, checked, and only then moved.
-use crate::{check, e2e, passed::turn, rules, site, vm::root};
+use crate::{check, e2e, passed::turn, rules, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -146,6 +146,15 @@ pub fn review() {
     }
 }
 
+/// What a landing tells the one that it starts again, after merging main.
+const AND_PUBLISHES: &str = "and publishes";
+
+/// Whether this one puts it on the website, and not the one that started it. A program from
+/// before that was so says "1", and leaves it to us.
+fn publishes(started_by: Option<&std::ffi::OsStr>) -> bool {
+    started_by.is_none_or(|s| s != AND_PUBLISHES)
+}
+
 pub fn land(owner_said_yes: bool) {
     let dir = root();
     let before = or_stop(head(&dir));
@@ -153,23 +162,41 @@ pub fn land(owner_said_yes: bool) {
     or_stop(prepare(&dir, owner_said_yes));
     // One after another, or main moves during the checks and they were for nothing.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
-    let _turn = std::env::var_os(HAS_TURN).is_none().then(|| turn("landing"));
+    let again = std::env::var_os(HAS_TURN);
+    let turn = again.is_none().then(|| turn("landing", true));
     let commit = or_stop(prepare(&dir, owner_said_yes));
+    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, AND_PUBLISHES).status().expect("run ./os");
     if commit != before {
         // Main may have brought new checks, and this program still has the old ones.
         println!("merged main, starting again with its checks");
         // It's still our turn, or whoever lands next would make us start again and again.
-        let again = Command::new(dir.join("os")).args(std::env::args().skip(1)).env(HAS_TURN, "1").status().expect("run ./os");
-        exit(again.code().unwrap_or(1));
+        let status = os(&std::env::args().skip(1).collect::<Vec<_>>());
+        if !status.success() {
+            exit(status.code().unwrap_or(1));
+        }
+    } else {
+        check::run(true);
+        e2e::run(&[], true);
+        or_stop(advance(&dir, &commit));
+        println!("main is now at {commit}");
     }
-    check::run();
-    e2e::run(&[]);
-    or_stop(advance(&dir, &commit));
-    println!("main is now at {commit}");
-    if let Err(why) = site::publish() {
-        eprintln!("main has moved, but the website still has the version before it: {why}\nSolve that, and then run `./os publish`.");
+    if !publishes(again.as_deref()) {
+        return;
+    }
+    // Main is where it should be, so the next one can start.
+    drop(turn);
+    if !os(&["publish".into()]).success() {
+        // Also when main has moved on since: that may not have been a landing, and then nobody publishes it.
+        eprintln!("main has moved, but the website still has the version before it.\nSolve that, and then run `./os publish`. If another landing has moved main since, it puts this online too.");
         exit(1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn someone_always_publishes() {
+    assert!(publishes(None) && publishes(Some("1".as_ref())));
+    assert!(!publishes(Some(AND_PUBLISHES.as_ref())));
 }
 
 #[cfg(test)]
