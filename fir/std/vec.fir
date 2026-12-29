@@ -84,16 +84,8 @@ impl<T> Vec<T> {
     /// There has to be room for them.
     #[inline]
     fn add_same(&mut self, v: T, n: usize) where T: Clone {
-        let p = unsafe { self.p.as_ptr().add(self.len) };
         if unsafe { crate::intrinsics::is_copy::<T>() } {
-            unsafe {
-                let b = &v as *const T as *const u8;
-                let size = mem::size_of::<T>();
-                let mut same = size <= 32 && size > 0;
-                let mut i = 1;
-                while same && i < size { same = *b.add(i) == *b; i += 1; }
-                if same { crate::intrinsics::fill_bytes(p, *b, n); } else { let mut i = 0; while i < n { ptr::copy_nonoverlapping(&v as *const T, p.add(i), 1); i += 1; } }
-            }
+            unsafe { mem::fill_same(self.p.as_ptr().add(self.len), &v, n); }
             self.len += n;
         } else if n > 0 {
             for _ in 1..n { self.push(v.clone()); }

@@ -860,6 +860,8 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         // An address that went through something else on the stack is known to be one now.
         let more = more | crate::loops::thread(&mut f);
         trace("threaded", &f);
+        let more = more | crate::copies::forward(&mut f);
+        trace("copied less", &f);
         if !(crate::promote::promote(&mut f) | more) {
             break;
         }

@@ -131,7 +131,9 @@ impl<T> [T] {
     #[inline] pub fn binary_search(&self, v: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|x| x.cmp(v)) }
     #[inline] pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, k: &B, mut f: F) -> Result<usize, usize> { self.binary_search_by(|x| f(x).cmp(k)) }
     #[inline] pub fn partition_point<F: FnMut(&T) -> bool>(&self, mut f: F) -> usize { self.binary_search_by(|x| if f(x) { Less } else { Greater }).unwrap_or_else(|i| i) }
-    pub fn fill(&mut self, v: T) where T: Clone { for x in self { *x = v.clone(); } }
+    pub fn fill(&mut self, v: T) where T: Clone {
+        if unsafe { i::is_copy::<T>() } { unsafe { mem::fill_same(self.as_mut_ptr(), &v, self.len()); } } else { for x in self { *x = v.clone(); } }
+    }
     pub fn fill_with(&mut self, mut f: impl FnMut() -> T) { for x in self { *x = f(); } }
     #[inline] pub fn copy_from_slice(&mut self, o: &[T]) where T: Copy { if self.len() != o.len() { panic!("copy_from_slice: source slice length ({}) does not match destination slice length ({})", o.len(), self.len()) } unsafe { i::copy_apart(o.as_ptr(), self.as_mut_ptr(), o.len()) } }
     pub fn clone_from_slice(&mut self, o: &[T]) where T: Clone { assert!(self.len() == o.len()); for (a, b) in self.iter_mut().zip(o) { *a = b.clone(); } }

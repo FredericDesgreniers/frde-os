@@ -67,3 +67,23 @@ impl<T> MaybeUninit<T> {
     #[inline]
     pub fn write(&mut self, v: T) -> &mut T { unsafe { i::write(self.as_mut_ptr(), v); &mut *self.as_mut_ptr() } }
 }
+/// The same value `n` times, which can be copied as it is.
+pub(crate) unsafe fn fill_same<T>(p: *mut T, v: &T, n: usize) {
+    let b = v as *const T as *const u8;
+    let size = size_of::<T>();
+    if n == 0 || size == 0 { return }
+    let mut same = size <= 32;
+    let mut k = 1;
+    while same && k < size { same = *b.add(k) == *b; k += 1; }
+    if same { return i::fill_bytes(p, *b, n) }
+    if n < 8 { let mut k = 0; while k < n { i::copy_apart(v as *const T, p.add(k), 1); k += 1; } return }
+    // What is there already is copied to what comes after it, twice as much each time.
+    i::copy_apart(v as *const T, p, 1);
+    let most = (4096 / size).max(1);
+    let mut done = 1;
+    while done < n {
+        let more = done.min(n - done).min(most);
+        i::copy_apart(p as *const T, p.add(done), more);
+        done += more;
+    }
+}

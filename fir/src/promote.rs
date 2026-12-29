@@ -230,16 +230,19 @@ pub fn promote(f: &mut Func) -> bool {
         if u.escapes {
             continue;
         }
-        if f.slots[*s].size > 256 {
-            u.escapes = true;
-            continue;
-        }
         let mask = if f.slots[*s].size <= 128 { f.slots[*s].used } else { !0 };
         let needed = |i: u32, u: &Uses| (i >= 128 || mask >> i & 1 == 1) && !u.at.iter().any(|a| a.0 <= i && i < a.0 + a.1);
         let mut i = *o;
         while i < o + n {
             if !needed(i, u) {
                 i += 1;
+                continue;
+            }
+            // Much that is only ever copied stays where it is, in one piece.
+            let next = u.at.iter().filter(|a| a.0 > i).map(|a| a.0).min().unwrap_or(o + n).min(o + n);
+            if f.slots[*s].size > 256 && next - i > 64 {
+                u.at.push((i, next - i, T::No));
+                i = next;
                 continue;
             }
             let mut size = 8;
@@ -270,7 +273,7 @@ pub fn promote(f: &mut Func) -> bool {
                         p.kept |= p.t == T::No;
                     }
                 }
-                _ => u.parts.push(Part { off: *o, size: *size, t: *t, kept: false, var: 0 }),
+                _ => u.parts.push(Part { off: *o, size: *size, t: *t, kept: *t == T::No, var: 0 }),
             }
         }
         if u.parts.len() > MOST_PARTS {

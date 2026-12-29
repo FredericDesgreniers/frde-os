@@ -6,6 +6,7 @@ mod borrow;
 mod build;
 mod check;
 mod contract;
+mod copies;
 mod flow;
 mod globals;
 mod defs;
