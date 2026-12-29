@@ -26,9 +26,9 @@ pub fn root() -> PathBuf {
     checkout(from.iter().flatten().map(PathBuf::as_path)).expect("run this in a checkout of frde_os")
 }
 
-/// The first of these that is in one.
+/// The first of these that is in one. The compiler has a `layers.toml` too, but only a checkout has rules.
 fn checkout<'a>(mut from: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
-    from.find_map(|f| f.ancestors().find(|d| d.join("layers.toml").is_file())).map(PathBuf::from)
+    from.find_map(|f| f.ancestors().find(|d| d.join("rules.toml").is_file())).map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -38,7 +38,7 @@ fn we_look_where_we_are_first() {
     let [here, other] = ["here", "other"].map(|name| dir.join(name));
     for d in [&here, &other] {
         fs::create_dir_all(d.join("target/debug")).unwrap();
-        fs::write(d.join("layers.toml"), "").unwrap();
+        fs::write(d.join("rules.toml"), "").unwrap();
     }
     let find = |from: [&Path; 2]| checkout(from.into_iter());
     assert_eq!(find([&here.join("target"), &other.join("target/debug")]), Some(here));

@@ -334,7 +334,7 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
             }
         }
         let Some(layer) = layers.get(name) else {
-            out.push(format!("{name} isn't in layers.toml. A new layer is a decision for the owner: ask, then add it."));
+            out.push(format!("{name} isn't in layers.toml. A new layer is a decision for the owner: ask, then add it. One of the compiler goes in frde-lang/layers.toml."));
             continue;
         };
         for used in c.uses.difference(&layer.uses) {
@@ -382,8 +382,31 @@ pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
     fos_json::from_value(value(toml::de::DeValue::Table(table.into_inner()))).map_err(|e| e.to_string())
 }
 
+/// Those of the system, and those of the compiler, which has a list of its own.
 fn layers() -> Layers {
-    from_toml(&fs::read_to_string(root().join("layers.toml")).unwrap()).unwrap_or_else(|e| panic!("layers.toml: {e}"))
+    let read = |file: &str| -> Layers { from_toml(&fs::read_to_string(root().join(file)).unwrap()).unwrap_or_else(|e| panic!("{file}: {e}")) };
+    let (mut all, compiler) = (read("layers.toml"), read("frde-lang/layers.toml"));
+    if let Some(why) = mixed(&all, &compiler) {
+        panic!("{why}");
+    }
+    all.extend(compiler);
+    all
+}
+/// Neither may know the other. The system's list is the owner's, and this one can't be a way around it.
+fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
+    let of = |used: &str| used.split('/').next().unwrap().to_string();
+    for (name, layer) in compiler {
+        if system.contains_key(name) {
+            return Some(format!("{name} is in layers.toml and in frde-lang/layers.toml. It belongs in one of them."));
+        }
+        if let Some(used) = layer.uses.iter().find(|u| !compiler.contains_key(&of(u))) {
+            return Some(format!("{name} uses {used}, but the compiler's layers only use each other."));
+        }
+    }
+    system.iter().find_map(|(name, layer)| {
+        let used = layer.uses.iter().find(|u| compiler.contains_key(&of(u)))?;
+        Some(format!("{name} uses {used}, which is a part of the compiler. The system only runs the finished compiler."))
+    })
 }
 
 /// `landing` goes before the checks of others.
@@ -473,6 +496,19 @@ mod tests {
     fn the_layers_are_in_order() {
         let wrong = problems(&layers(), &crates());
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn the_compiler_stands_by_itself() {
+        let of = |all: &[(&str, &str)]| -> Layers {
+            all.iter().map(|(name, used)| (name.to_string(), Layer { pure: false, uses: used.split_whitespace().map(String::from).collect(), attacks: vec![] })).collect()
+        };
+        let compiler = of(&[("base", ""), ("fast", "base base/loud")]);
+        assert_eq!(mixed(&of(&[("log", "lz4")]), &compiler), None);
+        assert!(mixed(&of(&[("log", "base")]), &compiler).is_some());
+        assert!(mixed(&of(&[("base", "")]), &compiler).is_some());
+        assert!(mixed(&of(&[("log", "")]), &of(&[("base", "log")])).is_some());
+        assert!(mixed(&of(&[]), &of(&[("base", "lz4")])).is_some());
     }
 
     /// However a feature is turned on, it shows.

@@ -197,7 +197,7 @@ pub fn review() {
     let (file, changed) = (or_stop(ask(&dir)), or_stop(changed(&dir)));
     println!("{}", include_str!("review.md"));
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
-    if changed.iter().any(|f| f == "layers.toml") {
+    if changed.iter().any(|f| f.ends_with("layers.toml")) {
         println!("It changes layers.toml, which says who may use what. Say whether each change there is needed.");
     }
     let rules = |commit: &str| git(&dir, &["show", &format!("{commit}:rules.toml")]).unwrap_or_default();

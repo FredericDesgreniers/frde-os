@@ -146,10 +146,7 @@ uses = [
     "fos-t3", "fos-ui", "fos-web",
 ]
 
-# The compiler. Its attacks are programs that are wrong.
-[frde-lang]
-uses = []
-attacks = ["frde-lang/w.sh", "frde-lang/p.sh"]
+# The compiler stands by itself: its layers are in `frde-lang/layers.toml`, and nothing here can use them.
 
 [xtask]
 uses = [

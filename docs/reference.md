@@ -183,7 +183,8 @@ those that measure time run alone after them, on the fast cores if the processor
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
-`main.frde` says what the layer owns. `./os check` enforces the first. For the
+`main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
+and neither can use what is in the other. `./os check` enforces the first. For the
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs

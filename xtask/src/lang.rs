@@ -110,7 +110,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
     all.into_iter().collect()
 }
 
-/// The compiler's own tests. The names of those that attack it are in `layers.toml`.
+/// The compiler's own tests. The names of those that attack it are in `frde-lang/layers.toml`.
 pub const SCRIPTS: [&str; 6] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/i.sh", "frde-lang/r.sh"];
 
 /// This compiler makes the next ones from now on, in all checkouts on this computer. It's there in one moment, because
