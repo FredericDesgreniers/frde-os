@@ -14,6 +14,7 @@ mod konst;
 mod layout;
 mod lex;
 mod link;
+mod loops;
 mod lower;
 mod mac;
 mod mir;

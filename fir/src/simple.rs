@@ -283,7 +283,7 @@ impl Func {
                                     (true, true) => return Some(self.int(T::I8, 1)),
                                     (false, false) => return Some(self.int(T::I8, 0)),
                                     (yes, _) => {
-                                        if yes && self.is_truth(k) {
+                                        if yes && self.t(k) == T::I8 && self.is_truth(k) {
                                             return Some(k);
                                         }
                                         let z = self.int(self.t(k), 0);
@@ -325,7 +325,7 @@ impl Func {
                     if let Some(n) = self.as_int(c) {
                         return Some(if n != 0 { x } else { y });
                     }
-                    if t == T::I8 && self.is_truth(c) {
+                    if t == T::I8 && self.t(c) == t && self.is_truth(c) {
                         match (self.as_int(x), self.as_int(y)) {
                             (Some(1), Some(0)) => return Some(c),
                             (Some(0), Some(1)) => {

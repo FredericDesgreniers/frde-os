@@ -3,6 +3,10 @@ name = "fir"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Every step of the optimiser is looked over, for whoever changes it.
+sound = []
+
 [workspace]
 
 [profile.release]

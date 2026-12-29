@@ -88,7 +88,7 @@ fn look(new: &[V], mut v: V) -> V {
     v
 }
 /// The start of what an address leads to.
-fn base(f: &Func, mut v: V) -> V {
+pub fn base(f: &Func, mut v: V) -> V {
     loop {
         match f.op(v) {
             Op::Bin(Bin::Add, a, _) => v = a,
@@ -127,7 +127,7 @@ impl Mem {
     }
 }
 /// The slots that only this function can know of.
-fn lone(f: &Func, order: &[B]) -> Vec<bool> {
+pub fn lone(f: &Func, order: &[B]) -> Vec<bool> {
     let mut lone = vec![true; f.slots.len()];
     if lone.is_empty() {
         return lone;
@@ -184,7 +184,9 @@ fn round(f: &mut Func) -> bool {
         let b = *b;
         // A parameter that is the same on every way isn't needed.
         let before = &over.before[b as usize];
-        if b != 0 && !f.blocks[b as usize].params.is_empty() {
+        // A loop that nothing leads into any more would only be told about itself.
+        let from_outside = before.iter().any(|q| !over.over(b, *q) && f.blocks[*q as usize].end.targets().any(|t| t.b == b));
+        if b != 0 && from_outside && !f.blocks[b as usize].params.is_empty() {
             let params = f.blocks[b as usize].params.clone();
             for (k, p) in params.iter().enumerate() {
                 let mut same = NONE;
@@ -719,7 +721,14 @@ thread_local! {
     /// Whether to show every step of what is being optimised, for whoever looks for a mistake here.
     pub static TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+thread_local!(static LAST: std::cell::RefCell<Option<Func>> = const { std::cell::RefCell::new(None) });
 fn trace(what: &str, f: &Func) {
+    if cfg!(feature = "sound") {
+        if let Err(e) = crate::loops::sound(f) {
+            panic!("{what}: {e}\n{f}\nBefore that:\n{}", LAST.take().unwrap());
+        }
+        LAST.set(Some(f.clone()));
+    }
     if TRACE.get() {
         eprintln!("---- {what}\n{f}");
     }
@@ -739,10 +748,26 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         sweep(&mut f);
         trace("swept", &f);
         // An address that went through something else on the stack is known to be one now.
+        let more = more | crate::loops::thread(&mut f);
+        trace("threaded", &f);
         if !(crate::promote::promote(&mut f) | more) {
             break;
         }
+        trace("promoted again", &f);
     }
+    if crate::loops::turn(&mut f) {
+        crate::promote::promote(&mut f);
+        trace("turned", &f);
+    }
+    for _ in 0..3 {
+        round(&mut f);
+        sweep(&mut f);
+        if !crate::loops::before(&mut f) {
+            break;
+        }
+        trace("before loops", &f);
+    }
+    trace("done", &f);
     chill(&mut f);
     f.compact();
     f
