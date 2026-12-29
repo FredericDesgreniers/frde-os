@@ -89,6 +89,7 @@ impl<T> LocalKey<crate::cell::Cell<T>> {
 impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn with_borrow<R>(&self, f: impl FnOnce(&T) -> R) -> R { self.with(|c| f(&*c.borrow())) }
     pub fn with_borrow_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
+    pub fn set(&self, v: T) { self.with(|c| *c.borrow_mut() = v) }
     pub fn take(&self) -> T where T: Default { self.with(|c| c.take()) }
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }

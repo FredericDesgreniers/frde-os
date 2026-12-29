@@ -522,25 +522,25 @@ fn split(f: &mut Func) {
     }
 }
 
-struct Bits {
-    words: usize,
-    all: Vec<u64>,
+pub struct Bits {
+    pub words: usize,
+    pub all: Vec<u64>,
 }
 impl Bits {
-    fn new(rows: usize, n: usize) -> Bits {
+    pub fn new(rows: usize, n: usize) -> Bits {
         let words = n.div_ceil(64);
         Bits { words, all: vec![0; rows * words] }
     }
-    fn set(&mut self, r: B, i: u32) {
+    pub fn set(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] |= 1 << (i % 64);
     }
-    fn clear(&mut self, r: B, i: u32) {
+    pub fn clear(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] &= !(1 << (i % 64));
     }
-    fn row(&self, r: B) -> &[u64] {
+    pub fn row(&self, r: B) -> &[u64] {
         &self.all[r as usize * self.words..][..self.words]
     }
-    fn each(&self, r: B, mut f: impl FnMut(u32)) {
+    pub fn each(&self, r: B, mut f: impl FnMut(u32)) {
         for (w, x) in self.row(r).iter().enumerate() {
             let mut x = *x;
             while x != 0 {

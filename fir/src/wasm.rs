@@ -3,7 +3,7 @@
 //! Addresses have 64 bits here too, so that everything is as long as elsewhere, and are cut to the 32 that the
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
 //! registers of x86-64. Every value has a local of its own: `wasm-opt` and the browser look for something better.
-use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, ty::Abi, util::*, whole};
+use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, ty::Abi, util::*, whole};
 
 /// The memory for the stack comes first, so that one that is too deep stops the program.
 const STACK: u64 = 2 << 20;
@@ -157,10 +157,207 @@ enum Way {
     Again(B),
     Other,
 }
+/// Where the values are: right where they're used, or in locals.
+struct Homes {
+    /// Used just once, further on in the same block, and nothing in between changes them: made where that is.
+    fold: Vec<bool>,
+    local: Vec<u32>,
+    locals: Vec<u8>,
+}
+/// Whether this step looks at what goes into it no more than once.
+fn once(f: &Func, v: V) -> bool {
+    match f.op(v) {
+        Op::Bin(b, ..) => !matches!(b, Bin::Min | Bin::Max) && (b != Bin::Rol || f.t(v).size() >= 4),
+        Op::Un(u, x) => u != Un::Swap || f.t(x) == T::I64,
+        Op::Conv(c, _) => c != Conv::ToI,
+        Op::Cmp(..) | Op::Select(..) | Op::Check(..) | Op::Load(..) | Op::Look(_) | Op::Store(..) | Op::Put(..) | Op::Call(_) | Op::Hide(_) => true,
+        Op::Copy(_, _, n) => n > 128 || matches!(n, 1 | 2 | 4 | 8 | 16),
+        Op::Special(x, _) => matches!(x, X86::Same | X86::RepMovs | X86::RepStos | X86::Grow),
+        _ => false,
+    }
+}
+fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
+    let n = f.all.len();
+    let mut uses = vec![0u32; n];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        for i in &x.all {
+            f.uses(*i, &mut |v| uses[v as usize] += 1);
+        }
+        x.end.uses(&mut |v| uses[v as usize] += 1);
+    }
+    let mut fold = vec![false; n];
+    // Which step made it, the first one in it that reads memory, and how much is in it.
+    let mut made = vec![(NONE, NONE, 0u32); n];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        // From here on, nothing changed the memory yet.
+        let mut still = 0;
+        for (at, i) in x.all.iter().enumerate() {
+            let mut mine = (at as u32, if matches!(f.op(*i), Op::Load(..)) { at as u32 } else { NONE }, 1);
+            if once(f, *i) {
+                f.uses(*i, &mut |v| {
+                    let (m, reads, much) = made[v as usize];
+                    if m != NONE && uses[v as usize] == 1 && reads >= still && much + mine.2 < 200 {
+                        fold[v as usize] = true;
+                        mine = (mine.0, mine.1.min(reads), mine.2 + much);
+                    }
+                });
+            }
+            match f.op(*i) {
+                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => made[*i as usize] = mine,
+                Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Second(_) => {}
+                _ => still = at as u32 + 1,
+            }
+        }
+        if !matches!(x.end, End::Switch(..)) {
+            x.end.uses(&mut |v| fold[v as usize] |= made[v as usize].0 != NONE && uses[v as usize] == 1 && made[v as usize].1 >= still);
+        }
+        // Only for what is in this block.
+        x.all.iter().for_each(|i| made[*i as usize].0 = NONE);
+    }
+
+    // From where to where each value is needed, in one piece.
+    let mut names = vec![NONE; n];
+    let mut all: Vec<V> = vec![];
+    let mut range: Vec<(u32, u32)> = vec![(u32::MAX, 0); n];
+    let mut home: Vec<B> = vec![NONE; n];
+    let mut spots = vec![(0, 0); f.blocks.len()];
+    let mut at = 0;
+    fn read(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V)) {
+        match f.op(v) {
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) => {}
+            _ if fold[v as usize] => f.uses(v, &mut |x| read(f, fold, x, to)),
+            _ => to(v),
+        }
+    }
+    let grow = |r: &mut (u32, u32), at: u32| *r = (r.0.min(at), r.1.max(at));
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        spots[*b as usize].0 = at;
+        for p in &x.params {
+            home[*p as usize] = *b;
+            grow(&mut range[*p as usize], at);
+        }
+        at += 1;
+        for i in &x.all {
+            at += 2;
+            if let Some(s) = second.get(i) {
+                home[*s as usize] = *b;
+                grow(&mut range[*s as usize], at + 1);
+            }
+            if fold[*i as usize] || f.t(*i) == T::No || matches!(f.op(*i), Op::Second(_)) {
+                continue;
+            }
+            home[*i as usize] = *b;
+            // Some look at what went in again after their result is there.
+            grow(&mut range[*i as usize], if matches!(f.op(*i), Op::Over(..)) { at } else { at + 1 });
+        }
+        at += 2;
+        spots[*b as usize].1 = at;
+        at += 1;
+    }
+    let mut cross = |v: V, b: B| {
+        if home[v as usize] != b && names[v as usize] == NONE {
+            names[v as usize] = all.len() as u32;
+            all.push(v);
+        }
+    };
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        let mut at = spots[*b as usize].0 + 1;
+        for i in &x.all {
+            at += 2;
+            if fold[*i as usize] || matches!(f.op(*i), Op::Second(_)) {
+                continue;
+            }
+            f.uses(*i, &mut |v| read(f, &fold, v, &mut |v| {
+                grow(&mut range[v as usize], at);
+                cross(v, *b);
+            }));
+        }
+        x.end.uses(&mut |v| read(f, &fold, v, &mut |v| {
+            grow(&mut range[v as usize], at + 2);
+            cross(v, *b);
+        }));
+    }
+    let mut live = Bits::new(f.blocks.len(), all.len());
+    let mut makes = Bits::new(f.blocks.len(), all.len());
+    for (k, v) in all.iter().enumerate() {
+        if home[*v as usize] != NONE {
+            makes.set(home[*v as usize], k as u32);
+        }
+    }
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        let mut need = |v: V| read(f, &fold, v, &mut |v| {
+            if names[v as usize] != NONE && home[v as usize] != *b {
+                live.set(*b, names[v as usize]);
+            }
+        });
+        for i in x.all.iter().filter(|i| !fold[**i as usize] && !matches!(f.op(**i), Op::Second(_))) {
+            f.uses(*i, &mut need);
+        }
+        x.end.uses(&mut need);
+    }
+    let words = live.words;
+    let mut more = true;
+    while more {
+        more = false;
+        for b in order.iter().rev() {
+            for w in 0..words {
+                let out = f.blocks[*b as usize].end.targets().fold(0, |o, t| o | live.row(t.b)[w]);
+                let new = live.row(*b)[w] | out & !makes.row(*b)[w];
+                if new != live.row(*b)[w] {
+                    live.all[*b as usize * words + w] = new;
+                    more = true;
+                }
+            }
+        }
+    }
+    for b in order {
+        live.each(*b, |k| grow(&mut range[all[k as usize] as usize], spots[*b as usize].0));
+        for t in f.blocks[*b as usize].end.targets() {
+            live.each(t.b, |k| grow(&mut range[all[k as usize] as usize], spots[*b as usize].1));
+        }
+    }
+
+    // One after the other gets a local that nobody needs any more.
+    let mut todo: Vec<V> = (0..n as V).filter(|v| range[*v as usize].0 != u32::MAX && f.t(*v) != T::No).collect();
+    let (mut local, mut locals) = (vec![NONE; n], vec![]);
+    let mut free: Map<u8, Vec<u32>> = Map::default();
+    let mut busy = std::collections::BinaryHeap::new();
+    for v in &f.blocks[0].params {
+        // Those that come from outside are in order.
+        local[*v as usize] = locals.len() as u32;
+        busy.push(std::cmp::Reverse((range[*v as usize].1, locals.len() as u32)));
+        locals.push(kind(f.t(*v)));
+    }
+    todo.retain(|v| local[*v as usize] == NONE);
+    todo.sort_unstable_by_key(|v| (range[*v as usize], *v));
+    for v in todo {
+        while let Some(std::cmp::Reverse((end, l))) = busy.peek().copied() {
+            if end >= range[v as usize].0 {
+                break;
+            }
+            busy.pop();
+            free.entry(locals[l as usize]).or_default().push(l);
+        }
+        let k = kind(f.t(v));
+        let l = free.entry(k).or_default().pop().unwrap_or_else(|| {
+            locals.push(k);
+            locals.len() as u32 - 1
+        });
+        local[v as usize] = l;
+        busy.push(std::cmp::Reverse((range[v as usize].1, l)));
+    }
+    Homes { fold, local, locals }
+}
 struct Emit<'a> {
     a: Asm,
     f: &'a Func,
     slots: &'a [u32],
+    fold: Vec<bool>,
     local: Vec<u32>,
     locals: Vec<u8>,
     params: usize,
@@ -224,14 +421,11 @@ pub fn emit(mut f: Func) -> Code {
     }
     let (slots, room) = crate::regs::places(&f, &over.order);
     let sig = (kinds(f.blocks[0].params.iter().map(|v| f.t(*v))), kinds([f.rets.0, f.rets.1].into_iter()));
+    let Homes { fold, local, locals } = homes(&f, &over.order, &second);
     let mut e = Emit {
-        a: Asm::default(), f: &f, slots: &slots, local: vec![NONE; f.all.len()], locals: vec![], params: 0, base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![],
+        a: Asm::default(), f: &f, slots: &slots, fold, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![],
         over: &over, at, meets, heads, kids, next: None, second, spare: Map::default(),
     };
-    for v in &f.blocks[0].params {
-        e.home(*v);
-    }
-    e.params = e.locals.len();
     if e.room > 0 {
         e.base = e.new_local(I32);
         e.global(0x23);
@@ -260,10 +454,7 @@ impl Emit<'_> {
         self.spare.insert((k, n), l);
         l
     }
-    fn home(&mut self, v: V) -> u32 {
-        if self.local[v as usize] == NONE {
-            self.local[v as usize] = self.new_local(kind(self.f.t(v)));
-        }
+    fn home(&self, v: V) -> u32 {
         self.local[v as usize]
     }
     /// The only global: where the stack is.
@@ -491,10 +682,8 @@ impl Emit<'_> {
                 }
                 self.a.op(0xad);
             }
-            _ => {
-                let l = self.home(v);
-                self.a.get(l);
-            }
+            _ if self.fold[v as usize] => self.make(v),
+            _ => self.a.get(self.home(v)),
         }
     }
     /// Whether there are only zeros above its own bits.
@@ -678,33 +867,38 @@ impl Emit<'_> {
         let l = self.home(v);
         self.a.set(l);
     }
-    fn step(&mut self, v: V) {
+    /// Puts it on the stack.
+    fn make(&mut self, v: V) {
         let t = self.t(v);
-        let wide = t == T::I64;
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) | Op::Fence => {}
-            Op::Bin(b, x, y) => {
-                self.bin(b, x, y, t);
-                self.keep(v);
-            }
-            Op::Un(u, x) => {
-                self.un(u, x, t);
-                self.keep(v);
-            }
-            Op::Conv(c, x) => {
-                self.conv(c, x, t);
-                self.keep(v);
-            }
-            Op::Cmp(c, x, y) => {
-                self.compare(c, x, y);
-                self.keep(v);
-            }
+            Op::Bin(b, x, y) => self.bin(b, x, y, t),
+            Op::Un(u, x) => self.un(u, x, t),
+            Op::Conv(c, x) => self.conv(c, x, t),
+            Op::Cmp(c, x, y) => self.compare(c, x, y),
             Op::Select(c, x, y) => {
                 self.get_as(x, t);
                 self.get_as(y, t);
                 self.test(c);
                 self.a.op(0x1b);
-                self.keep(v);
+            }
+            Op::Load(p, o) => {
+                let o = self.address(p, o);
+                self.load(t, o);
+            }
+            Op::Hide(x) => self.get_as(x, t),
+            _ => unreachable!(),
+        }
+    }
+    fn step(&mut self, v: V) {
+        let t = self.t(v);
+        let wide = t == T::I64;
+        match self.f.op(v) {
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) | Op::Fence => {}
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => {
+                if !self.fold[v as usize] {
+                    self.make(v);
+                    self.keep(v);
+                }
             }
             Op::Over(b, signed, x, y, at) => {
                 self.over(b, signed, x, y, Some(v));
@@ -725,11 +919,6 @@ impl Emit<'_> {
             Op::Bound(x, y, at) => {
                 self.compare(Cc::GeU, x, y);
                 self.guard(0, at, Some((x, y)));
-            }
-            Op::Load(p, o) => {
-                let o = self.address(p, o);
-                self.load(t, o);
-                self.keep(v);
             }
             Op::Look(p) | Op::Atomic(At::Load, p, ..) => {
                 let o = self.address(p, 0);
@@ -779,10 +968,6 @@ impl Emit<'_> {
             }
             Op::Copy(to, from, n) => self.copy(to, from, n),
             Op::Move(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
-            Op::Hide(x) => {
-                self.get_as(x, t);
-                self.keep(v);
-            }
             Op::Call(c) => self.call(v, c),
             Op::Special(x, l) => self.special(v, x, l),
         }
