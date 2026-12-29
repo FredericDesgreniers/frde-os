@@ -33,6 +33,8 @@ pub struct T3 {
     seen: BTreeMap<String, Value>,
     /// Every message that was taken on: the thread and the text.
     pub messages: Vec<(String, String)>,
+    /// Files that have a place, by their address there, and whether they arrived.
+    pub places: Vec<(String, Value, bool)>,
     /// What was answered to questions.
     pub answers: Vec<Value>,
     /// Every other command, by what it does.
@@ -58,7 +60,7 @@ pub struct T3 {
 
 impl Default for T3 {
     fn default() -> Self {
-        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], answers: vec![], done: vec![], projects: vec![], empty: false, terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
+        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], places: vec![], answers: vec![], done: vec![], projects: vec![], empty: false, terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
         t.add("a1f00000-0000-4000-8000-000000000001", "Fix the login page");
         t
     }
@@ -241,7 +243,7 @@ impl T3 {
             let t = self.threads.get_mut(id).unwrap();
             if let Some(at) = t.early.iter().position(|m| m["id"] == run["userMessageId"]) {
                 let m = t.early.remove(at);
-                self.item(id, json!({"id": format!("turn-item:message:{}", m["id"].as_str().unwrap()), "messageId": m["id"], "runId": run["id"], "ordinal": run["ordinal"].as_u64().unwrap() * 1_000_000 + 1, "type": "user_message", "createdBy": "user", "text": m["text"], "attachments": []}));
+                self.item(id, json!({"id": format!("turn-item:message:{}", m["id"].as_str().unwrap()), "messageId": m["id"], "runId": run["id"], "ordinal": run["ordinal"].as_u64().unwrap() * 1_000_000 + 1, "type": "user_message", "createdBy": "user", "text": m["text"], "attachments": m["attachments"]}));
             }
             self.threads.get_mut(id).unwrap().status = "running".into();
             self.event(id, "run.updated", &run);
@@ -294,6 +296,14 @@ impl T3 {
                 return self.chunk(&request, json!({"kind": "synchronized"}));
             }
             "projects.mutate" => self.add_project(p),
+            "attachments.createUploadUrl" => {
+                let id = format!("pending-{}", self.places.len());
+                let mut file = p.clone();
+                file["id"] = json!(id);
+                let path = format!("/api/attachments/upload/{id}.signed");
+                self.places.push((path.clone(), file, false));
+                Ok(json!({"attachmentId": id, "relativeUrl": path, "expiresAt": 1}))
+            }
             "filesystem.browse" => {
                 let path = p["partialPath"].as_str().unwrap();
                 let (parent, start) = path.rsplit_once('/').unwrap();
@@ -436,10 +446,21 @@ impl T3 {
         Ok(Value::Null)
     }
 
+    /// Something arrived at the address of a file.
+    pub fn uploaded(&mut self, path: &str, size: usize) -> bool {
+        let Some(place) = self.places.iter_mut().find(|p| p.0 == path && p.1["sizeBytes"] == size) else { return false };
+        place.2 = true;
+        true
+    }
+
     fn obey(&mut self, p: &Value) -> Result<Value, &'static str> {
         let command = p["commandId"].as_str().unwrap().to_string();
         if let Some(r) = self.seen.get(&command) {
             return Ok(r.clone());
+        }
+        let files = p["attachments"].as_array().or(p["initialMessage"]["attachments"].as_array()).cloned().unwrap_or_default();
+        if !files.iter().all(|f| self.places.iter().any(|(_, was, here)| *here && was == f)) {
+            return Err("attachment must be a pending upload");
         }
         let id = p["threadId"].as_str().unwrap_or("").to_string();
         let mut result = json!({"sequence": self.seen.len()});
@@ -450,7 +471,7 @@ impl T3 {
             self.add(&id, p["title"].as_str().unwrap());
             self.begin(&id, "running");
             let text = p["initialMessage"]["text"].as_str().unwrap();
-            self.item(&id, json!({"type": "user_message", "createdBy": "user", "text": text, "attachments": []}));
+            self.item(&id, json!({"type": "user_message", "createdBy": "user", "text": text, "attachments": files}));
             self.messages.push((id.clone(), text.into()));
             self.done.push(p.clone());
             result = json!({"threadId": id, "resumed": false});
@@ -488,13 +509,13 @@ impl T3 {
                         let t = self.threads.get_mut(&id).unwrap();
                         let run = t.runs.last_mut().unwrap();
                         run["userMessageId"] = p["messageId"].clone();
-                        let m = json!({"id": p["messageId"], "runId": run["id"], "role": "user", "createdBy": "user", "text": p["text"], "attachments": [], "streaming": false});
+                        let m = json!({"id": p["messageId"], "runId": run["id"], "role": "user", "createdBy": "user", "text": p["text"], "attachments": files, "streaming": false});
                         t.early.push(m.clone());
                         let run = run.clone();
                         self.event(&id, "run.updated", &run);
                         self.event(&id, "message.updated", &m);
                     } else {
-                    self.item(&id, json!({"id": format!("turn-item:message:{}", p["messageId"].as_str().unwrap()), "messageId": p["messageId"], "type": "user_message", "createdBy": "user", "text": p["text"], "attachments": []}));
+                    self.item(&id, json!({"id": format!("turn-item:message:{}", p["messageId"].as_str().unwrap()), "messageId": p["messageId"], "type": "user_message", "createdBy": "user", "text": p["text"], "attachments": files}));
                     }
                     self.messages.push((id.clone(), p["text"].as_str().unwrap().into()));
                 }

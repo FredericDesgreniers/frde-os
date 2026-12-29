@@ -192,7 +192,7 @@ impl Bridge {
         let Some((ticket, _)) = self.tickets.iter().find(|(_, t)| asked(t)) else { return Ok(()) };
         let ticket = *ticket;
         let Some(Ticket::Call { call, .. }) = self.tickets.get(&ticket) else { return Ok(()) };
-        let result = if ok { self.sort_answer(machine, &call.kind.clone(), &exit["value"]) } else { (422, why(exit)) };
+        let result = if ok { self.sort_answer(machine, &call.kind.clone(), &exit["value"]) } else if let Reading::Upload { file } = &call.kind.clone() { self.placed(machine, file, Err(why(exit))) } else { (422, why(exit)) };
         if let Some(Ticket::Call { call, .. }) = self.tickets.get_mut(&ticket) {
             call.result = Some(result);
         }
@@ -200,6 +200,9 @@ impl Bridge {
     }
 
     fn sort_answer(&mut self, machine: usize, kind: &Reading, value: &Value) -> (u16, String) {
+        if let Reading::Upload { file } = kind {
+            return self.placed(machine, file, Ok(value));
+        }
         if let Reading::Found = kind {
             for m in value["matches"].as_array().into_iter().flatten() {
                 if let Some(id) = id_text(&m["threadId"]) {

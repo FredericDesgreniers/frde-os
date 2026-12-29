@@ -13,6 +13,7 @@ use ring::{
 use rustls::{crypto::CryptoProvider, pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use fos_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
@@ -39,6 +40,10 @@ const SILENCE: Duration = Duration::from_secs(50);
 /// A token is good for an hour.
 const RENEW: Duration = Duration::from_secs(45 * 60);
 const REACH: Duration = Duration::from_secs(10);
+/// How long an app has to say what a file is for.
+const TAKEN: Duration = Duration::from_secs(5);
+/// How long a file can take to T3 Code, also over a slow line.
+const CARRIED: Duration = Duration::from_secs(15 * 60);
 /// The largest frame to take. A long thread's first one can have several megabytes.
 const MOST: usize = 128 << 20;
 
@@ -249,6 +254,26 @@ impl Account {
         Ok(new)
     }
 
+    /// Send a file to where T3 Code said that it can go. That address is what lets it in, so
+    /// nothing of the sign-in goes along, and no error repeats it.
+    fn carry(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
+        let config = ureq::Agent::config_builder().proxy(None).tls_config(tls).timeout_connect(Some(REACH)).timeout_global(Some(CARRIED)).http_status_as_error(false).max_redirects(0).build();
+        let at = match self.site.secure {
+            true => format!("{}{path}", self.site.origin()),
+            false => format!("http://{}{path}", self.site.places()?[0]),
+        };
+        let host = self.site.origin().split_once("://").map(|(_, h)| h.to_string()).unwrap_or_default();
+        let r = ureq::Agent::from(config).post(at).header("host", host).header("content-type", "application/octet-stream").send(bytes);
+        match r.map(|r| r.status().as_u16()) {
+            Ok(200..=299) => Ok(()),
+            Ok(413) => Err("it's too large for the way to that computer".into()),
+            Ok(507) => Err("that computer's disk is full".into()),
+            Ok(status) => Err(format!("T3 Code answered {status}")),
+            Err(_) => Err("the connection was lost on the way".into()),
+        }
+    }
+
     fn socket(&self) -> Result<WebSocket<Pipe>, Fault> {
         let token = self.token()?;
         let (status, text) = self.ask("POST", "/api/auth/websocket-ticket/rpc", Some(&token), &[]).map_err(again)?;
@@ -344,6 +369,8 @@ impl Write for Pipe {
 struct Shared {
     bridge: Mutex<Bridge>,
     news: Condvar,
+    /// What is in the files that someone adds, from when a page has sent it until it's with T3 Code.
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
     /// Another one took its place.
     over: AtomicBool,
     start: Instant,
@@ -363,7 +390,7 @@ impl Shared {
         SystemRandom::new().fill(&mut word).map_err(|_| "this computer can't make random numbers")?;
         let names: Vec<String> = accounts.iter().map(|(name, _)| name.clone()).collect();
         let bridge = Mutex::new(Bridge::new(&base64url(&word), &names));
-        let shared = Arc::new(Shared { bridge, news: Condvar::new(), over: AtomicBool::new(false), start: Instant::now() });
+        let shared = Arc::new(Shared { bridge, news: Condvar::new(), files: Mutex::default(), over: AtomicBool::new(false), start: Instant::now() });
         for (n, (_, account)) in accounts.into_iter().enumerate() {
             let s = shared.clone();
             thread::spawn(move || s.stay_connected(n, &Arc::new(account)));
@@ -371,7 +398,7 @@ impl Shared {
         Ok(shared)
     }
 
-    fn stay_connected(&self, n: usize, account: &Arc<Account>) {
+    fn stay_connected(self: &Arc<Self>, n: usize, account: &Arc<Account>) {
         let mut wait = 1;
         while !self.over.load(SeqCst) {
             let began = Instant::now();
@@ -390,7 +417,7 @@ impl Shared {
     }
 
     /// Make a connection and keep it until it breaks. Says why it did.
-    fn talk(&self, n: usize, account: &Arc<Account>) -> Fault {
+    fn talk(self: &Arc<Self>, n: usize, account: &Arc<Account>) -> Fault {
         let mut socket = match account.socket() {
             Ok(s) => s,
             Err(f) => return f,
@@ -398,10 +425,12 @@ impl Shared {
         self.bridge().up(n);
         let (mut heard, mut said) = (Instant::now(), Instant::now());
         while !self.over.load(SeqCst) {
-            let (out, fetches) = {
+            let (out, fetches, uploads) = {
                 let mut b = self.bridge();
                 b.tidy(self.now());
-                (b.say(n), b.fetches(n))
+                // What T3 Code refused goes nowhere any more.
+                self.files.lock().unwrap_or_else(|e| e.into_inner()).retain(|file, _| b.waits(file));
+                (b.say(n), b.fetches(n), b.uploads(n))
             };
             for frame in out {
                 said = Instant::now();
@@ -411,6 +440,11 @@ impl Shared {
             }
             for f in fetches {
                 self.fetch(account, &f);
+            }
+            // They can take long, and the connection has to answer meanwhile.
+            for u in uploads {
+                let (s, account) = (self.clone(), account.clone());
+                thread::spawn(move || s.upload(&account, &u));
             }
             if said.elapsed() > PING {
                 said = Instant::now();
@@ -441,6 +475,26 @@ impl Shared {
             }
         }
         again("another sign-in took its place")
+    }
+
+    /// The page sends what is in it while T3 Code makes a place for it, so either can be first.
+    fn upload(&self, account: &Account, u: &fos_t3::Upload) {
+        let since = Instant::now();
+        let bytes = loop {
+            if let Some(bytes) = self.files.lock().unwrap_or_else(|e| e.into_inner()).remove(&u.file) {
+                break bytes;
+            }
+            if self.over.load(SeqCst) || since.elapsed() > CARRIED || !self.bridge().waits(&u.file) {
+                return self.ended(&u.file, Err("it never came from the page"));
+            }
+            thread::sleep(TURN);
+        };
+        self.ended(&u.file, account.carry(&u.path, &bytes).as_ref().map(|_| ()).map_err(String::as_str));
+    }
+
+    fn ended(&self, file: &str, done: Result<(), &str>) {
+        self.bridge().uploaded(file, done);
+        self.news.notify_all();
     }
 
     fn fetch(&self, account: &Account, f: &fos_t3::Fetch) {
@@ -478,6 +532,9 @@ pub struct T3 {
     /// How often the machine wanted a pairing link, and how many pages there are now that can ask for one.
     wanted: AtomicUsize,
     pages: AtomicUsize,
+    /// The same for files, which any page can have.
+    files_wanted: AtomicUsize,
+    screens: AtomicUsize,
     /// One change to the file at a time.
     changing: Mutex<()>,
 }
@@ -485,20 +542,29 @@ pub struct T3 {
 /// A page that shows the machine's screen, as long as it does.
 pub struct Page<'a> {
     t3: &'a T3,
+    private: bool,
     seen: usize,
+    files_seen: usize,
 }
 
 impl Page<'_> {
     /// Whether the machine wanted a link since the last time.
     pub fn wanted(&mut self) -> bool {
         let now = self.t3.wanted.load(SeqCst);
-        core::mem::replace(&mut self.seen, now) != now
+        core::mem::replace(&mut self.seen, now) != now && self.private
+    }
+
+    /// Whether it wanted files.
+    pub fn files_wanted(&mut self) -> bool {
+        let now = self.t3.files_wanted.load(SeqCst);
+        core::mem::replace(&mut self.files_seen, now) != now
     }
 }
 
 impl Drop for Page<'_> {
     fn drop(&mut self) {
-        self.t3.pages.fetch_sub(1, SeqCst);
+        self.t3.screens.fetch_sub(1, SeqCst);
+        self.t3.pages.fetch_sub(usize::from(self.private), SeqCst);
     }
 }
 
@@ -508,9 +574,36 @@ impl T3 {
     }
 
     /// The page is drawn by this computer and not by the machine, so what is typed there stays here.
-    pub fn page(&self) -> Page<'_> {
-        self.pages.fetch_add(1, SeqCst);
-        Page { t3: self, seen: self.wanted.load(SeqCst) }
+    /// Only a `private` one, where nobody can read along, may be asked for a link.
+    pub fn page(&self, private: bool) -> Page<'_> {
+        self.screens.fetch_add(1, SeqCst);
+        self.pages.fetch_add(usize::from(private), SeqCst);
+        Page { t3: self, private, seen: self.wanted.load(SeqCst), files_seen: self.files_wanted.load(SeqCst) }
+    }
+
+    /// Someone added a file in a page. This waits until an app says which message it's for, and only then
+    /// `read` gets what is in it. Says why not, if it isn't for any.
+    pub fn add(&self, v: &Value, read: impl FnOnce(usize) -> Option<Vec<u8>>) -> Result<(), String> {
+        let (name, mime) = (v["name"].as_str().unwrap_or(""), v["type"].as_str().unwrap_or(""));
+        let s = self.shared()?.ok_or("Open Threads and connect a computer first")?;
+        let size = v["size"].as_u64().unwrap_or(0);
+        let file = s.bridge().offer(s.now(), name, mime, size)?;
+        s.news.notify_all();
+        let since = Instant::now();
+        while s.bridge().taken(&file).is_none() && since.elapsed() < TAKEN {
+            thread::sleep(TURN);
+        }
+        if s.bridge().taken(&file) != Some(true) {
+            s.bridge().withdraw(&file);
+            return Err("Open a thread in Threads first, and then add it again".into());
+        }
+        match read(size as usize) {
+            Some(bytes) => {
+                s.files.lock().unwrap_or_else(|e| e.into_inner()).insert(file, bytes);
+            }
+            None => s.ended(&file, Err("the page was closed before all of it came")),
+        }
+        Ok(())
     }
 
     /// The names of the computers that we're paired with.
@@ -564,6 +657,13 @@ impl T3 {
                 return (409, "nobody has this screen open in a browser, and only there a link can be pasted".into());
             }
             self.wanted.fetch_add(1, SeqCst);
+            return (200, "{}".into());
+        }
+        if ask.wants_files() {
+            if self.screens.load(SeqCst) == 0 {
+                return (409, "nobody has this screen open in a browser, and only there a file can be chosen".into());
+            }
+            self.files_wanted.fetch_add(1, SeqCst);
             return (200, "{}".into());
         }
         let since = Instant::now();
@@ -759,13 +859,15 @@ mod tests {
         /// Cut every connection there is.
         cut: usize,
         connected: usize,
+        /// The files that arrived.
+        files: Vec<String>,
     }
 
     /// The parts of T3 Code's server that signing in needs, and its threads.
     fn server() -> (u16, Arc<Mutex<Server>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let all = Arc::new(Mutex::new(Server { t3: Fake::default(), mood: Mood::Fine, key: vec![], used: vec![], cut: 0, connected: 0 }));
+        let all = Arc::new(Mutex::new(Server { t3: Fake::default(), mood: Mood::Fine, key: vec![], used: vec![], cut: 0, connected: 0, files: vec![] }));
         let shared = all.clone();
         thread::spawn(move || for tcp in listener.incoming().flatten() {
             let s = shared.clone();
@@ -853,6 +955,12 @@ mod tests {
                 };
                 (200, json!({"access_token": token, "token_type": "DPoP"}).to_string())
             }
+            (_, place) if place.starts_with("/api/attachments/upload/") => {
+                assert!(header("authorization").is_none() && header("dpop").is_none(), "the address is enough");
+                let fine = s.t3.uploaded(place, body.len());
+                s.files.push(body);
+                (if fine { 204 } else { 404 }, String::new())
+            }
             (_, "/api/auth/websocket-ticket/rpc") => {
                 assert_eq!(header("authorization").unwrap(), "DPoP token-secret");
                 assert_eq!(proven(&header("dpop").unwrap(), "POST", &at, Some("token-secret"), &mut used), s.key);
@@ -937,6 +1045,57 @@ mod tests {
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
+    /// A file from the page to T3 Code: only once an app says what it's for, and nobody else hears what is in it.
+    #[test]
+    fn a_file_from_the_page() {
+        let (port, server) = server();
+        let (file, t) = (folder("files"), &T3::default());
+        t.paired_in(file.clone());
+        let about = |size: usize| json!({"name": "a.txt", "type": "text/plain", "size": size});
+        let never = |_: usize| -> Option<Vec<u8>> { panic!("nobody took it") };
+        assert!(t.add(&about(5), never).unwrap_err().contains("connect a computer"));
+        pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), None).unwrap();
+        assert_eq!(ask(t, "PUT", "t3://files", json!({}), false).0, 409, "nobody would see the question");
+        // A page that others could read along with can be asked for files, but not for a link.
+        let mut page = t.page(false);
+        assert_eq!((ask(t, "PUT", "t3://files", json!({}), false).0, ask(t, "PUT", "t3://pairing", json!({}), false).0), (200, 409));
+        assert_eq!((page.files_wanted(), page.files_wanted(), page.wanted()), (true, false, false));
+
+        let list = ask(t, "GET", "t3://threads", json!(null), false).1;
+        let thread = list["threads"][0]["id"].as_str().unwrap();
+        let news = |cursor: &Value| ask(t, "GET", &format!("t3://threads?after={}", cursor.as_str().unwrap()), json!(null), true).1;
+        assert!(t.add(&about(5), never).unwrap_err().contains("Open a thread"));
+        // An app takes the next ones, as Threads does, and hears how they end.
+        let taking = |bytes: Option<&'static str>, size: usize| thread::scope(|all| {
+            let cursor = ask(t, "GET", "t3://threads", json!(null), false).1["cursor"].clone();
+            let news = &news;
+            let app = all.spawn(move || {
+                let mut at = news(&cursor);
+                loop {
+                    let f = at["files"][0].clone();
+                    match f["state"].as_str() {
+                        Some("new") => assert_eq!(ask(t, "PUT", &format!("t3://files/{}", f["id"].as_str().unwrap()), json!({"id": "take-it-1", "to": thread}), false).0, 200),
+                        Some("here" | "failed") => return f,
+                        _ => {}
+                    }
+                    at = news(&at["cursor"]);
+                }
+            });
+            t.add(&about(size), |n| { assert_eq!(n, size); bytes.map(|b| b.as_bytes().to_vec()) }).unwrap();
+            app.join().unwrap()
+        });
+        let here = taking(Some("Hello"), 5);
+        assert_eq!((&here["state"], &here["place"]), (&json!("here"), &json!("pending-0")));
+        assert_eq!(server.lock().unwrap().files, ["Hello"]);
+        // The page goes away in the middle.
+        assert_eq!(taking(None, 5)["why"], "the page was closed before all of it came");
+        // What isn't as long as was said is refused there.
+        let short = taking(Some("Hel"), 5);
+        assert_eq!((&short["state"], &short["why"]), (&json!("failed"), &json!("T3 Code answered 404")));
+        assert!(t.shared().unwrap().unwrap().files.lock().unwrap().is_empty());
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
     /// Without a command: the machine wants a link, a page asks for it, and the machine only hears that it's paired.
     #[test]
     fn a_link_pasted_on_the_page() {
@@ -945,7 +1104,7 @@ mod tests {
         t.paired_in(file.clone());
         let want = || ask(&t, "PUT", "t3://pairing", json!({}), false).0;
         assert_eq!(want(), 409, "nobody would see the question");
-        let (mut one, mut two) = (t.page(), t.page());
+        let (mut one, mut two) = (t.page(true), t.page(true));
         assert!(!one.wanted());
         assert_eq!(want(), 200);
         assert_eq!((one.wanted(), one.wanted(), two.wanted()), (true, false, true));
