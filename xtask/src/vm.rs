@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, model::Model, t3::T3, web};
+use crate::{connect::Google, model::Model, passed::hash_with, t3::T3, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -23,8 +23,35 @@ const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 /// The checkout that we're in, or else the one that has this program. Found when it runs and not built in, so that this program is the same in every checkout,
 /// and what passed in one counts in the others.
 pub fn root() -> PathBuf {
-    let has = |from: std::io::Result<PathBuf>| from.ok()?.ancestors().find(|d| d.join("layers.toml").is_file()).map(PathBuf::from);
-    has(std::env::current_dir()).or_else(|| has(std::env::current_exe())).expect("run this in a checkout of frde_os")
+    let from = [std::env::current_dir(), std::env::current_exe()];
+    checkout(from.iter().flatten().map(PathBuf::as_path)).expect("run this in a checkout of frde_os")
+}
+
+/// The first of these that is in one.
+fn checkout<'a>(mut from: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
+    from.find_map(|f| f.ancestors().find(|d| d.join("layers.toml").is_file())).map(PathBuf::from)
+}
+
+#[cfg(test)]
+#[test]
+fn we_look_where_we_are_first() {
+    let dir = std::env::temp_dir().join(format!("fos-root-{}", std::process::id()));
+    let [here, other] = ["here", "other"].map(|name| dir.join(name));
+    for d in [&here, &other] {
+        fs::create_dir_all(d.join("target/debug")).unwrap();
+        fs::write(d.join("layers.toml"), "").unwrap();
+    }
+    let find = |from: [&Path; 2]| checkout(from.into_iter());
+    assert_eq!(find([&here.join("target"), &other.join("target/debug")]), Some(here));
+    assert_eq!(find([&dir, &other.join("target/debug")]), Some(other));
+    assert_eq!(find([&dir, &dir]), None);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The machine that our tests run on, and what starts it. An update can change how they end.
+pub fn machine() -> String {
+    let version = Command::new("qemu-system-x86_64").arg("--version").output().expect("start qemu (apt install qemu-system-x86)");
+    hash_with(&[FIRMWARE.as_ref(), FIRMWARE_VARS.as_ref()], &String::from_utf8_lossy(&version.stdout))
 }
 
 /// The kernel, with the extensions in this list, or else those that everyone gets.

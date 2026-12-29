@@ -166,15 +166,16 @@ that changes them, don't count on each other. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
-that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel and the same
-`./os`, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
+that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
+`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
 wait, and say so. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules, which have a time limit.
+for the tests of the rules, which have a time limit. Three test programs run at a time, and
+those that measure time run alone after them.
 
 ## Layers
 

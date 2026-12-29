@@ -209,6 +209,13 @@ pub fn usual() -> bool {
 /// Test programs running at once. Most use all cores for a while, and then wait for one
 /// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
 const PROGRAMS: usize = 3;
+/// Whether a test program measures how long something takes. It runs alone, because
+/// others on the same cores make everything slower, and then it fails for nothing.
+fn measures_time(file: &str) -> bool {
+    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
+    ["mod cost", "worked()", "Instant::now", "elapsed()"].iter().any(|word| own.contains(word))
+}
+
 /// They start first, so that none of them is left to run alone at the end. Of those that need
 /// much memory, only two start together. If this is out of date, it only takes longer.
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
@@ -220,7 +227,8 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
     built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.rs")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
-    let all = each(&built, PROGRAMS, turn.as_ref(), |(p, (before, code))| {
+    let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
+    let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
         // Only now, because it can fail for someone else while we wait for our turn.
@@ -243,7 +251,8 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             passed.add(&name, code);
         }
         Some(true)
-    });
+    };
+    let all = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
     let ran = all.iter().flatten().count();
     let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
@@ -442,7 +451,15 @@ mod tests {
             assert!(encrypts(new_keys.as_bytes()), "{new_keys}");
         }
         assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of `net`");
-        assert_eq!(unseen(&[]).len(), 2);
+        // Each of the names has to be in both of them.
+        let path = std::env::temp_dir().join(format!("fos-names-{}", std::process::id()));
+        let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.rs"), folder: String::new(), path: path.to_str().unwrap().into() });
+        let wrong = |names: &[&str]| {
+            fs::write(&path, names.join(" ")).unwrap();
+            unseen(&both).len()
+        };
+        assert_eq!((wrong(&ENCRYPTION), unseen(&both[..1]).len(), wrong(&ENCRYPTION[1..]), wrong(&ENCRYPTION[..2])), (0, 1, 2, 2));
+        fs::remove_file(&path).unwrap();
     }
 
     /// While we wait for our turn, others can change what we were about to rely on.
@@ -484,6 +501,13 @@ mod tests {
             assert_eq!(look(&|| {}), (false, 1), "{file}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_measures_time_runs_alone() {
+        for (file, alone) in [("sim/tests/tools", true), ("app/tests/language", true), ("json/tests/hostile", true), ("sim/tests/history", false), ("sim/tests/screen", false)] {
+            assert_eq!(measures_time(&format!("crates/{file}.rs")), alone, "{file}");
+        }
     }
 
     #[test]

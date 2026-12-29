@@ -54,7 +54,7 @@ pub fn run(only: &[String], landing: bool) {
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    let hash = hash_with(&[&efi], &ours());
+    let hash = hash_with(&[&efi], &(ours() + &vm::machine()));
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
         some => some.iter().any(|o| name.starts_with(o.as_str())),
