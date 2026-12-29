@@ -42,8 +42,8 @@ const RENEW: Duration = Duration::from_secs(45 * 60);
 const REACH: Duration = Duration::from_secs(10);
 /// How long an app has to say what a file is for.
 const TAKEN: Duration = Duration::from_secs(5);
-/// How long a file can take to T3 Code, also over a slow line.
-const CARRIED: Duration = Duration::from_secs(15 * 60);
+/// How long a file can take to T3 Code, also over a slow line. Its place there is kept for as long.
+const CARRIED: Duration = Duration::from_secs(10 * 60);
 /// The largest frame to take. A long thread's first one can have several megabytes.
 const MOST: usize = 128 << 20;
 
@@ -267,6 +267,7 @@ impl Account {
         let r = ureq::Agent::from(config).post(at).header("host", host).header("content-type", "application/octet-stream").send(bytes);
         match r.map(|r| r.status().as_u16()) {
             Ok(200..=299) => Ok(()),
+            Ok(404) => Err("T3 Code keeps no place for it any more. Add it once more".into()),
             Ok(413) => Err("it's too large for the way to that computer".into()),
             Ok(507) => Err("that computer's disk is full".into()),
             Ok(status) => Err(format!("T3 Code answered {status}")),
@@ -411,9 +412,18 @@ impl Shared {
                 if self.over.load(SeqCst) {
                     return;
                 }
+                // Also without a connection, or what waits for one would pile up.
+                self.tidy();
                 thread::sleep(Duration::from_millis(250));
             }
         }
+    }
+
+    fn tidy(&self) {
+        let mut b = self.bridge();
+        b.tidy(self.now());
+        // What T3 Code refused, or didn't answer, goes nowhere any more.
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).retain(|file, _| b.waits(file));
     }
 
     /// Make a connection and keep it until it breaks. Says why it did.
@@ -425,11 +435,9 @@ impl Shared {
         self.bridge().up(n);
         let (mut heard, mut said) = (Instant::now(), Instant::now());
         while !self.over.load(SeqCst) {
+            self.tidy();
             let (out, fetches, uploads) = {
                 let mut b = self.bridge();
-                b.tidy(self.now());
-                // What T3 Code refused goes nowhere any more.
-                self.files.lock().unwrap_or_else(|e| e.into_inner()).retain(|file, _| b.waits(file));
                 (b.say(n), b.fetches(n), b.uploads(n))
             };
             for frame in out {
@@ -593,8 +601,9 @@ impl T3 {
         while s.bridge().taken(&file).is_none() && since.elapsed() < TAKEN {
             thread::sleep(TURN);
         }
+        // One that takes it at the last moment still gets it.
+        s.bridge().withdraw(&file);
         if s.bridge().taken(&file) != Some(true) {
-            s.bridge().withdraw(&file);
             return Err("Open a thread in Threads first, and then add it again".into());
         }
         match read(size as usize) {
@@ -1091,8 +1100,21 @@ mod tests {
         assert_eq!(taking(None, 5)["why"], "the page was closed before all of it came");
         // What isn't as long as was said is refused there.
         let short = taking(Some("Hel"), 5);
-        assert_eq!((&short["state"], &short["why"]), (&json!("failed"), &json!("T3 Code answered 404")));
-        assert!(t.shared().unwrap().unwrap().files.lock().unwrap().is_empty());
+        assert_eq!((&short["state"], &short["why"]), (&json!("failed"), &json!("T3 Code keeps no place for it any more. Add it once more")));
+        let shared = t.shared().unwrap().unwrap();
+        assert!(shared.files.lock().unwrap().is_empty());
+        // While that computer is off, nothing piles up either.
+        (server.lock().unwrap().mood, server.lock().unwrap().cut) = (Mood::Refuses, 1);
+        let since = Instant::now();
+        while ask(t, "GET", "t3://threads", json!(null), false).1["about"]["machines"][0]["there"] == true {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            thread::sleep(TURN);
+        }
+        shared.files.lock().unwrap().insert("gone".into(), vec![0; 9]);
+        while !shared.files.lock().unwrap().is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(20), "it's kept for nobody");
+            thread::sleep(TURN);
+        }
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

@@ -118,10 +118,15 @@ fn host() -> String {
 }
 
 /// What is in a file, in as many messages as the page likes. Nothing if there's more or less than it said.
-fn read_file(from: &mut impl Read, size: usize) -> Option<Vec<u8>> {
+/// What the page tells meanwhile, such as a pairing link, is no part of that: it's for `told`.
+fn read_file(from: &mut impl Read, size: usize, told: impl Fn(&[u8])) -> Option<Vec<u8>> {
     let mut all = vec![];
     while all.len() < size {
-        let part = web::read_message(from, 1 << 16)?;
+        let (text, part) = web::read_any(from, 1 << 16)?;
+        if text {
+            told(&part);
+            continue;
+        }
         if part.is_empty() || part.len() > size - all.len() {
             return None;
         }
@@ -203,19 +208,10 @@ impl Viewer {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
-            while let Some(m) = web::read_message(&mut from, 1 << 16) {
-                let Some(v) = fos_json::from_slice::<Value>(&m).ok().filter(Value::is_object) else { continue };
-                // A file is no more secret than the screen, which this page shows as well.
-                if v["file"].is_object() {
-                    let done = self.t3.add(&v["file"], |size| {
-                        news.lock().unwrap().push(json!({"send": true}));
-                        read_file(&mut from, size)
-                    });
-                    news.lock().unwrap().push(json!({"added": done.is_ok(), "why": done.err()}));
-                    continue;
-                }
+            let object = |m: &[u8]| fos_json::from_slice::<Value>(m).ok().filter(Value::is_object);
+            let told = |v: Value| {
                 if !private {
-                    continue;
+                    return;
                 }
                 // It asks another computer, which can take a while.
                 let (news, computers) = (&news, &computers);
@@ -226,6 +222,20 @@ impl Viewer {
                     let (said, bad) = match self.t3.change(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
                     news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
                 });
+            };
+            while let Some((text, m)) = web::read_any(&mut from, 1 << 16) {
+                // What is left of a file that went wrong isn't something that the page tells.
+                let Some(v) = object(&m).filter(|_| text) else { continue };
+                // A file is no more secret than the screen, which this page shows as well.
+                if v["file"].is_object() {
+                    let done = self.t3.add(&v["file"], |size| {
+                        news.lock().unwrap().push(json!({"send": true}));
+                        read_file(&mut from, size, |m| object(m).into_iter().for_each(told))
+                    });
+                    news.lock().unwrap().push(json!({"added": done.is_ok(), "why": done.err()}));
+                    continue;
+                }
+                told(v);
             }
             closed.store(true, SeqCst);
         });
@@ -448,6 +458,16 @@ fn links_only_from_where_nobody_reads_along() {
         assert_eq!(last.is_some(), private, "{last:?}");
     }
     fs::remove_file(&memory).unwrap();
+
+    // One that is pasted while a file is on its way is told apart from it, or the key would go where the file goes. And
+    // what is in a file tells nothing, whatever it looks like.
+    let sent = |kind: u8, body: &str| [&[kind, 128 | body.len() as u8, 0, 0, 0, 0], body.as_bytes()].concat();
+    let (link, forget) = (r#"{"link": "https://CODE"}"#, r#"{"forget": "workbench"}"#);
+    let all = [sent(0x82, forget), sent(0x81, link), sent(0x82, "end")].concat();
+    let told = std::cell::RefCell::new(vec![]);
+    let file = read_file(&mut all.as_slice(), forget.len() + 3, |m| told.borrow_mut().push(m.to_vec())).unwrap();
+    assert_eq!((file, told.into_inner()), (format!("{forget}end").into_bytes(), vec![link.as_bytes().to_vec()]));
+    assert_eq!(web::read_any(&mut sent(0x82, forget).as_slice(), 99), Some((false, forget.into())), "left over from a file that went wrong");
 }
 
 /// What a page sends of a file is as long as it said, or it's nothing.
@@ -462,7 +482,7 @@ fn files_are_as_long_as_was_said() {
         m.splice(mask..mask, [0; 4]);
         m
     }).collect::<Vec<u8>>();
-    let read = |parts: &[usize], size| read_file(&mut sent(parts).as_slice(), size).map(|b| b.len());
+    let read = |parts: &[usize], size| read_file(&mut sent(parts).as_slice(), size, |_| panic!("it told nothing")).map(|b| b.len());
     assert_eq!((read(&[5], 5), read(&[30_000, 20_000], 50_000), read(&[5, 3], 5)), (Some(5), Some(50_000), Some(5)));
     assert_eq!((read(&[5], 6), read(&[5, 5], 7), read(&[0, 5], 5), read(&[], 1)), (None, None, None, None));
 }

@@ -90,8 +90,11 @@ pub(crate) fn attached(body: &Value) -> Result<Vec<Value>, No> {
     let wrong = || (400, "`files` has something that isn't a file which was added".to_string());
     let all = match &body["files"] {
         Value::Null => return Ok(Vec::new()),
-        v => v.as_array().filter(|a| a.len() <= MAX_FILES).ok_or_else(wrong)?,
+        v => v.as_array().ok_or_else(wrong)?,
     };
+    if all.len() > MAX_FILES {
+        return Err((400, format!("that's more than {MAX_FILES} files for one message")));
+    }
     all.iter().map(|f| {
         let size = f["size"].as_u64().filter(|n| (1..=MAX_FILE).contains(n)).ok_or_else(wrong)?;
         let place = f["place"].as_str().filter(|p| is_place(p)).ok_or_else(wrong)?;
@@ -234,9 +237,10 @@ impl Bridge {
         self.becomes(file, None, state);
     }
 
-    /// A question that got no answer in time doesn't get one later.
+    /// Without an answer, or without a connection to send it over, it doesn't go later either: nobody
+    /// would know why it still waits, and what is in it is kept meanwhile.
     pub(crate) fn tidy_files(&mut self, now: u64) {
-        let late: Vec<String> = self.files.iter().filter(|f| matches!(f.state, State::Asked) && now >= f.since + CALL_MS).map(|f| f.id.clone()).collect();
+        let late: Vec<String> = self.files.iter().filter(|f| matches!(f.state, State::Asked | State::Ready { .. }) && now >= f.since + CALL_MS).map(|f| f.id.clone()).collect();
         for id in late {
             self.becomes(&id, None, State::Failed("T3 Code took too long to answer".into()));
         }
