@@ -877,6 +877,68 @@ const SMALL: usize = 40;
 const WANTED: usize = 120;
 const LARGEST: usize = 12_000;
 
+/// Comparisons the way the processor does them best. Last of all, because everything before this
+/// looks for them the way `simple` puts them.
+fn ask(f: &mut Func) -> bool {
+    let mut more = false;
+    let over = Over::new(f);
+    let mut moved: Map<(V, i64), (V, B)> = Map::default();
+    for b in over.order.iter().map(|b| *b as usize) {
+        // What only the end of the block wants to know can wait until then.
+        if let End::If(c, ..) = f.blocks[b].end {
+            let all = &f.blocks[b].all;
+            let at = all.iter().position(|i| *i == c);
+            let mut asked = false;
+            all.iter().for_each(|i| f.uses(*i, &mut |v| asked |= v == c));
+            if let (Some(k), false, Op::Cmp(Cc::Eq | Cc::Ne, ..)) = (at, asked, f.op(c)) {
+                f.blocks[b].all.remove(k);
+                f.blocks[b].all.push(c);
+            }
+        }
+        for k in 0..f.blocks[b].all.len() {
+            let i = f.blocks[b].all[k];
+            match f.op(i) {
+                Op::Bin(Bin::Add, p, n) if f.t(i).size() >= 4 && !f.t(i).is_float() => {
+                    if let Some(n) = f.as_int(n) {
+                        moved.entry((p, n)).or_insert((i, b as B));
+                    }
+                }
+                Op::Cmp(c, x, y) => {
+                    let t = f.t(x);
+                    // Whether that was the last one is known from counting down to nothing, and then the old number isn't needed.
+                    if let (Cc::Eq | Cc::Ne, Some(n)) = (c, f.as_int(y)) {
+                        if let (true, Some((v, _))) = (n != 0, moved.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.over(m.1, b as B))) {
+                            let zero = f.int(t, 0);
+                            f.all[i as usize].op = Op::Cmp(c, *v, zero);
+                            more = true;
+                            continue;
+                        }
+                    }
+                    // Without making both wider first.
+                    let Op::Conv(Conv::Zero, p) = f.op(x) else { continue };
+                    let u = f.t(p);
+                    let q = match (f.op(y), f.as_int(y)) {
+                        (Op::Conv(Conv::Zero, q), _) if f.t(q) == u => q,
+                        (_, Some(n)) if cut(n, t) == cut(n, u) => f.int(u, sign(n, u)),
+                        _ => continue,
+                    };
+                    let c = match c {
+                        Cc::LtS => Cc::LtU,
+                        Cc::LeS => Cc::LeU,
+                        Cc::GtS => Cc::GtU,
+                        Cc::GeS => Cc::GeU,
+                        c => c,
+                    };
+                    f.all[i as usize].op = Op::Cmp(c, p, q);
+                    more = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    more
+}
+
 /// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
 thread_local! {
     /// Whether to show every step of what is being optimised, for whoever looks for a mistake here.
@@ -979,6 +1041,9 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         }
         trace("chosen", &f);
         round(&mut f);
+        sweep(&mut f);
+    }
+    if ask(&mut f) {
         sweep(&mut f);
     }
     trace("done", &f);

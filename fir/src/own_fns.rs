@@ -71,11 +71,11 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "read" => {
             let l = sized();
             match b.load_as(one(0), 0, l) {
-                Vl::Mem(at, off) => {
+                Vl::Mem(at, off, _) => {
                     // What is read stays as it was, whatever happens there later.
                     let r = b.room(l);
-                    b.store_as(r, 0, l, Vl::Mem(at, off));
-                    Vl::Mem(r, 0)
+                    b.store_as(r, 0, l, Vl::Mem(at, off, l));
+                    Vl::Mem(r, 0, l)
                 }
                 v => v,
             }
@@ -149,7 +149,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             Shape_::Nothing => no,
             Shape_::One(t) => Vl::One(b.f.add(Op::Undef, t)),
             Shape_::Two(t, u, _) => Vl::Two(b.f.add(Op::Undef, t), b.f.add(Op::Undef, u)),
-            _ => Vl::Mem(b.room(sized()), 0),
+            _ => Vl::Mem(b.room(sized()), 0, sized()),
         },
         "discriminant" => {
             let l = sized();

@@ -84,6 +84,8 @@ pub struct Layout {
     pub never: bool,
     /// Which of the first bytes can mean something. The others are only between fields.
     pub used: u128,
+    /// The few numbers that it's made of, if it's in memory but goes to a function as those.
+    pub few: Vec<(u64, T)>,
 }
 pub type La = &'static Layout;
 
@@ -97,7 +99,45 @@ pub fn layout(t: Ty) -> La {
     }
     let mut l = make(t);
     l.used = used(t, &l);
+    l.few = few(t, &l).unwrap_or_default();
     ALL.put(t, keep(l))
+}
+const MOST_PARTS: usize = 3;
+fn few(t: Ty, l: &Layout) -> Option<Vec<(u64, T)>> {
+    let fine = match *t {
+        Kind::Adt(a, _) => adt(a).shape != Shape::Union,
+        Kind::Tuple(_) | Kind::Closure(..) => true,
+        _ => false,
+    };
+    if l.shape != Shape_::Memory || l.size > 8 * MOST_PARTS as u64 || l.never || !fine {
+        return None;
+    }
+    let mut all: Vec<(u64, T)> = vec![];
+    if let Tag::Number { at, t } | Tag::Gap { at, t, .. } = l.tag {
+        all.push((at, t));
+    }
+    for v in 0..l.at.len() {
+        for (f, o) in fields_of(t, v as u32).into_iter().zip(&l.at[v]) {
+            let f = layout(f);
+            let parts = match f.shape {
+                Shape_::Nothing => vec![],
+                Shape_::One(t) => vec![(0, t)],
+                Shape_::Two(t, u, p) => vec![(0, t), (p, u)],
+                Shape_::Memory if f.few.is_empty() => return None,
+                Shape_::Memory => f.few.clone(),
+            };
+            for (p, t) in parts {
+                let (at, end) = (o + p, o + p + t.size());
+                match all.iter_mut().find(|x| x.0 < end && at < x.0 + x.1.size()) {
+                    None => all.push((at, t)),
+                    Some(x) if x.0 == at && x.1.size() == t.size() => if x.1 != t { x.1 = T::int(t.size()) },
+                    _ => return None,
+                }
+            }
+        }
+    }
+    all.sort_by_key(|x| x.0);
+    (all.len() <= MOST_PARTS).then_some(all)
 }
 fn bytes(n: u64) -> u128 {
     if n >= 128 { !0 } else { (1 << n) - 1 }
@@ -153,13 +193,13 @@ pub fn tail(t: Ty) -> Tail {
 }
 fn one(t: T, gap: Option<(u64, u64)>) -> Layout {
     let size = t.size();
-    Layout { size, align: size, shape: Shape_::One(t), at: vec![], tag: Tag::Only(0), gap: gap.map(|(lo, hi)| Gap { at: 0, t, lo, hi }), never: false, used: 0 }
+    Layout { size, align: size, shape: Shape_::One(t), at: vec![], tag: Tag::Only(0), gap: gap.map(|(lo, hi)| Gap { at: 0, t, lo, hi }), never: false, used: 0, few: vec![] }
 }
 fn pointer(to: Ty, never_null: bool) -> Layout {
     let gap = never_null.then_some(Gap { at: 0, t: T::I64, lo: 1, hi: !0 });
     match tail(to) {
         Tail::None => Layout { gap, ..one(T::I64, None) },
-        _ => Layout { size: 16, align: 8, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![vec![0, 8]], tag: Tag::Only(0), gap, never: false, used: 0 },
+        _ => Layout { size: 16, align: 8, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![vec![0, 8]], tag: Tag::Only(0), gap, never: false, used: 0, few: vec![] },
     }
 }
 pub fn holds(c: u32, args: Tys) -> Vec<Ty> {
@@ -176,7 +216,7 @@ pub fn fields_of(t: Ty, v: u32) -> Vec<Ty> {
 }
 fn make(t: Ty) -> Layout {
     match *t {
-        Kind::Int(i) if i.size() == 16 => Layout { size: 16, align: 16, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![], tag: Tag::Only(0), gap: None, never: false, used: 0 },
+        Kind::Int(i) if i.size() == 16 => Layout { size: 16, align: 16, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![], tag: Tag::Only(0), gap: None, never: false, used: 0, few: vec![] },
         Kind::Int(i) => one(T::int(i.size() as u64), None),
         Kind::Float(32) => one(T::F32, None),
         Kind::Float(_) => one(T::F64, None),
@@ -200,7 +240,7 @@ fn make(t: Ty) -> Layout {
                 (1, s) => s,
                 _ => Shape_::Memory,
             };
-            Layout { size, align: l.align, shape, at: vec![], tag: Tag::Only(0), gap: if n > 0 { l.gap } else { None }, never: false, used: 0 }
+            Layout { size, align: l.align, shape, at: vec![], tag: Tag::Only(0), gap: if n > 0 { l.gap } else { None }, never: false, used: 0, few: vec![] }
         }
         Kind::Tuple(l) => together(&l.iter().map(|t| layout(*t)).collect::<Vec<_>>(), Way::Free, 0),
         Kind::Closure(c, args) => together(&holds(c, args).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Way::Free, 0),
@@ -259,7 +299,7 @@ fn together(all: &[La], way: Way, skip: u64) -> Layout {
             }
         }
     }
-    let mut out = Layout { size, align, shape: Shape_::Memory, at: vec![at], tag: Tag::Only(0), gap, never, used: 0 };
+    let mut out = Layout { size, align, shape: Shape_::Memory, at: vec![at], tag: Tag::Only(0), gap, never, used: 0, few: vec![] };
     out.shape = shape_of(&out, all);
     out
 }
@@ -313,7 +353,7 @@ fn of_adt(t: Ty, a: u32) -> Layout {
             Some(s @ Shape_::One(_)) => s,
             _ => Shape_::Memory,
         };
-        return Layout { size, align, shape, at: vec![vec![0; all[0].len()]], tag: Tag::Only(0), gap: None, never: false, used: 0 };
+        return Layout { size, align, shape, at: vec![vec![0; all[0].len()]], tag: Tag::Only(0), gap: None, never: false, used: 0, few: vec![] };
     }
     if it.shape == Shape::Struct {
         let way = if r.packed { Way::Packed } else if r.c || r.transparent { Way::Written } else if tail(t) != Tail::None || loses_size(a) { Way::Tail } else { Way::Free };
@@ -435,7 +475,7 @@ fn with_number(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
         size, align, shape,
         at: parts.into_iter().map(|mut l| l.at.remove(0)).collect(),
         tag: Tag::Number { at: 0, t },
-        gap: (gap.room() > 0).then_some(gap), never: false, used: 0,
+        gap: (gap.room() > 0).then_some(gap), never: false, used: 0, few: vec![],
     }
 }
 /// The largest variant as it is, and the others told by bits that it never has.
@@ -516,7 +556,7 @@ fn with_gap(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
     Some(Layout {
         size, align, shape, at,
         tag: Tag::Gap { at: g.at, t: g.t, main: main as u32, from: from as u32, to: to as u32, first },
-        gap: (left.room() > 0).then_some(left), never: false, used: 0,
+        gap: (left.room() > 0).then_some(left), never: false, used: 0, few: vec![],
     })
 }
 /// Where the last field ends, without what fills up the end.

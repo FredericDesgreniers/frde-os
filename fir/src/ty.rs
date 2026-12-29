@@ -429,7 +429,10 @@ impl fmt::Display for Ty {
                 write!(f, ") -> {r}")
             }
             Kind::FnDef(i, l) => {
-                write!(f, "fn {}", d::fn_name(i))?;
+                match crate::infer::as_ctor(i) {
+                    Some((a, v)) => write!(f, "fn {}#{v}", d::adt(a).name.sym)?,
+                    None => write!(f, "fn {}", d::fn_name(i))?,
+                }
                 args(f, l)
             }
             Kind::Closure(i, l) => {

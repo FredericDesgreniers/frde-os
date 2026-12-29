@@ -19,7 +19,7 @@ pub enum Vl {
     No,
     One(V),
     Two(V, V),
-    Mem(V, i32),
+    Mem(V, i32, La),
 }
 /// Something in memory. What comes along with a pointer to it says how large it is.
 #[derive(Clone, Copy)]
@@ -141,7 +141,7 @@ impl Build {
                 let x = self.load(at, off, t);
                 Vl::Two(x, self.load(at, off + o as i32, u))
             }
-            Shape_::Memory => Vl::Mem(at, off),
+            Shape_::Memory => Vl::Mem(at, off, l),
         }
     }
     pub fn store_as(&mut self, at: V, off: i32, l: La, v: Vl) {
@@ -153,7 +153,7 @@ impl Build {
                 self.store(at, off + o as i32, y);
             }
             (Vl::Two(..), _) => unreachable!(),
-            (Vl::Mem(from, o), _) => {
+            (Vl::Mem(from, o, _), _) => {
                 let to = self.addr(at, off);
                 let from = self.addr(from, o);
                 self.put(Op::Copy(to, from, l.size as u32), T::No);
@@ -186,12 +186,18 @@ impl Build {
     // ---- Calls ----
 
     /// The registers that a value takes when it's given to a function.
-    fn flat(&mut self, v: Vl, to: &mut Vec<V>) {
+    fn flat(&mut self, v: Vl, abi: Abi, to: &mut Vec<V>) {
         match v {
             Vl::No => {}
             Vl::One(x) => to.push(x),
             Vl::Two(x, y) => to.extend([x, y]),
-            Vl::Mem(at, off) => {
+            Vl::Mem(at, off, l) if abi == Abi::Fir && !l.few.is_empty() => {
+                for (o, t) in &l.few {
+                    let v = self.load(at, off + *o as i32, *t);
+                    to.push(v);
+                }
+            }
+            Vl::Mem(at, off, _) => {
                 let v = self.addr(at, off);
                 to.push(v)
             }
@@ -209,7 +215,7 @@ impl Build {
             place = Some((at, off));
         }
         for v in vals {
-            self.flat(*v, &mut args);
+            self.flat(*v, abi, &mut args);
         }
         let rets = match l.shape {
             Shape_::One(t) if !never => (t, T::No),
@@ -229,7 +235,7 @@ impl Build {
             Shape_::Two(_, u, _) => Vl::Two(c, self.put(Op::Second(c), u)),
             Shape_::Memory => {
                 let (at, off) = place.unwrap();
-                return Vl::Mem(at, off);
+                return Vl::Mem(at, off, l);
             }
         };
         if let Some((at, off)) = dest {
@@ -249,7 +255,7 @@ impl Build {
         if let Vl::Mem(..) = v {
             let r = self.room(l);
             self.store_as(r, 0, l, v);
-            return Vl::Mem(r, 0);
+            return Vl::Mem(r, 0, l);
         }
         v
     }
@@ -288,7 +294,7 @@ impl Build {
                     (Fns::Once, Fns::Once) => self.call_inst(i, &vals(Some(me)), ret, dest),
                     (Fns::Once, _) => {
                         let at = match me {
-                            Vl::Mem(at, off) => self.addr(at, off),
+                            Vl::Mem(at, off, _) => self.addr(at, off),
                             v => {
                                 let r = self.room(l);
                                 self.store_as(r, 0, l, v);
@@ -390,7 +396,7 @@ impl Build {
         let Kind::Tuple(tys) = *t else { unreachable!("{t}") };
         let l = layout(t);
         let at = match v {
-            Vl::Mem(at, off) => self.addr(at, off),
+            Vl::Mem(at, off, _) => self.addr(at, off),
             v => {
                 let r = self.room(l);
                 self.store_as(r, 0, l, v);
@@ -523,7 +529,7 @@ impl Build {
             Vl::One(x) => x,
             Vl::Two(x, _) if at == 0 => x,
             Vl::Two(_, y) => y,
-            Vl::Mem(m, off) => return self.load(m, off + at as i32, t),
+            Vl::Mem(m, off, _) => return self.load(m, off + at as i32, t),
             Vl::No => unreachable!("{l:?}"),
         };
         if self.f.t(x) != t { self.conv(Conv::Bits, x, t) } else { x }
@@ -544,7 +550,7 @@ impl Build {
                 let x = read(t, 0);
                 Vl::Two(x, read(u, o))
             }
-            Shape_::Memory => Vl::Mem(self.global(data(b.clone())), 0),
+            Shape_::Memory => Vl::Mem(self.global(data(b.clone())), 0, l),
         }
     }
     /// How many bytes something takes, and to what multiple it is placed.
@@ -1106,6 +1112,9 @@ fn lower(i: Inst) -> Func {
     let mut b = Build::new(args, Span(0));
     let l = layout(ret);
     b.f.never = ret.is_never();
+    if let Inst::Fn(f, _) = i {
+        b.f.abi = func(f).abi;
+    }
     b.f.rets = match l.shape {
         _ if b.f.never => (T::No, T::No),
         Shape_::One(t) => (t, T::No),
@@ -1118,7 +1127,6 @@ fn lower(i: Inst) -> Func {
     match i {
         Inst::Fn(f, _) => {
             let it = func(f);
-            b.f.abi = it.abi;
             b.f.numbered = it.abi == Abi::Interrupt && params.len() > 1;
             if ast::has(it.ast.attrs, kw::cold) {
                 b.f.inline = Inline::Never;
@@ -1219,11 +1227,20 @@ impl Build {
         if tail(t) != Tail::None {
             return Vl::Two(self.param(0, T::I64), self.param(0, T::I64));
         }
-        match layout(t).shape {
+        let l = layout(t);
+        match l.shape {
             Shape_::Nothing => Vl::No,
             Shape_::One(t) => Vl::One(self.param(0, t)),
             Shape_::Two(t, u, _) => Vl::Two(self.param(0, t), self.param(0, u)),
-            Shape_::Memory => Vl::Mem(self.param(0, T::I64), 0),
+            Shape_::Memory if self.f.abi == Abi::Fir && !l.few.is_empty() => {
+                let r = self.room(l);
+                for (o, t) in &l.few {
+                    let v = self.param(0, *t);
+                    self.store(r, *o as i32, v);
+                }
+                Vl::Mem(r, 0, l)
+            }
+            Shape_::Memory => Vl::Mem(self.param(0, T::I64), 0, l),
         }
     }
     fn drop_fields(&mut self, t: Ty, v: u32, at: V, meta: V) {
@@ -1355,7 +1372,7 @@ impl Build {
                     continue;
                 }
             }
-            if let Some(Vl::Mem(at, _)) = (i > 0).then(|| vals.get(i - 1)).flatten() {
+            if let Some(Vl::Mem(at, ..)) = (i > 0).then(|| vals.get(i - 1)).flatten() {
                 vars.at.push((*at, t));
                 continue;
             }
@@ -1607,7 +1624,7 @@ impl Build {
             Shape_::Nothing => Vl::No,
             Shape_::One(t) => Vl::One(self.int(t, 0)),
             Shape_::Two(t, u, _) => Vl::Two(self.int(t, 0), self.int(u, 0)),
-            Shape_::Memory => Vl::Mem(self.room(l), 0),
+            Shape_::Memory => Vl::Mem(self.room(l), 0, l),
         }
     }
     fn step(&mut self, vars: &Locals, s: &Step) {
