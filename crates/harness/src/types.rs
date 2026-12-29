@@ -548,14 +548,17 @@ pub struct Attempt {
 }
 
 /// What someone learns from hearing about versions again.
-pub(crate) enum Heard<'a> {
-    Updated(&'a Release),
-    Failed(&'a str),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
+pub enum Heard {
+    Updated,
+    /// The last attempt went wrong.
+    Failed,
+    /// It found nothing newer.
     Newest,
-    Ready(&'a Release),
+    Ready,
     /// What was ready no longer is.
     Withdrawn,
-    Nothing,
 }
 
 impl Versions {
@@ -573,15 +576,20 @@ impl Versions {
     }
 
     /// What is new in this for who heard `before`.
-    pub(crate) fn since(&self, before: Option<&Versions>) -> Heard<'_> {
+    pub(crate) fn since(&self, before: Option<&Versions>) -> Option<Heard> {
         let ready = before.and_then(|b| b.ready.as_ref());
         match (&self.last, &self.ready) {
-            _ if before.is_some_and(|b| b.now.name != self.now.name) => Heard::Updated(&self.now),
-            (Some(last), _) if before.is_some_and(|b| b.last.as_ref() != Some(last)) => last.failed.as_deref().map_or(Heard::Newest, Heard::Failed),
-            (_, Some(r)) if ready.is_none_or(|b| b.name != r.name) => Heard::Ready(r),
-            (_, None) if ready.is_some() => Heard::Withdrawn,
-            _ => Heard::Nothing,
+            _ if before.is_some_and(|b| b.now.name != self.now.name) => Some(Heard::Updated),
+            (Some(last), _) if before.is_some_and(|b| b.last.as_ref() != Some(last)) => Some(if last.failed.is_some() { Heard::Failed } else { Heard::Newest }),
+            (_, Some(r)) if ready.is_none_or(|b| b.name != r.name) => Some(Heard::Ready),
+            (_, None) if ready.is_some() => Some(Heard::Withdrawn),
+            _ => None,
         }
+    }
+
+    /// Why the last attempt went wrong, if it did.
+    pub(crate) fn trouble(&self) -> &str {
+        self.last.as_ref().and_then(|l| l.failed.as_deref()).unwrap_or("Nobody knows why").trim_end_matches('.')
     }
 }
 
@@ -737,7 +745,11 @@ pub enum Body {
     /// We got an address on the network, or lost it.
     NetworkChanged { address: Option<String> },
     /// The computer that runs this one said something else about versions of the system, or no longer does.
-    VersionsChanged { versions: Option<Versions> },
+    VersionsChanged {
+        versions: Option<Versions>,
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Heard>,
+    },
     /// The command may have been malformed, so it is kept as raw data.
     CommandRejected { command: Value, reason: String },
     EffectRequested {

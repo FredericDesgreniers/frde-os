@@ -146,4 +146,5 @@ attacks = [
     "xtask/src/main.rs viewer::links_are_noticed",
     "xtask/src/main.rs pictures::tests::nobody_close_by_is_asked",
     "xtask/src/main.rs t3::tests::pictures_from_a_thread",
+    "xtask/src/main.rs updates::tests::only_asks_for_the_newest",
 ]

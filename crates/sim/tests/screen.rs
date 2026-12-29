@@ -5866,9 +5866,26 @@ fn an_update_of_the_system() {
     assert!(matches!(d.rt.submit(d.now, Actor::User, Command::Update).unwrap(), Outcome::Done(_)));
     d.rt.pump(d.now).unwrap();
     let mut d = d.restart();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    assert!(d.rt.pump(d.now).unwrap().is_empty(), "it first has to hear which version this is");
     v.last = Some(Attempt { at: 3, failed: None });
     hear(&mut d, &v);
     assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
+
+    // Searching finds what happened, without the state before it.
+    for words in ["update failed", "newest"] {
+        let Outcome::Done(found) = d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "history.find", "text": words})).unwrap()).unwrap() else { panic!() };
+        assert!(found.contains(words), "{words}: {found}");
+    }
+
+    // One that is withdrawn takes only its own line along.
+    v.ready = Some(release("three", &["Ice"]));
+    hear(&mut d, &v);
+    v.last = Some(Attempt { at: 4, failed: Some("GitHub can't be reached".into()) });
+    hear(&mut d, &v);
+    v.ready = None;
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. GitHub can't be reached."]);
 
     // Nobody updates it any more.
     ask(&mut d);

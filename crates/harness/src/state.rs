@@ -791,7 +791,7 @@ impl State {
         } {
             return;
         }
-        self.diary.extend(diary::told(ev, self.versions.as_ref()));
+        self.diary.extend(diary::told(ev));
         while self.diary.len() > DIARY_KEPT {
             self.diary.pop_front();
         }
@@ -965,23 +965,37 @@ impl State {
         self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier: 0 });
     }
 
-    fn hear_of_versions(&mut self, versions: Option<Versions>) {
-        let before = core::mem::replace(&mut self.versions, versions.clone());
-        let heard = versions.as_ref().map(|v| v.since(before.as_ref()));
+    fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
+        const READY: &str = "An update is ready. Home says what's new.";
+        let says = match (&versions, heard) {
+            (Some(v), Some(Heard::Updated)) => Some(v.now.arrived()),
+            (Some(v), Some(Heard::Failed)) => Some(format!("The update didn't work, so everything stayed as it was. {}.", v.trouble())),
+            (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
+            _ => None,
+        };
         // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
-        let over = matches!(heard, None | Some(Heard::Updated(_) | Heard::Failed(_) | Heard::Newest));
         let asked = self.updating;
-        if over {
+        if says.is_some() || versions.is_none() {
             self.updating = false;
-            self.effects.retain(|_, e| !matches!(e.kind, EffectKind::Update { .. }));
+            let asking: Vec<_> = self.effects.iter().filter(|(_, e)| matches!(e.kind, EffectKind::Update { .. })).map(|(id, e)| (*id, e.by.clone())).collect();
+            for (id, by) in asking {
+                self.effects.remove(&id);
+                if let Actor::Agent { turn } = by {
+                    let text = says.clone().unwrap_or_else(|| "The system can't update itself any more.".into());
+                    self.feed(turn, Feedback { text, ..Default::default() });
+                }
+            }
         }
-        match heard {
-            Some(Heard::Updated(now)) => self.announce(now.arrived()),
-            Some(Heard::Failed(why)) => self.announce(format!("The update didn't work, so everything stayed as it was. {}.", why.trim_end_matches('.'))),
-            Some(Heard::Newest) if asked => self.announce("This is the newest version.".into()),
-            Some(Heard::Ready(_)) if !asked => self.announce("An update is ready. Home says what's new.".into()),
-            // What was said about it isn't true any more.
-            None | Some(Heard::Withdrawn) => self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM)),
+        if versions.is_none() || heard == Some(Heard::Withdrawn) {
+            // That isn't true any more.
+            self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM) || c.text != READY);
+        }
+        self.versions = versions;
+        match (says, heard) {
+            // Nobody has to know that it looked by itself.
+            (Some(_), Some(Heard::Newest)) if !asked => {}
+            (Some(says), _) => self.announce(says),
+            (_, Some(Heard::Ready)) if !asked => self.announce(READY.into()),
             _ => {}
         }
     }
@@ -1228,7 +1242,7 @@ impl State {
                 self.network = address.clone();
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
-            Body::VersionsChanged { versions } => self.hear_of_versions(versions.clone()),
+            Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
             Body::CommandRejected { reason, .. } => {
                 if matches!(ev.by, Actor::User | Actor::Press { .. } | Actor::View { .. }) {
                     self.say(Chat::Error, reason.clone());
@@ -1807,14 +1821,14 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
-        Body::VersionsChanged { versions: Some(v) } => match v.since(before.and_then(|s| s.versions.as_ref())) {
-            Heard::Failed(why) => format!("the update failed: {}", clip(why)),
-            Heard::Newest => format!("version {} is the newest", v.now.name),
-            Heard::Ready(r) => format!("version {} is ready", r.name),
-            Heard::Withdrawn => "no other version is ready any more".to_string(),
-            Heard::Updated(_) | Heard::Nothing => format!("runs version {}", v.now.name),
+        Body::VersionsChanged { versions: Some(v), heard } => match (heard, &v.ready) {
+            (Some(Heard::Failed), _) => format!("the update failed: {}", clip(v.trouble())),
+            (Some(Heard::Newest), _) => format!("version {} is the newest", v.now.name),
+            (Some(Heard::Ready), Some(r)) => format!("version {} is ready", r.name),
+            (Some(Heard::Withdrawn), _) => "no other version is ready any more".to_string(),
+            _ => format!("runs version {}", v.now.name),
         },
-        Body::VersionsChanged { versions: None } => "versions are unknown".to_string(),
+        Body::VersionsChanged { versions: None, .. } => "versions are unknown".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect, of, .. } => {
             let kind = match effect {

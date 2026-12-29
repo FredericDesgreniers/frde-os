@@ -120,6 +120,8 @@ pub struct Runtime<D> {
     library: &'static [Extension],
     /// An account that isn't connected, and that the person can be asked for.
     missing: Option<&'static str>,
+    /// Whether we know since we started which version this is.
+    heard_versions: bool,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -214,7 +216,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -1996,10 +1998,12 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// The computer that runs this one said which versions of the system there are, or that it doesn't know of any.
     pub fn versions(&mut self, now: u64, versions: Option<Versions>) -> Result<(), Fatal> {
+        self.heard_versions = true;
         let versions = versions.and_then(Versions::tidy);
         if self.state.versions != versions {
             self.tick(now);
-            self.emit(&Actor::System, Body::VersionsChanged { versions });
+            let heard = versions.as_ref().and_then(|v| v.since(self.state.versions.as_ref()));
+            self.emit(&Actor::System, Body::VersionsChanged { versions, heard });
             self.commit()?;
         }
         Ok(())
@@ -2084,7 +2088,9 @@ impl<D: BlockDevice> Runtime<D> {
             }
             // The agent never waits for what others get from the web.
             let place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. });
-            if due && place && (online || !e.kind.needs_network()) && !held.contains(id) {
+            // One from before a restart may be done already.
+            let early = matches!(e.kind, EffectKind::Update { .. }) && !self.heard_versions;
+            if due && place && !early && (online || !e.kind.needs_network()) && !held.contains(id) {
                 ready.push(*id);
                 free = free.saturating_sub(1);
             }
