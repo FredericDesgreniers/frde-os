@@ -3,5 +3,8 @@ name = "fos-json"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/json/src/lib.rs"
+
 [dependencies]
 fos-json-derive.workspace = true

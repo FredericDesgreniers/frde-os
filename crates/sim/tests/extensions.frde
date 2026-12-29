@@ -448,7 +448,7 @@ fn the_first_line_of_an_extension_says_what_it_is() {
     let e = Extension::new("// Été: it's: warm\nlet a = 1;\n");
     assert_eq!((e.name, e.about, e.code), ("Été", "it's: warm", "// Été: it's: warm\nlet a = 1;\n"));
     for bad in ["", "// ", "let a = 1;", "// Name\n// b: c", "// : about", "// Name: ", "// Name:\nabout", "// Name: \nabout"] {
-        assert!(std::panic::catch_unwind(|| Extension::new(bad)).is_err(), "{bad:?}");
+        assert!(std::panic::breaks(|| drop(Extension::new(bad))), "{bad:?}");
     }
 }
 

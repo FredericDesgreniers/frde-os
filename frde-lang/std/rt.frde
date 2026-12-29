@@ -404,7 +404,8 @@ unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall
 pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
 extern "frde" { fn the_tests() -> &static [Test]; }
 /// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
-/// With words after the name of the program, only those that have one of them in their name.
+/// With words after the name of the program, only those that have one of them in their name, or with `--exact` that name.
+/// `--list` only says which there are, and `--one` runs them one after the other.
 #[lang = "run_tests"]
 fn run_tests() {
     let all = unsafe { the_tests() };
@@ -413,10 +414,18 @@ fn run_tests() {
     let mut names = crate::vec::Vec::new();
     let mut n = 1;
     let mut together = 16;
-    while let Some(a) = arg(n) { if a == "--one" { together = 1; } else { names.push(a); } n += 1; }
+    let (mut list, mut exact) = (false, false);
+    while let Some(a) = arg(n) {
+        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, _ => names.push(a) }
+        n += 1;
+    }
     let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
     let (mut good, mut bad) = (0, 0);
-    let mut rest = all.iter().filter(|t| names.is_empty() || names.iter().any(|n| t.name.contains(n)));
+    let mut rest = all.iter().filter(|t| names.is_empty() || names.iter().any(|n| if exact { t.name == *n } else { t.name.contains(n) }));
+    if list {
+        for t in rest { crate::println!("{}", t.name); }
+        return;
+    }
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {

@@ -3,5 +3,8 @@ name = "fos-t3"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/t3/src/lib.rs"
+
 [dependencies]
 fos-json.workspace = true

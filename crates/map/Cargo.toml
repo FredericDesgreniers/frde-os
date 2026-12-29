@@ -3,5 +3,8 @@ name = "fos-map"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/map/src/lib.rs"
+
 [dependencies]
 libm = "0.2"

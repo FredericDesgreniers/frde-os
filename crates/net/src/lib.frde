@@ -15,10 +15,8 @@
 extern crate alloc;
 
 mod http;
-mod quantum;
 mod stack;
 mod tcp;
-mod tls;
 mod wire;
 
 pub use http::{html_to_text, readable, Request, Response, Url, MAX_BODY};
@@ -27,7 +25,7 @@ pub use wire::{Ip, Mac};
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use http::Reader;
 use stack::{Resolved, Stack};
-use tls::Tls;
+use fos_vault::{ClientConfig, Clock, Tls};
 
 const CONNECT_MS: u64 = 10_000;
 /// Give up when nothing has arrived for this long.
@@ -69,8 +67,8 @@ struct Job {
 
 pub struct Net {
     stack: Stack,
-    clock: tls::Clock,
-    tls: Arc<rustls::ClientConfig>,
+    clock: Clock,
+    tls: Arc<ClientConfig>,
     jobs: BTreeMap<u64, Job>,
     done: Vec<(u64, Result<Response, Failure>)>,
 }
@@ -79,8 +77,8 @@ impl Net {
     /// `random` must be hard to predict, since it protects connections and
     /// lookups from forgery. `authorities` are extra certificates to trust.
     pub fn new(mac: Mac, random: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>]) -> Self {
-        let clock = tls::Clock::default();
-        let tls = tls::config(&clock, authorities);
+        let clock = Clock::default();
+        let tls = fos_vault::config(&clock, authorities);
         Net { stack: Stack::new(mac, random), clock, tls, jobs: BTreeMap::new(), done: Vec::new() }
     }
 
@@ -147,7 +145,7 @@ impl Net {
 }
 
 impl Job {
-    fn step(&mut self, now: u64, stack: &mut Stack, config: &Arc<rustls::ClientConfig>) -> Result<Option<Response>, String> {
+    fn step(&mut self, now: u64, stack: &mut Stack, config: &Arc<ClientConfig>) -> Result<Option<Response>, String> {
         let host = &self.url.host;
         if now > self.deadline {
             return Err(format!("{host} took too long"));

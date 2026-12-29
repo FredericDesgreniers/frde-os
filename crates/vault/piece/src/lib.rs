@@ -1,17 +1,9 @@
-//! The cryptography, which stays the Rust that experts wrote and checked. Home-made cryptography
-//! isn't safe, and a new compiler is no place to try it either: whether a secret shows in how
-//! long something takes depends on every step of the machine code.
+//! The vault as one piece of machine code, with a few plain functions around it. It's built once and
+//! then only linked, so it costs nothing when something else changes.
 //!
-//! This wraps `tls.rs` of the net layer in a few plain functions for programs in frde-lang. It's built once
-//! and then only linked, so it costs nothing when something else changes.
-//!
-//! It trusts who calls it with the addresses, as every C interface does. `frde-lang/shims` are the only callers.
+//! It trusts who calls it with the addresses, as every C interface does. `../src/lib.frde` is the only caller.
 #![no_std]
 extern crate alloc;
-#[path = "../../../crates/net/src/quantum.rs"]
-mod quantum;
-#[path = "../../../crates/net/src/tls.rs"]
-mod tls;
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{
     alloc::{GlobalAlloc, Layout},
@@ -97,8 +89,8 @@ pub struct Step {
     sent: bool,
 }
 pub struct Config {
-    all: Arc<rustls::ClientConfig>,
-    clock: tls::Clock,
+    all: Arc<fos_vault::ClientConfig>,
+    clock: fos_vault::Clock,
     /// The seconds, in the program's own clock.
     from: *const AtomicU64,
 }
@@ -116,7 +108,7 @@ struct Last {
 pub struct Conn {
     config: *const Config,
     /// None if it couldn't be made.
-    tls: Option<tls::Tls>,
+    tls: Option<fos_vault::Tls>,
     /// What came of the last step, which whoever asked may still be reading.
     last: Last,
 }
@@ -124,15 +116,15 @@ pub struct Conn {
 #[no_mangle]
 pub unsafe extern "C" fn vault_config(clock: *const AtomicU64, extra: *const Bytes, n: usize) -> *const Config {
     let extra: Vec<Vec<u8>> = (0..n).map(|i| (*extra.add(i)).get().to_vec()).collect();
-    let own = tls::Clock::default();
-    Box::into_raw(Box::new(Config { all: tls::config(&own, &extra), clock: own, from: clock }))
+    let own = fos_vault::Clock::default();
+    Box::into_raw(Box::new(Config { all: fos_vault::config(&own, &extra), clock: own, from: clock }))
 }
 /// It always gives a connection, so that the problem has a place to stay until it's closed.
 #[no_mangle]
 pub unsafe extern "C" fn vault_open(config: &Config, host: Bytes, step: &mut Step) -> *mut Conn {
     config.look_at_clock();
     let made = match core::str::from_utf8(host.get()) {
-        Ok(h) => tls::Tls::new(&config.all, h),
+        Ok(h) => fos_vault::Tls::new(&config.all, h),
         Err(_) => Err("that isn't a valid host name".into()),
     };
     let (tls, problem) = match made {
@@ -165,5 +157,5 @@ pub unsafe extern "C" fn vault_close(conn: *mut Conn) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_random(to: *mut u8, n: usize) -> bool {
-    n == 0 || getrandom::fill(core::slice::from_raw_parts_mut(to, n)).is_ok()
+    n == 0 || fos_vault::random(core::slice::from_raw_parts_mut(to, n))
 }

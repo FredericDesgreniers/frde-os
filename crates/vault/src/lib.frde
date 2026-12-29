@@ -1,8 +1,10 @@
-//! What the net layer sees of rustls. The protocol and its cryptography stay the Rust that
-//! experts wrote and checked: `vault` wraps it in a few plain functions, and this calls them.
-//! Here is all of the border between the two, so that the layer itself has no unsafe code.
+//! The vault as the system sees it. `lib.rs` has what it's for, and its contract. The work is done by
+//! the piece that rustc made of that, and here is all of the border between the two, so that no other
+//! layer needs unsafe code to call it.
+#![no_std]
+extern crate alloc;
 use alloc::{string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Some bytes that belong to the other side.
 #[repr(C)]
@@ -32,6 +34,27 @@ extern "C" {
     fn vault_send(conn: usize, bytes: Bytes);
     fn vault_step(conn: usize, from: Bytes, step: *mut Step);
     fn vault_close(conn: usize);
+    fn vault_random(to: *mut u8, n: usize) -> bool;
+}
+
+/// Random numbers from the processor. False if there are none.
+pub fn random(to: &mut [u8]) -> bool {
+    // SAFETY: it writes only what it's given, all of it.
+    unsafe { vault_random(to.as_mut_ptr(), to.len()) }
+}
+
+/// The wall clock, for checking certificate dates.
+#[derive(Clone, Debug, Default)]
+pub struct Clock(Arc<AtomicU64>);
+impl Clock {
+    pub fn set(&self, ms: u64) {
+        self.0.store(ms / 1000, Relaxed);
+    }
+}
+
+/// Trust the usual public authorities, plus any extra ones given.
+pub fn config(clock: &Clock, extra: &[Vec<u8>]) -> Arc<ClientConfig> {
+    Arc::new(ClientConfig::new(clock.0.clone(), extra))
 }
 impl Bytes {
     fn of(b: &[u8]) -> Bytes { Bytes { at: b.as_ptr(), n: b.len() } }
@@ -56,7 +79,7 @@ impl Step {
 pub struct ClientConfig(usize);
 impl ClientConfig {
     /// Trusts the usual public authorities and these. The clock counts seconds.
-    pub fn new(clock: Arc<AtomicU64>, extra: &[Vec<u8>]) -> ClientConfig {
+    fn new(clock: Arc<AtomicU64>, extra: &[Vec<u8>]) -> ClientConfig {
         let extra: Vec<Bytes> = extra.iter().map(|e| Bytes::of(e)).collect();
         // SAFETY: the vault reads the clock from now on, so that is never given back.
         unsafe {
@@ -66,7 +89,7 @@ impl ClientConfig {
     }
 }
 
-/// A connection. See `tls.rs` of the net layer.
+/// A connection. See `tls.rs`.
 pub struct Tls {
     conn: usize,
     sent: bool,

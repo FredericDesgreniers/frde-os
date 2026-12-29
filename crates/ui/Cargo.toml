@@ -3,6 +3,9 @@ name = "fos-ui"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/ui/src/lib.rs"
+
 [dependencies]
 fos-json.workspace = true
 fos-map.workspace = true

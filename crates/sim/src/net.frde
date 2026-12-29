@@ -1,5 +1,7 @@
 //! Our network stack, a bad cable, and the internet in `far` at the other end of it.
-use crate::{far::{self, Far}, Rng};
+use crate::Rng;
+use fos_far::Far;
+pub use fos_far::{pattern, TOKEN};
 use fos_net::Net;
 use std::collections::BTreeMap;
 
@@ -76,7 +78,7 @@ impl Internet {
             to_them: wire(),
             far: Far::new(seed),
             posted: BTreeMap::new(),
-            net: Net::new(MAC, Box::new(move || random.next()), &[far::authority()]),
+            net: Net::new(MAC, Box::new(move || random.next()), &[fos_far::authority()]),
             record: None,
         }
     }
@@ -155,14 +157,6 @@ fn nobody_home(f: &[u8]) -> bool {
     let to = if f[12..14] == [8, 6] { &f[38..42] } else { &f[30..34] };
     to == [10, 0, 0, 9] || to == [10, 0, 0, 200]
 }
-
-/// Text whose every position is recognisable, so misplaced data shows.
-pub fn pattern(n: usize) -> String {
-    (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
-}
-
-/// What proves who asks, for the one account there is.
-pub const TOKEN: &str = "ya29.Very-Secret";
 
 /// Make a damaged frame's checksums right again, so it gets past the front door.
 pub fn fix_checksums(f: &mut [u8]) {

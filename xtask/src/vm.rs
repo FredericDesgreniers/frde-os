@@ -57,7 +57,7 @@ pub fn machine() -> String {
 
 /// The kernel, with the extensions in this list, or else those that everyone gets.
 pub fn build(edition: Option<&str>) -> PathBuf {
-    let file = edition.map_or(root().join("extensions/computer.rs"), PathBuf::from);
+    let file = edition.map_or(root().join("extensions/computer.frde"), PathBuf::from);
     let file = file.canonicalize().unwrap_or_else(|e| {
         eprintln!("{}: {e}", file.display());
         std::process::exit(2);

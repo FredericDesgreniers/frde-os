@@ -16,7 +16,7 @@ mod cpu {
     unsafe impl<T> Sync for Racy<T> {}
 }
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, reason = "it's the kernel's own file")]
-#[path = "../../kernel/src/heap.rs"]
+#[path = "../../kernel/src/heap.frde"]
 mod heap;
 
 const MEMORY: usize = 16 << 20;

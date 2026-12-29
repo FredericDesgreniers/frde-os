@@ -54,7 +54,7 @@ use ps2::Input;
 use nic::Network;
 use wire::Wire;
 
-/// The list that `./os run --edition` names, or else `extensions/computer.rs`.
+/// The list that `./os run --edition` names, or else `extensions/computer.frde`.
 const EXTENSIONS: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
 const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.

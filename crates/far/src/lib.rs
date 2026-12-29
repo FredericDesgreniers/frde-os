@@ -1,9 +1,16 @@
-//! The internet at the other end of the cable. Its TCP comes from smoltcp and its
-//! TLS from ring and AWS-LC, so our stack is tested against other people's code.
+//! The internet at the other end of the simulated cable. Its TCP comes from smoltcp and its
+//! TLS from ring and AWS-LC, so that our stack is tested against other people's code.
 //!
-//! frde-lang doesn't compile C, which most of that is, so there it's a program of its own
-//! (`examples/far.rs`) and `far.frde` only talks to it.
-use crate::{net::{pattern, TOKEN}, Rng};
+//! Most of that is C, which frde-lang doesn't compile. So there it's a program of its own
+//! (`main.rs`), and `lib.frde` only talks to it.
+//!
+//! Owns: sites that answer as real ones do, also impostors, and their certificates.
+//! Never: uses any of our own network code, or gets into the system.
+//! Instead: the cable and what goes wrong on it are in `sim`.
+//! Distrusts: nothing, because it only runs in tests.
+mod common;
+pub mod pipe;
+pub use common::{pattern, Rng, TOKEN};
 use fos_json::json;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};

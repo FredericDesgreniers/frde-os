@@ -576,8 +576,8 @@ An extension is such an app in a file, for `/install` or the agent to install. I
 first line says what it is, as in `// Lamp: the light on the desk`. Those for
 everyone are in `extensions/`. An edition is a list of the ones that a build offers:
 
-- `extensions/computer.rs` is for `./os run`.
-- `extensions/web.rs` is for the website. A new extension isn't there until it's
+- `extensions/computer.frde` is for `./os run`.
+- `extensions/web.frde` is for the website. A new extension isn't there until it's
   added to that list, and a test refuses anything that isn't in this repo.
 - `./os run --edition=<file>` takes a list from anywhere, with paths from where that
   file is. That is how to keep extensions of your own in a repo of your own. If one

@@ -3,6 +3,9 @@ name = "fos-shell"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/shell/src/lib.rs"
+
 [dependencies]
 fos-harness.workspace = true
 fos-ui.workspace = true

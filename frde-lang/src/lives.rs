@@ -84,7 +84,8 @@ fn leaves_out(t: &ast::Ty, it: &Adt, seen: &mut Vec<u32>) -> bool {
                 if adt(a).generics.lives.len() > given {
                     return true;
                 }
-                if !seen.contains(&a) {
+                // One more than it says is the name of the one that isn't written there.
+                if adt(a).generics.lives.len() == given && !seen.contains(&a) {
                     seen.push(a);
                 }
             }

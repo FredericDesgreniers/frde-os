@@ -791,7 +791,7 @@ fn kernel_panic_recovers(m: &mut Machine) {
 
 /// In a kernel of its own, where every interrupt spoils all of them.
 fn interrupts_leave_the_registers(m: &mut Machine) {
-    let kernel = lang::kernel(&vm::root().join("extensions/computer.rs"), true).unwrap_or_else(|e| panic!("{e}"));
+    let kernel = lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}"));
     m.install(&kernel);
     m.start();
     m.expect("REGISTERS kept through");

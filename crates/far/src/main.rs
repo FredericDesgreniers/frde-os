@@ -1,5 +1,5 @@
 //! The internet of `far` for tests that frde-lang compiled. It hears questions and says answers.
-use fos_sim::{far::{authority, Far}, pipe::*};
+use fos_far::{authority, pipe::*, Far};
 use std::{collections::BTreeMap, io::{stdin, stdout, Write}};
 
 fn main() {

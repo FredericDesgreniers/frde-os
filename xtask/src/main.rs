@@ -56,7 +56,7 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
-    // Which extensions to offer: a file like `extensions/computer.rs`, also from outside this repo.
+    // Which extensions to offer: a file like `extensions/computer.frde`, also from outside this repo.
     let edition = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
         Some("build") => {

@@ -932,7 +932,7 @@ fn hostile_answers() {
         }
         if round == 0 {
             // A new way to read an answer has to be attacked here too.
-            let source = include_str!("../../t3/src/lib.rs").split("enum Reading {").nth(1).unwrap().split("\n}").next().unwrap();
+            let source = include_str!("../../t3/src/lib.frde").split("enum Reading {").nth(1).unwrap().split("\n}").next().unwrap();
             let kinds = source.lines().map(str::trim).filter(|l| l.starts_with(char::is_uppercase)).map(|l| l.split([' ', '(', ',']).next().unwrap());
             assert_eq!(good.keys().copied().collect::<Vec<_>>(), kinds.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
         }

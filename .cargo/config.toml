@@ -4,7 +4,7 @@ xtask = "run --quiet --profile test -p xtask --"
 
 # Which extensions the kernel offers. `./os run --edition=<file>` names another list.
 [env]
-FRDE_OS_EDITION = { value = "extensions/computer.rs", relative = true }
+FRDE_OS_EDITION = { value = "extensions/computer.frde", relative = true }
 
 # For clippy, which looks at the kernel as Rust. What boots is made by `frde-lang/k.sh`, and its cryptography by
 # `frde-lang/vault.sh`, with the same switches.

@@ -1,6 +1,9 @@
-//! `far.rs` for frde-lang, which can't compile the C in it. It's a program of its own (`examples/far.rs`),
-//! that `FAR` names, and every process has one.
-use crate::pipe::*;
+//! The far end for tests, which frde-lang compiles. `lib.rs` has what it's for, and its contract. That is in a
+//! program of its own (`main.rs`), which `FAR` names, and every process has one.
+mod common;
+pub mod pipe;
+pub use common::{pattern, Rng, TOKEN};
+use pipe::*;
 use std::{process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex}};
 
 static OTHER: Mutex<Option<Child>> = Mutex::new(None);

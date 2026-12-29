@@ -165,7 +165,7 @@ impl Prover<'_> {
             }
             Op::Conv(Conv::Cut, x) if self.whole(x) => Some(self.sum(x, signed, at, deep - 1)),
             // The lowest bits are all of it if it's small enough.
-            Op::Bin(Bin::And, x, y) if self.f.as_int(y).is_some_and(|n| n > 0 && n & (n + 1) == 0) => Some(self.sum(x, signed, at, deep - 1)),
+            Op::Bin(Bin::And, x, y) if self.f.as_int(y).is_some_and(|n| n > 0 && n & n.wrapping_add(1) == 0) => Some(self.sum(x, signed, at, deep - 1)),
             _ => None,
         }
     }

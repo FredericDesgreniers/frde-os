@@ -1,23 +1,4 @@
-//! Simulated world. Everything is driven by one seed, so any failure replays exactly.
-//!
-//! Owns: simulated hardware, internet and people, and the tests that check the rules.
-//! Never: copies logic from the system, or is used by it.
-//! Instead: logic worth testing goes in the library it belongs to, so that the kernel runs it too.
-//! Distrusts: nothing, because it only runs in tests.
-pub mod disk;
-pub mod far;
-pub mod looks;
-pub mod google;
-pub mod model;
-pub mod net;
-pub mod photo;
-pub mod pipe;
-pub mod t3;
-pub mod tiles;
-pub mod world;
-
-/// What a computer offers to install.
-pub const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/computer.rs");
+//! What both ends of the simulated cable know.
 
 /// SplitMix64: tiny, seedable and good enough for tests.
 #[derive(Clone, Debug)]
@@ -41,3 +22,11 @@ impl Rng {
         &items[self.below(items.len() as u64) as usize]
     }
 }
+
+/// Text whose every position is recognisable, so misplaced data shows.
+pub fn pattern(n: usize) -> String {
+    (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
+}
+
+/// What proves who asks, for the one account there is.
+pub const TOKEN: &str = "ya29.Very-Secret";

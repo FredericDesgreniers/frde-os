@@ -448,6 +448,8 @@ pub struct Source {
     pub name: &'static str,
     pub root: std::path::PathBuf,
     pub features: Vec<String>,
+    /// The other crates that it can name. Without this it's all of them.
+    pub uses: Option<Vec<String>>,
 }
 /// Which part of a web page something foreign comes from.
 static IMPORTS: std::sync::Mutex<Option<Map<Sym, Sym>>> = std::sync::Mutex::new(None);
@@ -458,6 +460,8 @@ pub fn import_from(name: Sym) -> Option<Sym> {
 static PROMISED: RwLock<Vec<u32>> = RwLock::new(vec![]);
 /// The features of a crate, by its root.
 static FEATURES: RwLock<Vec<(u32, Ls<Sym>)>> = RwLock::new(Vec::new());
+/// What a crate can name, by its root, where that was said.
+static USES: OnceLock<Map<u32, Vec<Sym>>> = OnceLock::new();
 fn use_features(m: u32) {
     let root = module(m).root;
     crate::parse::with_features(FEATURES.read().unwrap().iter().find(|f| f.0 == root).map_or(&[], |f| f.1));
@@ -466,10 +470,14 @@ fn use_features(m: u32) {
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
     let mut wave = vec![];
+    let mut uses = Map::default();
     for s in sources {
         let rust = s.root.extension().is_some_and(|e| e == "rs");
         let m = new_module(sym(s.name), None, None, None, rust, false);
         FEATURES.write().unwrap().push((m, keep_all(s.features.iter().map(|f| sym(f)).collect())));
+        if let Some(all) = &s.uses {
+            uses.insert(m, all.iter().map(|u| sym(u)).chain([sym(s.name), kw::std, kw::core, kw::alloc]).collect());
+        }
         let mut crates = CRATES.write().unwrap();
         crates.push((sym(s.name), m));
         if s.name == "std" {
@@ -478,6 +486,7 @@ pub fn read_all(sources: &[Source]) {
         }
         wave.push((m, s.root.clone(), s.root.parent().unwrap().to_path_buf(), rust));
     }
+    let _ = USES.set(uses);
     while !wave.is_empty() || !c.files.is_empty() || !c.bodies.is_empty() || !c.calls.is_empty() || !c.derives.is_empty() {
         let parsed = each(&wave, |(m, path, dir, rust)| {
             let text = match std::fs::read_to_string(path) {
@@ -594,6 +603,11 @@ pub fn read_all(sources: &[Source]) {
     stop_if_failed();
 }
 
+/// Another crate, as this module knows it.
+fn crate_from(m: u32, name: Sym) -> Option<u32> {
+    let known = USES.get().and_then(|u| u.get(&module(m).root)).is_none_or(|u| u.contains(&name));
+    crate_named(name).filter(|_| known)
+}
 pub fn crate_named(name: Sym) -> Option<u32> {
     match CRATES_DONE.get() {
         Some(c) => c.get(&name).copied(),
@@ -612,7 +626,7 @@ pub fn find_macro(from: u32, path: L<Path>) -> Option<&'static Macro> {
             kw::self_ => from,
             f => match find_in(from, f, Space::Types) {
                 Some((Def::Mod(m), _)) => m,
-                _ => crate_named(f)?,
+                _ => crate_from(from, f)?,
             },
         };
         let mut m = start;
@@ -900,7 +914,7 @@ impl Collect {
                 }
             }
             ItemKind::ExternCrate(krate) => {
-                if let Some(c) = crate_named(krate) {
+                if let Some(c) = crate_from(m, krate) {
                     self.put(m, false, i.name, Def::Mod(c), public);
                 }
             }
@@ -995,7 +1009,7 @@ fn resolve_use(u: &Use) -> u8 {
             kw::super_ => module(nearest(u.module)).parent.map(|p| (Def::Mod(p), ANYONE)),
             _ => {
                 let own = lexical_plain(u.module, last, space).filter(|_| name.sym != last || space == Space::Types);
-                own.or_else(|| crate_named(last).filter(|_| space == Space::Types).map(|c| (Def::Mod(c), ANYONE)))
+                own.or_else(|| crate_from(u.module, last).filter(|_| space == Space::Types).map(|c| (Def::Mod(c), ANYONE)))
             }
         },
     };
@@ -1043,7 +1057,7 @@ fn resolve_place(from: u32, path: &[Name]) -> Option<Option<Def>> {
         kw::Empty => {
             path = &path[1..];
             match path.first() {
-                Some(n) => Def::Mod(crate_named(n.sym)?),
+                Some(n) => Def::Mod(crate_from(from, n.sym)?),
                 None => return Some(None),
             }
         }
@@ -1053,7 +1067,7 @@ fn resolve_place(from: u32, path: &[Name]) -> Option<Option<Def>> {
         kw::super_ => Def::Mod(module(nearest(from)).parent?),
         s => match lexical_plain(from, s, Space::Types) {
             Some((d, _)) => d,
-            None => Def::Mod(crate_named(s)?),
+            None => Def::Mod(crate_from(from, s)?),
         },
     };
     for n in &path[1..] {
@@ -1121,7 +1135,7 @@ pub fn lexical(m: u32, name: Sym, space: Space) -> Option<Def> {
         return Some(d);
     }
     if space == Space::Types {
-        if let Some(c) = crate_named(name) {
+        if let Some(c) = crate_from(m, name) {
             return Some(Def::Mod(c));
         }
     }
@@ -1143,7 +1157,7 @@ pub fn resolve(m: u32, path: &Path, space: Space) -> Result<(Def, usize), String
     let first = segs[0].name;
     let mut n = 1;
     let mut at = match first.sym {
-        _ if path.global => Def::Mod(crate_named(first.sym).ok_or(format!("there is no crate `{}`", first.sym))?),
+        _ if path.global => Def::Mod(crate_from(m, first.sym).ok_or(format!("there is no crate `{}` here", first.sym))?),
         kw::crate_ => Def::Mod(module(m).root),
         kw::Dollar => Def::Mod(mac::root_of(first.ctx)),
         kw::self_ if segs.len() > 1 => Def::Mod(nearest(m)),

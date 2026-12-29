@@ -87,7 +87,7 @@ fn run() {
         std::process::exit(2);
     }
     let made = std::env::temp_dir().join(format!("frde-{}", std::process::id())).to_string_lossy().into_owned();
-    let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![] }];
+    let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![], uses: None }];
     let mut out = None;
     let mut with = vec![];
     let mut sure = false;
@@ -115,20 +115,21 @@ fn run() {
             target = link::Target::Web;
             system = if a == "--web" { "unknown" } else { "node" };
         } else if let Some((name, path)) = a.split_once('=') {
-            // name=path, or name=path:feature,feature
+            // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
+            let (features, uses) = features.split_once(':').map_or((features, None), |(f, u)| (f, Some(u.split(',').map(String::from).collect())));
             if features.split(',').any(|f| f == "test") {
-                whole::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
+                testing(true);
             }
-            sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect() });
+            sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect(), uses });
         } else if is_file(a) {
             let name = std::path::Path::new(a).file_stem().unwrap().to_string_lossy().replace('-', "_");
             let test = word.as_deref() == Some("test");
-            whole::TESTING.store(test, std::sync::atomic::Ordering::Relaxed);
+            testing(test);
             if word.as_deref() == Some("build") && out.is_none() {
                 out = Some(name.clone());
             }
-            sources.push(defs::Source { name: name.leak(), root: a.into(), features: if test { vec!["test".into()] } else { vec![] } });
+            sources.push(defs::Source { name: name.leak(), root: a.into(), features: if test { vec!["test".into()] } else { vec![] }, uses: None });
         } else {
             return wrong(&format!("`{a}` isn't a file of frde-lang, or something to choose"));
         }
@@ -235,9 +236,14 @@ frde test <file> [names]          run its tests
 frde check <file>                 only look for mistakes, and prove what has to be proven
 frde build <file> [-o <program>]  compile it to a program
 --sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
-More files: put name=path[:feature,feature] in front, for each library that it uses.
+More files: put name=path[:feature,feature[:library,library]] in front, for each library that it uses. The last part says which others that one can name.
 --web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --with <file> puts something finished in it.";
 
+/// Programs that run tests, in which `debug_assert!` counts.
+fn testing(on: bool) {
+    whole::TESTING.store(on, std::sync::atomic::Ordering::Relaxed);
+    mac::DEBUG.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 fn is_file(a: &str) -> bool {
     !a.starts_with('-') && !a.contains('=') && (a.ends_with(".frde") || a.ends_with(".rs"))
 }

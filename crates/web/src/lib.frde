@@ -28,7 +28,7 @@ pub use tabs::Tab;
 /// How long another tab may still come for the screen that this one got.
 const BORROWED_MS: u64 = 10_000;
 /// Always this list: a computer can be built with another one, which may be private.
-const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.rs");
+const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
 
 /// Something that happened in the page.
 #[derive(FromJson)]

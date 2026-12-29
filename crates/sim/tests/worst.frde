@@ -25,7 +25,7 @@ mod cpu {
     }
 }
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, reason = "it's the kernel's own file")]
-#[path = "../../kernel/src/heap.rs"]
+#[path = "../../kernel/src/heap.frde"]
 mod heap;
 
 /// The memory of a machine, with the heap that the kernel has, and how much of it was ever in use.

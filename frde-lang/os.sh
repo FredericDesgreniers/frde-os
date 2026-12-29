@@ -2,12 +2,12 @@
 # How fast the system's own code is, by frde-lang and by rustc with what the kernel is built with: os.sh [parts of names].
 # First whole pieces of work, and then what a step of the app language takes in the tests that make it as slow as they can.
 cd "$(dirname "$0")"; mkdir -p target/run; o=target/run
-sed 's|^mod cost;|#[path = "'$PWD'/../crates/app/tests/cost/mod.rs"] mod cost;|; s|let nanos = (worked() - start) / host.1.get();|let picos = (worked() - start) * 1000 / host.1.get(); let nanos = picos / 1000; println!("{what}\| {picos}");|; s/for (what, code) in slow {/&\n            if !std::env::var("ONLY").map_or(true, \|o\| o.is_empty() \|\| o.split(\x27,\x27).any(\|o\| o == what)) { continue; }/; s/^    \(worst_calls\|long_code_is_paid_for\|large_apps_are_paid_for\)();$//; s/^        \(fails(.*\);$/        if std::env::var("ONLY").is_err() { \1; }/; s/^        assert!(quick(&.*;$//' ../crates/app/tests/language.rs > $o/steps.new
+sed 's|^mod cost;|#[path = "'$PWD'/../crates/app/tests/cost/mod.frde"] mod cost;|; s|let nanos = (worked() - start) / host.1.get();|let picos = (worked() - start) * 1000 / host.1.get(); let nanos = picos / 1000; println!("{what}\| {picos}");|; s/for (what, code) in slow {/&\n            if !std::env::var("ONLY").map_or(true, \|o\| o.is_empty() \|\| o.split(\x27,\x27).any(\|o\| o == what)) { continue; }/; s/^    \(worst_calls\|long_code_is_paid_for\|large_apps_are_paid_for\)();$//; s/^        \(fails(.*\);$/        if std::env::var("ONLY").is_err() { \1; }/; s/^        assert!(quick(&.*;$//' ../crates/app/tests/language.frde > $o/steps.new
 cmp -s $o/steps.new $o/steps.rs || cp $o/steps.new $o/steps.rs
 [ -n "$FRDE_ONLY" ] || { cp ../Cargo.lock speed/Cargo.lock; ~/.cargo/bin/cargo build --release --offline --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | grep -A9 ^error
 t=$(~/.cargo/bin/cargo test --release --offline --no-run --test steps --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p'); cp $t $o/steps.r; }
-all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
-FRDE_MAP=$o/os.map ./target/release/frde $all fos_sim=../crates/sim/src/lib.rs --with target/vault.elf os=speed/os.rs -o $o/os.f || exit 1
+all=$(V=1 ./l.sh sim)
+FRDE_MAP=$o/os.map ./target/release/frde $all --with target/vault.elf os=speed/os.rs -o $o/os.f || exit 1
 FRDE_MAP=$o/steps.map ./target/release/frde $all steps=$o/steps.rs:test -o $o/steps.f || exit 1
 [ -n "$BUILD" ] && exit
 rm -f $o/os.1 $o/os.2

@@ -1,5 +1,5 @@
 //! How an agent works on things larger than what it can see at once.
-#[path = "../../app/tests/cost/mod.rs"]
+#[path = "../../app/tests/cost/mod.frde"]
 mod cost;
 use cost::{used, worked};
 use fos_harness::*;

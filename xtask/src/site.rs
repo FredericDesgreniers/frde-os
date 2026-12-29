@@ -160,7 +160,7 @@ fn the_page_knows_where_it_comes_from() {
 #[cfg(test)]
 #[test]
 fn nothing_private_goes_online() {
-    let web = fs::read_to_string(root().join("extensions/web.rs")).unwrap();
+    let web = fs::read_to_string(root().join("extensions/web.frde")).unwrap();
     for file in web.split("include").skip(1) {
         let name = file.strip_prefix("_str!(\"").and_then(|f| f.split_once('"')).expect("only `include_str!(\"name.js\")`").0;
         assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo");

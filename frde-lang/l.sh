@@ -1,6 +1,10 @@
 #!/bin/sh
-# Checks the layers up to the one that is named.
+# Compiles the layers up to the one that is named, or only checks them: l.sh layer [words for the compiler].
+# Each only sees the others that its Cargo.toml names, and layers.toml says which those can be.
+# With FEATURES, that layer has these. With TEST=name, the tests in this file of the layer, and with
+# TEST=1 those inside it. With V=1, it only shows what the compiler is given.
 cd "$(dirname "$0")"; C=../crates
+want=$1; shift
 # The versions that `Cargo.lock` names, which `./os check` looks over for known holes.
 lib() {
   v=$(grep -A1 "^name = \"$1\"$" ../Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
@@ -9,16 +13,18 @@ lib() {
   [ "$(echo "$v" | wc -w)" = 1 ] && [ -f "$d" ] || { echo "Cargo.lock doesn't name one $1 that is here (${v:-none}). Try cargo fetch" >&2; kill $$; }
   echo $d
 }
+# What a layer names in this part of its Cargo.toml.
+uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $C/$1/Cargo.toml | tr - _ | paste -sd,; }
 a="fos_json_derive=std/json_derive.frde"
-want=$1; shift
-for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app harness net:rustls,getrandom effects link t3 shell kernel; do
+for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app harness vault net effects link t3 shell far sim web kernel; do
   d=${l#*:}; n=${l%%:*}
+  # What starts the system has no use for the simulator.
+  case $want$n in kernelt3|kernelfar|kernelsim|kernelweb|webt3|webfar|websim) continue;; esac
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
       hashbrown) a="$a hashbrown=std/hashbrown.frde";;
       adler2) a="$a adler2=$(lib adler2)";;
       miniz_oxide) a="$a miniz_oxide=$(lib miniz_oxide):with-alloc";;
-      rustls|getrandom) a="$a $x=shims/$x.frde";;
       zune_core) a="$a zune_core=$(lib zune-core)";;
       zune_jpeg) a="$a zune_jpeg=$(lib zune-jpeg):scaled";;
       core_maths) a="$a core_maths=$(lib core_maths)";;
@@ -27,13 +33,16 @@ for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:cor
       fontdue) a="$a fontdue=$(lib fontdue):hashbrown";;
     esac; done
   f=lib; [ $n = kernel ] && f=main
-  a="$a fos_$n=$C/$n/src/$f.rs"
-  [ $n = $want ] && a="$a${FEATURES:+:$FEATURES}" && break
+  features=; [ $n = $want ] && features=$FEATURES
+  # A machine under test can have its disk broken.
+  case $n$want in harnesssim) features=simulator;; esac
+  [ $n = $want ] && [ "$TEST" = 1 ] && features=${features:+$features,}test
+  a="$a fos_$n=$C/$n/src/$f.frde:$features:$(uses $n dependencies)"
+  # The tests of the simulator are about the web page too.
+  [ $n = $want ] && [ $want != sim ] || [ $want$n = simweb ] && break
 done
-[ -n "$V" ] && echo $a
-[ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.rs} CARGO_PKG_VERSION=0.1.0
-# With TEST=name, the tests of this file of the layer. With TEST=1, those inside it.
-if [ "$TEST" = 1 ]; then a="$a:test"; o=target/run/$want.t
-elif [ -n "$TEST" ]; then a="$a $TEST=$C/$want/tests/$TEST.rs:test"; o=target/run/$TEST.t; fi
-if [ -n "$TEST" ]; then mkdir -p target/run; rm -f $o; ./t.sh $a -o $o || exit; timeout 600 $o "$@"; exit; fi
-./t.sh $a "$@"
+[ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $TEST=$C/$want/tests/$TEST.frde:test:fos_$want,$(uses $want dependencies),$(uses $want dev-dependencies)"
+[ -n "$V" ] && { echo $a; exit; }
+[ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.frde} CARGO_PKG_VERSION=0.1.0
+export CARGO_MANIFEST_DIR=$(realpath $C/$want)
+exec ./t.sh $a "$@"
