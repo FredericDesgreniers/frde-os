@@ -67,7 +67,8 @@ macro_rules! ints {
             #[inline] fn gt(&self, o: &$t) -> bool { *self > *o }
             #[inline] fn ge(&self, o: &$t) -> bool { *self >= *o }
         }
-        impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { if *self < *o { Less } else if *self == *o { Equal } else { Greater } } }
+        // 1 - 0, 0 - 0 or 0 - 1. The compiler knows this form.
+        impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { unsafe { crate::intrinsics::transmute(crate::intrinsics::sub_wrap((*self > *o) as i8, (*self < *o) as i8)) } } }
     )* };
 }
 ints!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize bool char);
@@ -88,9 +89,9 @@ impl<A: PartialEq<B> + ?Sized, B: ?Sized> PartialEq<&B> for &A { #[inline] fn eq
 impl<A: PartialEq<B> + ?Sized, B: ?Sized> PartialEq<&mut B> for &mut A { #[inline] fn eq(&self, o: &&mut B) -> bool { **self == **o } }
 impl<A: Eq + ?Sized> Eq for &A {}
 impl<A: Eq + ?Sized> Eq for &mut A {}
-impl<A: PartialOrd<B> + ?Sized, B: ?Sized> PartialOrd<&B> for &A { #[inline] fn partial_cmp(&self, o: &&B) -> Option<Ordering> { (**self).partial_cmp(*o) } }
+impl<A: PartialOrd<B> + ?Sized, B: ?Sized> PartialOrd<&B> for &A { #[inline] fn partial_cmp(&self, o: &&B) -> Option<Ordering> { (**self).partial_cmp(*o) } #[inline] fn lt(&self, o: &&B) -> bool { **self < **o } #[inline] fn le(&self, o: &&B) -> bool { **self <= **o } #[inline] fn gt(&self, o: &&B) -> bool { **self > **o } #[inline] fn ge(&self, o: &&B) -> bool { **self >= **o } }
 impl<A: Ord + ?Sized> Ord for &A { #[inline] fn cmp(&self, o: &Self) -> Ordering { (**self).cmp(*o) } }
-impl<A: PartialOrd<B> + ?Sized, B: ?Sized> PartialOrd<&mut B> for &mut A { #[inline] fn partial_cmp(&self, o: &&mut B) -> Option<Ordering> { (**self).partial_cmp(*o) } }
+impl<A: PartialOrd<B> + ?Sized, B: ?Sized> PartialOrd<&mut B> for &mut A { #[inline] fn partial_cmp(&self, o: &&mut B) -> Option<Ordering> { (**self).partial_cmp(*o) } #[inline] fn lt(&self, o: &&mut B) -> bool { **self < **o } #[inline] fn le(&self, o: &&mut B) -> bool { **self <= **o } #[inline] fn gt(&self, o: &&mut B) -> bool { **self > **o } #[inline] fn ge(&self, o: &&mut B) -> bool { **self >= **o } }
 impl<A: Ord + ?Sized> Ord for &mut A { #[inline] fn cmp(&self, o: &Self) -> Ordering { (**self).cmp(*o) } }
 impl<T: ?Sized> PartialEq for *const T { #[inline] fn eq(&self, o: &*const T) -> bool { *self == *o } }
 impl<T: ?Sized> PartialEq for *mut T { #[inline] fn eq(&self, o: &*mut T) -> bool { *self == *o } }

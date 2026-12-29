@@ -127,6 +127,14 @@ impl Func {
             _ => false,
         }
     }
+    /// Whether this is -1, 0 or 1 for less, the same or more, and of what.
+    pub fn three(&self, v: V) -> Option<(V, V, bool)> {
+        let Op::Bin(Bin::Sub, g, l) = self.op(v) else { return None };
+        let (Op::Cmp(c, p, q), Op::Cmp(d, r, s)) = (self.op(g), self.op(l)) else { return None };
+        let signed = c == Cc::GtS;
+        let less = if signed { Cc::LtS } else { Cc::LtU };
+        ((signed || c == Cc::GtU) && !self.t(p).is_float() && (d, r, s) == (less, p, q)).then_some((p, q, signed))
+    }
     /// What it comes to if that is there already. Otherwise it may become something simpler.
     pub fn simple(&mut self, op: &mut Op, t: T) -> Option<V> {
         loop {
@@ -275,6 +283,27 @@ impl Func {
                                 continue;
                             }
                         }
+                    }
+                    if self.is_truth(x) && !matches!(c, Cc::Eq | Cc::Ne) || self.is_truth(x) && n != 0 && n != 1 {
+                        match (compare(c, 0, n, at), compare(c, 1, n, at)) {
+                            (true, true) => return Some(self.int(T::I8, 1)),
+                            (false, false) => return Some(self.int(T::I8, 0)),
+                            _ => {}
+                        }
+                    }
+                    if let Some((p, q, signed)) = self.three(x) {
+                        let c = match (compare(c, -1, n, at), compare(c, 0, n, at), compare(c, 1, n, at)) {
+                            (true, true, true) => return Some(self.int(T::I8, 1)),
+                            (false, false, false) => return Some(self.int(T::I8, 0)),
+                            (true, false, false) => if signed { Cc::LtS } else { Cc::LtU },
+                            (true, true, false) => if signed { Cc::LeS } else { Cc::LeU },
+                            (false, false, true) => if signed { Cc::GtS } else { Cc::GtU },
+                            (false, true, true) => if signed { Cc::GeS } else { Cc::GeU },
+                            (false, true, false) => Cc::Eq,
+                            (true, false, true) => Cc::Ne,
+                        };
+                        *op = Op::Cmp(c, p, q);
+                        continue;
                     }
                     match self.op(x) {
                         Op::Select(k, p, q) => {

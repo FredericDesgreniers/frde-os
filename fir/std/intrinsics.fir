@@ -5,6 +5,8 @@ extern "fir" {
     pub fn size_of_val<T: ?Sized>(v: *const T) -> usize;
     pub fn align_of_val<T: ?Sized>(v: *const T) -> usize;
     pub fn needs_drop<T: ?Sized>() -> bool;
+    /// A copy of it is the same bytes.
+    pub fn is_copy<T>() -> bool;
     pub fn type_name<T: ?Sized>() -> &static str;
     pub fn type_id<T: ?Sized>() -> u64;
     pub fn drop_in_place<T: ?Sized>(p: *mut T);

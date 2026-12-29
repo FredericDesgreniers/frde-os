@@ -158,54 +158,137 @@ impl [u8] {
     pub fn trim_ascii(&self) -> &[u8] { self.trim_ascii_start().trim_ascii_end() }
 }
 
-/// Puts what isn't sorted in order, and keeps things that are equal in the order that they had.
-/// Small runs by insertion, then merged from the bottom up through a buffer.
-fn sort<T>(s: &mut [T], less: &mut dyn FnMut(&T, &T) -> bool) {
-    let n = s.len();
-    if n < 2 { return }
-    let run = 16;
-    let p = s.as_mut_ptr();
-    let mut a = 0;
-    while a < n {
-        let b = (a + run).min(n);
-        let mut i = a + 1;
-        while i < b {
-            unsafe {
-                if less(&*p.add(i), &*p.add(i - 1)) {
-                    // The value that moves is held in a hole. If `less` panics, nothing runs after it.
-                    let v = mem::ManuallyDrop::new(p.add(i).read());
-                    let mut j = i;
-                    while j > a && less(&*v, &*p.add(j - 1)) { i::copy_apart(p.add(j - 1) as *const T, p.add(j), 1); j -= 1; }
-                    i::copy_apart(&*v as *const T, p.add(j), 1);
-                }
-            }
-            i += 1;
+/// Each one goes down to its place. What moves is held in a hole: if `less` panics, nothing runs after it.
+unsafe fn insert<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, from: usize, less: &mut F) {
+    let mut i = from;
+    while i < n {
+        if less(&*p.add(i), &*p.add(i - 1)) {
+            let v = mem::ManuallyDrop::new(p.add(i).read());
+            let mut j = i;
+            while j > 0 && less(&*v, &*p.add(j - 1)) { i::copy_apart(p.add(j - 1) as *const T, p.add(j), 1); j -= 1; }
+            i::copy_apart(&*v as *const T, p.add(j), 1);
         }
-        a = b;
+        i += 1;
     }
-    if n <= run { return }
-    let mut buf: Vec<T> = Vec::with_capacity(n);
-    let q = buf.as_mut_ptr();
-    let mut w = run;
-    while w < n {
-        let mut a = 0;
-        while a + w < n {
-            let (m, e) = (a + w, (a + 2 * w).min(n));
-            unsafe {
-                if less(&*p.add(m), &*p.add(m - 1)) {
-                    i::copy_apart(p.add(a) as *const T, q, w);
-                    let (mut i, mut j, mut k) = (0, m, a);
-                    while i < w && j < e {
-                        if less(&*p.add(j), &*q.add(i)) { i::copy_apart(p.add(j) as *const T, p.add(k), 1); j += 1; } else { i::copy_apart(q.add(i) as *const T, p.add(k), 1); i += 1; }
-                        k += 1;
-                    }
-                    i::copy_apart(q.add(i) as *const T, p.add(k), w - i);
-                }
-            }
-            a = e;
+}
+/// Four of them, sorted from one place to another without a jump.
+#[inline]
+unsafe fn four<T, F: FnMut(&T, &T) -> bool>(p: *const T, q: *mut T, less: &mut F) {
+    let x = less(&*p.add(1), &*p) as usize;
+    let y = less(&*p.add(3), &*p.add(2)) as usize;
+    let (a, b, c, d) = (p.add(x), p.add(x ^ 1), p.add(2 + y), p.add(2 + (y ^ 1)));
+    let (x, y) = (less(&*c, &*a), less(&*d, &*b));
+    let (least, most) = (if x { c } else { a }, if y { b } else { d });
+    let (l, r) = (if x { a } else if y { c } else { b }, if y { d } else if x { b } else { c });
+    let z = less(&*r, &*l);
+    let (l, r) = (if z { r } else { l }, if z { l } else { r });
+    i::copy_apart(least, q, 1);
+    i::copy_apart(l, q.add(1), 1);
+    i::copy_apart(r, q.add(2), 1);
+    i::copy_apart(most, q.add(3), 1);
+}
+/// Puts two sorted runs that follow each other together somewhere else.
+#[inline]
+unsafe fn merge<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q: *mut T, less: &mut F) {
+    let (mut l, mut r) = (p, p.add(w));
+    let (m, e) = (r, p.add(n));
+    if !less(&*r, &*r.sub(1)) { return i::copy_apart(p, q, n) }
+    let mut k = q;
+    while l < m && r < e {
+        let x = less(&*r, &*l);
+        i::copy_apart(if x { r } else { l }, k, 1);
+        r = r.add(x as usize);
+        l = l.add(!x as usize);
+        k = k.add(1);
+    }
+    let left = i::sub_wrap(m as usize, l as usize) / mem::size_of::<T>();
+    i::copy_apart(l, k, left);
+    i::copy_apart(r, k.add(left), i::sub_wrap(e as usize, r as usize) / mem::size_of::<T>());
+}
+/// Puts what isn't sorted in order, and keeps things that are equal in the order that they had.
+fn sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
+    let n = s.len();
+    if n < 2 || mem::size_of::<T>() == 0 { return }
+    let p = s.as_mut_ptr();
+    if n <= 20 { return unsafe { insert(p, n, 1, less) } }
+    unsafe {
+        // What is there already.
+        let mut i = 1;
+        while i < n && !less(&*p.add(i), &*p.add(i - 1)) { i += 1; }
+        if i == n { return }
+        if i == 1 {
+            while i < n && less(&*p.add(i), &*p.add(i - 1)) { i += 1; }
+            if i == n { return s.reverse() }
         }
+        let mut buf: Vec<T> = Vec::with_capacity(n);
+        quick(p, n, buf.as_mut_ptr(), less, 2 * n.ilog2());
+    }
+}
+/// Those of which this is so first, both sides in the order that they had. Says how many they are.
+#[inline]
+unsafe fn part<T>(p: *mut T, n: usize, q: *mut T, mut first: impl FnMut(&T) -> bool) -> usize {
+    // The others are written from the end down, so that there is no jump to guess.
+    let (mut i, mut l) = (0, 0);
+    let mut far = q.add(n - 1);
+    while i < n {
+        let x = p.add(i) as *const T;
+        let yes = first(&*x);
+        i::copy_apart(x, if yes { q } else { far }.add(l), 1);
+        l = i::add_wrap(l, yes as usize);
+        far = far.wrapping_sub(1);
+        i += 1;
+    }
+    i::copy_apart(q as *const T, p, l);
+    let (mut k, mut from) = (l, q.add(n - 1));
+    while k < n { i::copy_apart(from as *const T, p.add(k), 1); from = from.wrapping_sub(1); k += 1; }
+    l
+}
+unsafe fn quick<T, F: FnMut(&T, &T) -> bool>(mut p: *mut T, mut n: usize, q: *mut T, less: &mut F, mut deep: u32) {
+    while n > 32 && deep > 0 {
+        deep -= 1;
+        let mut mid = |a: usize, b: usize, c: usize| {
+            let (x, y, z) = (&*p.add(a), &*p.add(b), &*p.add(c));
+            let (s, t) = (less(x, y), less(x, z));
+            if s != t { a } else if less(y, z) == s { b } else { c }
+        };
+        let e = n / 8;
+        let m = if n < 128 { mid(e, 4 * e, 7 * e) } else {
+            let (a, b, c) = (mid(0, e, 2 * e), mid(3 * e, 4 * e, 5 * e), mid(6 * e, 7 * e, n - 1));
+            mid(a, b, c)
+        };
+        let v = mem::ManuallyDrop::new(p.add(m).read());
+        let l = part(p, n, q, |x| less(x, &*v));
+        if l == 0 {
+            // Nothing is less, so what is the same is where it belongs.
+            let l = part(p, n, q, |x| !less(&*v, x));
+            p = p.add(l);
+            n -= l;
+        } else {
+            quick(p.add(l), n - l, q, less, deep);
+            n = l;
+        }
+    }
+    if n <= 20 { if n > 1 { insert(p, n, 1, less); } } else { runs(p, n, q, less) }
+}
+/// Fours, and then ever longer runs, from one place to the other and back.
+unsafe fn runs<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, q: *mut T, less: &mut F) {
+    let mut k = 0;
+    while k + 4 <= n { four(p.add(k) as *const T, q.add(k), less); k += 4; }
+    i::copy_apart(p.add(k) as *const T, q.add(k), n - k);
+    if k < n { insert(q.add(k), n - k, 1, less); }
+    let (mut a, mut b) = (q, p);
+    let mut w = 4;
+    while w < n {
+        let mut k = 0;
+        while k < n {
+            let here = (n - k).min(2 * w);
+            if here > w { merge(a.add(k) as *const T, w, here, b.add(k), less); } else { i::copy_apart(a.add(k) as *const T, b.add(k), here); }
+            k += here;
+        }
+        (a, b) = (b, a);
         w *= 2;
     }
+    if a != p { i::copy_apart(a as *const T, p, n); }
 }
 
 impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {

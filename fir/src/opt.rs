@@ -153,6 +153,20 @@ pub fn lone(f: &Func, order: &[B]) -> Vec<bool> {
 
 /// One round over all of it. Says whether another one may find more.
 fn round(f: &mut Func) -> bool {
+    // A choice between less, the same and more is made by comparing.
+    for b in 0..f.blocks.len() {
+        let End::Switch(c, l, d) = &f.blocks[b].end else { continue };
+        let Some((p, q, signed)) = f.three(*c) else { continue };
+        let to = |n: i64| l.iter().find(|x| x.0 == n).map_or(d, |x| &x.1).clone();
+        let (less, same, greater) = (to(-1), to(0), to(1));
+        let x = f.add(Op::Cmp(if signed { Cc::LtS } else { Cc::LtU }, p, q), T::I8);
+        let y = f.add(Op::Cmp(Cc::Eq, p, q), T::I8);
+        let n = f.blocks.len() as B;
+        let cold = f.blocks[b].cold;
+        f.blocks.push(Block { params: vec![], all: vec![y], end: End::If(y, same, greater), cold });
+        f.blocks[b].all.push(x);
+        f.blocks[b].end = End::If(x, less, To::new(n));
+    }
     let over = Over::new(f);
     let lone = lone(f, &over.order);
     let n = f.blocks.len();

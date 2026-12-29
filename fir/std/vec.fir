@@ -76,10 +76,30 @@ impl<T> Vec<T> {
     pub fn split_off(&mut self, i: usize) -> Vec<T> { let n = self.len; if i > n { panic!("`at` split index (is {i}) should be <= len (is {n})") } let mut v = Vec::with_capacity(n - i); unsafe { ptr::copy_nonoverlapping(self.as_ptr().add(i), v.p.as_ptr(), n - i); } v.len = n - i; self.len = i; v }
     pub fn extend_from_slice(&mut self, s: &[T]) where T: Clone {
         self.reserve(s.len());
+        if unsafe { crate::intrinsics::is_copy::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len += s.len(); return }
         for v in s { unsafe { self.p.as_ptr().add(self.len).write(v.clone()); } self.len += 1; }
     }
     pub fn extend_from_within(&mut self, r: impl RangeBounds<usize>) where T: Clone { let r = slice::range(r, self.len); self.reserve(r.len()); for i in r { let v = self[i].clone(); self.push(v); } }
-    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } self.reserve(n - self.len); while self.len < n { self.push(v.clone()); } }
+    /// There has to be room for them.
+    #[inline]
+    fn repeat(&mut self, v: T, n: usize) where T: Clone {
+        let p = unsafe { self.p.as_ptr().add(self.len) };
+        if unsafe { crate::intrinsics::is_copy::<T>() } {
+            unsafe {
+                let b = &v as *const T as *const u8;
+                let size = mem::size_of::<T>();
+                let mut same = size <= 32 && size > 0;
+                let mut i = 1;
+                while same && i < size { same = *b.add(i) == *b; i += 1; }
+                if same { crate::intrinsics::fill_bytes(p, *b, n); } else { let mut i = 0; while i < n { ptr::copy_nonoverlapping(&v as *const T, p.add(i), 1); i += 1; } }
+            }
+            self.len += n;
+        } else if n > 0 {
+            for _ in 1..n { self.push(v.clone()); }
+            self.push(v);
+        }
+    }
+    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } let more = n - self.len; self.reserve(more); self.repeat(v, more); }
     pub fn resize_with(&mut self, n: usize, mut f: impl FnMut() -> T) { if n <= self.len { return self.truncate(n) } self.reserve(n - self.len); while self.len < n { self.push(f()); } }
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { self.retain_mut(|v| f(v)) }
     pub fn retain_mut(&mut self, mut f: impl FnMut(&mut T) -> bool) {
@@ -139,7 +159,7 @@ impl<T> Drop for Vec<T> {
         if mem::size_of::<T>() != 0 && self.cap != 0 { unsafe { alloc::dealloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap * mem::size_of::<T>(), mem::align_of::<T>())) } }
     }
 }
-pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); if n > 0 { for _ in 1..n { out.push(v.clone()); } out.push(v); } out }
+pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); out.repeat(v, n); out }
 #[inline]
 pub fn from_array<T, const N: usize>(v: [T; N]) -> Vec<T> { let v = mem::ManuallyDrop::new(v); let mut out = Vec::with_capacity(N); unsafe { ptr::copy_nonoverlapping(&*v as *const [T; N] as *const T, out.p.as_ptr(), N); } out.len = N; out }
 impl<T> Deref for Vec<T> { type Target = [T]; #[inline] fn deref(&self) -> &[T] { self.as_slice() } }
@@ -172,9 +192,19 @@ impl From<String> for Vec<u8> { fn from(s: String) -> Self { s.into_bytes() } }
 impl<T> From<Box<[T]>> for Vec<T> { fn from(b: Box<[T]>) -> Self { b.into_vec() } }
 impl<T: Clone> From<Cow<[T]>> for Vec<T> { fn from(c: Cow<[T]>) -> Self { c.into_owned() } }
 impl<T> From<crate::collections::VecDeque<T>> for Vec<T> { fn from(d: crate::collections::VecDeque<T>) -> Self { d.into_iter().collect() } }
-impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { let i = i.into_iter(); self.reserve(i.size_hint().0); for v in i { self.push(v); } } #[inline] fn extend_one(&mut self, v: T) { self.push(v) } }
+impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { 
+    let mut i = i.into_iter();
+    self.reserve(i.size_hint().0);
+    // Counted here, so that it doesn't go through memory each time.
+    let (mut p, mut n, mut cap) = (self.p.as_ptr(), self.len, self.cap);
+    while let Some(v) = i.next() {
+        if n == cap { self.len = n; self.grow(1); p = self.p.as_ptr(); cap = self.cap; }
+        unsafe { p.add(n).write(v); n = crate::intrinsics::add_wrap(n, 1); }
+    }
+    self.len = n;
+} #[inline] fn extend_one(&mut self, v: T) { self.push(v) } }
 impl<T: Copy> Extend<&T> for Vec<T> { fn extend<I: IntoIterator<Item = &T>>(&mut self, i: I) { for v in i { self.push(*v); } } }
-impl<T> FromIterator<T> for Vec<T> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { let i = i.into_iter(); let mut v = Vec::with_capacity(i.size_hint().0); for x in i { v.push(x); } v } }
+impl<T> FromIterator<T> for Vec<T> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { let mut v = Vec::new(); v.extend(i); v } }
 impl fmt::Write for Vec<u8> { fn write_str(&mut self, s: &str) -> fmt::Result { self.extend_from_slice(s.as_bytes()); Ok(()) } }
 
 pub struct IntoIter<T> { v: Vec<T>, at: usize }
