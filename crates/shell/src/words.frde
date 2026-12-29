@@ -240,7 +240,7 @@ impl Shell {
             let name = touch.name(self.agent.is_open());
             out.push(own(Own::Agent(touch), name, rect));
         }
-        if self.on.page == crate::Page::History && !self.agent.is_open() {
+        if self.on.page.is(fos_harness::HISTORY) && !self.agent.is_open() {
             for text in self.history.news() {
                 out.push((Read { role: Role::News, text, ..Default::default() }, None));
             }

@@ -62,7 +62,7 @@ them a simulated world, and runs the same code that boots on the machine.
 | **Non-vacuity checks** | Whole-system runs count power cuts, disk failures, outages and more, and pass only if each one really happened. |
 | **Architecture as code** | Each layer declares what it owns, and [`layers.toml`](../layers.toml) what it may use. An error tells the agent where the code belongs. |
 | **Security as code** | Each layer declares what it distrusts, and names the tests that attack it with that. A dependency with a known hole fails the check. |
-| **Evals** | Real models get 64 everyday requests, scored by what the system did and what the agent said. |
+| **Evals** | Real models get 67 everyday requests, scored by what the system did and what the agent said. |
 
 ### The agent inside it
 

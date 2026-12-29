@@ -1092,7 +1092,8 @@ fn an_agent_drives_an_app() {
         function key(k) { shown = k } function view() { return [...state.items, {type: 'input', name: 'what', value: 'eggs'}, {type: 'button', label: 'Add', action: add},
         {type: 'canvas', width: 90, height: 90, shapes: [], action: (x, y) => { shown = x + y }}] }";
     let mut d = Desk::new("List", code);
-    d.key(Key::F(2));
+    d.key(Key::F(1));
+    d.live(10);
     assert_eq!(d.rt.state().open_on(0), None);
     let turn = |d: &mut Desk, commands: fos_json::Value| -> fos_json::Value {
         if d.rt.state().turns.is_empty() {
@@ -2914,7 +2915,8 @@ fn the_way_back_is_at_the_top() {
     d.typed("/write a x");
     d.typed("/show a");
     let shown = d.draw();
-    d.shell.click(40, 24, d.rt.state());
+    let click = d.shell.click(40, 24, d.rt.state());
+    d.carry_out(click);
     let files = d.draw();
     assert!(files != shown);
     d.shell.click(40, 24, d.rt.state());
@@ -4635,6 +4637,31 @@ fn the_focus_follows_what_it_is_on() {
         assert_eq!(d.data("Quiz")["n"], n);
         d.draw();
     }
+}
+
+/// What a person does on an app of the system is something that they did, and not an app. And only
+/// what can be brought back is offered.
+#[test]
+fn whoever_brings_the_past_back_did_it() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/write a x");
+    d.key(Key::F(2));
+    d.key(Key::F(3));
+    let press = |d: &mut Desk, wanted: &str| {
+        d.draw();
+        let read = d.shell.read();
+        let at = read.iter().position(|r| r.text == wanted).unwrap_or_else(|| panic!("no {wanted}: {read:?}"));
+        let intent = d.shell.choose(at, &read[at].key, d.rt.state());
+        d.carry_out(intent);
+        d.pass(50);
+        d.draw();
+    };
+    press(&mut d, "Earlier");
+    assert!(d.shell.moment().is_some());
+    assert!(!d.shell.read().iter().any(|r| r.text.starts_with("Bring Files")), "{:?}", d.shell.read());
+    press(&mut d, "Bring everything back");
+    let last = d.rt.state().diary.back().unwrap();
+    assert_eq!((last.who, last.what.as_str()), (Some(fos_harness::Who::You), "Put everything back"));
 }
 
 /// In the past, going back to now takes away the button that did it. And the timeline is heard

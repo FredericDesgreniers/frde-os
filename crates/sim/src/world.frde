@@ -465,7 +465,7 @@ impl World {
                 let name = self.rng.pick(&["v", "app"]).to_string();
                 let command = match self.rng.below(9) {
                     7 => {
-                        let layout = fos_json::json!({(*self.rng.pick(&["row", "column"])): [name, *self.rng.pick(&[None, Some("v")])], "sizes": [1 + self.rng.below(3), 1]});
+                        let layout = fos_json::json!({(*self.rng.pick(&["row", "column"])): [name, *self.rng.pick(&[None, Some("v"), Some("History")])], "sizes": [1 + self.rng.below(3), 1]});
                         // Twice the same one is refused already when it's read.
                         let Ok(layout) = fos_json::from_value(layout) else { return };
                         Command::LayoutSet { layout, focus: self.rng.pick(&[None, Some("v"), Some("")]).map(String::from), screen: None }

@@ -1023,3 +1023,267 @@ fn a_damaged_old_disk_is_never_trusted() {
     println!("{whole} whole, {refused} refused");
     assert!(whole > 20 && refused > 20);
 }
+
+/// Before the system's apps had names, anyone could take those. Such a view keeps all that it had,
+/// but for its name, also when an old state or an old layout has it.
+#[test]
+fn a_view_makes_room_for_the_systems() {
+    let layout = |s: &str| fos_json::from_str::<Layout>(s).unwrap();
+    for kept in ["events", "snapshot"] {
+        let mut events: Vec<String> = ["Files", "Files 2", "history", "Home"].iter()
+            .map(|name| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{name}"}}}}"#)).collect();
+        events.push(r#"{"at": 1000, "by": "user", "event": "laid_out", "layout": {"row": ["Files", {"column": ["history", "Home", null]}]}, "open": "Files"}"#.into());
+        let mut old = State::default();
+        if kept == "snapshot" {
+            events.iter().for_each(|ev| old.apply(&fos_json::from_str(ev).unwrap()));
+        }
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        if kept == "events" {
+            log.append(&events).unwrap();
+        }
+        let mut disk = log.into_device();
+        for _ in 0..2 {
+            let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+            let ours = |rt: &Runtime<Mem>| {
+                let s = rt.state();
+                assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+                assert_eq!(s.views["Files 3"].tree, fos_ui::Node::text("Files", fos_ui::Tone::Normal));
+                assert_eq!((s.open_on(0), s.layout_on(0)), (Some("Files 3"), layout(r#"{"row": ["Files 3", {"column": ["history 2", "Home 2", null]}]}"#)));
+            };
+            ours(&rt);
+            // Nobody gets one of those names by going back to when it was free.
+            let then = When { event: Some(events.len() as u64), ..Default::default() };
+            let back = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: None }).unwrap();
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
+            rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
+            // Or by its name from then, which is the one that history shows.
+            rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
+            let done = rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: Some("Files".into()) }).unwrap();
+            assert!(matches!(&done, Outcome::Done(s) if s.contains("Files 3")), "{done:?}");
+            assert_eq!(rt.state().views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
+            disk = rt.into_device();
+        }
+    }
+}
+
+/// Going back to a view by its name from then never writes over another one, which may have a name
+/// that was still free at that time.
+#[test]
+fn an_old_name_leads_to_nobody_else() {
+    let saved = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
+    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let mut log = Log::open(disk).ok().unwrap().log;
+    log.append(&[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let point = When { event: Some(1), ..Default::default() };
+    let done = rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: Some("Files".into()) }).unwrap();
+    assert!(matches!(&done, Outcome::Done(s) if s.starts_with("Files 3 ")), "{done:?}");
+    let says = |name: &str| rt.state().views[name].tree.clone();
+    let text = |s: &str| fos_ui::Node::text(s, fos_ui::Tone::Normal);
+    assert_eq!((rt.state().views.len(), says("Files 2"), says("Files 3")), (2, text("other"), text("old")));
+}
+
+/// What a view was called before the system had such an app belongs to that view, and not to its name:
+/// one that takes that name later is another one, and one that comes back is still the same.
+#[test]
+fn a_view_keeps_what_it_was_called() {
+    let save = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
+    let gone = |name: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#);
+    let events = [save("Files", "old"), gone("Files"), save("Files 2", "other"), gone("Files 2"), save("Files", "new")];
+    let start = || {
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        log.append(&events).unwrap();
+        Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0
+    };
+    let back = |rt: &mut Runtime<Mem>, event: u64, view: Option<&str>| {
+        let done = rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: None, view: view.map(String::from) }).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    };
+    let all = |rt: &Runtime<Mem>| rt.state().views.iter().map(|(n, v)| (n.clone(), v.tree.clone())).collect::<Vec<_>>();
+    let is = |name: &str, text: &str| (name.to_string(), fos_ui::Node::text(text, fos_ui::Tone::Normal));
+    let mut rt = start();
+    back(&mut rt, 3, None);
+    assert_eq!(all(&rt), [is("Files 2", "other")]);
+    back(&mut rt, 1, Some("Files"));
+    assert_eq!(all(&rt), [is("Files 2", "other"), is("Files 3", "old")]);
+
+    let mut rt = start();
+    let had = rt.state().events;
+    rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 2".into() }).unwrap();
+    back(&mut rt, had, Some("Files 2"));
+    back(&mut rt, 1, Some("Files"));
+    assert_eq!(all(&rt), [is("Files 2", "old")]);
+}
+
+/// Whatever views there were, and whatever became of them since, going back brings what was asked
+/// for with its own content, and never touches another view. Each content is there only once, so
+/// it says which view something is: what that was first called.
+#[test]
+fn going_back_mixes_up_no_names() {
+    use std::collections::BTreeMap;
+    type Views = BTreeMap<String, String>;
+    const NAMES: [&str; 6] = ["Files", "files", "Home", "Files 2", "Files 3", "Fylez"];
+    let content = |rt: &Runtime<Mem>| -> Views { rt.state().views.iter().map(|(n, v)| (n.clone(), fos_json::to_string(&v.tree))).collect() };
+    let node = |n: u64| fos_ui::Node::text(n.to_string(), fos_ui::Tone::Normal);
+    let sorted = |v: &Views| { let mut all: Vec<_> = v.values().cloned().collect(); all.sort(); all };
+    let (mut whole, mut one, mut later, mut clashes, mut undone) = (0, 0, 0, 0, 0);
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    for seed in only.map_or(0..400, |s| s..s + 1) {
+        let mut rng = Rng::new(seed);
+        // How it was after each event, and what each content was first called.
+        let (mut now, mut was, mut events) = (Views::new(), BTreeMap::new(), vec![]);
+        let (mut first, mut turns) = (BTreeMap::new(), vec![]);
+        for n in 1..=2 + rng.below(9) {
+            let name = rng.pick(&NAMES).to_string();
+            let asked = rng.below(3) == 0;
+            let by = if asked { format!(r#"{{"agent": {{"turn": {n}}}}}"#) } else { r#""user""#.to_string() };
+            if asked {
+                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "turn_started", "id": {n}, "prompt": "Do it"}}"#));
+                was.insert(events.len() as u64, now.clone());
+                turns.push((n, name.clone()));
+            }
+            if now.contains_key(&name) && rng.below(3) == 0 {
+                now.remove(&name);
+                events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_deleted", "name": "{name}"}}"#));
+            } else {
+                let tree = fos_json::to_string(&node(n));
+                first.insert(tree.clone(), name.clone());
+                now.insert(name.clone(), tree);
+                events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{n}"}}}}"#));
+            }
+            was.insert(events.len() as u64, now.clone());
+            if asked {
+                events.push(format!(r#"{{"at": 1000, "by": "system", "event": "turn_ended", "turn": {n}, "error": null}}"#));
+                was.insert(events.len() as u64, now.clone());
+            }
+        }
+        let update = events.len() as u64;
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        log.append(&events).unwrap();
+        let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+        assert_eq!(sorted(&content(&rt)), sorted(&now), "seed {seed}: the update");
+        for step in 0..14u64 {
+            let before = content(&rt);
+            was.insert(rt.state().events, before.clone());
+            let moments: Vec<u64> = was.keys().copied().collect();
+            let at = *rng.pick(&moments);
+            let then = &was[&at];
+            let back = |rt: &mut Runtime<Mem>, view: Option<String>| match rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap() {
+                Outcome::Done(done) => done,
+                other => panic!("seed {seed}, step {step}: to event {at}: {other:?}"),
+            };
+            // All that may change is what was first called this.
+            let kept = |rt: &Runtime<Mem>, name: &str, there: Option<&str>| {
+                let after = content(rt);
+                for (n, t) in before.iter().filter(|(n, t)| after.get(*n) != Some(*t)) {
+                    assert!(there == Some(n.as_str()) && n == name || first[t] == name, "seed {seed}, step {step}: {name} changed another one, {n}: {before:?} to {after:?}");
+                }
+                after
+            };
+            match rng.below(6) {
+                0 => {
+                    let name = rng.pick(&["Files 2", "Files 3", "files 2"]).to_string();
+                    let tree = node(100 + step);
+                    // One that was there is still the same one.
+                    let origin = before.get(&name).map_or(name.clone(), |t| first[t].clone());
+                    first.insert(fos_json::to_string(&tree), origin);
+                    rt.submit(2000, Actor::User, Command::ViewSave { name, tree: Some(tree), code: None, file: None }).unwrap();
+                }
+                1 => if !before.is_empty() {
+                    let name = before.keys().nth(rng.below(before.len() as u64) as usize).unwrap().clone();
+                    rt.submit(2000, Actor::User, Command::ViewDelete { name }).unwrap();
+                },
+                2 => rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0,
+                3 => {
+                    if turns.is_empty() {
+                        continue;
+                    }
+                    let (turn, name) = rng.pick(&turns).clone();
+                    let done = rt.submit(2000, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
+                    kept(&rt, &name, None);
+                    undone += matches!(done, Outcome::Done(_)) as u32;
+                }
+                4 => {
+                    back(&mut rt, None);
+                    let after = content(&rt);
+                    assert_eq!(sorted(&after), sorted(then), "seed {seed}, step {step}: to event {at}, from {before:?} to {after:?}");
+                    assert!(at <= update || after == *then, "seed {seed}, step {step}: to event {at}, {then:?} is now {after:?}");
+                    back(&mut rt, None);
+                    assert_eq!(content(&rt), after, "seed {seed}, step {step}: twice to event {at}");
+                    whole += 1;
+                }
+                _ => {
+                    if then.is_empty() {
+                        continue;
+                    }
+                    let name = then.keys().nth(rng.below(then.len() as u64) as usize).unwrap();
+                    let done = back(&mut rt, Some(name.clone()));
+                    let there = done.split(" is as it was").next().unwrap();
+                    let after = kept(&rt, name, Some(there));
+                    assert_eq!(after.get(there), Some(&then[name]), "seed {seed}, step {step}: {name} isn't back: {done}");
+                    assert!(there == name || at <= update, "seed {seed}, step {step}: {name} had a name that was free: {done}");
+                    clashes += (there != name && *there != format!("{name} 2")) as u32;
+                    back(&mut rt, Some(name.clone()));
+                    assert_eq!(content(&rt), after, "seed {seed}, step {step}: {name} twice to event {at}");
+                    one += 1;
+                    later += (at > update) as u32;
+                }
+            }
+        }
+    }
+    println!("{whole} times to all, {one} to one view, {later} of them since the update, {clashes} with a third name, {undone} undone");
+    assert!(only.is_some() || whole > 100 && one > 100 && later > 100 && clashes > 20 && undone > 20, "{whole} {one} {later} {clashes} {undone}");
+}
+
+/// An app that gets another name still hears the answer that it waits for, and what it said is its own.
+#[test]
+fn a_renamed_app_goes_on_waiting() {
+    let code = "let state = {got: 'nothing'}; function event(e) { if (e.type === 'web') state.got = e.body } const actions = {ask: {about: 'asks', run() { os({do: 'notice', text: 'Asking'}); os({do: 'web.request', url: 'https://a.test', tag: 'x'}) }}};";
+    let mut rt = Runtime::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    for command in [Command::ViewSave { name: "Fylez".into(), tree: None, code: Some(code.into()), file: None }, Command::AppRun { name: "Fylez".into(), action: "ask".into(), with: Default::default() }] {
+        let done = rt.submit(1000, Actor::User, command).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    }
+    // As if it had been called like that all along.
+    let old = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
+    let disk = Log::format(Mem::new(1024), 1, old.as_bytes()).map(Log::into_device).ok().unwrap();
+    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    rt.network(2000, Some("10.0.0.7".into())).unwrap();
+    assert!(rt.state().chat.iter().any(|c| c.app.as_deref() == Some("Files 2")), "{:?}", rt.state().chat);
+    let start = rt.pump(2000).unwrap().pop().unwrap();
+    rt.effect_done(2000, start.id, EffectResult::Answer { status: 200, body: "hello".into(), truncated: false }).unwrap();
+    assert_eq!(rt.state().views["Files 2"].vars["state"]["got"], "hello");
+}
+
+/// The agent deleted someone's own "Files" before the system had an app of that name. Undoing
+/// that leaves the name alone, takes back the rest, and goes on to the request before it.
+#[test]
+fn undo_leaves_the_names_of_the_system_alone() {
+    let file = |turn: u32, path: &str| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "file_written", "path": "{path}", "content": "x"}}"#);
+    let starts = |turn: u32| format!(r#"{{"at": 1000, "by": "user", "event": "turn_started", "id": {turn}, "prompt": "Do it"}}"#);
+    let ends = |turn: u32| format!(r#"{{"at": 1000, "by": "system", "event": "turn_ended", "turn": {turn}, "error": null}}"#);
+    let deletes = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_deleted", "name": "Files"}}"#);
+    let saves = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_saved", "name": "Files", "tree": {{"type": "divider"}}}}"#);
+    let events = [starts(1), saves(1), file(1, "a"), ends(1), starts(2), deletes(2), file(2, "b"), ends(2), starts(3), saves(3), ends(3), starts(4), deletes(4), ends(4)];
+    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let mut log = Log::open(disk).ok().unwrap().log;
+    log.append(&events).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let undo = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
+    for (says, left) in [("Undid request 2. As before: b. Left alone, because it changed since: Files.", 1), ("Undid request 1. As before: a. Left alone", 0)] {
+        let done = undo(&mut rt);
+        assert!(matches!(&done, Outcome::Done(s) if s.starts_with(says)), "{done:?}");
+        assert_eq!((rt.state().files.len(), rt.state().files.contains_key("b"), rt.state().views.len()), (left, false, 0));
+    }
+    let done = undo(&mut rt);
+    assert!(matches!(&done, Outcome::Rejected(s) if s.contains("nothing left to undo")), "{done:?}");
+}

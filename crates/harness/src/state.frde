@@ -1,4 +1,4 @@
-use crate::{diary::{self, Told}, tour::Tour, types::*};
+use crate::{diary::{self, Told}, system::{system_app, SYSTEM}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -85,6 +85,9 @@ pub struct View {
     /// When it last ticked.
     #[json(default)]
     pub ticked: u64,
+    /// What it was called until the system had an app of that name, or nothing.
+    #[json(default, skip_serializing_if = "String::is_empty")]
+    pub was: String,
     /// The version that the build offered last, if this came with one. Changes to its code don't change it.
     #[json(default)]
     pub offered: u64,
@@ -696,6 +699,40 @@ impl State {
         self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len(), &f.of))
     }
 
+    /// Whether there is something with this name to open: a view, or an app that comes with the system.
+    pub fn can_open(&self, name: &str) -> bool {
+        self.views.contains_key(name) || SYSTEM.contains(&name)
+    }
+
+    /// Someone may have named a view like an app of the system before that had a name: which, and what
+    /// it's called by now. One that has no name since gets one that nothing else has, then or now.
+    pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
+        let taken = self.views.keys().filter(|v| system_app(v).is_some());
+        let free = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
+        let since = |name: &String| now.views.iter().find(|(to, v)| v.was == *name && !self.views.contains_key(*to)).map(|(to, _)| to.clone());
+        let name_for = |name: &String| since(name).or_else(|| (2..).map(|n| format!("{name} {n}")).find(free)).unwrap_or_default();
+        taken.map(|name| (name.clone(), name_for(name))).collect()
+    }
+
+    pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
+        let Some(view) = self.views.get(name).map(|v| (**v).clone()) else { return };
+        self.set_view(name, None);
+        self.set_view(to, Some(View { was: name.into(), ..view }));
+        // It still waits for its answers, and what it said is still its own.
+        for e in self.effects.values_mut() {
+            if let Actor::View { name: by } | Actor::Press { view: by } = &mut e.by {
+                if *by == *name {
+                    *by = to.into();
+                }
+            }
+        }
+        self.chat.iter_mut().filter(|c| c.app.as_deref() == Some(name)).for_each(|c| c.app = Some(to.into()));
+        for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+            let open = if s.open.as_deref() == Some(name) { Some(to.to_string()) } else { s.open.clone() };
+            s.lay_out(s.layout().put(Some(name), Some(to.into())), open, self.events);
+        }
+    }
+
     /// Bytes of a view that make way for a new version of it. Where its maps are stays.
     pub(crate) fn kept_view(&self, name: &str) -> usize {
         self.views.get(name).map_or(0, |v| v.size - v.maps_size())
@@ -706,7 +743,7 @@ impl State {
         self.files.iter().filter(|(_, f)| matches!(f, File { fetched: true, .. }))
     }
 
-    fn set_file(&mut self, path: &str, file: Option<File>) {
+    pub(crate) fn set_file(&mut self, path: &str, file: Option<File>) {
         let size = |f: &File| file_size(path.len(), f.content.len(), &f.of);
         let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
         file.iter().for_each(|f| counted(&(path, f), size(f)));
@@ -736,7 +773,7 @@ impl State {
         old
     }
 
-    fn set_view(&mut self, name: &str, view: Option<View>) {
+    pub(crate) fn set_view(&mut self, name: &str, view: Option<View>) {
         view.iter().for_each(|v| counted(&(name, v), v.size));
         self.bytes += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
@@ -799,6 +836,7 @@ impl State {
     }
 
     /// The view that is open on a screen.
+    /// `None` is Home.
     pub fn open_on(&self, screen: u64) -> Option<&str> {
         self.screens.get(&screen)?.open.as_deref()
     }
@@ -1162,7 +1200,7 @@ impl State {
                     self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
                 }
             }
-            Body::ViewSaved { name, tree, code, vars, data, source } => {
+            Body::ViewSaved { name, tree, code, vars, data, source, was } => {
                 let mut view = View {
                     tree: tree.clone(),
                     by: ev.by.clone(),
@@ -1176,6 +1214,7 @@ impl State {
                     touched: 0,
                     event: self.events,
                     ticked: ev.at,
+                    was: was.clone(),
                     offered: self.views.get(name).map_or(0, |v| v.offered),
                     newer: self.views.get(name).is_some_and(|v| v.newer),
                     size: 0,
@@ -1276,6 +1315,7 @@ impl State {
                     s.lay_out(left, open, events);
                 }
             }
+            Body::ViewRenamed { name, to } => self.rename_view(name, to),
             Body::MapMoved { name, map, to, home } => {
                 self.change_view(name, |v| {
                     // The names of maps that are gone don't pile up.
@@ -1568,8 +1608,10 @@ impl State {
     }
 
     /// Whether this is still as the request left it, so that it can be undone.
+    /// A view from before the system had an app of that name can't come back in its place.
     pub fn as_left(&self, c: &Changed) -> bool {
-        !c.over && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
+        let taken = c.view && system_app(&c.name).is_some();
+        !c.over && !taken && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
     }
 
     /// What a request has changed, also while it's still being worked on.
@@ -1878,8 +1920,9 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenOpened => "screen opened".to_string(),
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
-        Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&json!(layout).to_string())),
+        Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&layout.said().to_string())),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
+        Body::ViewRenamed { name, to } => format!("view {name} renamed to {to}"),
         Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
         Body::Tour { on: true } => "the tour started".to_string(),
         Body::Tour { on: false } => "the tour ended".to_string(),

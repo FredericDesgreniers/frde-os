@@ -199,7 +199,7 @@ pub(crate) struct Panes {
     heard: (Layout, Leaf),
     told: Vec<(Layout, Leaf)>,
     /// What someone pressed in a pane that the system has to hear of first.
-    then: Vec<Intent>,
+    pub then: Vec<Intent>,
     pulled: Option<Pulled>,
     /// The edge that the pointer is on.
     pub over: Option<usize>,

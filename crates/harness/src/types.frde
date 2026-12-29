@@ -245,7 +245,7 @@ pub enum Command {
         #[json(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
-    /// Go back to the system's own pages.
+    /// Show Home there.
     #[json(rename = "view.close")]
     ViewClose {
         #[json(default, skip_serializing_if = "Option::is_none")]
@@ -254,8 +254,9 @@ pub enum Command {
     /// Show several views beside each other, or change how large they are. This replaces the whole layout.
     #[json(rename = "layout.set")]
     LayoutSet {
+        #[json(deserialize_with = "fos_layout::asked")]
         layout: Layout,
-        /// The view in it that gets the focus, or "" for the empty pane. If not said, it stays where it is.
+        /// The view in it that gets the focus. If not said, it stays where it is.
         #[json(default, skip_serializing_if = "Option::is_none")]
         focus: Option<String>,
         #[json(default, skip_serializing_if = "Option::is_none")]
@@ -710,6 +711,9 @@ pub enum Body {
         /// The file its code is from.
         #[json(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// As in the view: what it was called until the system had an app of that name.
+        #[json(default, skip_serializing_if = "String::is_empty")]
+        was: String,
     },
     /// Only in old logs.
     ViewDataChanged { name: String, data: Value },
@@ -737,9 +741,11 @@ pub enum Body {
     AppRestarted { name: String, vars: Value },
     /// Which version of an app the build offers, as a number made from its code, and whether that's newer than what is here.
     AppOffered { name: String, version: u64, newer: bool },
+    /// It has another name now, because the system has an app that is called that.
+    ViewRenamed { name: String, to: String },
     ViewOpened { name: String },
     ViewClosed,
-    /// What is beside what on a screen now, and which of them has the focus: a view, or the empty pane.
+    /// What is beside what on a screen now, and which of them has the focus. `None` is Home.
     LaidOut { layout: Layout, open: Option<String> },
     /// Someone looks at the machine from one more place, or no longer does.
     ScreenOpened,

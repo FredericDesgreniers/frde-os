@@ -3,6 +3,7 @@ use crate::{
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
+    system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
@@ -194,6 +195,24 @@ const MAX_ASKED: u32 = 40;
 /// After this many in one step, the turn no longer waits for what they ask, or one that always asks again would keep it forever.
 const MAX_AWAITED: u32 = 80;
 
+/// How things were, to be brought back. What someone had called like an app of the system comes
+/// back with the name that it has since.
+struct Before(State, Vec<(String, String)>);
+impl Before {
+    fn new(mut then: State, now: &State) -> Before {
+        let renamed = then.in_our_place(now);
+        for (name, to) in &renamed {
+            then.rename_view(name, to);
+        }
+        Before(then, renamed)
+    }
+
+    /// What a view of that moment is called since, for someone who knows its name from then.
+    fn since(&self, name: String) -> String {
+        self.1.iter().find(|(was, _)| *was == name).map_or(name, |(_, to)| to.clone())
+    }
+}
+
 impl<D: BlockDevice> Runtime<D> {
     /// Set up an empty system on a blank device.
     pub fn format(dev: D, salt: u64) -> Result<D, Fatal> {
@@ -224,10 +243,18 @@ impl<D: BlockDevice> Runtime<D> {
         if new {
             rt.emit(&Actor::System, Body::Tour { on: true });
         }
+        rt.make_room_for_ours();
         rt.look_for_newer();
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
+        }
+    }
+
+    /// Someone may have named a view like an app of the system before that had a name.
+    fn make_room_for_ours(&mut self) {
+        for (name, to) in self.state.in_our_place(&self.state) {
+            self.emit(&Actor::System, Body::ViewRenamed { name, to });
         }
     }
 
@@ -453,7 +480,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, then: &State, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
+    fn restore(&mut self, by: &Actor, Before(then, _): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -475,8 +502,8 @@ impl<D: BlockDevice> Runtime<D> {
         for name in &views {
             match then.views.get(name) {
                 Some(v) => {
-                    let (tree, code, vars, source) = (v.tree.clone(), v.code.clone(), v.vars.clone(), v.source.clone());
-                    self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source })
+                    let (tree, code, vars, source, was) = (v.tree.clone(), v.code.clone(), v.vars.clone(), v.source.clone(), v.was.clone());
+                    self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source, was })
                 }
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
             }
@@ -486,7 +513,9 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Bring something back as it was. The past itself stays as it is.
     fn rewind(&mut self, by: &Actor, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
-        let then = self.state_at(p)?;
+        let before = Before::new(self.state_at(p)?, &self.state);
+        let then = &before.0;
+        let view = view.map(|v| before.since(v));
         let when = format!("event {}, on {}", then.events, date(then.now));
         let one = file.is_some() || view.is_some();
         if let Some(missing) = file.iter().find(|f| !then.files.contains_key(*f)).or(view.iter().find(|v| !then.views.contains_key(*v))) {
@@ -496,9 +525,9 @@ impl<D: BlockDevice> Runtime<D> {
             return Err(format!("{path} is being erased for good"));
         }
         let (changed, back) = if one {
-            self.restore(by, &then, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
+            self.restore(by, &before, Some(&file.clone().into_iter().collect::<Vec<_>>()), Some(&view.clone().into_iter().collect::<Vec<_>>()))?
         } else {
-            let restored = self.restore(by, &then, None, None)?;
+            let restored = self.restore(by, &before, None, None)?;
             if self.state.theme != then.theme {
                 self.emit(by, Body::ThemeChanged { name: then.theme.clone() });
             }
@@ -564,7 +593,7 @@ impl<D: BlockDevice> Runtime<D> {
         // Everything as it is, except for what goes back.
         let mut then = self.state.clone();
         for c in &its {
-            if c.view { then.views.remove(&c.name).is_some() } else { then.files.remove(&c.name).is_some() };
+            if c.view { then.set_view(&c.name, None) } else { then.set_file(&c.name, None) }
         }
         let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
         let mut gone = Vec::new();
@@ -576,9 +605,9 @@ impl<D: BlockDevice> Runtime<D> {
                     continue;
                 };
                 if *view {
-                    then.views.extend(old.views.get(name).map(|v| (name.clone(), v.clone())));
+                    then.set_view(name, old.views.get(name).map(|v| (**v).clone()));
                 } else {
-                    then.files.extend(old.files.get(name).map(|f| (name.clone(), f.clone())));
+                    then.set_file(name, old.files.get(name).cloned());
                 }
             }
         }
@@ -588,7 +617,7 @@ impl<D: BlockDevice> Runtime<D> {
             let rest = if self.state.undoable(turn) { ". The rest can still be undone" } else { "" };
             return Err(format!("what was there before request {turn} isn't kept any more: {}{rest}", clip(&names)));
         }
-        self.restore(by, &then, None, None)?;
+        self.restore(by, &Before::new(then, &self.state), None, None)?;
         // Also what the request wrote just as it was already.
         let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
         let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -1277,6 +1306,9 @@ impl<D: BlockDevice> Runtime<D> {
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
                 check_name(name)?;
+                if let Some(ours) = system_app(name) {
+                    return Err(format!("{ours} comes with the system: open it with view.open, or give yours another name"));
+                }
                 let old = s.kept_view(name);
                 let tree = match tree {
                     Some(tree) if code.is_none() && file.is_none() => tree,
@@ -1325,13 +1357,17 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewClose { .. } | Command::Tour { .. } => Ok(()),
             Command::LayoutSet { layout, focus, .. } => {
-                if let Some(name) = layout.views().find(|v| !s.views.contains_key(*v)) {
+                if let Some(name) = layout.views().find(|v| !s.can_open(v) || *v == HOME) {
                     return Err(format!("there's no view called {}", clip(name)));
                 }
-                let there = focus.as_deref().is_none_or(|f| layout.has(Some(f).filter(|f| !f.is_empty())));
+                let there = focus.as_deref().is_none_or(|f| layout.has(leaf(f)));
                 need(there, "the focus has to be on something that is in the layout")
             }
-            Command::ViewOpen { name, .. } | Command::ViewDelete { name } => {
+            Command::ViewOpen { name, .. } => need(s.can_open(name), &format!("there's no view called {}", clip(name))),
+            Command::ViewDelete { name } | Command::ViewRead { name, .. } if SYSTEM.contains(&name.as_str()) => {
+                Err(format!("{name} comes with the system: it can be opened, but not read or deleted"))
+            }
+            Command::ViewDelete { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
             Command::ViewRead { name, save, .. } => {
@@ -1570,8 +1606,10 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::TimerCancel { id } => self.emit(by, Body::TimerCancelled { id }),
             Command::ViewSave { name, tree, code, file } => {
+                // It's still the same view.
+                let before = self.state.views.get(&name).map_or(String::new(), |v| v.was.clone());
                 if let Some(tree) = tree {
-                    self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, data: Value::Null, source: None });
+                    self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, data: Value::Null, source: None, was: before });
                     return Outcome::Done(done);
                 }
                 let code = match self.code(&beside(&name), &code, &file) {
@@ -1590,7 +1628,7 @@ impl<D: BlockDevice> Runtime<D> {
                             return self.reject(by, &done, why);
                         }
                         let tree = fos_ui::Node::Column { children: Vec::new() };
-                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file });
+                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file, was: before });
                         self.obey(&name, did);
                     }
                     Err(e) => return Outcome::Rejected(e),
@@ -1639,11 +1677,11 @@ impl<D: BlockDevice> Runtime<D> {
                     Err(e) => return self.reject(by, &done, e),
                 }
             }
-            Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
+            Command::ViewOpen { name, screen } => self.emit_on(screen, by, leaf(&name).map_or(Body::ViewClosed, |n| Body::ViewOpened { name: n.into() })),
             Command::LayoutSet { layout, focus, screen } => {
                 let open = self.state.open_on(screen.unwrap_or(self.screen));
                 let open = match focus {
-                    Some(name) => Some(name).filter(|n| !n.is_empty()),
+                    Some(name) => leaf(&name).map(String::from),
                     None if layout.has(open) => open.map(String::from),
                     None => layout.views().next().map(String::from),
                 };
@@ -2196,6 +2234,11 @@ fn speakable(said: &str) -> String {
 
 fn clean(s: &str) -> bool {
     s.chars().all(printable)
+}
+
+/// How a layout has this one. In older versions, "" was the empty pane.
+fn leaf(name: &str) -> Option<&str> {
+    Some(name).filter(|n| !n.is_empty() && *n != HOME)
 }
 
 fn check_name(name: &str) -> Result<(), String> {

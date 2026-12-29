@@ -5,6 +5,9 @@ use fos_layout::*;
 fn read(v: Value) -> Result<Layout, String> {
     from_value(v).map_err(|e| e.to_string())
 }
+fn ask(v: Value) -> Result<Layout, String> {
+    asked(v).map_err(|e| e.to_string())
+}
 fn of(v: Value) -> Layout {
     read(v).unwrap()
 }
@@ -15,6 +18,10 @@ fn reads_and_writes_the_same() {
     for v in [json!("Maps"), json!(null), json!({"row": ["a", null]}), json!({"column": [{"row": ["a", "b"]}, "c"], "sizes": [700, 300]}), json!({"row": ["a", "b", "c"]})] {
         assert_eq!(to_value(of(v.clone())), v);
     }
+    // The empty pane is called Home. In one that was kept, that is a view from before it had that name.
+    assert_eq!(ask(json!({"row": ["a", "Home"]})).unwrap(), of(json!({"row": ["a", null]})));
+    assert_eq!(of(json!({"row": ["a", null]})).said(), json!({"row": ["a", "Home"]}));
+    assert_eq!(of(json!({"row": ["Home", null]})).leaves(), [Some("Home"), None]);
     // Shares, however someone likes to write them.
     let two_to_one = of(json!({"row": ["a", "b"], "sizes": [2, 1]}));
     assert_eq!(two_to_one, of(json!({"row": ["a", "b"], "sizes": [0.5, 0.25]})));
@@ -26,7 +33,7 @@ fn reads_and_writes_the_same() {
 fn says_what_is_wrong() {
     for (v, why) in [
         (json!({"row": ["a", {"column": ["b", "a"]}]}), "twice"),
-        (json!({"row": [null, null]}), "one empty pane"),
+        (json!({"row": [null, "Home"]}), "\"Home\" is in the layout twice"),
         (json!({"row": []}), "something in it"),
         (json!({"row": ["a", "b"], "column": ["c"]}), "either a row or a column"),
         (json!({"row": "a"}), "either a row or a column"),
@@ -36,7 +43,7 @@ fn says_what_is_wrong() {
         (json!({"row": ["a", "b"], "sizes": [1, -3]}), "above 0"),
         (json!(7), "isn't a layout"),
     ] {
-        let said = read(v.clone()).unwrap_err();
+        let said = ask(v.clone()).unwrap_err();
         assert!(said.contains(why), "{v}: {said}");
     }
 }

@@ -277,7 +277,7 @@ fn each_tab_has_its_own_screen() {
     // Leaving a page in one leaves the other alone.
     b.event("b", Event::Key("F2".into()));
     b.run(5);
-    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), None));
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Files")));
     b.agree();
 }
 
@@ -449,7 +449,8 @@ fn a_new_tab_sees_the_past_as_it_was() {
         b.ask(tab, "history");
     }
     b.run(300);
-    // While the new screen was there, it was empty, so only before that they are the same.
+    // At the last moment, both only had History, which has nothing to bring back. Before that, while the
+    // new screen was there, it had something else, and before that too they are the same.
     let mut same = vec![];
     for _ in 0..12 {
         for tab in ["a", "c"] {
@@ -458,7 +459,7 @@ fn a_new_tab_sees_the_past_as_it_was() {
         b.run(5);
         same.push(b.picture("a") == b.picture("c"));
     }
-    assert!(!same[0] && same[2..].iter().all(|s| *s), "{same:?}");
+    assert!(!same[1] && !same[2] && same[3..].iter().all(|s| *s), "{same:?}");
 }
 
 /// What was said before a tab opened isn't news there, wherever the machine is.
@@ -528,7 +529,7 @@ fn a_view_is_left_once() {
     b.ask("b", "make a game");
     b.run(20);
     assert_eq!(b.shown("b"), Some("Ring"));
-    b.event("b", Event::Key("F2".into()));
+    b.event("b", Event::Key("F1".into()));
     for _ in 0..5 {
         b.up += 16;
         b.step("b");
@@ -540,7 +541,7 @@ fn a_view_is_left_once() {
     // And again the next time.
     b.ask("b", "/open Ring");
     b.run(3);
-    b.event("b", Event::Key("F2".into()));
+    b.event("b", Event::Key("F1".into()));
     b.run(3);
     assert_eq!(b.shown("b"), None);
 }
@@ -791,7 +792,7 @@ fn a_new_screen_shows_what_is_on_it() {
     assert_eq!((b.shown("b"), b.shown("c")), (Some("Ring"), Some("Ring")));
     b.keys("b", &["Escape", "F2"]);
     b.run(5);
-    assert_eq!((b.shown("b"), b.shown("c")), (None, Some("Ring")));
+    assert_eq!((b.shown("b"), b.shown("c")), (Some("Files"), Some("Ring")));
 }
 
 /// Of several screens that nobody has, a tab that is loaded again gets its own.
@@ -874,7 +875,7 @@ fn leaving_a_view_outlasts_the_machine() {
         let mut b = two();
         b.ask("b", "make a game");
         b.run(20);
-        b.event("b", Event::Key("F2".into()));
+        b.event("b", Event::Key("F1".into()));
         b.up += 16;
         b.step("b");
         assert!(b.tabs["a"].1.iter().any(|n| n.contains("view.close")));

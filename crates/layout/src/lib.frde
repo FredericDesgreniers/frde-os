@@ -3,11 +3,12 @@
 //! A layout is the name of a view, or a row or a column of layouts:
 //!
 //! ```json
-//! {"row": ["Maps", {"column": ["Threads", null]}], "sizes": [2, 1]}
+//! {"row": ["Maps", {"column": ["Threads", "Home"]}], "sizes": [2, 1]}
 //! ```
 //!
-//! `null` is the empty pane, where the system shows its own pages. Every name is there
-//! once, so that is all it takes to say which pane is meant.
+//! A pane that nothing else is in shows Home, so that is what an empty one is called. A layout is
+//! kept with `null` there, because a view could once be called Home too: [`asked`] and
+//! [`Layout::said`] are for the words. Every name is there once, so that is all it takes to say which pane is meant.
 //!
 //! Owns: that language, what it refuses, where each pane goes, and every way to change a layout.
 //! Never: knows what a view is, whether it exists, what has the focus, or how anything looks.
@@ -28,6 +29,8 @@ use fos_json::{Error, FromJson, Map, Sink, Source, ToJson, Value};
 /// More than any screen has room for. It keeps the work of a layout small, whoever wrote it.
 pub const MAX_PANES: usize = 64;
 pub const MAX_DEPTH: usize = 8;
+/// What an empty pane shows.
+pub const HOME: &str = "Home";
 /// The least room that a pane is of use in: as wide as a phone.
 pub const MIN_W: i32 = 320;
 pub const MIN_H: i32 = 220;
@@ -45,7 +48,7 @@ pub struct Area {
     pub h: i32,
 }
 
-/// What is in a pane: a view, or nothing.
+/// What is in a pane: a view, or nothing, and then it shows `HOME`.
 pub type Leaf = Option<String>;
 
 /// It can only be a valid one: whoever makes or changes one can't get another.
@@ -98,7 +101,7 @@ impl Part {
             Value::Null => return Ok(Part::Pane(None)),
             Value::String(name) => return Ok(Part::Pane(Some(name))),
             Value::Object(o) => o,
-            other => return Err(format!("{} isn't a layout: use the name of a view, null for an empty pane, {{\"row\": [...]}} or {{\"column\": [...]}}", brief(&other))),
+            other => return Err(format!("{} isn't a layout: use the name of a view, {{\"row\": [...]}} or {{\"column\": [...]}}", brief(&other))),
         };
         if deep >= MAX_DEPTH {
             return Err(format!("a layout can be {MAX_DEPTH} rows and columns deep"));
@@ -131,12 +134,14 @@ impl Part {
         Ok(Part::Split { down, parts: parts.into_iter().zip(sizes).collect() }.simple())
     }
 
-    fn write(&self) -> Value {
+    /// `empty` is what an empty pane is called.
+    fn write(&self, empty: &Value) -> Value {
         match self {
-            Part::Pane(name) => name.as_deref().map_or(Value::Null, Value::from),
+            Part::Pane(None) => empty.clone(),
+            Part::Pane(Some(name)) => name.as_str().into(),
             Part::Split { down, parts } => {
                 let mut o = Map::new();
-                let all: Vec<Value> = parts.iter().map(|(p, _)| p.write()).collect();
+                let all: Vec<Value> = parts.iter().map(|(p, _)| p.write(empty)).collect();
                 o.insert(if *down { "column" } else { "row" }.into(), Value::Array(all));
                 let sizes: Vec<i32> = parts.iter().map(|(_, s)| *s).collect();
                 if sizes != equal(sizes.len()) {
@@ -144,6 +149,14 @@ impl Part {
                 }
                 Value::Object(o)
             }
+        }
+    }
+
+    /// What is called Home is the empty pane.
+    fn named(&mut self) {
+        match self {
+            Part::Pane(name) => *name = name.take().filter(|n| n != HOME),
+            Part::Split { parts, .. } => parts.iter_mut().for_each(|(p, _)| p.named()),
         }
     }
 
@@ -299,10 +312,14 @@ impl Layout {
         }
         all.sort_unstable();
         match all.windows(2).find(|w| w[0] == w[1]) {
-            Some([Some(name), _]) => Err(format!("{} is in the layout twice, and a view can only be there once", brief(&(*name).into()))),
-            Some(_) => Err("a layout can have only one empty pane".into()),
+            Some(two) => Err(format!("{} is in the layout twice, and a view can only be there once", brief(&two[0].unwrap_or(HOME).into()))),
             None => Ok(Layout(part)),
         }
+    }
+
+    /// How to say it to someone who can ask for another one.
+    pub fn said(&self) -> Value {
+        self.0.write(&HOME.into())
     }
 
     /// What is in it, in order.
@@ -312,7 +329,7 @@ impl Layout {
         out
     }
 
-    /// The names in it.
+    /// The names in it, but for Home.
     pub fn views(&self) -> impl Iterator<Item = &str> {
         self.leaves().into_iter().flatten()
     }
@@ -380,6 +397,13 @@ impl Layout {
     }
 }
 
+/// One that someone asks for, by the names that things have now.
+pub fn asked(from: impl Source) -> fos_json::Result<Layout> {
+    let Layout(mut part) = Layout::read(from)?;
+    part.named();
+    Layout::checked(part).map_err(Error::new)
+}
+
 impl FromJson for Layout {
     fn read<S: Source>(from: S) -> fos_json::Result<Self> {
         Part::read(from.value()?, 0).and_then(Layout::checked).map_err(Error::new)
@@ -388,6 +412,6 @@ impl FromJson for Layout {
 
 impl ToJson for Layout {
     fn write<S: Sink>(&self, to: S) -> S::Done {
-        self.0.write().write(to)
+        self.0.write(&Value::Null).write(to)
     }
 }

@@ -7,7 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Effect, EffectKind, EffectState, Live, State, Tour, View, FILES_LISTED};
+use fos_harness::{Effect, EffectKind, EffectState, Live, State, Tour, View, FILES, FILES_LISTED, HELP, HISTORY};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -313,7 +313,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
     let mut children = Vec::new();
     match page {
         Page::About => children.extend(demo.into_iter().flat_map(Demo::page)),
-        Page::Files => {
+        Page::View(name) if name == FILES => {
             children.push(heading("Files"));
             if s.files.len() > FILES_LISTED {
                 let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
@@ -321,7 +321,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
             }
             children.extend(files(live, roomy(width)));
         }
-        Page::Help => children.extend(help(s.theme == "light", roomy(width))),
+        Page::View(name) if name == HELP => children.extend(help(s.theme == "light", roomy(width))),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
@@ -333,7 +333,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                 text("There's no file with this name.", Tone::Muted)
             });
         }
-        Page::Home | Page::History | Page::View(_) => {
+        Page::Home | Page::View(_) => {
             let new = s.views.is_empty();
             let tiles = ((width + 16) / (2 * APP + 32)).max(1);
             children.push(heading(if new { "What should we make first?" } else { "Home" }));
@@ -389,9 +389,9 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
             };
             children.push(heading("System"));
             children.push(grid(tiles, vec![
-                tile(face("folder", 6, 40), "Files", &count, json!({"go": "files"})),
-                tile(face("clock", 6, 40), "History", "Go back in time", json!({"go": "history"})),
-                tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"go": "help"})),
+                tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),
+                tile(face("clock", 6, 40), "History", "Go back in time", json!({"do": "view.open", "name": HISTORY})),
+                tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
             ]));
             children.extend(demo.into_iter().flat_map(Demo::section));
         }

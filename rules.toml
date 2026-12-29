@@ -1551,6 +1551,20 @@ code = "self.panes.told.iter().position(|t| *t == now)"
 without = "self.panes.told.iter().position(|t| *t == now && false)"
 test = "crates/sim/tests/panes.frde far_from_the_machine"
 
+[[rule]]
+rule = "Nobody can take the place of an app of the system by using its name"
+file = "crates/harness/src/runtime.frde"
+code = "system_app(name)"
+without = "None::<&str>"
+test = "crates/sim/tests/panes.frde the_systems_apps_are_like_any_other"
+
+[[rule]]
+rule = "Going back in time brings no view back with the name of an app of the system"
+file = "crates/harness/src/runtime.frde"
+code = "then.in_our_place(now)"
+without = "Vec::<(String, String)>::new()"
+test = "crates/sim/tests/history.frde a_view_makes_room_for_the_systems"
+
 # Maps
 
 [[rule]]
