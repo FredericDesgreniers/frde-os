@@ -474,6 +474,10 @@ impl Emit<'_> {
                 }
                 _ => {
                     let r = self.reg(x, S1);
+                    // The last step may have told already whether it's zero.
+                    if n == 0 && matches!(c, Cc::Eq | Cc::Ne) && self.a.flags == (self.a.code.len() as u32, size, r) {
+                        return cond(c);
+                    }
                     if n == 0 { self.a.test(size, r, r) } else { self.a.alu_int(Alu::Cmp, size, r, n) }
                 }
             }
@@ -503,6 +507,9 @@ impl Emit<'_> {
                 _ => None,
             };
             return (k, more);
+        }
+        if self.a.asked.0 == self.a.code.len() as u32 && self.a.asked.1 == v {
+            return (self.a.asked.2, None);
         }
         match self.loc(v) {
             Loc::S(s) => {
@@ -603,6 +610,9 @@ impl Emit<'_> {
                     self.a.alu(if c == Cc::Eq { Alu::And } else { Alu::Or }, 1, d, S2);
                 }
                 self.done(v, d);
+                if !float {
+                    self.a.asked = (self.a.code.len() as u32, v, k);
+                }
             }
             Op::Select(c, x, y) => {
                 let (k, more) = self.test(c);
@@ -996,6 +1006,10 @@ impl Emit<'_> {
         match c {
             Conv::Zero | Conv::Sign => {
                 let signed = c == Conv::Sign;
+                // Steps with 32 bits leave zeros in front.
+                if !signed && from == T::I32 && self.loc(x) == Loc::R(d) && matches!(self.f.op(x), Op::Bin(..) | Op::Un(..) | Op::Load(..)) {
+                    return self.done(v, d);
+                }
                 match self.loc(x) {
                     Loc::R(q) => self.a.extend(signed, from.size(), to.size(), d, q),
                     Loc::S(s) => {

@@ -57,6 +57,10 @@ pub struct Asm {
     /// Where jumps are: the place of their distance, to which block, and whether they are conditional.
     pub jumps: Vec<(u32, u32)>,
     pub labels: Vec<u32>,
+    /// The last result that the flags are about: where the code was after it, how wide, and in which register.
+    pub flags: (u32, u64, R),
+    /// The last comparison: where the code was after it, of which value it's the answer, and what says yes.
+    pub asked: (u32, u32, u8),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Alu {
@@ -238,6 +242,10 @@ impl Asm {
             2 => self.rr(0x66, false, &[op | 1], from, to, false),
             _ => self.rr(0, size == 8, &[op | 1], from, to, false),
         }
+        self.told(a, size, to);
+    }
+    fn told(&mut self, a: Alu, size: u64, r: R) {
+        self.flags = if a == Alu::Cmp { (0, 0, 0) } else { (self.code.len() as u32, size, r) };
     }
     pub fn alu_mem(&mut self, a: Alu, size: u64, to: R, m: M) {
         let op = (a as u8) << 3 | 2;
@@ -246,6 +254,7 @@ impl Asm {
             2 => self.rm(0x66, false, &[op | 1], to, m, false, 0),
             _ => self.rm(0, size == 8, &[op | 1], to, m, false, 0),
         }
+        self.told(a, size, to);
     }
     pub fn alu_int(&mut self, a: Alu, size: u64, to: R, n: i32) {
         if size == 1 {
@@ -261,6 +270,7 @@ impl Asm {
             self.rr(0, size == 8, &[0x81], a as u8, to, false);
             self.d(n);
         }
+        self.told(a, size, to);
     }
     pub fn alu_mem_int(&mut self, a: Alu, size: u64, m: M, n: i32) {
         if size == 1 {
@@ -401,6 +411,8 @@ impl Asm {
 
     pub fn label(&mut self, l: u32) {
         self.labels[l as usize] = self.code.len() as u32;
+        self.flags = (0, 0, 0);
+        self.asked = (0, 0, 0);
     }
     pub fn new_label(&mut self) -> u32 {
         self.labels.push(0);

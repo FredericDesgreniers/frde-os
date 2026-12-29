@@ -425,7 +425,24 @@ impl Build {
                 let n = self.int(tt, numbers(a)[v as usize] as i64);
                 self.store(at, off + o as i32, n);
             }
-            Tag::Gap { at: o, t: tt, main, from, first, .. } => {
+            Tag::Gap { at: o, t: tt, main, from, to, first } => {
+                if v == main && from == to {
+                    // What is told by this value is something else, so it's not this value: a reference is never zero.
+                    for (i, fl, x) in fields {
+                        let there = l.at[v as usize][*i as usize];
+                        let x = match (*x, fl.shape) {
+                            (Vl::One(x), _) if there == o => x,
+                            (Vl::Two(x, _), _) if there == o => x,
+                            (Vl::Two(_, y), Shape_::Two(_, _, second)) if there + second == o => y,
+                            _ => continue,
+                        };
+                        if self.f.t(x) == tt && !tt.is_float() && !self.f.op(x).floats() {
+                            let n = self.int(tt, first as i64);
+                            let c = self.cmp(Cc::Eq, x, n);
+                            self.put(Op::Check(c, SURE, self.at), T::No);
+                        }
+                    }
+                }
                 if v != main {
                     let n = self.int(if tt.is_float() { T::int(tt.size()) } else { tt }, first.wrapping_add((v.wrapping_sub(from)) as u64) as i64);
                     self.store(at, off + o as i32, n);

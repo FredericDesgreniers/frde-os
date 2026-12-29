@@ -23,13 +23,20 @@ pub enum Node {
 }
 impl Node {
     pub fn token(self, span: Span) -> Token {
-        let p = keep(self) as *const Node as u64;
+        self.token_of(span, &[])
+    }
+    /// With what it was made from, for whoever asks how it was written.
+    pub fn token_of(self, span: Span, from: Ls<Token>) -> Token {
+        let p = keep((self, from)) as *const (Node, Ls<Token>) as u64;
         Token { t: T::Done, sym: Sym(p as u32), ctx: (p >> 32) as u32, span }
     }
 }
 fn node(t: &Token) -> &'static Node {
+    &given(t).0
+}
+pub fn given(t: &Token) -> &'static (Node, Ls<Token>) {
     // SAFETY: `Node::token` is the only one that makes these, out of something that is never freed.
-    unsafe { &*((t.sym.0 as u64 | (t.ctx as u64) << 32) as *const Node) }
+    unsafe { &*((t.sym.0 as u64 | (t.ctx as u64) << 32) as *const (Node, Ls<Token>)) }
 }
 
 pub struct Config {

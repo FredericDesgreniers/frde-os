@@ -135,6 +135,26 @@ impl Func {
         let less = if signed { Cc::LtS } else { Cc::LtU };
         ((signed || c == Cc::GtU) && !self.t(p).is_float() && (d, r, s) == (less, p, q)).then_some((p, q, signed))
     }
+    /// If a value is only another way to say another one: that one, and which number it is if this is that
+    /// number, if it can be.
+    pub fn under(&self, x: V) -> Option<(V, Box<dyn Fn(i64) -> Option<i64>>)> {
+        let t = self.t(x);
+        match self.op(x) {
+            Op::Conv(c @ (Conv::Sign | Conv::Zero), y) => {
+                let u = self.t(y);
+                Some((y, Box::new(move |n| {
+                    let m = sign(n, u);
+                    let back = if c == Conv::Sign { m } else { cut(m, u) as i64 };
+                    (sign(back, t) == n).then_some(m)
+                })))
+            }
+            Op::Bin(Bin::Add, y, z) if !t.is_float() => {
+                let z = self.as_int(z)?;
+                Some((y, Box::new(move |n| Some(sign(n.wrapping_sub(z), t)))))
+            }
+            _ => None,
+        }
+    }
     /// What it comes to if that is there already. Otherwise it may become something simpler.
     pub fn simple(&mut self, op: &mut Op, t: T) -> Option<V> {
         loop {
@@ -268,6 +288,35 @@ impl Func {
                         (Cc::LtU, 1) => { let z = self.int(at, 0); *op = Op::Cmp(Cc::Eq, x, z); continue; }
                         (Cc::GeU, 1) => { let z = self.int(at, 0); *op = Op::Cmp(Cc::Ne, x, z); continue; }
                         _ => {}
+                    }
+                    if matches!(c, Cc::Eq | Cc::Ne) {
+                        match self.under(x) {
+                            Some((y, f)) => {
+                                match f(n) {
+                                    Some(m) => {
+                                        let m = self.int(self.t(y), m);
+                                        *op = Op::Cmp(c, y, m);
+                                        continue;
+                                    }
+                                    None => return Some(self.int(T::I8, (c == Cc::Ne) as i64)),
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    if let Op::Select(k, a, b) = self.op(x) {
+                        if let (Some(a), Some(b)) = (self.as_int(a), self.as_int(b)) {
+                            match (compare(c, a, n, at), compare(c, b, n, at)) {
+                                (true, true) => return Some(self.int(T::I8, 1)),
+                                (false, false) => return Some(self.int(T::I8, 0)),
+                                (true, false) => return Some(k),
+                                (false, true) => {
+                                    let one = self.int(T::I8, 1);
+                                    *op = Op::Bin(Bin::Xor, k, one);
+                                    continue;
+                                }
+                            }
+                        }
                     }
                     // Addresses of what exists are never zero.
                     if n == 0 && matches!(self.op(x), Op::Global(..) | Op::Slot(..)) && matches!(c, Cc::Eq | Cc::Ne) {

@@ -214,6 +214,26 @@ fn round(f: &mut Func) -> bool {
         f.blocks[b].all.push(x);
         f.blocks[b].end = End::If(x, less, To::new(n));
     }
+    // What is copied in one go is a number like any other.
+    for b in 0..f.blocks.len() {
+        let whole = |f: &Func, i: V| match f.op(i) {
+            Op::Copy(p, q, n @ (1 | 2 | 4 | 8)) => Some((p, q, n)),
+            Op::Move(p, q, n) => f.as_int(n).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|n| (p, q, n as u32)),
+            _ => None,
+        };
+        if f.blocks[b].all.iter().any(|i| whole(f, *i).is_some()) {
+            let mut new = vec![];
+            for i in std::mem::take(&mut f.blocks[b].all) {
+                if let Some((p, q, n)) = whole(f, i) {
+                    let v = f.add(Op::Load(q, 0), T::int(n as u64));
+                    f.all[i as usize].op = Op::Store(p, 0, v);
+                    new.push(v);
+                }
+                new.push(i);
+            }
+            f.blocks[b].all = new;
+        }
+    }
     let over = Over::new(f);
     let lone = lone(f, &over.order);
     let n = f.blocks.len();
@@ -333,6 +353,18 @@ fn round(f: &mut Func) -> bool {
                         more = true;
                         continue;
                     }
+                    // From one of two places that were both read before.
+                    if let Op::Select(k, a, b) = f.op(p) {
+                        let there = |p: V| m.all.iter().find(|k| (k.0, k.1) == (p, o) && k.2 == t).map(|k| look(&new, k.3));
+                        if let (Some(a), Some(b)) = (there(a), there(b)) {
+                            if !t.is_float() {
+                                f.all[i as usize].op = Op::Select(k, a, b);
+                                more = true;
+                                out.push(i);
+                                continue;
+                            }
+                        }
+                    }
                     if let Op::Global(g, go) = f.op(p) {
                         if let Some(v) = constant(f, g, go as i64 + o as i64, t) {
                             new.resize(f.all.len(), NONE);
@@ -441,6 +473,13 @@ fn round(f: &mut Func) -> bool {
                     }
                     _ => break,
                 }
+            }
+        }
+        if let End::Switch(c, l, _) = &mut end {
+            while let Some((y, g)) = f.under(*c) {
+                *l = std::mem::take(l).into_iter().filter_map(|(n, t)| Some((g(n)?, t))).collect();
+                *c = y;
+                more = true;
             }
         }
         if let End::Switch(c, l, d) = &mut end {
@@ -1109,10 +1148,16 @@ pub fn settle(f: &mut Func) {
         }
     }
     for b in 0..f.blocks.len() {
+        count(f, b);
         let old = std::mem::take(&mut f.blocks[b].all);
         let mut new = Vec::with_capacity(old.len());
         for i in old {
             let (name, args, t) = match f.op(i) {
+                Op::Bin(b @ (Bin::DivU | Bin::DivS | Bin::RemU | Bin::RemS), x, y) if f.as_int(y).is_some() => {
+                    divide(f, i, b, x, f.as_int(y).unwrap(), &mut new);
+                    new.push(i);
+                    continue;
+                }
                 Op::Fill(p, v, n) => {
                     if let (Some(size), Some(byte)) = (f.as_int(n).filter(|n| *n <= 64), f.as_int(v)) {
                         let mut at = 0;
@@ -1152,6 +1197,20 @@ pub fn settle(f: &mut Func) {
                     }
                     continue;
                 }
+                Op::Move(p, q, n) if f.as_int(n).is_some_and(|n| (1..=32).contains(&n)) => {
+                    // All of it is read before any of it is written.
+                    let n = f.as_int(n).unwrap();
+                    let (mut at, mut puts) = (0, vec![]);
+                    while at < n {
+                        let t = [T::I64, T::I32, T::I16, T::I8].into_iter().find(|t| t.size() as i64 <= n - at).unwrap();
+                        let x = f.add(Op::Load(q, at as i32), t);
+                        new.push(x);
+                        puts.push(f.add(Op::Store(p, at as i32, x), T::No));
+                        at += t.size() as i64;
+                    }
+                    new.extend(puts);
+                    continue;
+                }
                 Op::Move(p, q, n) => ("mem_move", vec![p, q, n], T::No),
                 Op::Compare(p, q, n) => ("mem_compare", vec![p, q, n], T::I32),
                 _ => {
@@ -1166,4 +1225,107 @@ pub fn settle(f: &mut Func) {
         }
         f.blocks[b].all = new;
     }
+}
+
+/// Dividing by a number that is known takes a multiplication by a part of a power of two, which is much
+/// faster. (Granlund and Montgomery, "Division by invariant integers using multiplication".)
+fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
+    let t = f.t(i);
+    let bits = t.size() as u32 * 8;
+    let signed = matches!(b, Bin::DivS | Bin::RemS);
+    let d = if signed { sign(by, t).unsigned_abs() } else { cut(by, t) } as u128;
+    if t.is_float() || d < 2 || !signed && d.is_power_of_two() || signed && by == sign(1 << (bits - 1), t) {
+        return;
+    }
+    let mut step = |f: &mut Func, op: Op, t: T| {
+        let v = f.add(op, t);
+        new.push(v);
+        v
+    };
+    let small = bits < 64;
+    let w = if small { step(f, Op::Conv(if signed { Conv::Sign } else { Conv::Zero }, x), T::I64) } else { x };
+    let shift = |f: &mut Func, step: &mut dyn FnMut(&mut Func, Op, T) -> V, how: Bin, v: V, n: u32| {
+        if n == 0 {
+            return v;
+        }
+        let n = f.int(T::I64, n as i64);
+        step(f, Op::Bin(how, v, n), T::I64)
+    };
+    let mut q = if signed {
+        // The shortest one that is near enough for every number of this size.
+        let (s, m) = (1..=bits).map(|s| (s, (1u128 << (bits - 1 + s)) / d + 1)).find(|(s, m)| m * d - (1 << (bits - 1 + s)) <= 1 << s).unwrap();
+        let k = f.int(T::I64, m as u64 as i64);
+        let p = if small {
+            let p = step(f, Op::Bin(Bin::Mul, w, k), T::I64);
+            shift(f, &mut step, Bin::ShrS, p, bits - 1 + s)
+        } else {
+            let mut p = step(f, Op::Bin(Bin::HighS, w, k), T::I64);
+            if m >> 63 != 0 {
+                p = step(f, Op::Bin(Bin::Add, p, w), T::I64);
+            }
+            shift(f, &mut step, Bin::ShrS, p, s - 1)
+        };
+        let below = shift(f, &mut step, Bin::ShrU, w, 63);
+        let q = step(f, Op::Bin(Bin::Add, p, below), T::I64);
+        if sign(by, t) < 0 { step(f, Op::Un(Un::Neg, q), T::I64) } else { q }
+    } else {
+        let find = |bits: u32| (0..=bits).map(|s| (s, (1u128 << (bits + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (bits + s)) <= 1 << s).unwrap();
+        let (s, m) = if small { find(bits) } else { (0..=63).map(|s| (s, (1u128 << (64 + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (64 + s)) <= 1 << s).unwrap() };
+        if small && m >> bits == 0 {
+            let k = f.int(T::I64, m as i64);
+            let p = step(f, Op::Bin(Bin::Mul, w, k), T::I64);
+            shift(f, &mut step, Bin::ShrU, p, bits + s)
+        } else if small {
+            let k = f.int(T::I64, ((1u128 << 64) / d + 1) as u64 as i64);
+            step(f, Op::Bin(Bin::HighU, w, k), T::I64)
+        } else if m >> 64 == 0 {
+            let k = f.int(T::I64, m as u64 as i64);
+            let p = step(f, Op::Bin(Bin::HighU, w, k), T::I64);
+            shift(f, &mut step, Bin::ShrU, p, s)
+        } else {
+            // One bit too long: the part that doesn't fit is added in halves.
+            let k = f.int(T::I64, m as u64 as i64);
+            let p = step(f, Op::Bin(Bin::HighU, w, k), T::I64);
+            let rest = step(f, Op::Bin(Bin::Sub, w, p), T::I64);
+            let half = shift(f, &mut step, Bin::ShrU, rest, 1);
+            let p = step(f, Op::Bin(Bin::Add, half, p), T::I64);
+            shift(f, &mut step, Bin::ShrU, p, s - 1)
+        }
+    };
+    if small {
+        q = step(f, Op::Conv(Conv::Cut, q), t);
+    }
+    f.all[i as usize].op = if matches!(b, Bin::RemU | Bin::RemS) {
+        let d = f.int(t, by);
+        let p = step(f, Op::Bin(Bin::Mul, q, d), t);
+        Op::Bin(Bin::Sub, x, p)
+    } else {
+        // The last step is the result.
+        f.op(new.pop().unwrap())
+    };
+}
+
+/// A test of a counter that is counted on in the same block looks at the new number instead: then the old one
+/// isn't needed any more, and the processor has already told whether it's zero.
+fn count(f: &mut Func, b: usize) {
+    let End::If(c, ..) = f.blocks[b].end else { return };
+    let Op::Cmp(cc @ (Cc::Eq | Cc::Ne), x, n) = f.op(c) else { return };
+    let (Some(n), false) = (f.as_int(n), f.t(x).is_float()) else { return };
+    let all = &f.blocks[b].all;
+    let (Some(at), Some((y, k))) = (all.iter().position(|v| *v == c), all.iter().find_map(|v| match f.op(*v) {
+        Op::Bin(Bin::Add, p, k) if p == x => Some((*v, f.as_int(k)?)),
+        _ => None,
+    })) else { return };
+    let used = all.iter().any(|v| {
+        let mut yes = false;
+        f.uses(*v, &mut |u| yes |= u == c);
+        yes
+    });
+    if used {
+        return;
+    }
+    let n = f.int(f.t(x), n.wrapping_add(k));
+    f.all[c as usize].op = Op::Cmp(cc, y, n);
+    let c = f.blocks[b].all.remove(at);
+    f.blocks[b].all.push(c);
 }

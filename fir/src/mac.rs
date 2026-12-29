@@ -2,7 +2,7 @@
 use crate::{
     ast::*,
     lex::{lex, Token, P, T},
-    parse::{Node, Parser, R},
+    parse::{given, Node, Parser, R},
     util::*,
 };
 use std::{
@@ -270,7 +270,7 @@ fn fragment(p: &mut Parser, kind: Sym) -> R<Vec<Token>> {
         }
         _ => return fail(),
     };
-    Ok(vec![node.token(span)])
+    Ok(vec![node.token_of(span, p.since(from))])
 }
 
 /// One expansion: what the words of the macro become that were in this or that expansion before.
@@ -673,7 +673,7 @@ pub fn tokens_text(toks: &[Token]) -> String {
             T::P(p) => out.push_str(p.text()),
             T::Str => write!(out, "{:?}", t.sym.str()).unwrap(),
             T::Char => write!(out, "{:?}", char::from_u32(t.sym.str().parse().unwrap()).unwrap()).unwrap(),
-            T::Done => out.push_str("..."),
+            T::Done => out.push_str(&tokens_text(given(t).1)),
             _ => out.push_str(t.sym.str()),
         }
         last = t.t;

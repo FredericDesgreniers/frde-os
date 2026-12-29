@@ -115,9 +115,18 @@ impl<T> [T] {
     pub fn strip_suffix(&self, o: &[T]) -> Option<&[T]> where T: PartialEq { if self.ends_with(o) { Some(&self[..self.len() - o.len()]) } else { None } }
     #[inline]
     pub fn binary_search_by<F: FnMut(&T) -> Ordering>(&self, mut f: F) -> Result<usize, usize> {
-        let (mut a, mut b) = (0, self.len());
-        while a < b { let m = a + (b - a) / 2; match f(&self[m]) { Less => a = m + 1, Greater => b = m, Equal => return Ok(m) } }
-        Err(a)
+        let mut n = self.len();
+        if n == 0 { return Err(0) }
+        let mut at = 0;
+        // Which half it is can't be guessed, so nothing jumps here.
+        while n > 1 {
+            let half = n / 2;
+            let m = at + half;
+            // SAFETY: `at + n` is never more than there are.
+            at = if f(unsafe { self.get_unchecked(m) }) == Greater { at } else { m };
+            n -= half;
+        }
+        match f(unsafe { self.get_unchecked(at) }) { Equal => Ok(at), Less => Err(at + 1), Greater => Err(at) }
     }
     #[inline] pub fn binary_search(&self, v: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|x| x.cmp(v)) }
     #[inline] pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, k: &B, mut f: F) -> Result<usize, usize> { self.binary_search_by(|x| f(x).cmp(k)) }
@@ -194,6 +203,27 @@ unsafe fn merge<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q:
     let (m, e) = (r, p.add(n));
     if !less(&*r, &*r.sub(1)) { return i::copy_apart(p, q, n) }
     let mut k = q;
+    if n == 2 * w {
+        // From both ends at once, each half of the way. So it's known how long it takes, and neither can run out.
+        let (mut a, mut b, mut z) = (m.sub(1), e.sub(1), q.add(n - 1));
+        let mut i = 0;
+        while i < w {
+            let x = less(&*r, &*l);
+            i::copy_apart(if x { r } else { l }, k, 1);
+            r = r.add(x as usize);
+            l = l.add(!x as usize);
+            k = k.add(1);
+            let y = less(&*b, &*a);
+            i::copy_apart(if y { a } else { b }, z, 1);
+            a = a.wrapping_sub(y as usize);
+            b = b.wrapping_sub(!y as usize);
+            z = z.wrapping_sub(1);
+            i += 1;
+        }
+        // They meet, unless `less` doesn't know what it wants. Then nothing may be there twice.
+        if l != a.wrapping_add(1) || r != b.wrapping_add(1) { i::copy_apart(p, q, n) }
+        return;
+    }
     while l < m && r < e {
         let x = less(&*r, &*l);
         i::copy_apart(if x { r } else { l }, k, 1);
@@ -230,14 +260,18 @@ unsafe fn part<T>(p: *mut T, n: usize, q: *mut T, mut first: impl FnMut(&T) -> b
     // The others are written from the end down, so that there is no jump to guess.
     let (mut i, mut l) = (0, 0);
     let mut far = q.add(n - 1);
-    while i < n {
+    let mut one = |i: usize, far: *mut T| {
         let x = p.add(i) as *const T;
         let yes = first(&*x);
         i::copy_apart(x, if yes { q } else { far }.add(l), 1);
         l = i::add_wrap(l, yes as usize);
-        far = far.wrapping_sub(1);
-        i += 1;
+    };
+    while i < n & !3 {
+        one(i, far); one(i + 1, far.wrapping_sub(1)); one(i + 2, far.wrapping_sub(2)); one(i + 3, far.wrapping_sub(3));
+        far = far.wrapping_sub(4);
+        i += 4;
     }
+    while i < n { one(i, far); far = far.wrapping_sub(1); i += 1; }
     i::copy_apart(q as *const T, p, l);
     let (mut k, mut from) = (l, q.add(n - 1));
     while k < n { i::copy_apart(from as *const T, p.add(k), 1); from = from.wrapping_sub(1); k += 1; }

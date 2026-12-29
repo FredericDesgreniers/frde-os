@@ -366,7 +366,7 @@ pub fn before(f: &mut Func) -> bool {
                     more = true;
                     continue;
                 }
-                first &= f.op(i).pure() || f.op(i).floats();
+                first &= matches!(f.op(i), Op::Check(_, SURE, _)) || f.op(i).pure() || f.op(i).floats();
                 new.push(i);
             }
             f.blocks[*b as usize].all = new;

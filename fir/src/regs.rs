@@ -1,5 +1,5 @@
 //! Decides where every value is while the program runs: in which register, or on the stack.
-use crate::{asm::*, ir::*, layout::T, opt::Over, ty::Abi, util::*};
+use crate::{asm::*, ir::*, layout::T, loops::loops, opt::Over, ty::Abi, util::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Loc {
@@ -405,6 +405,77 @@ fn sink(f: &mut Func) {
 pub fn plan(f: &mut Func) -> Plan {
     sink(f);
     split(f);
+    let p = place(f);
+    if p.spills > 0 && part(f, &p) { place(f) } else { p }
+}
+/// What got no register because it's needed for so long can still have one for as long as a loop takes: it
+/// becomes several values, one of them only there in the loop.
+fn part(f: &mut Func, p: &Plan) -> bool {
+    let over = Over::new(f);
+    let all = loops(f, &over);
+    if all.is_empty() {
+        return false;
+    }
+    let n = f.all.len();
+    let mut home = vec![NONE; n];
+    for b in &over.order {
+        let x = &f.blocks[*b as usize];
+        x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
+    }
+    let away = |v: V| matches!(p.loc.get(v as usize), Some(Loc::S(_)));
+    let mut more = false;
+    for l in &all {
+        let within = |b: B| l.inside[b as usize];
+        if f.blocks[l.head as usize].cold {
+            continue;
+        }
+        let blocks: Vec<B> = over.order.iter().copied().filter(|b| within(*b)).collect();
+        // What is used in it, unless that is only to give it to a loop further in.
+        let mut used: Vec<V> = vec![];
+        for b in &blocks {
+            let mut see = |v: V| if away(v) && !used.contains(&v) { used.push(v) };
+            for i in &f.blocks[*b as usize].all {
+                if (*i as usize) < n {
+                    f.uses(*i, &mut see);
+                }
+            }
+            f.blocks[*b as usize].end.uses(&mut see);
+        }
+        let mut before = over.before[l.head as usize].iter().filter(|b| !within(**b));
+        let (first, second) = (before.next().copied(), before.next());
+        for v in used {
+            let h = home[v as usize];
+            let mut to: Vec<(B, bool)> = vec![];
+            if h != NONE && !within(h) {
+                if let (Some(b), None) = (first, second) {
+                    to.push((b, true));
+                }
+            } else if h != NONE {
+                // Where the loop is left, if it's needed there or after.
+                to.extend(over.order.iter().filter(|b| !within(**b) && matches!(over.before[**b as usize][..], [q] if within(q))).map(|b| (*b, false)));
+            }
+            for (at, ahead) in to {
+                let c = f.add(Op::Conv(Conv::Bits, v), f.t(v));
+                let mut some = false;
+                let there: Vec<B> = if ahead { blocks.clone() } else { over.order.iter().copied().filter(|b| over.over(at, *b)).collect() };
+                for b in there {
+                    let mut change = |u: &mut V| if *u == v { *u = c; some = true; };
+                    for i in f.blocks[b as usize].all.clone() {
+                        f.change(i, &mut change);
+                    }
+                    f.blocks[b as usize].end.change(&mut change);
+                }
+                if some {
+                    more = true;
+                    let all = &mut f.blocks[at as usize].all;
+                    if ahead { all.push(c) } else { all.insert(0, c) }
+                }
+            }
+        }
+    }
+    more
+}
+fn place(f: &mut Func) -> Plan {
     let depth = depths(f);
     let order = arrange(f, &depth);
     let fold = folds(f, &order);
