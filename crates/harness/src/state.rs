@@ -761,6 +761,10 @@ impl State {
         if let Some(name) = self.open_view.take() {
             self.screens.insert(0, Screen { open: Some(name), opened_at: self.events, layout: None });
         }
+        for s in self.screens.values_mut() {
+            let holds = |l: &Layout| l.is_split() && l.has(s.open.as_deref());
+            s.layout = s.layout.take().filter(holds);
+        }
         for v in self.views.values_mut() {
             let v = Rc::make_mut(v);
             if !v.data.is_null() {
