@@ -583,7 +583,7 @@ fn little_is_drawn_again() {
     };
     let pill = |r: fos_ui::Rect| r.w <= 440 && r.h <= 54 && r.y > H - 80;
     // Nothing is new, except the light on the ring.
-    d.key(Key::Esc);
+    d.focus_prompt();
     let r = settle(&mut d);
     assert!(pill(r), "{r:?}");
     d.key(Key::Char('a'));
@@ -603,7 +603,7 @@ fn little_is_drawn_again() {
 #[test]
 fn the_f_opens_into_a_ring() {
     let mut d = Desk::new("Walk", WALKER);
-    d.to_prompt();
+    d.focus_prompt();
     d.rt.network(1000, Some("10.0.0.7".into())).unwrap();
     // How many pixels inside of the ring are drawn on, and the ring's colour at its top left.
     let look = |d: &mut Desk| {
@@ -663,7 +663,7 @@ fn the_caret_blinks() {
     let in_turns = |seen: &[(fos_ui::Rect, bool)]| seen.len() == 18 && seen.iter().enumerate().all(|(i, s)| s.1 == (i % 2 == 1));
 
     // The prompt, with and without text in it.
-    d.key(Key::Esc);
+    d.focus_prompt();
     for _ in 0..2 {
         let (_, seen) = watch(&mut d);
         assert!(in_turns(&seen), "{seen:?}");
@@ -686,6 +686,8 @@ fn the_caret_blinks() {
     d.key(Key::Tab);
     assert!(watch(&mut d).1.is_empty());
     d.key(Key::Tab);
+    d.draw();
+    assert!(d.shell.read().iter().any(|r| r.here && r.role == Role::Input), "the input doesn't have the focus");
     d.key(Key::Char('b'));
     let (_, seen) = watch(&mut d);
     assert!(in_turns(&seen), "{seen:?}");
@@ -774,7 +776,7 @@ impl Desk {
         panic!("nothing does {action}");
     }
     /// To the prompt, on the same page and with nothing in front of it.
-    fn to_prompt(&mut self) {
+    fn focus_prompt(&mut self) {
         let was = self.shell.depth();
         self.key(Key::Agent);
         // It was there already, so that opened the conversation.
@@ -783,7 +785,7 @@ impl Desk {
         }
     }
     fn typed(&mut self, line: &str) {
-        self.to_prompt();
+        self.focus_prompt();
         line.chars().for_each(|c| self.key(Key::Char(c)));
         self.key(Key::Enter);
     }
@@ -914,7 +916,7 @@ fn a_box_that_scrolls_can_be_moved_by_everything() {
     d.shell.drag(x + 900, y);
     assert_eq!(red(&mut d), all);
     // The keyboard brings what it goes to into sight.
-    d.to_prompt();
+    d.focus_prompt();
     (0..20).for_each(|_| d.key(Key::Tab));
     d.draw();
     let press = d.shell.key(Key::Enter, d.rt.state());
@@ -994,7 +996,7 @@ fn a_box_and_its_page_take_turns() {
     assert_eq!(seen(&mut d), (all, Some(below)));
 
     // The keyboard brings what is further down into sight.
-    d.to_prompt();
+    d.focus_prompt();
     (0..10).for_each(|_| d.key(Key::Tab));
     assert_eq!(seen(&mut d).0, 0);
     d.key(Key::Enter);
@@ -1563,7 +1565,7 @@ fn the_sun_turns_into_the_moon() {
     let up = d.shell.up(30, 20, d.rt.state());
     assert_eq!(up, Some(Intent::User(Command::ThemeSet { name: "dark".into() })));
     // The keys get there too, and who sees no icons hears what it does.
-    d.key(Key::Esc);
+    d.focus_prompt();
     while !d.shell.read().iter().any(|r| r.here && r.text == "Use the dark theme") {
         d.key(Key::Tab);
         d.draw();
@@ -1583,7 +1585,7 @@ fn the_sun_turns_into_the_moon() {
 fn keys_go_where_expected() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Char('a'));
-    d.to_prompt();
+    d.focus_prompt();
     "/theme light".chars().for_each(|c| d.key(Key::Char(c)));
     let typed = d.shell.key(Key::Enter, d.rt.state());
     assert_eq!(typed, Some(Intent::User(Command::ThemeSet { name: "light".into() })));
@@ -1702,7 +1704,7 @@ fn going_back_in_time() {
     let events = d.rt.state().events;
     d.key(Key::Right);
     d.press(r#""see":"now""#);
-    d.to_prompt();
+    d.focus_prompt();
     // What was pressed is lit for a moment. Then the caret is in sight again.
     while d.shell.glide(100) {}
     d.key(Key::Edit(Edit::Move(To::End)));
@@ -2282,7 +2284,7 @@ fn asking_closes_the_conversation() {
         d.key(Key::Edit(Edit::Move(To::End)));
         d.draw()
     };
-    d.to_prompt();
+    d.focus_prompt();
     let closed = look(&mut d);
     d.key(Key::Agent);
     let open = look(&mut d);
@@ -2296,7 +2298,7 @@ fn asking_closes_the_conversation() {
         typed.chars().for_each(|c| d.key(Key::Char(c)));
         d.key(Key::Enter);
         assert_eq!(d.rt.state().budget, millionths, "{typed}");
-        d.key(Key::Esc);
+        d.focus_prompt();
     }
 }
 
@@ -2311,7 +2313,7 @@ fn typing_is_like_anywhere_else() {
         Some(Intent::User(Command::Prompt { text })) => text,
         other => panic!("{other:?}"),
     };
-    d.to_prompt();
+    d.focus_prompt();
 
     word(&mut d, "buy some lémons");
     edit(&mut d, &[Edit::Erase(To::WordLeft)]);
@@ -2389,7 +2391,7 @@ fn typing_is_like_anywhere_else() {
     assert_eq!(action["body"], "oh, hello me");
 
     // However long it is, the caret can be seen and everything keeps to its limit.
-    d.to_prompt();
+    d.focus_prompt();
     "wide words ".repeat(400).chars().for_each(|c| drop(d.shell.key(Key::Char(c), d.rt.state())));
     let end = d.draw();
     edit(&mut d, &[Edit::Move(To::Start)]);
@@ -2575,7 +2577,7 @@ fn a_file_mends_an_app() {
     // What the first button in it asks for.
     let asks = |d: &mut Desk| {
         d.draw();
-        d.to_prompt();
+        d.focus_prompt();
         (0..20).find_map(|_| {
             d.key(Key::Tab);
             d.shell.focused().map(|a| a.to_string()).filter(|a| a.contains("prompt"))
@@ -2659,7 +2661,7 @@ fn a_request_is_undone_with_a_press() {
                 found += matches!(d.shell.click(x, y, d.rt.state()), Some(Intent::User(Command::Undo { .. }))) as usize;
             }
         }
-        d.key(Key::Esc);
+        d.focus_prompt();
         found
     };
     assert_eq!(offered(&mut d), 0);
@@ -3308,7 +3310,7 @@ fn the_agents_buttons_are_who_they_are() {
             while d.shell.glide(100) {}
         }
         assert_eq!(d.shell.read().iter().any(|r| r.text == then), stays, "{then}");
-        d.key(Key::Esc);
+        d.shell.quiet();
     }
 }
 
@@ -3713,7 +3715,7 @@ fn the_screen_can_be_heard() {
     // What has changed since isn't what someone meant, and nor is what they came from.
     assert_eq!(d.shell.choose(button, &all[button].key.replace("Again", "Delete"), d.rt.state()), None);
     assert!(!heard(&mut d).iter().any(|r| r.here));
-    d.to_prompt();
+    d.focus_prompt();
     // What Tab gets to is said too, also the way back.
     let mut reached = vec![];
     for _ in 0..6 {
@@ -3721,7 +3723,7 @@ fn the_screen_can_be_heard() {
         reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
     }
     assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Open the conversation"]);
-    d.to_prompt();
+    d.focus_prompt();
     (0..3).for_each(|_| d.key(Key::Tab));
     d.key(Key::Enter);
     has(&heard(&mut d), Role::Heading, "Home");
@@ -4594,7 +4596,7 @@ fn history_is_walked_with_the_keyboard() {
         }
         panic!("no {wanted}");
     };
-    d.key(Key::Esc);
+    d.focus_prompt();
     press(&mut d, "Earlier");
     assert!(d.shell.read().iter().any(|r| r.role == Role::News && r.text.starts_with("How it was on")));
     press(&mut d, "Back to now");
@@ -5315,7 +5317,7 @@ fn the_foot_of_a_page_stays() {
     assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
     // The end of the page can come out from under words that stay.
     d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
-    d.key(Key::Esc);
+    d.focus_prompt();
     d.key(Key::Char('x'));
     assert_eq!(find(&mut d, 0x0000ff), foot);
     d.shell.wheel(-1, -1, 0, 99999);
@@ -5547,7 +5549,7 @@ fn a_message_can_have_lines() {
     d.key(Key::Enter);
     assert_eq!(d.data("Post")["got"], fos_json::json!([format!("one\n{}", "x".repeat(5000))]));
     // In the prompt, a line that was pasted sends nothing.
-    d.key(Key::Esc);
+    d.focus_prompt();
     for k in [Key::Char('/'), Key::Char('a'), line, Key::Char('b')] {
         assert!(d.shell.key(k, d.rt.state()).is_none());
     }

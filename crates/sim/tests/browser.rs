@@ -69,7 +69,7 @@ impl Page {
     }
     /// To the prompt, on the same page and with the conversation closed. Ctrl+K gets to the prompt
     /// first, and from there it opens and closes that.
-    fn to_prompt(&mut self) {
+    fn focus_prompt(&mut self) {
         self.step().unwrap();
         for _ in 0..3 {
             let was = self.depth;
@@ -180,7 +180,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     p.run(2);
     let press_all = |p: &mut Page, buttons: usize| {
         for n in 1..=buttons {
-            p.to_prompt();
+            p.focus_prompt();
             (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
             p.event(Event::Key("Enter".into()), b"").unwrap();
             p.run(1);
@@ -195,7 +195,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     }
     assert!(out.contains(&Outside::StartOver), "{out:?}");
 
-    p.to_prompt();
+    p.focus_prompt();
     p.ask("hello");
     while p.waiting.is_empty() {
         p.step().unwrap();
@@ -215,7 +215,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
     // Five times on the only one, and then on each of what came.
-    p.to_prompt();
+    p.focus_prompt();
     p.event(Event::Key("Tab".into()), b"").unwrap();
     for _ in 0..5 {
         p.event(Event::Key("Enter".into()), b"").unwrap();
@@ -532,7 +532,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => {
                     // Back to the page, or the conversation may be in front of it.
-                    p.to_prompt();
+                    p.focus_prompt();
                     if rng.below(2) == 0 {
                         // Large enough that what the agent says isn't in front of the box.
                         p.event(Event::Size(900, 900), b"").unwrap();
@@ -1044,19 +1044,19 @@ fn not_now_is_the_end_of_it() {
         };
         if skips {
             // It's at work already when they press the button, so that is the last thing they did.
-            p.to_prompt();
+            p.focus_prompt();
             p.event(Event::Key("Meta".into()), b"").unwrap();
             p.ask("never mind Google");
             while p.waiting.is_empty() {
                 p.step().unwrap();
             }
-            p.to_prompt();
+            p.focus_prompt();
             (0..60).for_each(|_| p.step().unwrap());
         }
         if presses {
             p.press("Look");
         } else {
-            p.to_prompt();
+            p.focus_prompt();
             p.event(Event::Key("Meta".into()), b"").unwrap();
             p.ask("look");
         }

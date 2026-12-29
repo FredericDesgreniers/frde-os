@@ -851,8 +851,8 @@ fn a_clock_moves_in_every_tab() {
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
     b.command("b", fos_json::json!({"do": "view.save", "name": "clock", "code": code}));
     b.ask("b", "/open clock");
-    b.keys("b", &["Escape"]);
     b.run(500);
+    assert_eq!(b.shown("b"), Some("clock"));
     // Within one second, because everything is drawn anew after it.
     while !(NOW + b.up).is_multiple_of(1000) {
         b.up += 8;
