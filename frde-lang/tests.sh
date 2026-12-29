@@ -9,7 +9,7 @@ sh ../xtask/copy.sh
 export FAR=$PWD/../target/release/fos-far
 one() {
   l=$1; t=$2; shift 2; echo "== $l $t"; o=$PWD/target/run/$l-$(basename $t).t; rm -f "$o"
-  T=60 TEST=$t ./l.sh $l -o $o --with target/vault.elf && (cd ../crates/$l; CARGO_MANIFEST_DIR=$PWD timeout 900 $o "$@")
+  TEST=$t ./l.sh $l -o $o --with target/vault.elf && (cd ../crates/$l; CARGO_MANIFEST_DIR=$PWD timeout 900 $o "$@")
 }
 [ -n "$2" ] && { one "$@"; exit; }
 for l in ${1:-json log map picture ui app layout harness effects link t3 shell sim web}; do
