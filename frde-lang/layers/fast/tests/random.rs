@@ -183,7 +183,7 @@ impl Make<'_> {
         let t = self.int();
         let (x, y) = (self.any(t), self.any(t));
         use Bin::*;
-        match self.d.below(23) {
+        match self.d.below(25) {
             0..=3 => {
                 let b = [Add, Sub, Mul, And, Or, Xor][self.d.below(6)];
                 self.put(Op::Bin(b, x, y), t);
@@ -245,6 +245,24 @@ impl Make<'_> {
                 let (p, o) = self.place(t);
                 self.put(Op::Store(p, o, x), T::No);
             }
+            // What others could see happen. It has an address, but no place after it.
+            20 | 21 => {
+                let (mut p, o) = self.place(t);
+                if o != 0 {
+                    let o = self.f.int(T::I64, o as i64);
+                    p = self.f.add(Op::Bin(Bin::Add, p, o), T::I64);
+                    self.f.blocks[self.b].all.push(p);
+                }
+                match self.d.below(8) {
+                    0 => self.put(Op::Look(p), t),
+                    1 | 7 => self.put(Op::Put(p, x), T::No),
+                    2 => self.put(Op::Atomic(At::Load, p, NONE, NONE), t),
+                    3 => self.put(Op::Atomic(At::Store, p, x, NONE), T::No),
+                    4 => self.put(Op::Atomic(At::Swap, p, x, NONE), t),
+                    5 => self.put(Op::Atomic(At::Add, p, x, NONE), t),
+                    _ => self.put(Op::Atomic(At::Cas, p, x, y), t),
+                };
+            }
             16 | 17 => self.lead(),
             18 | 19 => self.again(),
             _ if self.others > 0 => {
@@ -252,7 +270,11 @@ impl Make<'_> {
                 let (p, q) = (self.address(), self.address());
                 let args = vec![self.any(T::I64), self.any(T::I32), p, q];
                 self.f.calls.push(Call { to: Callee::Global(g), args, rets: (T::I64, T::No), abi: Abi::Own, never: false, does: Does::ALL, at: Span(0) });
+                // Whether what was there still is, is what a caller has to know about a function.
+                let o = self.d.below(ROOM as usize / 8) as i32 * 8;
+                self.put(Op::Load(p, o), T::I64);
                 self.put(Op::Call(self.f.calls.len() as u32 - 1), T::I64);
+                self.put(Op::Load(p, o), T::I64);
             }
             _ => {
                 let (p, q) = (self.address(), self.address());
@@ -291,6 +313,18 @@ impl Make<'_> {
         self.has.push(v);
         self.b = end;
     }
+    /// One more slot.
+    fn room(&mut self) -> u32 {
+        let s = self.f.slot(ROOM as u64, 8);
+        let v = self.f.add(Op::Slot(s, 0), T::I64);
+        // Nothing may read what was never written.
+        for o in 0..ROOM as i32 / 8 {
+            let x = self.any(T::I64);
+            self.put(Op::Store(v, o * 8, x), T::No);
+        }
+        self.at.push(v);
+        s
+    }
     /// A loop that counts, so that it's over at some time, and has something else that comes around with it.
     fn around(&mut self, deep: usize) {
         let t = self.int();
@@ -310,8 +344,17 @@ impl Make<'_> {
         self.f.blocks[head].end = End::If(c, To::new(body as B), To::new(end as B));
         let n = self.there();
         self.b = body;
+        // Something on the stack that is there anew each time.
+        let own = self.d.chance(50).then(|| self.room());
         self.some(deep);
-        let (next, then) = (self.any(t), self.address());
+        let next = self.any(t);
+        if let Some(s) = own {
+            // Nothing leads there afterwards.
+            self.at.truncate(n.1);
+            self.put(Op::Store(self.kept, 0, self.at[0]), T::No);
+            self.put(Op::Done(s), T::No);
+        }
+        let then = self.address();
         let i = self.put(Op::Bin(Bin::Add, i, one), T::I64);
         self.f.blocks[self.b].end = End::Goto(To { b: head as B, args: vec![i, next, then] });
         self.forget(n);
@@ -319,7 +362,9 @@ impl Make<'_> {
     }
 }
 fn make(d: &mut Dice, others: u32) -> Func {
-    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left: 10 + d.below(60), places: vec![], kept: NONE, look: false, numbers: vec![], d };
+    // In a short one, what a single step does to memory is all that whoever calls it gets to know.
+    let left = if d.chance(30) { 1 + d.below(3) } else { 10 + d.below(60) };
+    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left, places: vec![], kept: NONE, look: false, numbers: vec![], d };
     m.block();
     for t in [T::I64, T::I32] {
         let v = m.param(0, t);
@@ -336,14 +381,7 @@ fn make(d: &mut Dice, others: u32) -> Func {
     // What is looked at in this way stays on the stack, and others could know of it.
     m.look = m.d.chance(50);
     for _ in 0..m.d.below(3) {
-        let s = m.f.slot(ROOM as u64, 8);
-        let v = m.f.add(Op::Slot(s, 0), T::I64);
-        // Nothing may read what was never written.
-        for o in 0..ROOM as i32 / 8 {
-            let x = m.any(T::I64);
-            m.put(Op::Store(v, o * 8, x), T::No);
-        }
-        m.at.push(v);
+        m.room();
     }
     m.some(3);
     let mut v = m.any(T::I64);

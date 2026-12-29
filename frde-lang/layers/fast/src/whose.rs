@@ -239,7 +239,13 @@ impl Whose {
                         c.args.iter().enumerate().filter(|a| c.does.changes & bit(a.0) != 0 && !matches!(f.op(*a.1), Op::Int(_))).for_each(|a| write(*a.1));
                         d.wild |= c.does.wild;
                     }
-                    Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => d.wild = true,
+                    // Others see this happen. And it's a write like any other to whoever only gave the address to this.
+                    Op::Atomic(_, p, ..) | Op::Put(p, _) => {
+                        write(p);
+                        d.wild = true;
+                    }
+                    // What goes into a special one is kept, and with `wild` all that is kept can change.
+                    Op::Fence | Op::Special(..) => d.wild = true,
                     _ => {}
                 }
             }
