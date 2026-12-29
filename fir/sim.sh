@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; o=$PWD/target/run; mkdir -p $o
 ./vault.sh --if-older || exit 1
 (cd .. && ~/.cargo/bin/cargo build -q --release -p fos-sim --example far) || exit 1
 all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
-for t in ${@:-log_chaos history heap worst tools world_chaos link extensions screen t3 tabs net effects}; do
+for t in ${@:-log_chaos history heap worst tools world_chaos link extensions screen panes t3 tabs net effects}; do
   echo "== $t"; rm -f $o/$t.t; f=../crates/sim/tests/$t.rs
   # One test catches a panic, and here a panic ends the program.
   [ $t = extensions ] && f=$o/$t.rs && sed '/catch_unwind/d' ../crates/sim/tests/$t.rs > $f
