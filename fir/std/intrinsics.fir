@@ -62,6 +62,8 @@ extern "fir" {
     /// Large copies and fills, which the processor does by itself. The second one counts in words.
     pub fn x86_rep_movs(to: *mut u8, from: *const u8, n: usize);
     pub fn x86_rep_stos(to: *mut u8, w: u64, n: usize);
+    /// Whether any of the 64 bytes here isn't ASCII.
+    pub fn x86_high(p: *const u8) -> bool;
     /// Which of the 16 bytes here and there are the same, with the lowest bit for the first one.
     pub fn x86_same(a: *const u8, b: *const u8) -> u32;
     pub fn hide<T>(v: T) -> T;

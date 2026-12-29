@@ -551,7 +551,9 @@ pub fn hold(f: &mut Func) {
 /// Where two ways meet again soon and only little is done on each, both are done, and then one result is taken.
 /// That takes less time than guessing wrongly which way it goes. Only for what is kept between two limits: a choice
 /// that can mostly be foreseen costs nothing, and waiting for both sides of it does.
-pub fn choose(f: &mut Func) -> bool {
+/// With `flags` it's only about what is known to be so or not on each way, together with something that only
+/// matters on one of them: that needs no choice at all, and what is tested later can then be known here.
+pub fn choose(f: &mut Func, flags: bool) -> bool {
     let mut ins = vec![0u32; f.blocks.len()];
     let order = f.order();
     for b in &order {
@@ -575,9 +577,10 @@ pub fn choose(f: &mut Func) -> bool {
                 Op::Select(..) => true,
                 _ => false,
             };
-            (ins[t.b as usize] == 1 && t.b != b && n.params.is_empty() && !n.cold && n.all.len() <= 2 && n.all.iter().all(cheap)).then(|| (n.all.clone(), to.clone()))
+            (ins[t.b as usize] == 1 && t.b != b && n.params.is_empty() && !n.cold && n.all.len() <= 2 + flags as usize && n.all.iter().all(cheap)).then(|| (n.all.clone(), to.clone()))
         };
         let (p, q) = (way(f, &x), way(f, &y));
+        let arms = [x.b, y.b];
         let (all, u, w) = match (p, q) {
             (Some((a, u)), Some((c, w))) if u.b == w.b => (a.into_iter().chain(c).collect::<Vec<V>>(), u, w),
             (Some((a, u)), _) if u.b == y.b => (a, u, y),
@@ -585,15 +588,143 @@ pub fn choose(f: &mut Func) -> bool {
             _ => continue,
         };
         let differ: Vec<V> = u.args.iter().zip(&w.args).filter(|(a, b)| a != b).map(|(a, _)| *a).collect();
+        if flags {
+            let free = |(a, b): (&V, &V)| {
+                let sure = |v: V| f.t(v) == T::I8 && matches!(f.as_int(v), Some(0 | 1));
+                a == b || f.op(*a) == Op::Undef || f.op(*b) == Op::Undef || sure(*a) && f.is_truth(*b) || sure(*b) && f.is_truth(*a)
+            };
+            if all.len() > 3 || !u.args.iter().zip(&w.args).all(free) || u.b == b {
+                continue;
+            }
+        } else
         // A loop that is left or goes on stays one.
         if all.len() > 2 || !all.iter().any(|i| matches!(f.op(*i), Op::Select(..))) || differ.is_empty() || differ.len() > 2 || differ.iter().any(|v| f.t(*v).is_float()) || u.b == b {
             continue;
+        }
+        // They are in only one place.
+        for t in arms {
+            f.blocks[t as usize].all.retain(|i| !all.contains(i));
         }
         let n = &mut f.blocks[b as usize];
         n.all.extend(all);
         let End::If(c, ..) = n.end else { unreachable!() };
         n.end = End::If(c, u, w);
         more = true;
+    }
+    more
+}
+
+/// All numbers for which a comparison is so, as the first one and how many follow it, all around if need be.
+fn those(c: Cc, n: i64, t: T) -> (u128, u128) {
+    let all = 1u128 << (t.size() * 8);
+    let least = all / 2;
+    let n = cut(n, t) as u128;
+    // The signed ones are in order if they are counted from the least one on.
+    let up = (n + least) % all;
+    match c {
+        Cc::Eq => (n, 1),
+        Cc::Ne => ((n + 1) % all, all - 1),
+        Cc::LtU => (0, n),
+        Cc::LeU => (0, n + 1),
+        Cc::GeU => (n, all - n),
+        Cc::GtU => ((n + 1) % all, all - n - 1),
+        Cc::LtS => (least, up),
+        Cc::LeS => (least, up + 1),
+        Cc::GeS => (n, all - up),
+        Cc::GtS => ((n + 1) % all, all - up - 1),
+    }
+}
+/// Those that are in both, if they are all in a row.
+fn both(a: (u128, u128), b: (u128, u128), all: u128) -> Option<(u128, u128)> {
+    let s = (b.0 + all - a.0) % all;
+    let end = s + b.1;
+    let (from, to) = if end <= all {
+        (s, end.min(a.1))
+    } else if s >= a.1 {
+        (0, (end - all).min(a.1))
+    } else if end == all {
+        (s, a.1)
+    } else {
+        return None;
+    };
+    Some(((a.0 + from) % all, to.saturating_sub(from)))
+}
+/// Whether a number is between two others takes one comparison.
+pub fn ranges(f: &mut Func) -> bool {
+    let order = f.order();
+    let mut ins = vec![0u32; f.blocks.len()];
+    for b in &order {
+        f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
+    }
+    let mut used = vec![0u32; f.all.len()];
+    for b in &order {
+        let n = &f.blocks[*b as usize];
+        n.all.iter().for_each(|i| f.uses(*i, &mut |v| used[v as usize] += 1));
+        n.end.uses(&mut |v| used[v as usize] += 1);
+    }
+    let test = |f: &Func, c: V| match f.op(c) {
+        Op::Cmp(k, x, n) if !f.t(x).is_float() && !f.op(x).floats() => f.as_int(n).map(|n| (x, those(k, n, f.t(x)))),
+        _ => None,
+    };
+    let make = |f: &mut Func, x: V, (from, many): (u128, u128), new: &mut Vec<V>| -> V {
+        let t = f.t(x);
+        let mut step = |f: &mut Func, op: Op, t: T| {
+            let v = f.add(op, t);
+            new.push(v);
+            v
+        };
+        let mut y = x;
+        if from != 0 && many > 1 {
+            let n = f.int(t, (from as i64).wrapping_neg());
+            y = step(f, Op::Bin(Bin::Add, x, n), t);
+        }
+        let n = f.int(t, if many == 1 { from as i64 } else { many as i64 });
+        step(f, Op::Cmp(if many == 1 { Cc::Eq } else { Cc::LtU }, y, n), T::I8)
+    };
+    let mut more = false;
+    for b in order.into_iter().rev() {
+        let b = b as usize;
+        // Two answers that are put together.
+        let mut k = 0;
+        while let Some(i) = f.blocks[b].all.get(k).copied() {
+            if let Op::Bin(Bin::And, p, q) = f.op(i) {
+                if let (Some((x, r)), Some((y, s))) = (test(f, p), test(f, q)) {
+                    let all = 1u128 << (f.t(x).size() * 8);
+                    if let Some(r) = both(r, s, all).filter(|r| x == y && r.1 > 0 && r.1 < all) {
+                        let mut new = vec![];
+                        let v = make(f, x, r, &mut new);
+                        f.all[i as usize].op = f.op(v);
+                        new.pop();
+                        f.blocks[b].all.splice(k..k, new);
+                        more = true;
+                    }
+                }
+            }
+            k += 1;
+        }
+        let End::If(c, x, y) = f.blocks[b].end.clone() else { continue };
+        for (next, other, yes) in [(&x, &y, true), (&y, &x, false)] {
+            let n = &f.blocks[next.b as usize];
+            let End::If(d, p, q) = &n.end else { continue };
+            if ins[next.b as usize] != 1 || next.b as usize == b || !n.params.is_empty() || n.all.iter().any(|i| i != d) || used[*d as usize] != 1 {
+                continue;
+            }
+            let same = |a: &To| a.b == other.b && a.args == other.args;
+            let (to, so) = if same(q) { (p, true) } else if same(p) { (q, false) } else { continue };
+            let (Some((v, r)), Some((w, s))) = (test(f, c), test(f, *d)) else { continue };
+            let all = 1u128 << (f.t(v).size() * 8);
+            let not = |r: (u128, u128)| ((r.0 + r.1) % all, all - r.1);
+            let (r, s) = (if yes { r } else { not(r) }, if so { s } else { not(s) });
+            let Some(r) = both(r, s, all).filter(|r| v == w && r.1 > 0 && r.1 < all) else { continue };
+            let to = to.clone();
+            let mut new = vec![];
+            let c = make(f, v, r, &mut new);
+            let other = other.clone();
+            f.blocks[b].all.extend(new);
+            f.blocks[b].end = End::If(c, to, other);
+            more = true;
+            break;
+        }
     }
     more
 }

@@ -1,8 +1,8 @@
 use crate::{fmt, cmp::Ordering, ops::*, slice::{self, SliceIndex}, mem};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Utf8Error { valid: usize, bad: Option<u8> }
-impl Utf8Error { pub fn valid_up_to(&self) -> usize { self.valid } pub fn error_len(&self) -> Option<usize> { self.bad.map(|b| b as usize) } }
-impl fmt::Display for Utf8Error { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.bad { Some(n) => write!(f, "invalid utf-8 sequence of {} bytes from index {}", n, self.valid), None => write!(f, "incomplete utf-8 byte sequence from index {}", self.valid) } } }
+pub struct Utf8Error { valid_up_to: usize, error_len: Option<u8> }
+impl Utf8Error { pub fn valid_up_to(&self) -> usize { self.valid_up_to } pub fn error_len(&self) -> Option<usize> { self.error_len.map(|b| b as usize) } }
+impl fmt::Display for Utf8Error { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.error_len { Some(n) => write!(f, "invalid utf-8 sequence of {} bytes from index {}", n, self.valid_up_to), None => write!(f, "incomplete utf-8 byte sequence from index {}", self.valid_up_to) } } }
 impl crate::error::Error for Utf8Error {}
 
 /// How long the character at `i` is, or how many bytes are wrong. None: it's cut off.
@@ -34,7 +34,7 @@ pub fn from_utf8(b: &[u8]) -> Result<&str, Utf8Error> {
         if b[i] < 128 {
             i += plain(&b[i..]);
         } else {
-            match char_at(b, i) { Ok(k) => i += k, Err(bad) => return Err(Utf8Error { valid: i, bad }) }
+            match char_at(b, i) { Ok(k) => i += k, Err(bad) => return Err(Utf8Error { valid_up_to: i, error_len: bad }) }
         }
     }
     Ok(unsafe { from_utf8_unchecked(b) })
@@ -58,11 +58,25 @@ macro_rules! index {
 }
 index! {
     Range<usize>: self s => self;
-    RangeTo<usize>: self s => 0..self.end;
-    RangeFrom<usize>: self s => self.start..s.len().max(self.start);
     RangeFull: self s => 0..s.len();
     RangeInclusive<usize>: self s => self.start..self.end + 1;
     RangeToInclusive<usize>: self s => 0..self.end + 1;
+}
+// With only one end there is only one place to look at.
+macro_rules! one_end {
+    ($($t:ty: $me:ident $s:ident at $i:expr => $r:expr;)*) => { $(
+        impl SliceIndex<str> for $t {
+            type Output = str;
+            #[inline] fn get($me, $s: &str) -> Option<&str> { if $s.is_char_boundary($i) { Some(unsafe { $s.get_unchecked($r) }) } else { None } }
+            #[inline] fn get_mut($me, $s: &mut str) -> Option<&mut str> { if $s.is_char_boundary($i) { let r: Range<usize> = $r; Some(unsafe { from_utf8_unchecked_mut(&mut $s.as_bytes_mut()[r]) }) } else { None } }
+            #[inline] fn index($me, $s: &str) -> &str { if !$s.is_char_boundary($i) { not_a_boundary($s, $i) } unsafe { $s.get_unchecked($r) } }
+            #[inline] fn index_mut($me, $s: &mut str) -> &mut str { if !$s.is_char_boundary($i) { not_a_boundary($s, $i) } let r: Range<usize> = $r; unsafe { from_utf8_unchecked_mut(&mut $s.as_bytes_mut()[r]) } }
+        }
+    )* };
+}
+one_end! {
+    RangeTo<usize>: self s at self.end => 0..self.end;
+    RangeFrom<usize>: self s at self.start => self.start..s.len();
 }
 impl<I: SliceIndex<str>> Index<I> for str { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<I: SliceIndex<str>> IndexMut<I> for str { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
@@ -117,7 +131,7 @@ pub(crate) fn plain(b: &[u8]) -> usize {
     let (n, mut i) = (b.len(), 0usize);
     // SAFETY: there are as many more.
     let word = |i: usize| unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) };
-    while n.wrapping_sub(i) >= 32 && (word(i) | word(i.wrapping_add(8)) | word(i.wrapping_add(16)) | word(i.wrapping_add(24))) & 0x8080808080808080 == 0 { i = i.wrapping_add(32); }
+    while n.wrapping_sub(i) >= 64 && !unsafe { crate::intrinsics::x86_high(b.as_ptr().add(i)) } { i = i.wrapping_add(64); }
     while n.wrapping_sub(i) >= 8 && word(i) & 0x8080808080808080 == 0 { i = i.wrapping_add(8); }
     while i < n && b[i] < 128 { i += 1; }
     i
@@ -209,13 +223,13 @@ impl str {
     #[inline] pub unsafe fn as_bytes_mut(&mut self) -> &mut [u8] { &mut *(self as *mut str as *mut [u8]) }
     #[inline] pub const fn as_ptr(&self) -> *const u8 { self as *const str as *const u8 }
     #[inline] pub fn as_str(&self) -> &str { self }
-    #[inline] pub fn is_char_boundary(&self, i: usize) -> bool { if i == 0 || i == self.len() { return true } i < self.len() && self.as_bytes()[i] & 0xc0 != 0x80 }
+    #[inline] pub fn is_char_boundary(&self, i: usize) -> bool { let n = self.len(); if i >= n { i == n } else { i == 0 || self.as_bytes()[i] as i8 >= -64 } }
     pub fn floor_char_boundary(&self, i: usize) -> usize { if i >= self.len() { return self.len() } let mut i = i; while !self.is_char_boundary(i) { i -= 1; } i }
     pub fn ceil_char_boundary(&self, i: usize) -> usize { if i >= self.len() { return self.len() } let mut i = i; while !self.is_char_boundary(i) { i += 1; } i }
     #[inline] pub unsafe fn get_unchecked(&self, r: Range<usize>) -> &str { from_utf8_unchecked(slice::from_raw_parts(self.as_ptr().add(r.start), crate::intrinsics::sub_wrap(r.end, r.start))) }
     #[inline] pub fn get<I: SliceIndex<str>>(&self, i: I) -> Option<&I::Output> { i.get(self) }
     #[inline] pub fn get_mut<I: SliceIndex<str>>(&mut self, i: I) -> Option<&mut I::Output> { i.get_mut(self) }
-    #[inline] pub fn split_at(&self, m: usize) -> (&str, &str) { (&self[..m], &self[m..]) }
+    #[inline] pub fn split_at(&self, m: usize) -> (&str, &str) { let a = &self[..m]; (a, unsafe { self.get_unchecked(m..self.len()) }) }
     pub fn split_at_checked(&self, m: usize) -> Option<(&str, &str)> { if self.is_char_boundary(m) { Some(self.split_at(m)) } else { None } }
     #[inline] pub fn chars(&self) -> Chars { Chars { b: self.as_bytes().iter() } }
     #[inline] pub fn char_indices(&self) -> CharIndices { CharIndices { of: self.chars(), at: 0 } }
@@ -297,17 +311,27 @@ impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { let r = unsafe
 #[derive(Clone)]
 pub struct Chars { b: slice::Iter<u8> }
 impl Chars { #[inline] pub fn as_str(&self) -> &str { unsafe { from_utf8_unchecked(self.b.as_slice()) } } }
-/// How many of these bytes a character starts with, which is each that isn't `10xxxxxx`. Looks at eight at a time.
+/// How many of these bytes a character starts with, which is each that isn't `10xxxxxx`. Looks at 32 at a time.
 fn starts(b: &[u8]) -> usize {
     const ONES: u64 = 0x0101010101010101;
     let (n, mut i, mut more) = (b.len(), 0usize, 0usize);
-    while n - i >= 8 {
-        // SAFETY: there are eight more.
-        let w = unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) };
-        // Each byte of the product has the sum of those below it, and the highest one that of all.
-        more = more.wrapping_add((((w >> 7) & !(w >> 6) & ONES).wrapping_mul(ONES) >> 56) as usize);
-        i += 8;
+    // SAFETY: there are as many more.
+    let part = |i: usize| { let w = unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) }; (w >> 7) & !(w >> 6) & ONES };
+    // The product has the sum of all bytes in its highest one.
+    let sum = |w: u64| (w.wrapping_mul(ONES) >> 56) as usize;
+    while n.wrapping_sub(i) >= 32 {
+        // Each byte can count to 255.
+        let end = i.wrapping_add((n.wrapping_sub(i) & !31).min(32 * 60));
+        let (mut odd, mut even) = (0u64, 0u64);
+        while i < end {
+            let w = part(i).wrapping_add(part(i.wrapping_add(8))).wrapping_add(part(i.wrapping_add(16))).wrapping_add(part(i.wrapping_add(24)));
+            even = even.wrapping_add(w & 0x00ff00ff00ff00ff);
+            odd = odd.wrapping_add(w >> 8 & 0x00ff00ff00ff00ff);
+            i = i.wrapping_add(32);
+        }
+        more = more.wrapping_add((even.wrapping_add(odd).wrapping_mul(0x0001000100010001) >> 48) as usize);
     }
+    while n.wrapping_sub(i) >= 8 { more = more.wrapping_add(sum(part(i))); i = i.wrapping_add(8); }
     while i < n { if b[i] & 0xc0 == 0x80 { more = more.wrapping_add(1); } i += 1; }
     n.wrapping_sub(more)
 }

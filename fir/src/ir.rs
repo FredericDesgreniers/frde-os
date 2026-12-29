@@ -64,6 +64,8 @@ pub enum X86 {
     Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Syscall, Clone, Fs, RepMovs, RepStos,
     /// Which of 16 bytes here and there are the same, a bit for each.
     Same,
+    /// Whether the highest bit is set in any of 64 bytes.
+    High,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Op {

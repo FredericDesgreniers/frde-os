@@ -1,16 +1,35 @@
-fn main() {
-    let v = std::hint::black_box([1u8, 2, 3, 4, 5]);
-    let s = &v[..];
-    for a in 0..8usize {
-        println!("{a} {:?} {:?} {:?} {:?}", s.get(a..), s.get(..a), s.get(..=a), s.get(a));
-        for b in 0..8usize { print!("{:?} {:?};", s.get(a..b), s.get(a..=b)); }
-        println!();
+use std::hint::black_box as h;
+macro_rules! all { ($($t:ident)*) => { $( {
+    let l: Vec<$t> = [0 as $t, 1, 2, 7, 9, 10, 31, 32, 33, 47, 48, 49, 57, 58, 95, 96, 126, 127, $t::MAX, $t::MAX - 1, $t::MIN, $t::MIN + 1, $t::MAX / 2, $t::MAX / 2 + 1].into_iter().chain((1..100).map(|n| (0 as $t).wrapping_sub(n))).collect();
+    let mut n = 0u64;
+    for x in &l {
+        let x = h(*x);
+        let mut bit = |b: bool| n = n.rotate_left(1).wrapping_mul(3) ^ b as u64;
+        bit(x >= 48 && x <= 57);
+        bit(x < 48 || x > 57);
+        bit(x > 9 && x < 33);
+        bit(x > 9 && x != 10);
+        bit(x >= 9 && x < 10);
+        bit(x > $t::MAX - 1 || x == $t::MIN);
+        bit(x < 32 && x > 47);
+        bit(x < 32 || x > 31);
+        bit(x != 1 && x != 2);
+        bit(x == 1 || x == 2);
+        bit(x <= 7 && x != 0);
+        bit((x as u64) < 9 && x > 1);
+        bit(matches!(x, 0..=7 | 9..=31));
+        bit(matches!(x, 32..=126 | $t::MAX));
+        if x >= 32 && x <= 96 { bit(x - 32 > 7) } else if x > 96 || x == 2 { bit(x % 2 == 0) }
+        let place = |c: $t| (32..=126).contains(&c).then(|| c - 32);
+        let y = h(x).wrapping_add(1);
+        if let (Some(a), Some(b)) = (if y == 8 { Some(95) } else { place(y) }, place(x)) { bit(a as i32 * 95 + b as i32 > 2000) }
     }
-    println!("{:?} {:?}", s.get(3..usize::MAX), s.get(0..=usize::MAX));
-    let t = "aéb";
-    for a in 0..6usize { println!("{:?} {:?} {:?}", t.get(a..), t.get(..a), t.get(1..a)); }
-    println!("{:?} {:?} {:?}", s.split_first(), s.split_last(), s.split_at_checked(9));
-    println!("{:?} {:?} {:?}", s.first_chunk::<2>(), s.last_chunk::<6>(), s.chunks(2).collect::<Vec<_>>());
-    println!("{:?} {:?} {:?}", s.windows(2).map(|w| w[0] * w[1]).collect::<Vec<_>>(), s.rchunks(2).collect::<Vec<_>>(), s.chunks_exact(2).remainder());
-    println!("{:?} {:?}", s.iter().rev().step_by(2).collect::<Vec<_>>(), s.split(|x| *x == 3).collect::<Vec<_>>());
+    println!("{} {n:x}", stringify!($t));
+} )* } }
+fn main() {
+    all!(i8 u8 i16 u16 i32 u32 i64 u64 isize usize);
+    for c in ['a', 'z', '0', '9', '/', ':', '@', 'Z', '\u{ad}', '\u{200b}', '\u{fe0f}', '\u{1f3fb}'] {
+        let c = h(c);
+        println!("{} {} {} {}", c.is_ascii_alphanumeric(), c.is_ascii_punctuation(), c.is_control(), matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}'));
+    }
 }

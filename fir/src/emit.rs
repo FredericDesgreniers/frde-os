@@ -1507,6 +1507,18 @@ impl Emit<'_> {
                 self.moves(all);
                 raw(self, if x == X86::RepMovs { &[0xf3, 0xa4] } else { &[0xf3, 0x48, 0xab] });
             }
+            X86::High => {
+                let m = self.mem(l[0], 0, S2);
+                self.a.load16(F1, m);
+                for k in 1..4 {
+                    self.a.load16(F2, m.plus(k * 16));
+                    self.a.rr(0, false, &[0x0f, 0x56], F1 - X, F2 - X, false);
+                }
+                self.a.rr(0x66, false, &[0x0f, 0xd7], S1, F1 - X, false);
+                self.a.test(4, S1, S1);
+                self.a.setcc(NE, S1);
+                self.done(v, S1);
+            }
             X86::Same => {
                 let m = self.mem(l[0], 0, S2);
                 self.a.load16(F1, m);

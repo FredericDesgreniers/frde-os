@@ -951,11 +951,27 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         sweep(&mut f);
         trace("after proofs", &f);
     }
+    if crate::loops::choose(&mut f, true) {
+        trace("flags", &f);
+        round(&mut f);
+        sweep(&mut f);
+        trace("flags are known", &f);
+        if crate::loops::thread(&mut f) {
+            trace("threaded once more", &f);
+            crate::promote::promote(&mut f);
+            trace("promoted once more", &f);
+            round(&mut f);
+            sweep(&mut f);
+        }
+        trace("threaded again", &f);
+    }
     masks(&mut f);
+    crate::loops::ranges(&mut f);
     round(&mut f);
     sweep(&mut f);
+    trace("ranges", &f);
     for _ in 0..3 {
-        if !crate::loops::choose(&mut f) {
+        if !crate::loops::choose(&mut f, false) {
             break;
         }
         trace("chosen", &f);

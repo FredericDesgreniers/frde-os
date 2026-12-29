@@ -423,8 +423,23 @@ impl Func {
                     if let Some(n) = self.as_int(c) {
                         return Some(if n != 0 { x } else { y });
                     }
+                    // Nobody looks at it where it's undefined.
+                    if self.op(x) == Op::Undef {
+                        return Some(y);
+                    }
+                    if self.op(y) == Op::Undef {
+                        return Some(x);
+                    }
                     if t == T::I8 && self.t(c) == t && self.is_truth(c) {
                         match (self.as_int(x), self.as_int(y)) {
+                            (Some(1), None) if self.is_truth(y) => {
+                                *op = Op::Bin(Bin::Or, c, y);
+                                continue;
+                            }
+                            (None, Some(0)) if self.is_truth(x) => {
+                                *op = Op::Bin(Bin::And, c, x);
+                                continue;
+                            }
                             (Some(1), Some(0)) => return Some(c),
                             (Some(0), Some(1)) => {
                                 let one = self.int(t, 1);
