@@ -1306,6 +1306,10 @@ impl Shell {
     fn touch(&mut self, touch: Touch, state: &State) -> Option<Intent> {
         match touch {
             Touch::Page(page) => return self.go(page),
+            Touch::App(name) => {
+                self.agent.hush();
+                return self.go(Page::View(name));
+            }
             Touch::Undo(turn) => {
                 self.agent.hush();
                 return Some(Intent::User(Command::Undo { turn: Some(turn) }));

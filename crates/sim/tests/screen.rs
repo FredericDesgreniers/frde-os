@@ -4122,6 +4122,77 @@ fn a_swiped_answer_stays_away() {
     }
 }
 
+/// However much apps have to say, the conversation keeps only the latest of each, and the
+/// person's own words stay. A press on it leads to the app, from the bubble too.
+#[test]
+fn news_of_apps_is_one_line_each() {
+    const BUSY: &str = "let state = {}; function view() { return [{type: 'text', text: 'All of it'}] }";
+    let mut d = Desk::new("Busy", BUSY);
+    let tell = |d: &mut Desk, c: Command| assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    tell(&mut d, Command::Tour { on: false });
+    tell(&mut d, Command::ViewSave { name: "Calm".into(), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None });
+    let says = |d: &mut Desk, app: &str, text: &str| {
+        let action = fos_json::json!({"do": "notice", "text": text});
+        d.rt.submit_raw(0, d.now, app, &action).unwrap();
+        d.now += 10;
+    };
+    let open = |d: &Desk| d.rt.state().open_on(0).map(String::from);
+    let lines = |d: &Desk| d.rt.state().chat.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+    says(&mut d, "Calm", "Rain at five.");
+    tell(&mut d, Command::Prompt { text: "remember me".into() });
+    // More than the conversation has room for.
+    (0..150).for_each(|n| says(&mut d, "Busy", &format!("Number {n} is done.")));
+    assert_eq!(lines(&d), ["Calm: Rain at five.", "remember me", "Busy: Number 149 is done."]);
+    let shown = model_request(d.rt.state(), &[], 1, None, fos_json::Value::Null)["chat"].to_string();
+    assert!(shown.contains("remember me") && shown.contains("149 earlier from this app"), "{shown}");
+    let mut d = d.restart();
+    assert_eq!(lines(&d).len(), 3);
+
+    // The bubble leads to it.
+    let settle = |d: &mut Desk| (0..4).for_each(|_| {
+        d.draw();
+        (0..40).for_each(|_| { d.shell.glide(16); });
+    });
+    tell(&mut d, Command::ViewClose { screen: None });
+    says(&mut d, "Busy", "One more.");
+    settle(&mut d);
+    let at = d.shell.read().into_iter().find(|r| r.text.contains("One more.")).expect("it's said").rect;
+    assert_eq!(open(&d), None);
+    let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
+    d.carry_out(go);
+    assert_eq!(open(&d).as_deref(), Some("Busy"));
+
+    // So does its line in the conversation, by hand and by keyboard.
+    d.key(Key::Agent);
+    settle(&mut d);
+    let at = d.shell.read().into_iter().find(|r| r.text == "Calm: Rain at five.").expect("it's there").rect;
+    let go = d.shell.click(at.x + 2, at.y + 2, d.rt.state());
+    d.carry_out(go);
+    assert_eq!(open(&d).as_deref(), Some("Calm"));
+    d.key(Key::Agent);
+    settle(&mut d);
+    let there = (0..40).any(|_| {
+        d.key(Key::Tab);
+        d.shell.read().iter().any(|r| r.here && r.text == "Open Busy")
+    });
+    assert!(there, "the keyboard can't get there");
+    d.key(Key::Enter);
+    assert_eq!(open(&d).as_deref(), Some("Busy"));
+
+    // An older version kept all of it. The next news tidies that up.
+    let mut old = fos_json::to_value(d.rt.state());
+    let line = |n: u64| fos_json::json!({"at": n, "from": "system", "text": format!("Busy: {n}"), "turn": null});
+    old["chat"] = fos_json::Value::Array((0..20).map(line).collect());
+    let mut s: State = fos_json::from_value(old).unwrap();
+    assert_eq!(s.chat.len(), 20);
+    s.apply(&Event { at: s.now, by: Actor::View { name: "Busy".into() }, cause: None, asker: None, screen: 0, body: Body::Noticed { text: "new".into() } });
+    assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier)).collect::<Vec<_>>(), [("Busy: new", 20)]);
+
+    // With the app goes what led to it.
+    tell(&mut d, Command::ViewDelete { name: "Busy".into() });
+    assert_eq!(lines(&d), ["Calm: Rain at five.", "remember me"]);
+}
+
 /// A finished text has no word alone on its last line, and lines of a title are about as long as
 /// each other. It takes no more lines than it has to, and nothing of it is lost.
 #[test]
