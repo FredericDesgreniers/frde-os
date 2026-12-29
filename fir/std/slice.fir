@@ -38,22 +38,22 @@ impl<T> SliceIndex<[T]> for Range<usize> {
     }
 }
 macro_rules! as_range {
-    ($s:ty, $out:ty, $($t:ty: $me:ident $s2:ident => $r:expr;)*) => { $(
+    ($s:ty, $out:ty, $($t:ty: $me:ident $s2:ident => $r:expr, $ok:expr, $why:expr;)*) => { $(
         impl<T> SliceIndex<$s> for $t {
             type Output = $out;
-            #[inline] fn get($me, $s2: &$s) -> Option<&$out> { ($r).get($s2) }
-            #[inline] fn get_mut($me, $s2: &mut $s) -> Option<&mut $out> { ($r).get_mut($s2) }
-            #[inline] fn index($me, $s2: &$s) -> &$out { ($r).index($s2) }
-            #[inline] fn index_mut($me, $s2: &mut $s) -> &mut $out { ($r).index_mut($s2) }
+            #[inline] fn get($me, $s2: &$s) -> Option<&$out> { if $ok { ($r).get($s2) } else { None } }
+            #[inline] fn get_mut($me, $s2: &mut $s) -> Option<&mut $out> { if $ok { ($r).get_mut($s2) } else { None } }
+            #[inline] fn index($me, $s2: &$s) -> &$out { if !$ok { $why } ($r).index($s2) }
+            #[inline] fn index_mut($me, $s2: &mut $s) -> &mut $out { if !$ok { $why } ($r).index_mut($s2) }
         }
     )* };
 }
 as_range! { [T], [T],
-    RangeTo<usize>: self s => 0..self.end;
-    RangeFrom<usize>: self s => { if self.start > s.len() { backwards(self.start, s.len()) } self.start..s.len() };
-    RangeFull: self s => 0..s.len();
-    RangeInclusive<usize>: self s => self.start..self.end + !self.done as usize;
-    RangeToInclusive<usize>: self s => 0..self.end + 1;
+    RangeTo<usize>: self s => 0..self.end, true, ();
+    RangeFrom<usize>: self s => self.start..s.len(), self.start <= s.len(), backwards(self.start, s.len());
+    RangeFull: self s => 0..s.len(), true, ();
+    RangeInclusive<usize>: self s => self.start..self.end + !self.done as usize, self.end != usize::MAX, past_end(self.end, s.len());
+    RangeToInclusive<usize>: self s => 0..self.end + 1, self.end != usize::MAX, past_end(self.end, s.len());
 }
 impl<T, I: SliceIndex<[T]>> Index<I> for [T] { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<T, I: SliceIndex<[T]>> IndexMut<I> for [T] { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
