@@ -87,3 +87,4 @@ pub(crate) unsafe fn fill_same<T>(p: *mut T, v: &T, n: usize) {
         done += more;
     }
 }
+pub(crate) unsafe fn is_zero<T>(v: &T) -> bool { let b = v as *const T as *const u8; let mut k = 0; while k < size_of::<T>() { if *b.add(k) != 0 { return false } k += 1; } true }

@@ -152,7 +152,14 @@ unsafe impl<T> Drop for Vec<T> {
         if mem::size_of::<T>() != 0 && self.cap != 0 { unsafe { alloc::dealloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap.wrapping_mul(mem::size_of::<T>()), mem::align_of::<T>())) } }
     }
 }
-pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> { let mut out = Vec::with_capacity(n); out.add_same(v, n); out }
+pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> {
+    // Memory that is new from the system is empty already.
+    if unsafe { crate::intrinsics::is_copy::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
+        if let Ok(l) = Layout::array::<T>(n) {
+            unsafe { let p = alloc::alloc_zeroed(l); if p.is_null() { alloc::handle_alloc_error(l) } return Vec::from_raw_parts(p as *mut T, n, n); }
+        }
+    }
+    let mut out = Vec::with_capacity(n); out.add_same(v, n); out }
 #[inline]
 pub fn from_array<T, const N: usize>(v: [T; N]) -> Vec<T> { let v = mem::ManuallyDrop::new(v); let mut out = Vec::with_capacity(N); unsafe { ptr::copy_nonoverlapping(&*v as *const [T; N] as *const T, out.p.as_ptr(), N); } out.len = N; out }
 impl<T> Deref for Vec<T> { type Target = [T]; #[inline] fn deref(&self) -> &[T] { self.as_slice() } }

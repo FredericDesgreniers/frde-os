@@ -2,11 +2,12 @@
 //! through it is as fast as through an array, and putting something in moves one short list. The
 //! outer list only moves when a short one is full or empty.
 use crate::{fmt, ops::*, cmp::Ordering, borrow::Borrow, slice, vec, hash::{Hash, Hasher}, mem};
-const FULL: usize = 64;
 pub struct BTreeMap<K, V> { parts: Vec<Vec<(K, V)>>, len: usize }
 #[derive(Clone, Copy)]
 struct At { part: usize, i: usize }
 impl<K, V> BTreeMap<K, V> {
+    /// How long a part can be. Large values take longer to move than to look at, so there are fewer of them.
+    const FULL: usize = if mem::size_of::<(K, V)>() > 128 { 16 } else { 64 };
     #[inline] pub const fn new() -> Self { BTreeMap { parts: Vec::new(), len: 0 } }
     #[inline] pub const fn len(&self) -> usize { self.len }
     #[inline] pub const fn is_empty(&self) -> bool { self.len == 0 }
@@ -23,11 +24,11 @@ impl<K, V> BTreeMap<K, V> {
         self.len += 1;
         if self.parts.is_empty() { self.parts.push(vec![(k, v)]); return at }
         let mut at = at;
-        if self.parts[at.part].len() == FULL {
+        if self.parts[at.part].len() == Self::FULL {
             // What comes in order fills the parts up instead of leaving them half empty.
-            let cut = if at.part + 1 == self.parts.len() && at.i == FULL { FULL } else { FULL / 2 };
-            let mut half = if cut == FULL { Vec::with_capacity(FULL) } else { let mut h = Vec::with_capacity(FULL); h.append(&mut self.parts[at.part].split_off(cut)); h };
-            if at.i > cut || cut == FULL { at.i -= cut; half.insert(at.i, (k, v)); self.parts.insert(at.part + 1, half); at.part += 1; return at }
+            let cut = if at.part + 1 == self.parts.len() && at.i == Self::FULL { Self::FULL } else { Self::FULL / 2 };
+            let mut half = if cut == Self::FULL { Vec::with_capacity(Self::FULL) } else { let mut h = Vec::with_capacity(Self::FULL); h.append(&mut self.parts[at.part].split_off(cut)); h };
+            if at.i > cut || cut == Self::FULL { at.i -= cut; half.insert(at.i, (k, v)); self.parts.insert(at.part + 1, half); at.part += 1; return at }
             self.parts.insert(at.part + 1, half);
         }
         self.parts[at.part].insert(at.i, (k, v));
@@ -37,7 +38,7 @@ impl<K, V> BTreeMap<K, V> {
         self.len -= 1;
         let e = self.parts[at.part].remove(at.i);
         let n = self.parts[at.part].len();
-        if n == 0 { self.parts.remove(at.part); } else if n < FULL / 4 && at.part + 1 < self.parts.len() && n + self.parts[at.part + 1].len() <= FULL / 2 { let mut next = self.parts.remove(at.part + 1); self.parts[at.part].append(&mut next); }
+        if n == 0 { self.parts.remove(at.part); } else if n < Self::FULL / 4 && at.part + 1 < self.parts.len() && n + self.parts[at.part + 1].len() <= Self::FULL / 2 { let mut next = self.parts.remove(at.part + 1); self.parts[at.part].append(&mut next); }
         e
     }
     pub fn get<Q: Ord + ?Sized>(&self, k: &Q) -> Option<&V> where K: Borrow<Q> { let at = self.find(k).ok()?; Some(&self.parts[at.part][at.i].1) }

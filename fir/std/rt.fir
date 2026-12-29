@@ -86,31 +86,35 @@ fn class(l: Layout) -> usize { let n = if l.size() > l.align() { l.size() } else
 unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 /// How much is asked of Linux for this much: one of a few sizes, so that what is given back fits the next one.
 fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
-/// Large blocks that were given back lately. Getting them from Linux again would take longer than using them.
-static mut KEPT: [(usize, usize); 16] = [(0, 0); 16];
-static mut NEXT: usize = 0;
-const MOST_KEPT: usize = 1 << 25;
-#[cold]
-unsafe fn take_large(n: usize) -> *mut u8 {
-    let n = large(n);
-    if n <= MOST_KEPT {
-        lock();
-        for k in &mut KEPT { if k.1 == n { let p = k.0; *k = (0, 0); unlock(); return p as *mut u8 } }
-        unlock();
-    }
-    map(n)
+/// Large blocks that were given back, in a list for each of those sizes. Getting them from Linux again would take
+/// longer than using them.
+static mut KEPT: [*mut Free; 80] = [0 as *mut Free; 80];
+static mut HOLDS: usize = 0;
+const MOST_KEPT: usize = 1 << 26;
+/// Which list, and how much is asked for. Nothing for what is too large to be kept.
+fn which(n: usize) -> (usize, usize) { let n = large(n); if n > MOST_KEPT / 4 { return (80, n) } let low = 63 - n.leading_zeros() as usize; (((low.max(15) - 15) * 8 + (n >> (low - 3) & 7)).min(79), n) }
+unsafe fn kept(n: usize) -> *mut u8 {
+    let (k, n) = which(n);
+    if k >= 80 { return 0 as *mut u8 }
+    lock();
+    let p = KEPT[k];
+    if !p.is_null() { KEPT[k] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); }
+    unlock();
+    p as *mut u8
 }
 #[cold]
+unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map(large(n)) } else { p } }
+#[cold]
 unsafe fn give_large(p: *mut u8, n: usize) {
-    let mut old = (p as usize, large(n));
-    if old.1 <= MOST_KEPT {
+    let (k, n) = which(n);
+    if k < 80 {
         lock();
-        let k = &mut KEPT[NEXT % 16];
-        NEXT = NEXT.wrapping_add(1);
-        crate::mem::swap(k, &mut old);
+        let room = HOLDS.wrapping_add(n) <= MOST_KEPT;
+        if room { (*(p as *mut Free)).next = KEPT[k]; KEPT[k] = p as *mut Free; HOLDS = HOLDS.wrapping_add(n); }
         unlock();
+        if room { return }
     }
-    if old.1 != 0 { x86_syscall(11, old.0 as u64, old.1 as u64, 0, 0, 0, 0); }
+    x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0);
 }
 #[default_allocator]
 pub static SYSTEM: System = System;
@@ -149,7 +153,7 @@ unsafe impl GlobalAlloc for System {
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= 12 { return map(large(l.size())) } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= 12 { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
 fn on_panic(i: &PanicInfo) -> ! { crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
