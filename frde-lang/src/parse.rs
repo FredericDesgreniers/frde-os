@@ -3,7 +3,7 @@ use crate::{
     ast::*,
     contract::Contract,
     mac::tokens_text,
-    lex::{Token, P, T},
+    lex::{is_keyword, Token, P, T},
     util::*,
 };
 
@@ -159,7 +159,7 @@ impl Parser {
     }
     pub fn name(&mut self) -> R<Name> {
         let t = self.tok();
-        if t.t == T::Ident && (!t.sym.is_keyword()) {
+        if t.t == T::Ident && (!is_keyword(t.sym)) {
             self.at += 1;
             return Ok(Name { sym: t.sym, ctx: t.ctx, span: t.span });
         }
@@ -497,7 +497,7 @@ impl Parser {
             }
             _ => {
                 // A macro that makes items.
-                if !t.sym.is_keyword() || t.sym == kw::crate_ {
+                if !is_keyword(t.sym) || t.sym == kw::crate_ {
                     let path = self.path(false)?;
                     if self.eat(P::Not) {
                         let braces = self.is(P::LBrace);
@@ -860,7 +860,7 @@ impl Parser {
                 let paren = self.eat(P::LParen);
                 let maybe = self.eat(P::Question);
                 let lives = self.for_lifetimes()?;
-                if !(self.tok().t == T::Ident && (!self.tok().sym.is_keyword() || matches!(self.tok().sym, kw::crate_ | kw::self_ | kw::super_)) || self.is(P::PathSep) || matches!(self.tok().t, T::Done)) {
+                if !(self.tok().t == T::Ident && (!is_keyword(self.tok().sym) || matches!(self.tok().sym, kw::crate_ | kw::self_ | kw::super_)) || self.is(P::PathSep) || matches!(self.tok().t, T::Done)) {
                     break;
                 }
                 out.push(Bound { path: self.path(false)?, maybe, lives });
@@ -972,7 +972,7 @@ impl Parser {
     }
     fn seg(&mut self, expr: bool) -> R<Seg> {
         let t = self.tok();
-        if t.t != T::Ident || t.sym.is_keyword() && !matches!(t.sym, kw::self_ | kw::Self_ | kw::super_ | kw::crate_) {
+        if t.t != T::Ident || is_keyword(t.sym) && !matches!(t.sym, kw::self_ | kw::Self_ | kw::super_ | kw::crate_) {
             return self.fail("a name");
         }
         self.at += 1;
@@ -1121,7 +1121,7 @@ impl Parser {
     }
     fn pat_end(&mut self) -> R<Option<L<Expr>>> {
         let t = self.tok();
-        let there = matches!(t.t, T::Int | T::Float | T::Char | T::Byte | T::Done | T::P(P::Minus | P::PathSep)) || t.t == T::Ident && (!t.sym.is_keyword() || matches!(t.sym, kw::Self_ | kw::crate_ | kw::super_ | kw::self_));
+        let there = matches!(t.t, T::Int | T::Float | T::Char | T::Byte | T::Done | T::P(P::Minus | P::PathSep)) || t.t == T::Ident && (!is_keyword(t.sym) || matches!(t.sym, kw::Self_ | kw::crate_ | kw::super_ | kw::self_));
         if there { self.pat_value().map(|e| Some(keep(e))) } else { Ok(None) }
     }
     fn pat_value(&mut self) -> R<Expr> {
@@ -1224,7 +1224,7 @@ impl Parser {
     fn pat_path(&mut self) -> R<Pat> {
         let span = self.span();
         let t = self.tok();
-        if t.t == T::Ident && !t.sym.is_keyword() && !matches!(self.ahead(1).t, T::P(P::PathSep | P::LParen | P::LBrace | P::DotDot | P::DotDotEq | P::Not)) {
+        if t.t == T::Ident && !is_keyword(t.sym) && !matches!(self.ahead(1).t, T::P(P::PathSep | P::LParen | P::LBrace | P::DotDot | P::DotDotEq | P::Not)) {
             let name = self.name()?;
             let sub = if self.eat(P::At) { Some(keep(self.pat_one()?)) } else { None };
             // Whether it's a constant is known once names are.
@@ -1345,7 +1345,7 @@ impl Parser {
             // A call of a macro is an expression here, and so is `unsafe {`.
             let mac = t.t == T::Ident && self.is_ahead(1, P::Not) && t.sym != kw::macro_rules;
             let block = t.t == T::Ident && matches!(t.sym, kw::unsafe_ | kw::const_) && self.is_ahead(1, P::LBrace);
-            if t.t == T::Ident && !mac && !block && (t.sym.is_keyword() && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::Done) {
+            if t.t == T::Ident && !mac && !block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::Done) {
                 if let Some(i) = self.whole_item(from, attrs)? {
                     if there {
                         items.push(i);

@@ -17,6 +17,23 @@ use frde_ir::*;
 pub use same::{mark, same};
 use whose::Whose;
 
+/// What a function is besides its code, for those who change others that call it.
+pub enum Means {
+    /// What it's asked is so. Nobody has to look.
+    Assume,
+    /// What something was before.
+    Old,
+    /// The outside of a function with a contract, as it was written.
+    Door(&'static Func),
+    Other,
+}
+/// What a program has functions for when there is no instruction for it.
+#[derive(Clone, Copy, Debug)]
+pub enum Help {
+    Move,
+    Fill,
+    Compare,
+}
 /// What is outside of the function that is looked at.
 pub trait World {
     /// What is at an address that never changes.

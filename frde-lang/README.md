@@ -73,8 +73,10 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
   stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
-- **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `r.sh` makes random functions, and looks whether they
-  still do the same after they are made fast, by running both in the interpreter of `layers/ir`.
+- **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `b.sh` shows that
+  broken functions are refused. `r.sh` makes random functions, and looks whether they still do the same after they are made
+  fast, by running both in the interpreter of `layers/ir`. Both count with the same functions of `simple.rs`,
+  so a sum that is wrong in there shows in `d.sh` instead. Fractions, atomics and `match` on many numbers aren't made at random yet.
 - `d.sh` runs programs and compares what they say with what is written next to them, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 - **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
