@@ -1,7 +1,7 @@
 #!/bin/sh
 # What is wrong has to be refused, and what is right has to be accepted. rustc has to agree on both.
 # `//# name more` is something that rustc refuses and Fir takes on purpose.
-cd "$(dirname "$0")"; d=/tmp/fir-run/wrong; mkdir -p /tmp/fir-run/wrong ~/.cache/fir-wrong; rm -f /tmp/fir-run/wrong/*
+cd "$(dirname "$0")"; d=target/run/wrong; mkdir -p target/run/wrong ~/.cache/fir-wrong; rm -f target/run/wrong/*
 n=0
 for f in ${@:-tests/wrong/*.rs}; do
   k=$(basename $f .rs)

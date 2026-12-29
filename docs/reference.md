@@ -208,6 +208,7 @@ but what `./os` builds and puts online still comes from rustc.
 
 - Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both. There are four:
   what only a processor or Rust's own libraries can say.
+- The libraries that it compiles, and those in the vault, have the versions of the project's `Cargo.lock`.
 - `fir/b.sh` and then `fir/k.sh` tell whether the kernel still builds with it. No check of `./os` looks at that yet.
 - [Its README](../fir/README.md) has the language, how it's tested and how fast it is.
 

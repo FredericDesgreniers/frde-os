@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds the vault as one piece that only needs to be put somewhere: target/vault.elf. With exactly the versions
-# that the rest of the project has, which `./os check` looks over for known holes.
+# that the rest of the project has, which `./os check` looks over for known holes. With --if-older, only if something in it has changed.
 export LC_ALL=C
-cd "$(dirname "$0")/vault"; cp ../../Cargo.lock Cargo.lock
+cd "$(dirname "$0")"; mkdir -p target
+[ "$1" = --if-older ] && [ -z "$(find vault/src vault/Cargo.toml vault.sh ../Cargo.lock ../crates/net/src/tls.rs ../crates/net/src/quantum.rs -newer target/vault.elf 2>&1)" ] && exit
+cd vault; cp ../../Cargo.lock Cargo.lock
 B="soft"; F="--cfg=getrandom_backend=\"rdrand\" --cfg=curve25519_dalek_backend=\"serial\""
 for x in aes polyval poly1305 chacha20 sha2 keccak; do F="$F --cfg=${x}_backend=\"$B\""; done
 RUSTFLAGS="$F -Crelocation-model=pic" ~/.cargo/bin/cargo build --release --target x86_64-unknown-none --target-dir ../target/vault || exit 1

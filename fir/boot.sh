@@ -1,6 +1,6 @@
 #!/bin/sh
 # Starts the kernel that Fir made in a machine of its own for some seconds, and shows what it says.
-D=/tmp/fir-run/vm; mkdir -p $D/esp/EFI/BOOT; cp ${EFI:-/tmp/fir-run/kernel.efi} $D/esp/EFI/BOOT/BOOTX64.EFI
+D=target/run/vm; mkdir -p $D/esp/EFI/BOOT; cp ${EFI:-target/run/kernel.efi} $D/esp/EFI/BOOT/BOOTX64.EFI
 [ -f $D/vars.fd ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd $D/vars.fd
 [ -n "$FRESH" ] && rm -f $D/disk.img; [ -f $D/disk.img ] || truncate -s 64M $D/disk.img
 rm -f $D/qmp

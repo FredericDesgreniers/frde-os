@@ -12,6 +12,6 @@ def change(file, old, new):
 change("e2e.rs", "    no_vector_registers(&efi);", "    let _ = no_vector_registers;")
 change("e2e.rs", "vm::build(None)", 'std::env::var("FIR_KERNEL").unwrap()')
 P
-rsync -rlpc --delete --exclude /run --exclude /target --exclude /.git $n/ $c/; cp /tmp/fir-run/kernel.efi /tmp/fir-run/k1.efi; cd $c
+rsync -rlpc --delete --exclude /run --exclude /target --exclude /.git $n/ $c/; r=$PWD/target/run; cp $r/kernel.efi $r/k1.efi; cd $c
 CARGO_TARGET_DIR=$c-target nice ~/.cargo/bin/cargo build -q -p xtask
-FIR_KERNEL=/tmp/fir-run/k1.efi exec timeout 900 $c-target/debug/xtask e2e "$@"
+FIR_KERNEL=$r/k1.efi exec timeout 900 $c-target/debug/xtask e2e "$@"

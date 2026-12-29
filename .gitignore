@@ -1,3 +1,4 @@
 /target
 /run
 /fir/vault/Cargo.lock
+/fir/speed/Cargo.lock

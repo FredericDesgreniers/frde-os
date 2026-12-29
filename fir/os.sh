@@ -1,10 +1,10 @@
 #!/bin/sh
 # How fast the system's own code is, by Fir and by rustc with what the kernel is built with: os.sh [parts of names].
 # First whole pieces of work, and then what a step of the app language takes in the tests that make it as slow as they can.
-cd "$(dirname "$0")"; mkdir -p /tmp/fir-run; o=/tmp/fir-run
+cd "$(dirname "$0")"; mkdir -p target/run; o=target/run
 sed 's|^mod cost;|#[path = "'$PWD'/../crates/app/tests/cost/mod.rs"] mod cost;|; s|let nanos = (worked() - start) / host.1.get();|let picos = (worked() - start) * 1000 / host.1.get(); let nanos = picos / 1000; println!("{what}\| {picos}");|; s/for (what, code) in slow {/&\n            if !std::env::var("ONLY").map_or(true, \|o\| o.is_empty() \|\| o.split(\x27,\x27).any(\|o\| o == what)) { continue; }/; s/^    \(worst_calls\|long_code_is_paid_for\|large_apps_are_paid_for\)();$//; s/^        \(fails(.*\);$/        if std::env::var("ONLY").is_err() { \1; }/; s/^        assert!(quick(&.*;$//' ../crates/app/tests/language.rs > $o/steps.new
 cmp -s $o/steps.new $o/steps.rs || cp $o/steps.new $o/steps.rs
-[ -n "$FIR_ONLY" ] || { ~/.cargo/bin/cargo build --release --offline --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | grep -A9 ^error
+[ -n "$FIR_ONLY" ] || { cp ../Cargo.lock speed/Cargo.lock; ~/.cargo/bin/cargo build --release --offline --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | grep -A9 ^error
 t=$(~/.cargo/bin/cargo test --release --offline --no-run --test steps --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p'); cp $t $o/steps.r; }
 all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
 FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=../crates/sim/src/lib.rs --with target/vault.elf os=speed/os.rs -o $o/os.f || exit 1

@@ -1,7 +1,8 @@
 #!/bin/sh
-# The tests of whole simulated machines, compiled by Fir: sim.sh [files]. The vault has to be there.
-cd "$(dirname "$0")"; o=/tmp/fir-run; mkdir -p $o
+# The tests of whole simulated machines, compiled by Fir: sim.sh [files].
+cd "$(dirname "$0")"; o=$PWD/target/run; mkdir -p $o
 # Other people's internet stays Rust and C, in a program of its own.
+./vault.sh --if-older || exit 1
 (cd .. && ~/.cargo/bin/cargo build -q --release -p fos-sim --example far) || exit 1
 all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
 for t in ${@:-log_chaos history heap worst tools world_chaos link extensions screen t3 tabs net effects}; do

@@ -1,7 +1,7 @@
 #!/bin/sh
 # What a step of the app language takes in some of the tests of os.sh, against what it took by rustc: steps.sh [name,name]. After os.sh with BUILD=1.
 # With LIVE=n, both take turns n times, as in cmp.sh.
-cd "$(dirname "$0")"; o=/tmp/fir-run; export ONLY="$1"
+cd "$(dirname "$0")"; o=$PWD/target/run; export ONLY="$1"
 r() { ./alone.sh "$@" | grep '| ' | sed 's/| */|/'; }
 least() { sort -t'|' -k1,1 -k2n | sort -t'|' -u -k1,1; }
 base=$o/steps.base

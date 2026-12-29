@@ -1,7 +1,7 @@
 #!/bin/sh
 # Contracts and proofs. `//# name stops what` has to compile, and to stop with these words.
 # `//# name refused what` may not compile, and has to say this. What is right has to be proven and to work.
-cd "$(dirname "$0")"; d=/tmp/fir-run/prove; mkdir -p $d; rm -f /tmp/fir-run/prove/*
+cd "$(dirname "$0")"; d=target/run/prove; mkdir -p $d; rm -f target/run/prove/*
 fir=${FIR:-./target/release/fir}
 $fir a=tests/prove/right.fir -o $d/right > $d/right.say 2>&1 && $d/right 2>&1 | cmp - tests/prove/right.out || { echo "right: isn't"; head -5 $d/right.say; }
 awk -v d=$d 'sub(/^\/\/# /, "") { n = $1; k = $2; sub(/^[^ ]* [^ ]* ?/, ""); print k " " $0 > (d "/" n ".want"); o = d "/" n ".fir"; next } { print > o }' tests/prove/wrong.fir

@@ -12,7 +12,7 @@ path = "os.rs"
 
 [[test]]
 name = "steps"
-path = "/tmp/fir-run/steps.rs"
+path = "../target/run/steps.rs"
 
 [dependencies]
 fos-app = { path = "../../crates/app" }

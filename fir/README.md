@@ -28,7 +28,7 @@ proven is also faster.
 ```sh
 ./b.sh                              # build the compiler
 target/release/fir run file.fir     # also: test, check, and build -o program
-./k.sh                              # the whole kernel, to /tmp/fir-run/kernel.efi
+./k.sh                              # the whole kernel, to target/run/kernel.efi
 ```
 
 `FIR_TIMES=1` shows where the time goes. Without any words, `fir` tells what else it takes.
