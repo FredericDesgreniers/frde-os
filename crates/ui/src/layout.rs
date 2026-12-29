@@ -334,7 +334,13 @@ impl Scene {
         }
     }
 
-    /// Where pictures from elsewhere are, and where from.
+    /// Whether pictures have another size than before, such as when one came.
+    pub fn pictures_turned_out(&self, before: &Scene) -> bool {
+        let sizes = |s: &Scene| s.pictures().into_iter().map(|(_, r)| (r.w, r.h)).collect::<Vec<_>>();
+        sizes(self) != sizes(before)
+    }
+
+    /// Where the pictures are on the page, and the address of each.
     pub fn pictures(&self) -> Vec<(String, Rect)> {
         let mut out = vec![];
         crate::picture::all(&self.ops, (0, 0), &mut out);

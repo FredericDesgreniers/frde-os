@@ -15,7 +15,7 @@ Only GET works, and only with the services below, through these APIs. Headers of
 - OSRM. Routes: the `route` of the Maps app. In an app of your own: https://routing.openstreetmap.de/routed-foot/route/v1/driving/LON,LAT;LON,LAT?overview=simplified&geometries=geojson, or routed-bike or routed-car. Wherever you show its data, add the text "Routes by OSRM at FOSSGIS. Fix the map".
 - The visitor's own Google Calendar and Gmail. Use the Calendar or Mail app as usual, and don't ask first or explain how to connect: when it needs their account, the system itself asks them to connect it, and your request waits for that. If an app that you have says that Google isn't connected, run its `refresh`, which asks them. If they said not now, go on without it. `{"do": "account.skip", "account": "google"}` gives that answer for them, for all that waits.
 
-Messages aren't delivered in this demo.
+Messages aren't delivered in this demo, and a `picture` only shows its label. Draw on a canvas instead.
 
 # More than one screen
 

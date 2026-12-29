@@ -104,15 +104,7 @@ pub(crate) fn draw(c: &mut Canvas, fonts: &mut Fonts, r: Rect, op: &Op) {
     }
     let at = r.times(c.scale());
     if let Some(p) = fonts.pictures().look(from, (at.w, at.h)) {
-        return c.rounded_off(r, *radius, |c| {
-            for (y, row) in (at.y..).zip(p.px.chunks(p.w.max(1) as usize)) {
-                if p.solid {
-                    c.copy(at.x, y, row);
-                } else {
-                    (at.x..).zip(row).for_each(|(x, p)| c.blend(x, y, p & 0xff_ffff, (255 - (p >> 24)) * 256 / 255));
-                }
-            }
-        });
+        return c.rounded_off(r, *radius, |c| c.picture(at, p));
     }
     c.panel(r, *radius, *fill, *fill);
     let size = 24.min(r.w).min(r.h);

@@ -57,6 +57,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
                 Node::Frame(f) if !f.action.is_null() => vec![&f.label],
                 // What is far off its edge isn't on it.
                 Node::Map(_) => vec![],
+                Node::Picture(p) => vec![p.called()],
                 Node::Canvas { shapes, .. } => shapes.iter().filter_map(|s| s.text.as_deref()).collect(),
                 Node::Card { title, .. } => vec![title],
                 Node::Stat { label, value, detail, .. } => vec![label, value, detail],
@@ -5489,4 +5490,134 @@ fn a_message_can_have_lines() {
     for k in [Key::Char('/'), Key::Char('a'), line, Key::Char('b')] {
         assert!(d.shell.key(k, d.rt.state()).is_none());
     }
+}
+
+fn picture(more: fos_json::Value) -> Result<Node, String> {
+    let mut p = json!({"type": "picture", "src": "https://a.test/x.png"});
+    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let n: Node = fos_json::from_value(p).map_err(|e| e.to_string())?;
+    n.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
+    Ok(n)
+}
+/// Red on the left, and nothing on the right.
+fn half(w: usize, h: usize) -> Vec<u8> {
+    let row: Vec<u8> = std::iter::once(0).chain((0..w).flat_map(|x| [0xff, 0, 0, if x < w / 2 { 255 } else { 0 }])).collect();
+    fos_sim::photo::png(w as i32, h as i32, (8, 6, false), &row.repeat(h))
+}
+
+/// It has its place before it comes, says what it is until then, and is as large as it is or as fits.
+#[test]
+fn a_picture_on_a_page() {
+    for bad in [json!({"src": "http://a.test/x"}), json!({"src": ""}), json!({"src": "https://"}), json!({"src": "file:///x"}), json!({"src": "https://a.test/a b"}), json!({"src": "https://a.test/é"}), json!({"src": format!("https://a.test/{}", "x".repeat(2000))}), json!({"action": {"do": "view.close"}})] {
+        assert!(picture(bad.clone()).is_err(), "{bad}");
+    }
+    let state = State::default();
+    let mut fonts = Fonts::new();
+    let see = |node: &Node, fonts: &mut Fonts, scale: i32| {
+        let scene = layout(node, 400, fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+        let mut px = vec![0u32; (400 * 300 * scale * scale) as usize];
+        scene.draw(&mut Canvas::sharp(&mut px, 400, 300, (400 * scale) as usize, scale), fonts, Rect::new(0, 0, 400, 300), 0);
+        (scene, px)
+    };
+    let cat = picture(json!({"label": "A cat", "height": 100, "action": {"do": "view.close"}})).unwrap();
+    let (scene, waits) = see(&cat, &mut fonts, 1);
+    let place = scene.pictures()[0].1;
+    assert_eq!(place.h, 100);
+    assert!(scene.says.iter().any(|s| s.text == "A cat") && scene.hits.len() == 1);
+    assert!(waits.iter().any(|p| *p != 0), "something stands in its place");
+    assert_eq!(fonts.pictures().next().as_deref(), Some("https://a.test/x.png"));
+    assert_eq!(fonts.pictures().next(), None);
+
+    fonts.pictures().put("https://a.test/x.png", None);
+    assert!(fonts.pictures().is_news());
+    let (scene, missing) = see(&cat, &mut fonts, 1);
+    assert_eq!(scene.pictures()[0].1, place, "nothing jumps");
+    assert!(missing != waits, "it says that it isn't there");
+    fonts.pictures().pass(100_000);
+    see(&cat, &mut fonts, 1);
+    assert!(fonts.pictures().next().is_some(), "it tries again");
+    fonts.pictures().put("https://a.test/x.png", Some(&half(60, 40)));
+
+    for scale in [1, 2] {
+        let (scene, px) = see(&cat, &mut fonts, scale);
+        let r = scene.pictures()[0].1;
+        assert_eq!((r.w, r.h), (60, 40), "never larger than it is");
+        let at = |x: i32, y: i32| px[(((r.y + y) * 400 * scale + r.x + x) * scale) as usize];
+        assert_eq!((at(20, 20), at(45, 20), at(0, 0)), (0xff0000, 0, 0), "the half that isn't there shows what is behind, and its corners are round");
+    }
+    // A narrow place makes it smaller, in its shape, and a sharp screen asks for a sharper one only if there is one.
+    let (scene, _) = see(&fos_json::from_value(json!({"type": "column", "children": [{"type": "picture", "src": "https://a.test/x.png", "width": 30}]})).unwrap(), &mut fonts, 2);
+    let r = scene.pictures()[0].1;
+    assert_eq!((r.w, r.h), (30, 20));
+    assert_eq!(fonts.pictures().next(), None);
+    let far = json!({"type": "column", "children": [{"type": "box", "height": 700}, {"type": "picture", "src": "https://a.test/far.png"}]});
+    see(&fos_json::from_value(far).unwrap(), &mut fonts, 1);
+    assert_eq!(fonts.pictures().next(), None, "nobody gets what is far away");
+}
+
+/// A file from elsewhere can have anything in it. It stays in its place on the page.
+#[test]
+fn hostile_pictures() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../picture/tests/files");
+    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e != "rgba")).collect();
+    files.sort();
+    let files: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    let (state, mut fonts, mut rng, mut came) = (State::default(), Fonts::new(), Rng::new(5), 0);
+    let area = Rect::new(20, 30, 260, 200);
+    for round in 0..1500 {
+        let src = format!("https://a.test/{round}");
+        let size = |rng: &mut Rng| rng.pick(&[json!(null), json!(1), json!(90), json!(3000), json!("fill"), json!("50%")]).clone();
+        let mut p = json!({"type": "picture", "src": src, "label": "x"});
+        for side in ["width", "height"] {
+            let v = size(&mut rng);
+            if !v.is_null() {
+                p[side] = v;
+            }
+        }
+        let node: Node = fos_json::from_value(json!({"type": "column", "children": [p, {"type": "text", "text": "after"}]})).unwrap();
+        for _ in 0..3 {
+            let scale = 1 + rng.below(2) as i32;
+            let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
+            assert!(scene.pictures().iter().all(|(_, r)| r.x >= 0 && r.w >= 1 && r.x + r.w <= area.w));
+            let mut px = vec![0xdead_beefu32; (300 * 260 * scale * scale) as usize];
+            scene.draw(&mut Canvas::sharp(&mut px, 300, 260, (300 * scale) as usize, scale), &mut fonts, area, rng.below(200) as i32);
+            for (i, p) in px.iter().enumerate() {
+                assert!(area.contains(i as i32 % (300 * scale) / scale, i as i32 / (300 * scale) / scale) || *p == 0xdead_beef, "round {round}: drew outside");
+            }
+            while let Some(from) = fonts.pictures().next() {
+                let mut file = rng.pick(&files).clone();
+                for _ in 0..rng.below(5) {
+                    let at = rng.below(file.len() as u64) as usize;
+                    file[at] = rng.next() as u8;
+                }
+                if rng.below(4) == 0 {
+                    file.truncate(rng.below(file.len() as u64) as usize);
+                }
+                fonts.pictures().put(&from, (rng.below(9) > 0).then_some(&file));
+                came += i32::from(fonts.pictures().size(&from).is_some());
+            }
+            fonts.pictures().pass(rng.below(3000));
+        }
+    }
+    assert!(came > 500, "only {came} were read");
+}
+
+/// Whoever reads further up stays where they are when a picture above them turns out to be lower than its place.
+#[test]
+fn a_page_holds_still_when_a_picture_comes() {
+    let words: Vec<_> = (0..60).map(|n| json!({"type": "text", "text": format!("Line {n}")})).collect();
+    let code = format!("function view() {{ return [{{type: 'picture', src: 'https://a.test/x.png', label: 'x'}}, ...{}] }}", fos_json::Value::from(words));
+    let mut d = Desk::new("Album", &code);
+    d.draw();
+    d.shell.wheel(400, 400, 0, 300);
+    while d.shell.glide(20) {}
+    d.draw();
+    let line = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "Line 20").unwrap().rect.y;
+    let before = line(&d);
+    let from = d.fonts.pictures().next().unwrap();
+    d.fonts.pictures().put(&from, Some(&half(60, 40)));
+    d.draw();
+    while d.shell.glide(20) {}
+    d.draw();
+    assert_eq!(line(&d), before);
 }

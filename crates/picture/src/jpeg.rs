@@ -1,11 +1,13 @@
 //! JPEG, with a library that has no unsafe code. This decides how much of a file it may read, and turns
 //! photos the way that the camera was held.
-use crate::{fit, sane, turned, Damaged, Picture, Shrink, MOST_PIXELS, MOST_WHOLE};
+use crate::{kept, sane, turned, Damaged, Picture, Shrink, MOST_PIXELS, MOST_WHOLE};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::{DecoderOptions, JpegScale}};
 use zune_jpeg::JpegDecoder;
 
 /// The most passes over one picture, each with more detail. Cameras and sites make about ten.
 const PASSES: usize = 20;
+/// The most pixels to make of it, of which there are three bytes each. A photo with more has less detail when it's very large.
+const MOST_MADE: usize = 10_000_000;
 /// What may be written about it. Phones put a small copy of the picture in there.
 const NOTES: usize = 1 << 20;
 
@@ -17,9 +19,9 @@ pub(crate) fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
     sane(size.0, size.1, if d.buffers_all_coefficients() == Some(false) { MOST_PIXELS } else { MOST_WHOLE })?;
     let way = d.exif().and_then(|e| held(e)).unwrap_or(1);
     let room = if way >= 5 { (room.1, room.0) } else { room };
-    let to = fit((size.0 as i32, size.1 as i32), room);
+    let to = kept((size.0 as i32, size.1 as i32), room);
     // Detail that would only be averaged away needn't be made. A very large one can't have all of it.
-    let least = |n: usize| size.0.div_ceil(n) >= to.0 as usize && size.1.div_ceil(n) >= to.1 as usize || size.0 * size.1 / (n * n / 4) > MOST_WHOLE;
+    let least = |n: usize| size.0.div_ceil(n) >= to.0 as usize && size.1.div_ceil(n) >= to.1 as usize || size.0 * size.1 / (n * n / 4) > MOST_MADE;
     let scale = [(8, JpegScale::Eighth), (4, JpegScale::Quarter), (2, JpegScale::Half)].into_iter().find(|(n, _)| least(*n)).map(|(_, s)| s);
     d.set_options(options.jpeg_set_scale(scale));
     let bytes = d.decode().map_err(|_| Damaged)?;

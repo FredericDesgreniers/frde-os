@@ -342,7 +342,7 @@ that is where a later layer could judge them.
 
 ## What screens are made of
 
-Six primitives, in `crates/ui/src/prim.rs`. There is no HTML or CSS, but the layout
+Seven primitives, in `crates/ui/src/prim.rs` and `picture.rs`. There is no HTML or CSS, but the layout
 will be familiar.
 
 | | |
@@ -353,6 +353,7 @@ will be familiar.
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
+| `picture` | A photo, a screenshot or a drawing from elsewhere. See [Pictures](#pictures). |
 
 - Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
   `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
@@ -399,6 +400,21 @@ other than an icon that turns with `spin`, or by drawing it again.
 `./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
 default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
+
+## Pictures
+
+`{"type": "picture", "src": "https://…", "label": "A cat"}` shows a PNG, a JPEG or a GIF, of which only the first
+picture. It keeps its shape, and is as large as it is or as fits in its `width` and `height`.
+
+- **What is in a picture is not in the log**, only its address. It's fetched once it's in sight or at most a screen away, at most 3 at
+  a time, and kept in memory, at most 48 MB. One that doesn't come is tried 4 times, and shows its `label`.
+- `picture` (`crates/picture`) reads files, `ui` draws them, and `effects` gets them from the computer that runs the machine
+  (`xtask/src/pictures.rs`), which asks the site. So the site sees the address of that computer. It follows at most 4 redirects, asks only
+  over HTTPS, and never asks anything that isn't on the internet, such as a device next to it. Only what is a picture is passed on.
+- An address that starts with `t3://` is one of [your threads](#your-threads-in-t3-code).
+- A file can have 8 MB and 50 million pixels, or 12.5 million if it can only be read as a whole: a GIF, a PNG that comes in passes, or
+  a JPEG that does. It's read into the size that it's shown at, at most 6 million pixels. Colour profiles are left out, and photos are turned the way that the camera was held.
+- WebP, AVIF and SVG aren't shown. Nor is any picture on the website, where only the label shows.
 
 ## Maps
 
@@ -676,7 +692,9 @@ t3 pair                                    # on the computer that runs T3 Code. 
 - Files go with a message: press the paperclip, paste a picture, or drop files on the page, up to 50 MB each. The page that
   shows the screen sends them to T3 Code through the computer that runs the system. The system only gets their names, so
   what is in them is never in its log. It takes them while a thread or a new one is open. T3 Code keeps what wasn't sent for a day.
-- Not there: showing pictures, the browser preview, voice, suggestions for a next message,
+- Pictures show in messages and in answers that name one, and a press shows one by itself. T3 Code gives out an address for each that works for a while without a
+  sign-in, and only the computer that runs the system sees it. A picture on a site shows once you press for it, because that tells the site. Others, such as WebP and those over 8 MB, only have their name.
+- Not there: the browser preview, voice, suggestions for a next message,
   and moving a thread to another project.
   What asks for one of those says to answer it in T3 Code itself.
 - It isn't on the website, because a web page can't keep that sign-in safe.

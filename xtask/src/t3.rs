@@ -1008,6 +1008,10 @@ mod tests {
                 s.files.push(body);
                 (if fine { 204 } else { 404 }, String::new())
             }
+            (_, place) if place.starts_with("/api/assets/") => {
+                assert!(header("authorization").is_none() && header("dpop").is_none(), "the address is enough");
+                if place.ends_with("notes.png") { (200, "secret notes".into()) } else if place.ends_with("gone") { (404, String::new()) } else { (200, "GIF89a and more".into()) }
+            }
             (_, "/api/auth/websocket-ticket/rpc") => {
                 assert_eq!(header("authorization").unwrap(), "DPoP token-secret");
                 assert_eq!(proven(&header("dpop").unwrap(), "POST", &at, Some("token-secret"), &mut used), s.key);
@@ -1053,6 +1057,26 @@ mod tests {
         assert!(proxy.accept().is_err(), "the proxy was asked");
         let said = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    /// A picture comes from T3 Code without the sign-in, and nothing that isn't one comes this way.
+    #[test]
+    fn pictures_from_a_thread() {
+        let (port, _) = server();
+        let file = folder("pictures");
+        let t = T3::default();
+        t.paired_in(file.clone());
+        pair(&file, &format!("http://127.0.0.1:{port}/pair#token=CODE"), None).unwrap();
+        let thread = ask(&t, "GET", "t3://threads", json!(null), false).1["threads"][0]["id"].as_str().unwrap().to_string();
+        let get = |what: &str| crate::pictures::answer(&t, json!({"from": format!("t3://threads/{thread}/pictures{what}")}).to_string().as_bytes());
+        assert_eq!(get("/shot-1"), ("200 OK", b"GIF89a and more".to_vec()));
+        assert_eq!(get("?path=out%2Fa.gif").0, "200 OK");
+        for (what, status) in [("?path=notes.png", "415 Unsupported Media Type"), ("/gone", "502 Bad Gateway"), ("/missing", "502 Bad Gateway"), ("", "502 Bad Gateway")] {
+            let (got, body) = get(what);
+            let said = String::from_utf8_lossy(&body);
+            assert!(got == status && !said.contains("secret") && !said.contains("signed"), "{what}: {got} {said}");
+        }
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     /// From a pairing link to a message that arrives, over a real socket, also after the connection broke.

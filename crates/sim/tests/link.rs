@@ -4,6 +4,7 @@ use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
 use fos_link::{clean, close, say, Door, Line, Lines, Note, Wanted, MOST, START};
 use fos_shell::Read;
 use fos_sim::{disk::SimDisk, Rng, EXTENSIONS};
+use fos_net::Request;
 use fos_web::{Event, Tab};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -14,6 +15,8 @@ struct Screen {
     /// Its number on the wire, while it's connected.
     who: Option<u32>,
     inbox: VecDeque<String>,
+    /// What it wanted from the page.
+    asked: Vec<Request>,
     words: Vec<Read>,
     trouble: Option<&'static str>,
 }
@@ -52,7 +55,7 @@ impl World {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::linked(name.into(), screen);
         tab.event(NOW, Event::Size(0, 0), b"").unwrap();
-        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), words: vec![], trouble: None });
+        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], words: vec![], trouble: None });
         self.connect(name);
     }
     fn connect(&mut self, name: &str) {
@@ -125,6 +128,7 @@ impl World {
             s.tab.event(now, Event::Note, note.as_bytes()).unwrap();
         }
         let out = s.tab.step(now, up).unwrap();
+        s.asked.extend(out.requests.into_iter().map(|(_, r)| r));
         s.trouble = out.trouble;
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
         for note in s.tab.notes() {
@@ -448,4 +452,25 @@ fn a_wire_that_nobody_reads() {
     out.extend(lines.read(&w.door.send(usize::MAX)));
     assert_eq!(out.iter().filter(|l| matches!(l, Line::Gone(_))).count(), 200 - 64);
     assert_eq!(w.state().screens.len(), 16);
+}
+
+/// A screen elsewhere gets pictures from where its page is, whose address is a key, and from nowhere else.
+#[test]
+fn pictures_come_from_beside_the_page() {
+    let mut w = World::new(3);
+    w.open("a", None);
+    w.run(20);
+    let page = fos_json::json!({"type": "picture", "src": "https://pictures.test/a.png", "label": "A"});
+    let save = Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(page).unwrap()), code: None, file: None };
+    let now = NOW + w.up;
+    w.rt.as_mut().unwrap().submit(now, Actor::User, save).unwrap();
+    let screen = w.screens["a"].tab.screen();
+    w.rt.as_mut().unwrap().submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen }).unwrap();
+    w.screens.get_mut("a").unwrap().tab.event(now, Event::Size(800, 600), b"").unwrap();
+    w.run(60);
+    let asked = &w.screens["a"].asked;
+    assert_eq!(asked.iter().map(|r| (&*r.method, &*r.url, std::str::from_utf8(&r.body).unwrap())).collect::<Vec<_>>(), [("POST", "./picture", r#"{"from":"https://pictures.test/a.png"}"#)]);
+    assert!(asked[0].only_here);
+    let known = fos_json::to_string(&fos_json::to_value(w.state()));
+    assert!(!known.contains("GIF89a") && w.state().effects.is_empty(), "nothing waits for it, and the log doesn't have it");
 }

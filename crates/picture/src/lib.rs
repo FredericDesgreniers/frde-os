@@ -26,7 +26,9 @@ use shrink::{turned, Shrink};
 /// The most pixels of a file. The cameras of phones stay below it.
 const MOST_PIXELS: usize = 50_000_000;
 /// The most of one that has to be read as a whole before it can be made smaller.
-const MOST_WHOLE: usize = 16_000_000;
+const MOST_WHOLE: usize = 12_500_000;
+/// The most that is kept of one: all of a large, sharp screen. One that is drawn larger is a little blurred.
+const MOST_KEPT: i64 = 6 << 20;
 /// The longest side. One that is longer is meant to break something.
 const LONGEST: usize = 30_000;
 
@@ -67,7 +69,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Read a file, as large as fits in `room`, and never larger than it is.
+    /// Read a file, as large as fits in `room`, and never larger than it is or than any screen.
     pub fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
         match Kind::of(data).ok_or(Damaged)? {
             Kind::Png => png::read(data, room),
@@ -83,6 +85,15 @@ pub fn fit(size: (i32, i32), room: (i32, i32)) -> (i32, i32) {
     let (rw, rh) = ((room.0.max(1) as i64).min(w), (room.1.max(1) as i64).min(h));
     let (a, b) = if rw * h <= rh * w { (rw, (h * rw + w / 2) / w) } else { ((w * rh + h / 2) / h, rh) };
     (a.max(1) as i32, b.max(1) as i32)
+}
+
+/// How much of it is worth to keep, for this room.
+fn kept(size: (i32, i32), room: (i32, i32)) -> (i32, i32) {
+    let (mut w, mut h) = fit(size, room);
+    while w as i64 * h as i64 > MOST_KEPT {
+        (w, h) = ((w - w / 16).max(1), (h - h / 16).max(1));
+    }
+    (w, h)
 }
 
 /// Whether a picture may be this large, if at most so many pixels are fine.

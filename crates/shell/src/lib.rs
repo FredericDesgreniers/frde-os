@@ -1670,7 +1670,7 @@ impl Shell {
             if !stays {
                 self.scroll.aim(end);
             }
-        } else if self.scene_page == self.page && matches!(self.page, Page::View(_)) && *old != self.tree {
+        } else if self.scene_page == self.page && matches!(self.page, Page::View(_)) && (*old != self.tree || self.scene.pictures_turned_out(before)) {
             self.hold_still(before);
         }
         // It comes a moment after the rest of its page.

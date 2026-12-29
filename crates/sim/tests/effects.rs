@@ -311,6 +311,30 @@ fn about(tiles: &str) -> Vec<u8> {
     fos_json::json!({"tiles": [tiles]}).to_string().into_bytes()
 }
 
+/// Our own services get pictures. Nothing waits for them, and what isn't a whole file is none.
+#[test]
+fn pictures_come_from_the_services() {
+    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let from = ["https://a.test/x.png", "t3://threads/a/pictures/b", "https://b.test/cut", "https://b.test/gone", "https://b.test/down"];
+    from.iter().for_each(|f| c.picture(&mut net, 0, f));
+    c.keep(&mut net, 0, |_| false);
+    for (id, to, r) in std::mem::take(&mut net.asked) {
+        assert!(to == To::Service && id >= STREETS && r.only_here && r.method == "POST" && r.url == format!("{SERVICES}/picture"), "{r:?}");
+        let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
+        let from = asked["from"].as_str().unwrap();
+        net.came.push((id, if from.ends_with("down") {
+            Err(Failure { reason: "x".into(), maybe: true })
+        } else {
+            Ok(Response { status: if from.ends_with("gone") { 502 } else { 200 }, headers: vec![], body: from.into(), truncated: from.ends_with("cut") })
+        }));
+    }
+    assert_eq!(c.finished(&mut net, 0), []);
+    let came = c.pictures();
+    assert_eq!(came.iter().map(|(f, _)| &**f).collect::<Vec<_>>(), from);
+    assert_eq!(came.into_iter().map(|(_, file)| file).collect::<Vec<_>>(), [Some(from[0].into()), Some(from[1].into()), None, None, None]);
+    assert_eq!(c.pictures(), []);
+}
+
 /// Parts of maps come from the newest edition, and no effect gets in their way.
 #[test]
 fn streets_come_from_the_newest_edition() {

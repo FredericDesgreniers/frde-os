@@ -1,5 +1,5 @@
 //! Making a picture smaller while its rows come in, so that all of it is never needed at once.
-use crate::{fit, Picture};
+use crate::{kept, Picture};
 use alloc::{vec, vec::Vec};
 
 /// Takes a picture's rows, from the top. Each pixel of the smaller one is the average of all that it
@@ -25,7 +25,7 @@ fn pixel([r, g, b, a]: [u8; 4]) -> u32 {
 
 impl Shrink {
     pub fn new((w, h): (usize, usize), room: (i32, i32)) -> Shrink {
-        let to = fit((w as i32, h as i32), room);
+        let to = kept((w as i32, h as i32), room);
         Shrink::to((w, h), (to.0 as usize, to.1 as usize))
     }
 

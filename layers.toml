@@ -46,9 +46,19 @@ pure = true
 uses = ["libm"]
 attacks = ["crates/sim/tests/screen.rs hostile_tiles_a", "crates/sim/tests/worst.rs maps_only_take_so_much_memory"]
 
+[fos-picture]
+pure = true
+uses = ["miniz_oxide", "zune-core", "zune-jpeg"]
+attacks = [
+    "crates/picture/tests/files.rs hostile_files",
+    "crates/picture/tests/files.rs enormous_ones_are_refused",
+    "crates/sim/tests/screen.rs hostile_pictures",
+    "crates/sim/tests/worst.rs pictures_only_take_so_much_memory",
+]
+
 [fos-ui]
 pure = true
-uses = ["fontdue", "fos-json", "fos-map"]
+uses = ["fontdue", "fos-json", "fos-map", "fos-picture"]
 attacks = ["crates/sim/tests/screen.rs fuzz_trees_a"]
 
 [fos-app]
@@ -79,6 +89,7 @@ uses = ["fos-json"]
 attacks = [
     "crates/sim/tests/t3.rs hostile_servers",
     "crates/sim/tests/t3.rs hostile_answers",
+    "crates/sim/tests/t3.rs a_picture_only_comes_from_its_place",
     "crates/sim/tests/t3.rs hostile_terminals",
     "crates/sim/tests/t3.rs asks_that_make_no_sense",
     "crates/sim/tests/t3.rs what_is_not_encrypted_stays_private",
@@ -121,7 +132,7 @@ uses = [
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [
@@ -132,4 +143,6 @@ attacks = [
     "xtask/src/main.rs t3::tests::a_link_pasted_on_the_page",
     "xtask/src/main.rs viewer::links_only_from_where_nobody_reads_along",
     "xtask/src/main.rs viewer::links_are_noticed",
+    "xtask/src/main.rs pictures::tests::nobody_close_by_is_asked",
+    "xtask/src/main.rs t3::tests::pictures_from_a_thread",
 ]

@@ -900,7 +900,8 @@ fn hostile_answers() {
             ("Branches", get(&format!("t3://branches?project={project}"))),
             ("History", get(&format!("t3://threads/{THREAD}/before/{first}"))),
         ];
-        let asked: Vec<_> = all.iter().map(|(kind, ask)| (*kind, w.bridge.ask(w.now, ask))).collect();
+        let mut asked: Vec<_> = all.iter().map(|(kind, ask)| (*kind, w.bridge.ask(w.now, ask))).collect();
+        asked.push(("Picture", w.bridge.picture(w.now, &format!("t3://threads/{THREAD}/pictures/a"))));
         w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
         // The first round is friendly, so that it's known to reach all of them.
         let mut spoiled = |text: &str| {
@@ -2151,7 +2152,7 @@ fn files_go_with_a_message() {
     d.press("Send", json!({"text": ""}));
     let sent = d.w.t3.done.last().unwrap();
     assert_eq!((&sent["text"], &sent["attachments"]), (&json!(""), &json!([{"type": "image", "id": "pending-0", "name": "Screen shot.PNG", "mimeType": "image/png", "sizeBytes": 5000}])));
-    assert!(d.shows().contains("With Screen shot.PNG") && !d.shows().contains("Take off"), "{}", d.shows());
+    assert!(d.shows().contains("\"type\":\"picture\"") && d.shows().contains("Screen shot.PNG") && !d.shows().contains("Take off"), "{}", d.shows());
 
     // What doesn't get there says so, and isn't left out of a message without a word.
     d.w.loses = true;
@@ -2191,6 +2192,94 @@ fn a_file_without_a_way() {
     w.bridge.tidy(w.now + 60_000);
     assert!(!w.bridge.waits(&file) && w.bridge.uploads(0).is_empty());
     assert_eq!(w.good(&get("t3://threads"))["files"][0]["state"], "failed");
+}
+
+/// What T3 Code says about where a picture is, for this address.
+fn placed(w: &mut World, from: &str) -> Result<String, String> {
+    let ticket = w.bridge.picture(w.now, from);
+    w.settle();
+    w.bridge.shown(w.now, ticket).expect("an answer").map(|s| s.path)
+}
+
+/// Only whoever fetches pictures learns where they are, and that is never anywhere but where T3 Code gives them out.
+#[test]
+fn a_picture_only_comes_from_its_place() {
+    let mut w = World::new();
+    w.good(&get("t3://threads"));
+    let of = format!("t3://threads/{THREAD}/pictures");
+    assert_eq!(placed(&mut w, &format!("{of}/shot-1")).unwrap(), "/api/assets/signed.attachment/shot-1");
+    assert_eq!(placed(&mut w, &format!("{of}?path=%2Fhome%2Fsam%2Fshop%2Fmy%20shot.png")).unwrap(), "/api/assets/signed.media-file/my%20shot.png");
+    assert!(placed(&mut w, &format!("{of}/missing")).unwrap_err().contains("it isn't there"));
+    for bad in ["", "t3://", "t3://threads", "https://a.test/x.png", &of, &format!("{of}/"), &format!("{of}/a/b"), &format!("{of}?path="), &format!("{of}/a?path=b"), &format!("{of}?file=a"), &format!("{of}/%zz"), &format!("{of}?path=%"), &format!("{of}?path={}", "x".repeat(1001))] {
+        assert!(placed(&mut w, bad).is_err(), "{bad}");
+    }
+    // An address there works for everyone, so no app hears of it, and nothing it asks leads to one.
+    for ask in [get(&format!("{of}/shot-1")), get(&format!("{of}?path=a.png")), put(&format!("{of}/shot-1"), json!({"id": "picture-1"}))] {
+        let (status, said) = w.ask(&ask);
+        assert!(status >= 400 && !said.to_string().contains("signed"), "{status} {said}");
+    }
+
+    for (path, fine) in [
+        ("/api/assets/a.b_c-D/shot.png", true), ("/api/assets/a.b/%E2%82%AC%20.png", true), ("", false), ("/api/assets/", false), ("/api/assets/a", false), ("/api/assets/a/", false), ("/api/assets//a", false),
+        ("/api/assets/a/b/c", false), ("/api/assets/../auth", false), ("/api/assets/a/..", false), ("/api/assets/%2e%2E/a", false), ("/api/assets/a/.%2e", false), ("/api/assets/a/b?x=1", false), ("/api/assets/a/b#c", false),
+        ("/api/assets/a\\b/c", false), ("/api/assets/a/b c", false), ("/api/assets/a/b\r\nx: y", false), ("https://elsewhere.test/api/assets/a/b", false), ("//elsewhere.test/api/assets/a/b", false),
+        (".elsewhere.test/api/assets/a/b", false), ("@elsewhere.test/api/assets/a/b", false), ("/api/auth/a/b", false), (&format!("/api/assets/a/{}", "x".repeat(17 << 10)), false),
+    ] {
+        let mut w = World::new();
+        w.good(&get("t3://threads"));
+        let ticket = w.bridge.picture(w.now, &format!("{of}/a"));
+        let asked: Value = fos_json::from_str(&w.bridge.say(0)[0]).unwrap();
+        w.bridge.heard(0, &json!({"_tag": "Exit", "requestId": asked["id"], "exit": {"_tag": "Success", "value": {"relativeUrl": path, "expiresAt": 1}}}).to_string()).unwrap();
+        assert_eq!(w.bridge.shown(w.now, ticket).unwrap().is_ok(), fine, "{path:?}");
+    }
+}
+
+/// Pictures are where they belong in a conversation, and each one shows by itself once it's pressed.
+#[test]
+fn pictures_in_a_conversation() {
+    let mut d = Desk::new();
+    let file = |id: &str, name: &str, mime: &str| json!({"type": if mime.starts_with("image") { "image" } else { "file" }, "id": id, "name": name, "mimeType": mime, "sizeBytes": 9});
+    let answer = "Here it is:\n\n![The page](/home/sam/shop/my%20shot.png \"Now\") and more.\n\n- ![](out/(2)/b.JPG)\n\n```md\n![code](c.png)\n```\n`![so](d.png)` ![vector](e.svg) ![web](https://pictures.test/f.png?say=secret) ![](<g h.gif>)";
+    d.w.t3.begin(THREAD, "running");
+    d.w.t3.item(THREAD, json!({"type": "user_message", "createdBy": "user", "text": "Like this", "attachments": [file("shot+1", "shot.png", "image/png"), file("n", "notes.txt", "text/plain"), file("w", "new.webp", "image/webp"), file("j", "shot.png", "image/jpeg")]}));
+    d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": answer}));
+    d.w.t3.end(THREAD, "completed");
+    d.pass(500);
+    d.press("Fix the login page", json!({}));
+
+    let sources = |d: &Desk| {
+        let mut out = vec![];
+        d.tree().walk(&mut |n| if let Node::Picture(p) = n { out.push((p.src.clone(), p.label.clone())) });
+        out
+    };
+    let own = |s: &str| format!("t3://threads/{THREAD}/pictures{s}");
+    let all = sources(&d);
+    assert_eq!(all, [
+        (own("/shot%2B1"), "shot.png".into()), (own("/j"), "shot.png".into()),
+        (own("?path=%2Fhome%2Fsam%2Fshop%2Fmy%20shot.png"), "The page".into()), (own("?path=out%2F(2)%2Fb.JPG"), "Picture".into()), (own("?path=g%20h.gif"), "Picture".into()),
+    ]);
+    let shows = d.shows();
+    assert!(shows.contains("With notes.txt, new.webp\""), "{shows}");
+    for text in ["Here it is:", " and more.", "```md\\n![code](c.png)\\n```", "`![so](d.png)` ![vector](e.svg)"] {
+        assert!(shows.contains(text), "{text} isn't in {shows}");
+    }
+
+    // A site only hears of it if the person wants that.
+    d.press("Show the picture from pictures.test", json!({}));
+    assert!(sources(&d).contains(&("https://pictures.test/f.png?say=secret".into(), "web".into())));
+
+    d.press("The page", json!({}));
+    assert_eq!(sources(&d), [(own("?path=%2Fhome%2Fsam%2Fshop%2Fmy%20shot.png"), "The page".into())]);
+    d.press("Back", json!({}));
+    assert_eq!(sources(&d).len(), 6);
+    // Another thread doesn't begin with it.
+    d.w.t3.add("b2f00000-0000-4000-8000-000000000001", "Another");
+    d.pass(500);
+    d.press("The page", json!({}));
+    d.press("Another", json!({}));
+    assert!(sources(&d).is_empty() && d.shows().contains("Say something") | d.shows().contains("What should it do"), "{}", d.shows());
+    // What is in a picture, and where T3 Code has it, never came here.
+    assert!(!fos_json::to_string(d.state()).contains("api/assets"));
 }
 
 /// The program next to the machine starts again while a file is on its way: nobody waits for it forever.

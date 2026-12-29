@@ -1,11 +1,11 @@
 //! The pictures that were read, and which ones to ask for.
-use crate::{shrink::sized, Picture};
+use crate::{kept, shrink::sized, Picture, MOST_KEPT};
 use alloc::{collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
 
 /// How many are asked for at the same time.
 pub const AT_ONCE: usize = 3;
 /// Enough for what is around a few large screens. What was seen last stays.
-const ROOM: usize = 64 << 20;
+const ROOM: usize = 48 << 20;
 /// How long to wait after one didn't come, in milliseconds, and how often to try.
 const WAIT: u64 = 2000;
 const TRIES: u32 = 4;
@@ -80,13 +80,13 @@ impl Album {
         self.now = self.now.saturating_add(ms);
     }
 
-    /// What there is to draw, this large. It's blurred if there is only a smaller one, until the sharper one is here.
+    /// What there is to draw, this large, or smaller if it would be larger than a screen. It's blurred if there is only a smaller one, until the sharper one is here.
     pub fn look(&mut self, from: &str, size: (i32, i32)) -> Option<&Picture> {
         self.uses += 1;
         let kept = self.kept.get_mut(from)?;
         (kept.used, kept.seen) = (self.uses, self.now);
         let is = |p: &Picture| (p.w, p.h) == size;
-        if is(&kept.picture) {
+        if is(&kept.picture) || size.0 as i64 * size.1 as i64 > MOST_KEPT {
             return Some(&kept.picture);
         }
         if !kept.drawn.as_ref().is_some_and(is) {
@@ -99,7 +99,10 @@ impl Album {
 
     /// It's in sight or close to that, and this large. Asks for it, unless it's there or was asked for.
     pub fn want(&mut self, from: &str, room: (i32, i32)) {
-        let sharp = |p: &Picture| p.w + 1 >= room.0 && p.h + 1 >= room.1 || (p.w, p.h) == p.size;
+        let sharp = |p: &Picture| {
+            let (w, h) = kept(p.size, room);
+            p.w + 1 >= w && p.h + 1 >= h
+        };
         let same = |(name, _): &(String, (i32, i32))| name == from;
         let there = match self.kept.get_mut(from) {
             Some(k) => {
@@ -244,7 +247,7 @@ mod tests {
         // Too much at once, so the last one has no place.
         let mut b = Album::default();
         let kept = (0..20).filter(|i| b.keep(format!("{i}"), large(1024))).count();
-        assert_eq!((kept, b.kept.len(), b.weight), (16, 16, ROOM));
+        assert_eq!((kept, b.kept.len(), b.weight), (12, 12, ROOM));
         // One that is wanted larger is asked for again, and seen meanwhile.
         b.want("3", (2000, 2000));
         assert_eq!(b.next().as_deref(), Some("3"));

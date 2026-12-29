@@ -1,9 +1,9 @@
-//! The most memory and work that maps can take, whatever a view or a tile says. It has a program of
+//! The most memory and work that maps and pictures can take, whatever a view, a tile or a file says. It has a program of
 //! its own, because all of it runs on the kernel's own heap, as in a machine.
 use fos_harness::{Live, State};
 use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
 use fos_json::{json, Value};
-use fos_sim::tiles::{drawn, field, hog, page, tile};
+use fos_sim::{photo::png, tiles::{drawn, field, hog, page, tile}};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
@@ -392,4 +392,63 @@ fn shapes_only_take_so_much_work() {
     // One that is only long keeps all its corners.
     let route: Vec<_> = (0..3000).map(|i| [i as f64 * 0.002 - 3.0, (i % 7) as f64 * 0.01]).collect();
     assert_eq!(work(&json!([{"path": route, "width": 6}]), 2000).2, 2 * (3000 + 2999));
+}
+
+/// Files that say they are as large as may be, on a page that is full of them, on the sharpest screen.
+#[test]
+fn pictures_only_take_so_much_memory() {
+    let _alone = alone();
+    MACHINE.most.store(0, Relaxed);
+    let state = State::default();
+    let rows = |w: usize, h: usize| vec![0u8; (w.div_ceil(8) + 1) * h];
+    let whole = |name: &str, w: u16, h: u16| {
+        let mut file = std::fs::read(format!("{}/../picture/tests/files/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let at = file.windows(2).position(|w| w[0] == 0xff && [0xc0, 0xc2].contains(&w[1])).unwrap();
+        file[at + 5..at + 9].copy_from_slice(&[h.to_be_bytes(), w.to_be_bytes()].concat());
+        file
+    };
+    let files = [
+        png(7000, 7000, (1, 0, false), &rows(7000, 7000)),
+        // It has to be taken apart as a whole.
+        png(3500, 3500, (1, 0, true), &vec![0; 2 << 20]),
+        png(1600, 30_000, (1, 0, false), &rows(1600, 30_000)),
+        whole("photo-steps.jpg", 3500, 3500),
+        whole("photo.jpg", 7000, 7000),
+    ];
+    let pictures = |more: Value| -> Vec<Value> {
+        (0..20).map(|n| {
+            let mut p = json!({"type": "picture", "src": format!("https://a.test/{n}"), "label": "x"});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        }).collect()
+    };
+    let views = [
+        json!({"type": "box", "gap": 0, "children": pictures(json!({}))}),
+        json!({"type": "box", "flow": "wrap", "gap": 0, "children": pictures(json!({"width": 300, "height": 300}))}),
+        json!({"type": "box", "scroll": 4000, "children": pictures(json!({"width": 4000, "height": 4000}))}),
+    ];
+    for (i, view) in views.iter().enumerate() {
+        // Many at once take only time.
+        let files = if i == 1 { &files[4..] } else { &files[..] };
+        let node: Node = fos_json::from_value(view.clone()).unwrap();
+        node.validate(&mut |_| Ok(())).unwrap();
+        for (j, file) in files.iter().enumerate() {
+            let mut fonts = Fonts::new();
+            let mut px = vec![0u32; 2 * 1900 * 2 * 1000];
+            let mut asked = 0;
+            for step in 0..8 {
+                let scene = layout_scrolled(&node, (1900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+                scene.draw(&mut Canvas::sharp(&mut px, 1900, 1000, 3800, 2), &mut fonts, Rect::new(0, 0, 1900, 1000), step / 4 * 1500);
+                while let Some(from) = fonts.pictures().next() {
+                    fonts.pictures().put(&from, Some(file));
+                    asked += 1;
+                }
+                fonts.pictures().pass(1000);
+            }
+            println!("view {i}, file {j}: {asked} asked, {} MB so far", MACHINE.most.load(Relaxed) >> 20);
+            assert!(asked > 0 && asked < 400, "{asked} asked");
+        }
+    }
+    let most = MACHINE.most.load(Relaxed) >> 20;
+    assert!(most < 230, "{most} MB");
 }

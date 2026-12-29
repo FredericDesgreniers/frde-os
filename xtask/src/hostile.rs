@@ -1,4 +1,4 @@
-//! How long a hostile map takes. It's here because tests in `sim` can't look at a clock.
+//! How long a hostile map or picture takes. It's here because tests in `sim` can't look at a clock.
 use fos_json::json;
 use fos_sim::tiles::{drawn, hogs, page};
 use fos_ui::Fonts;
@@ -26,6 +26,27 @@ fn a_picture_only_takes_so_long() {
                 println!("{took} ms for tile {i}");
                 // It takes about 500, and 3000 when only drawing counts as work.
                 assert!(took < 1800, "{took} ms for tile {i}");
+            });
+        }
+    });
+}
+
+/// Nor is anything in the file of a picture, which can be tiny and say that it's enormous.
+#[test]
+fn a_file_only_takes_so_long() {
+    use fos_picture::Picture;
+    use fos_sim::photo::{packed, zeros};
+    let file = |w: i32, h: i32, woven: bool| packed(w, h, (16, 6, woven), &zeros((8 * w as usize + 1) * h as usize + 258 * 9));
+    std::thread::scope(|s| {
+        for (i, file) in [file(7000, 7000, false), file(3500, 3500, true), file(30_000, 1600, false)].into_iter().enumerate() {
+            s.spawn(move || {
+                for room in [(3800, 2000), (60, 60)] {
+                    let before = used();
+                    let read = Picture::read(&file, room);
+                    let took = used() - before;
+                    println!("{took} ms for file {i} of {} bytes in {room:?}", file.len());
+                    assert!(read.is_ok() && took < 1800, "{took} ms for file {i}");
+                }
             });
         }
     });

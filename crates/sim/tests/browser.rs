@@ -1703,6 +1703,19 @@ fn a_map_gets_its_streets_through_the_page() {
     assert_eq!(p.m().state().events, events);
 }
 
+/// The website doesn't get what any visitor names, or it would be a way to ask others for things.
+#[test]
+fn the_demo_asks_nobody_for_pictures() {
+    let mut p = Page::new(1);
+    p.show(json!({"type": "column", "children": [{"type": "picture", "src": "https://pictures.test/a.png", "label": "A cat"}, {"type": "picture", "src": "t3://threads/x/pictures/y"}]}));
+    for _ in 0..400 {
+        p.step().unwrap();
+        p.up += 100;
+    }
+    assert!(p.waiting.is_empty(), "{:?}", p.waiting);
+    assert!(p.shows("A cat"));
+}
+
 /// Two fingers and a wheel with Ctrl held come closer, and the page knows where the maps are.
 #[test]
 fn two_fingers_zoom_a_map() {
