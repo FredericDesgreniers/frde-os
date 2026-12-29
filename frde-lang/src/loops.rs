@@ -815,10 +815,13 @@ pub fn ranges(f: &mut Func) -> bool {
             let same = |a: &To| a.b == other.b && a.args == other.args;
             let (to, so) = if same(q) { (p, true) } else if same(p) { (q, false) } else { continue };
             let (Some((v, r)), Some((w, s))) = (test(f, c), test(f, *d)) else { continue };
+            if v != w {
+                continue;
+            }
             let all = 1u128 << (f.t(v).size() * 8);
             let not = |r: (u128, u128)| ((r.0 + r.1) % all, all - r.1);
             let (r, s) = (if yes { r } else { not(r) }, if so { s } else { not(s) });
-            let Some(r) = both(r, s, all).filter(|r| v == w && r.1 > 0 && r.1 < all) else { continue };
+            let Some(r) = both(r, s, all).filter(|r| r.1 > 0 && r.1 < all) else { continue };
             let to = to.clone();
             let mut new = vec![];
             let c = make(f, v, r, &mut new);

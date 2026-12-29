@@ -65,11 +65,15 @@ pub struct Infer {
     /// What a closure has to be able to do.
     pub needs: Vec<(u32, Fns, Span)>,
     pub depth: u32,
+    /// What `auto` found for the question that is being answered.
+    autos: Map<(u32, Ty), Has>,
     /// Look behind `impl Trait`, which only code that is made for a machine may do.
     pub reveal: bool,
 }
 
 const DEEPEST: u32 = 64;
+/// So many types in one that isn't known to end, because each has another one in it.
+const MOST_IN_ONE: usize = 20_000;
 
 impl Infer {
     pub fn new(env: Vec<Pred>) -> Infer {
@@ -538,8 +542,34 @@ impl Infer {
         }
         out
     }
-    /// `Send` and `Sync`, which a type has if everything in it does.
+    /// `Send` and `Sync`, which a type has if everything in it does. Types that have each other in them are looked at once:
+    /// one that we're still busy with doesn't keep the others from having it.
     fn auto(&mut self, t: u32, me: Ty, sync: bool) -> Has {
+        let me = self.full(me);
+        if let Some(h) = self.autos.get(&(t, me)) {
+            return *h;
+        }
+        let first = self.autos.is_empty();
+        if self.autos.len() > MOST_IN_ONE {
+            return Has::No;
+        }
+        self.autos.insert((t, me), Has::Yes(From::Known));
+        // How deep they are in each other says nothing about whether this ends.
+        let depth = std::mem::take(&mut self.depth);
+        // How something inside has it isn't how this does.
+        let h = match self.auto_inner(t, me, sync) { Has::Yes(_) => Has::Yes(From::Known), h => h };
+        self.depth = depth;
+        if !matches!(h, Has::Yes(_)) {
+            // Others may have it only because we thought that this one does.
+            self.autos.retain(|_, h| *h == Has::No);
+            self.autos.insert((t, me), h);
+        }
+        if first {
+            self.autos.clear();
+        }
+        h
+    }
+    fn auto_inner(&mut self, t: u32, me: Ty, sync: bool) -> Has {
         match *me {
             Kind::Ptr(..) => Has::No,
             Kind::Ref(m, inner) => {
@@ -549,9 +579,6 @@ impl Infer {
             Kind::Tuple(l) => self.all_have(t, l),
             Kind::Array(e, _) | Kind::Slice(e) => self.has(t, list(&[e])),
             Kind::Adt(a, args) => {
-                if self.depth > 24 {
-                    return Has::Yes(From::Known);
-                }
                 if adt(a).lang.is_some_and(|l| l.str() == "phantom") {
                     return self.all_have(t, args);
                 }

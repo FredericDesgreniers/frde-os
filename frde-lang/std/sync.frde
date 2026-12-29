@@ -49,7 +49,7 @@ pub mod atomic {
     pub fn fence(_: Ordering) { unsafe { i::atomic_fence() } }
     pub fn compiler_fence(_: Ordering) { unsafe { i::compiler_fence() } }
 }
-use atomic::{AtomicBool, AtomicUsize, Ordering::{SeqCst, Relaxed}};
+use atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{SeqCst, Relaxed}};
 use crate::{alloc::{self, Layout}, ptr::{self, NonNull}, mem, cmp::Ordering, hash::{Hash, Hasher}, marker::PhantomData, borrow::Cow};
 struct Shared { strong: AtomicUsize, weak: AtomicUsize }
 impl Shared {
@@ -67,8 +67,28 @@ crate::rc::counted!("arc" Arc Weak SharedInner Shared);
 unsafe impl<T: Send + Sync + ?Sized> Send for Arc<T> {}
 unsafe impl<T: Send + Sync + ?Sized> Sync for Arc<T> {}
 
-/// Lets one at a time in. Whoever has to wait spins.
-pub struct Mutex<T: ?Sized> { taken: AtomicBool, v: UnsafeCell<T> }
+/// Sleep for as long as this is `v`, or until someone wakes those who do. It can also end for no reason.
+fn sleep_while(at: &AtomicU32, v: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 128, v as u64, 0, 0, 0); } }
+fn wake(at: &AtomicU32, most: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 129, most as u64, 0, 0, 0); } }
+const ALL: u32 = 1 << 30;
+/// 0 when it's free, 1 when someone has it, and 2 when others may be asleep until it's free.
+pub(crate) struct Gate(AtomicU32);
+impl Gate {
+    pub(crate) const fn new() -> Gate { Gate(AtomicU32::new(0)) }
+    #[inline] pub(crate) fn enter(&self) { if !self.try_enter() { self.wait() } }
+    #[inline] pub(crate) fn try_enter(&self) -> bool { self.0.compare_exchange(0, 1, SeqCst, Relaxed).is_ok() }
+    /// Mostly it's free in a moment. But Linux can put whoever has it aside, and then looking again and again would only take its time.
+    #[cold]
+    #[inline(never)]
+    fn wait(&self) {
+        for _ in 0..100 { crate::hint::spin_loop(); if self.0.load(Relaxed) == 0 && self.try_enter() { return } }
+        while self.0.swap(2, SeqCst) != 0 { sleep_while(&self.0, 2) }
+    }
+    #[inline] pub(crate) fn leave(&self) { if self.0.swap(0, SeqCst) == 2 { wake(&self.0, 1) } }
+}
+
+/// Lets one at a time in.
+pub struct Mutex<T: ?Sized> { gate: Gate, v: UnsafeCell<T> }
 unsafe impl<T: Send + ?Sized> Sync for Mutex<T> {}
 unsafe impl<T: Send + ?Sized> Send for Mutex<T> {}
 pub struct MutexGuard<T: ?Sized> { m: &Mutex<T>, of: PhantomData<*const u8> }
@@ -78,14 +98,54 @@ impl<G> PoisonError<G> { pub fn into_inner(self) -> G { self.of } }
 impl<G> fmt::Debug for PoisonError<G> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("PoisonError") } }
 #[derive(Debug)]
 pub enum TryLockError { WouldBlock }
-impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { taken: AtomicBool::new(false), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
+impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { gate: Gate::new(), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> Mutex<T> {
-    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { while self.taken.swap(true, SeqCst) { while self.taken.load(Relaxed) { crate::hint::spin_loop() } } Ok(MutexGuard { m: self, of: PhantomData }) }
-    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { if self.taken.swap(true, SeqCst) { Err(TryLockError::WouldBlock) } else { Ok(MutexGuard { m: self, of: PhantomData }) } }
+    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { self.gate.enter(); Ok(MutexGuard { m: self, of: PhantomData }) }
+    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { if self.gate.try_enter() { Ok(MutexGuard { m: self, of: PhantomData }) } else { Err(TryLockError::WouldBlock) } }
 }
-impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.taken.store(false, SeqCst) } }
+impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.gate.leave() } }
 impl<T: ?Sized> Deref for MutexGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.m.v.get() } } }
 impl<T: ?Sized> DerefMut for MutexGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.m.v.get() } } }
+/// Sleeps until someone says that there is something to see.
+pub struct Condvar(AtomicU32);
+impl Condvar {
+    pub const fn new() -> Self { Condvar(AtomicU32::new(0)) }
+    pub fn wait<'a, T>(&self, g: MutexGuard<'a, T>) -> Result<MutexGuard<'a, T>, PoisonError<MutexGuard<'a, T>>> { let (m, v) = (g.m, self.0.load(SeqCst)); drop(g); sleep_while(&self.0, v); m.lock() }
+    pub fn notify_one(&self) { self.0.fetch_add(1, SeqCst); wake(&self.0, 1) }
+    pub fn notify_all(&self) { self.0.fetch_add(1, SeqCst); wake(&self.0, ALL) }
+}
+impl Default for Condvar { fn default() -> Self { Condvar::new() } }
+
+/// Lets many in who only look, or one who changes it. `state` is how many look, or `ALL`, and `asleep` how many wait.
+pub struct RwLock<T: ?Sized> { state: AtomicU32, asleep: AtomicU32, v: UnsafeCell<T> }
+unsafe impl<T: Send + Sync + ?Sized> Sync for RwLock<T> {}
+unsafe impl<T: Send + ?Sized> Send for RwLock<T> {}
+pub struct RwLockReadGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
+pub struct RwLockWriteGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
+impl<T> RwLock<T> { pub const fn new(v: T) -> Self { RwLock { state: AtomicU32::new(0), asleep: AtomicU32::new(0), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
+impl<T: ?Sized> RwLock<T> {
+    #[inline] fn try_look(&self) -> bool { let n = self.state.load(Relaxed); n < ALL - 1 && self.state.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok() }
+    #[inline] fn try_change(&self) -> bool { self.state.compare_exchange(0, ALL, SeqCst, Relaxed).is_ok() }
+    #[cold]
+    #[inline(never)]
+    fn wait(&self, get: fn(&Self) -> bool) {
+        for _ in 0..100 { crate::hint::spin_loop(); if get(self) { return } }
+        // Whoever leaves looks at this after it has changed `state`, and we look at `state` after this. So one of us sees the other.
+        self.asleep.fetch_add(1, SeqCst);
+        loop { let was = self.state.load(SeqCst); if get(self) { break } if was != 0 { sleep_while(&self.state, was) } }
+        self.asleep.fetch_sub(1, SeqCst);
+    }
+    #[inline] fn left(&self) { if self.asleep.load(SeqCst) != 0 { wake(&self.state, ALL) } }
+    #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { if !self.try_look() { self.wait(Self::try_look) } Ok(RwLockReadGuard { l: self, of: PhantomData }) }
+    #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { if !self.try_change() { self.wait(Self::try_change) } Ok(RwLockWriteGuard { l: self, of: PhantomData }) }
+}
+impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
+impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { self.l.state.fetch_sub(1, SeqCst); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { self.l.state.store(0, SeqCst); self.l.left() } }
+impl<T: ?Sized> Deref for RwLockReadGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
+impl<T: ?Sized> Deref for RwLockWriteGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
+impl<T: ?Sized> DerefMut for RwLockWriteGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.l.v.get() } } }
+
 /// Is filled once, by whoever comes first.
 pub struct OnceLock<T> { state: Mutex<()>, full: AtomicBool, v: UnsafeCell<Option<T>> }
 unsafe impl<T: Send + Sync> Sync for OnceLock<T> {}
@@ -96,6 +156,7 @@ impl<T> OnceLock<T> {
     pub fn set(&self, v: T) -> Result<(), T> { let _one = self.state.lock(); if self.get().is_some() { return Err(v) } unsafe { *self.v.get() = Some(v); } self.full.store(true, SeqCst); Ok(()) }
     pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T { if let Some(v) = self.get() { return v } { let _one = self.state.lock(); if self.get().is_none() { let v = f(); unsafe { *self.v.get() = Some(v); } self.full.store(true, SeqCst); } } self.get().unwrap() }
 }
+impl<T> Default for OnceLock<T> { fn default() -> Self { OnceLock::new() } }
 
 impl<T: fmt::Display + ?Sized> fmt::Display for MutexGuard<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }
 impl<T: fmt::Debug + ?Sized> fmt::Debug for MutexGuard<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) } }

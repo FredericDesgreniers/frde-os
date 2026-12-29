@@ -173,12 +173,14 @@ impl Builder {
     pub fn stack_size(self, n: usize) -> Builder { Builder { size: Some(n) } }
     pub fn name(self, _: String) -> Builder { self }
     pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> crate::result::Result<JoinHandle<T>, AccessError> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }; Ok(JoinHandle { r, s }) }
+    pub fn spawn_scoped<T: Send>(self, s: &Scope, f: impl FnOnce() -> T + Send) -> crate::result::Result<ScopedJoinHandle<T>, AccessError> { Ok(s.with_stack(f, self.size.unwrap_or(8 << 20))) }
 }
 /// Within it, threads can use what is outside of it, because it only ends after them.
 pub struct Scope { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>> }
 pub struct ScopedJoinHandle<T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>> }
 impl<T> ScopedJoinHandle<T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }
-impl Scope { pub fn spawn<T: Send>(&self, f: impl FnOnce() -> T + Send) -> ScopedJoinHandle<T> { unsafe { let (r, s) = launch(f, 8 << 20); let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); ScopedJoinHandle { r, s } } } }
+impl Scope { pub fn spawn<T: Send>(&self, f: impl FnOnce() -> T + Send) -> ScopedJoinHandle<T> { self.with_stack(f, 8 << 20) }
+    fn with_stack<T: Send>(&self, f: impl FnOnce() -> T + Send, size: usize) -> ScopedJoinHandle<T> { unsafe { let (r, s) = launch(f, size); let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); ScopedJoinHandle { r, s } } } }
 pub fn scope<R>(f: impl FnOnce(&Scope) -> R) -> R {
     let s = Scope { all: UnsafeCell::new(Vec::new()) };
     let r = f(&s);

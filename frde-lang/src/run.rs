@@ -182,6 +182,11 @@ impl Machine {
             }
             let p = self.stack.next_multiple_of((*a).max(16) as usize);
             self.stack = p + *n as usize + 16;
+            // What was here before isn't part of anything.
+            if self.stack < self.end {
+                // SAFETY: it's inside of the stack.
+                unsafe { std::ptr::write_bytes(p as *mut u8, 0, *n as usize) };
+            }
             p
         }).collect();
         if self.stack + (1 << 16) > self.end {
@@ -358,36 +363,39 @@ fn has_links(t: Ty) -> bool {
         _ => true,
     }
 }
+/// These bytes of an object as they are.
+fn copy(at: usize, from: usize, n: usize, b: &mut Blob) {
+    // SAFETY: it is one of the objects.
+    b.bytes[from..from + n].copy_from_slice(unsafe { std::slice::from_raw_parts((at + from) as *const u8, n) });
+}
 impl Writer<'_> {
     /// All of something, of so many of a type, or of bytes that nobody knows the type of.
     fn object(&mut self, at: usize, n: usize, align: u32, of: Option<(Ty, usize)>) -> Blob {
-        // SAFETY: it is one of the objects.
-        let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
-        let mut b = Blob { bytes, links: vec![], align };
+        let mut b = Blob { bytes: vec![0; n], links: vec![], align };
         match of {
-            Some((t, count)) => {
-                let size = layout(t).size as usize;
-                if has_links(t) {
-                    for i in 0..count {
-                        self.walk(t, at, i * size, &mut b);
-                    }
+            Some((t, count)) if has_links(t) => {
+                for i in 0..count {
+                    self.walk(t, at, i * layout(t).size as usize, &mut b);
                 }
             }
+            Some(_) => copy(at, 0, n, &mut b),
             None => self.scan(at, 0, n, &mut b),
         }
         b
     }
     /// Any word that is an address here must be one that was made here.
     fn scan(&mut self, at: usize, from: usize, n: usize, b: &mut Blob) {
+        copy(at, from, n, b);
         let mut o = (at + from).next_multiple_of(8) - at;
         while o + 8 <= from + n {
             self.pointer(at, o, None, b);
             o += 8;
         }
     }
+    /// Only what is part of the value is written down. What is left of others in between is an address of this time.
     fn walk(&mut self, t: Ty, at: usize, off: usize, b: &mut Blob) {
         if !has_links(t) {
-            return;
+            return copy(at, off, layout(t).size as usize, b);
         }
         match *t {
             Kind::Ref(m, u) | Kind::Ptr(m, u) => {
@@ -404,12 +412,16 @@ impl Writer<'_> {
                 if m && matches!(*t, Kind::Ref(..)) && of.is_none_or(|(t, n)| layout(t).size as usize * n > 0) {
                     self.bad = Some("a constant can't lead to something that can change".into());
                 }
+                copy(at, off, layout(t).size as usize, b);
                 self.pointer(at, off, of, b);
                 if how == Tail::Table {
                     self.pointer(at, off + 8, None, b);
                 }
             }
-            Kind::Fn(..) => self.pointer(at, off, None, b),
+            Kind::Fn(..) => {
+                copy(at, off, 8, b);
+                self.pointer(at, off, None, b);
+            }
             Kind::Array(e, n) => {
                 let Kind::Const(n) = *n else { return };
                 let size = layout(e).size as usize;
@@ -421,7 +433,10 @@ impl Writer<'_> {
             _ => {
                 let l = layout(t);
                 if l.at.is_empty() {
-                    return;
+                    return copy(at, off, l.size as usize, b);
+                }
+                if let Tag::Number { at: o, t } | Tag::Gap { at: o, t, .. } = l.tag {
+                    copy(at, off + o as usize, t.size() as usize, b);
                 }
                 // SAFETY: as above.
                 let v = unsafe {

@@ -1,5 +1,5 @@
 //! What the compiler calls, and what holds a program up on Linux if it doesn't bring its own.
-use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::atomic::{AtomicU32, Ordering}};
+use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::Gate};
 extern "frde" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
 pub fn panic_at(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
@@ -54,10 +54,10 @@ impl Pool {
         self.lists[c] = (*last).next;
         self.counts[c] = self.counts[c].wrapping_sub(had);
         (*last).next = 0 as *mut Free;
-        lock();
+        LOCK.enter();
         (*first).batch = LISTS[c];
         LISTS[c] = first;
-        unlock();
+        LOCK.leave();
     }
     pub(crate) unsafe fn end(&mut self) { for c in 0..SIZES { let n = self.counts[c]; self.give(c, n); } }
     /// One to use, and some more to keep.
@@ -65,11 +65,11 @@ impl Pool {
     unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < SIZES {
         let n = size(c);
         // Others wait while we have the lock, so everything that takes longer comes after it.
-        lock();
+        LOCK.enter();
         let first = LISTS[c];
         if !first.is_null() {
             LISTS[c] = (*first).batch;
-            unlock();
+            LOCK.leave();
             self.lists[c] = (*first).next;
             let mut p = self.lists[c];
             while !p.is_null() { self.counts[c] = self.counts[c].wrapping_add(1); p = (*p).next; }
@@ -81,13 +81,13 @@ impl Pool {
         let mut at = aligned(AT);
         if at.wrapping_add(n) > END {
             let m = map_as(1 << 22, DIRTY);
-            if m.is_null() { unlock(); return m }
+            if m.is_null() { LOCK.leave(); return m }
             at = aligned(m as usize);
             END = (m as usize).wrapping_add(1 << 22);
         }
         let many = (65536 / n).clamp(1, 32).min(END.wrapping_sub(at) / n);
         AT = at.wrapping_add(n.wrapping_mul(many));
-        unlock();
+        LOCK.leave();
         // In the order in which they are in memory, because what is made together is mostly read together.
         for k in (1..many).rev() {
             let p = at.wrapping_add(n.wrapping_mul(k)) as *mut Free;
@@ -102,22 +102,7 @@ impl Pool {
 static mut LISTS: [*mut Free; SIZES] = [0 as *mut Free; SIZES];
 static mut AT: usize = 0;
 static mut END: usize = 0;
-/// 0 when it's free, 1 when someone has it, and 2 when others may be asleep until it's free.
-static LOCK: AtomicU32 = AtomicU32::new(0);
-#[inline]
-fn lock() { if LOCK.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() { wait_for_lock() } }
-/// Mostly it's free in a moment. But Linux can put whoever has it aside, and then looking again and again would only take its time.
-#[cold]
-#[inline(never)]
-fn wait_for_lock() {
-    for _ in 0..100 {
-        crate::arch::pause();
-        if LOCK.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() { return }
-    }
-    while LOCK.swap(2, Ordering::Acquire) != 0 { unsafe { x86_syscall(202, &LOCK as *const _ as usize as u64, 128, 2, 0, 0, 0); } }
-}
-#[inline]
-fn unlock() { if LOCK.swap(0, Ordering::Release) == 2 { unsafe { x86_syscall(202, &LOCK as *const _ as usize as u64, 129, 1, 0, 0, 0); } } }
+static LOCK: Gate = Gate::new();
 /// Which of the sizes is enough for this, or more than there are.
 #[inline]
 fn class(l: Layout) -> usize {
@@ -147,10 +132,10 @@ fn which(n: usize) -> (usize, usize) { let n = large(n); if n > MOST_KEPT / 4 { 
 unsafe fn kept(n: usize) -> *mut u8 {
     let (k, n) = which(n);
     if k >= 80 { return 0 as *mut u8 }
-    lock();
+    LOCK.enter();
     let p = KEPT[k];
     if !p.is_null() { KEPT[k] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); }
-    unlock();
+    LOCK.leave();
     p as *mut u8
 }
 #[cold]
@@ -159,7 +144,7 @@ unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { ma
 unsafe fn give_large(p: *mut u8, n: usize) {
     let (k, n) = which(n);
     if k < 80 {
-        lock();
+        LOCK.enter();
         // What was used last is what is needed next, so when there is no room, others make place. They take turns.
         while HOLDS.wrapping_add(n) > MOST_KEPT {
             NEXT = if NEXT >= 79 { 0 } else { NEXT + 1 };
@@ -169,7 +154,7 @@ unsafe fn give_large(p: *mut u8, n: usize) {
         (*(p as *mut Free)).next = KEPT[k];
         KEPT[k] = p as *mut Free;
         HOLDS = HOLDS.wrapping_add(n);
-        unlock();
+        LOCK.leave();
         return
     }
     x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0);
@@ -217,7 +202,7 @@ unsafe impl GlobalAlloc for System {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= SIZES { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
-fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
+fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::panic::say(i); exit(101) }
 pub fn exit(code: i32) -> ! { unsafe { x86_syscall(231, code as u64, 0, 0, 0, 0, 0); crate::intrinsics::abort() } }
 
 // ---- What takes more than a few steps of the processor ----
@@ -426,6 +411,8 @@ pub fn old<T: Copy, F: FnOnce() -> T>(f: F) -> T { f() }
 
 // ---- What C programs find in their library ----
 
+#[no_mangle]
+unsafe extern "C" fn mmap(at: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8 { let r = x86_syscall(9, at as usize as u64, n as u64, prot as u64, flags as u64, fd as i64 as u64, off as u64); if r < 0 { !0usize as *mut u8 } else { r as usize as *mut u8 } }
 #[no_mangle]
 unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall(228, clock as i64 as u64, to as usize as u64, 0, 0, 0, 0) as i32 }
 

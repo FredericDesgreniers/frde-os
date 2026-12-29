@@ -139,7 +139,8 @@ fn run() {
         out = Some(made.clone());
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
-    parse::configure(&[], &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
+    parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     defs::read_all(&sources);
     clock.lap("read");
     // Checking can declare more, in blocks that macros make.

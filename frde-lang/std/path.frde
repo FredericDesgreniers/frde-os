@@ -76,6 +76,18 @@ impl Path {
     pub fn is_file(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_file()) }
     pub fn is_dir(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_dir()) }
 }
+/// One part of a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Component { RootDir, CurDir, ParentDir, Normal(&OsStr) }
+impl Component {
+    pub fn as_os_str(self) -> &OsStr { match self { Component::RootDir => os(b"/"), Component::CurDir => os(b"."), Component::ParentDir => os(b".."), Component::Normal(n) => n } }
+}
+impl AsRef<Path> for Component { fn as_ref(&self) -> &Path { path(&self.as_os_str().0) } }
+impl Path {
+    pub fn components(&self) -> impl DoubleEndedIterator<Item = Component> {
+        parts(&self.0).map(|p| match p { b"/" => Component::RootDir, b"." => Component::CurDir, b".." => Component::ParentDir, p => Component::Normal(os(p)) })
+    }
+}
 impl PathBuf {
     pub fn new() -> PathBuf { PathBuf(Vec::new()) }
     pub fn push<P: AsRef<Path>>(&mut self, p: P) {

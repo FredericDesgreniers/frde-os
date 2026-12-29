@@ -30,6 +30,7 @@ impl<T, S: Default> Default for HashSet<T, S> { fn default() -> Self { HashSet {
 impl<T: Eq + Hash, S: BuildHasher> PartialEq for HashSet<T, S> { fn eq(&self, o: &Self) -> bool { self.m == o.m } }
 impl<T: Eq + Hash, S: BuildHasher> Eq for HashSet<T, S> {}
 impl<T: fmt::Debug, S> fmt::Debug for HashSet<T, S> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_set().entries(self.iter()).finish() } }
+impl<T: Eq + Hash + Copy, S: BuildHasher> Extend<&T> for HashSet<T, S> { fn extend<I: IntoIterator<Item = &T>>(&mut self, i: I) { for v in i { self.insert(*v); } } }
 impl<T: Eq + Hash, S: BuildHasher> Extend<T> for HashSet<T, S> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { for v in i { self.insert(v); } } }
 impl<T: Eq + Hash, S: BuildHasher + Default> FromIterator<T> for HashSet<T, S> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { let mut s = HashSet { m: HashMap::with_hasher(S::default()) }; s.extend(i); s } }
 impl<T: Eq + Hash, const N: usize> From<[T; N]> for HashSet<T> { fn from(a: [T; N]) -> Self { a.into_iter().collect() } }

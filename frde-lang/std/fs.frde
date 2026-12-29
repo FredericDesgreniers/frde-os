@@ -69,6 +69,10 @@ pub fn metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
     with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
     Ok(Metadata::of(&b))
 }
+/// Who may do what with a file, as the system counts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permissions(u32);
+pub fn set_permissions<P: AsRef<Path>>(p: P, to: Permissions) -> Result<()> { with_path(90, p.as_ref(), to.0 as u64, 0).map(|_| ()) }
 pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { let to = [to.as_ref().as_os_str().as_bytes(), &[0]].concat(); with_path(82, from.as_ref(), to.as_ptr() as usize as u64, 0).map(|_| ()) }
 pub fn create_dir<P: AsRef<Path>>(p: P) -> Result<()> { with_path(83, p.as_ref(), 0o777, 0).map(|_| ()) }
 /// Also those that it's in.
@@ -111,6 +115,14 @@ impl Iterator for ReadDir {
 /// What only Linux and its family have, as `std::os::unix::fs`.
 pub mod unix {
     use super::*;
+    pub trait PermissionsExt {
+        fn mode(&self) -> u32;
+        fn from_mode(mode: u32) -> Self;
+    }
+    impl PermissionsExt for Permissions {
+        fn mode(&self) -> u32 { self.0 }
+        fn from_mode(mode: u32) -> Self { Permissions(mode) }
+    }
     /// Reads and writes at a place, wherever the file is now.
     pub trait FileExt {
         fn read_at(&self, to: &mut [u8], at: u64) -> Result<usize>;

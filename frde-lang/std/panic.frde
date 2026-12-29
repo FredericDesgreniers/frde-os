@@ -29,6 +29,10 @@ type Hook = Box<dyn Fn(&PanicInfo) + Send + Sync>;
 static HOOK: crate::sync::Mutex<Option<Hook>> = crate::sync::Mutex::new(None);
 /// Is told about the panic before the program ends.
 pub fn set_hook(f: Hook) { *HOOK.lock().unwrap() = Some(f); }
+/// What is told about it now, which is no longer.
+pub fn take_hook() -> Hook { HOOK.lock().unwrap().take().unwrap_or_else(|| Box::new(say)) }
+/// What a panic says if nobody else does.
+pub(crate) fn say(i: &PanicInfo) { crate::io::eprint_args(format_args!("{i}\n")) }
 /// Whether someone wanted to know. Only once, so that a panic in there ends the program too.
 pub(crate) fn hooked(i: &PanicInfo) -> bool {
     let f = HOOK.lock().unwrap().take();

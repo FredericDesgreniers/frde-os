@@ -907,7 +907,8 @@ impl<'a> Build<'a> {
         let calm = all.iter().rposition(|e| !simple(e)).unwrap_or(0);
         for (i, e) in all.iter().enumerate() {
             let v = self.value(e);
-            out.push(if i < calm { self.kept(v, e) } else { v });
+            // What was found by calling something may be borrowed from what the call is about to change.
+            out.push(if i < calm || !simple(e) { self.kept(v, e) } else { v });
         }
         out
     }
@@ -1006,7 +1007,7 @@ impl<'a> Build<'a> {
             }
             EK::Assign(a, b) => {
                 let v = self.value(b);
-                let v = if simple(a) { v } else { self.kept(v, b) };
+                let v = if simple(a) && simple(b) { v } else { self.kept(v, b) };
                 let p = self.place(a);
                 let t = self.ty(a.ty);
                 if may_drop(self.cx, &mut self.copies, t) {
@@ -1023,7 +1024,7 @@ impl<'a> Build<'a> {
                 let (t, u) = (self.ty(a.ty), self.ty(b.ty));
                 if is_plain(t) && is_plain(u) {
                     let v = self.value(b);
-                    let v = if simple(a) { v } else { self.kept(v, b) };
+                    let v = if simple(a) && simple(b) { v } else { self.kept(v, b) };
                     let p = self.place(a);
                     self.set(p, Rv::Bin(op, Val::Copy(p), v, t, u), at);
                 } else {

@@ -1,9 +1,6 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
 use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
-use std::sync::{
-    atomic::{AtomicBool, Ordering::*},
-    Mutex,
-};
+use std::sync::atomic::{AtomicBool, Ordering::*};
 
 /// What this is that something leads to.
 pub fn leads(g: Gid, f: &mut dyn FnMut(Gid)) {
@@ -33,11 +30,25 @@ pub fn leads(g: Gid, f: &mut dyn FnMut(Gid)) {
 pub fn static_value(s: u32) -> Option<&'static Blob> {
     run::value(Inst::Const(s, &[]), konst(s).name.span)
 }
+/// These and what they lead to, always in the same order, whoever found something first.
+fn in_order(roots: &[Gid], leads: impl std::ops::Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
+    let mut seen: Set<Gid> = Set::default();
+    let mut out: Vec<Gid> = roots.iter().copied().filter(|g| seen.insert(*g)).collect();
+    let mut i = 0;
+    while i < out.len() {
+        leads(out[i], &mut |h| {
+            if seen.insert(h) {
+                out.push(h)
+            }
+        });
+        i += 1;
+    }
+    out
+}
 /// Everything that these need, with themselves.
 pub fn needed(roots: &[Gid]) -> Vec<Gid> {
     const MOST: usize = 1 << 18;
     static SEEN: [AtomicBool; MOST] = [const { AtomicBool::new(false) }; MOST];
-    let all = Mutex::new(vec![]);
     let start = roots.iter().copied().filter(|g| !SEEN[*g as usize].swap(true, Relaxed)).collect();
     spread(start, |g, more| {
         leads(g, &mut |h| {
@@ -45,9 +56,8 @@ pub fn needed(roots: &[Gid]) -> Vec<Gid> {
                 more.push(h)
             }
         });
-        all.lock().unwrap().push(g);
     });
-    all.into_inner().unwrap()
+    in_order(roots, leads)
 }
 /// What a program starts with: `main`, or what is marked to be found by its name.
 pub fn roots() -> Vec<Gid> {
@@ -184,35 +194,22 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         }
     });
     // From the roots again: much is part of others now. This is also the order in the program.
-    let mut seen: Set<Gid> = roots.iter().copied().collect();
-    let mut out = roots.to_vec();
-    let mut i = 0;
-    while i < out.len() {
-        let g = out[i];
-        i += 1;
-        let mut add = |h: Gid| {
-            if seen.insert(h) {
-                out.push(h)
-            }
-        };
-        match get(g) {
-            Global::Code(_) => {
-                let f = optimised(g).unwrap();
-                for i in &f.all {
-                    if let Op::Global(g, _) = i.op {
-                        add(g)
-                    }
-                }
-                for c in &f.calls {
-                    if let Callee::Global(g) = c.to {
-                        add(g)
-                    }
+    in_order(roots, |g, add| match get(g) {
+        Global::Code(_) => {
+            let f = optimised(g).unwrap();
+            for i in &f.all {
+                if let Op::Global(g, _) = i.op {
+                    add(g)
                 }
             }
-            _ => leads(g, &mut add),
+            for c in &f.calls {
+                if let Callee::Global(g) = c.to {
+                    add(g)
+                }
+            }
         }
-    }
-    out
+        _ => leads(g, add),
+    })
 }
 
 /// Functions that have to be shown not to fail, also those that nobody calls yet.

@@ -1308,9 +1308,8 @@ impl Parser {
             let (attrs, there) = self.attrs()?;
             gone = (!there).then_some(self.blocks.len());
             // What was left out leaves the expression before it as the last one.
-            let before = if there { None } else { last };
-            if let (true, Some(e)) = (there, last.take()) {
-                stmts.push(Stmt::Expr(e, false));
+            if there {
+                stmts.extend(last.take().map(|e| Stmt::Expr(e, false)));
             }
             if self.eat(P::Semi) {
                 continue;
@@ -1332,6 +1331,9 @@ impl Parser {
                 if let Node::Stmt(s) = node(&self.tok()) {
                     self.at += 1;
                     match *s {
+                        _ if !there => {
+                            self.eat(P::Semi);
+                        }
                         Stmt::Expr(e, false) if !self.eat(P::Semi) => last = Some(e),
                         Stmt::Expr(e, false) => stmts.push(Stmt::Expr(e, true)),
                         s => stmts.push(s),
@@ -1372,7 +1374,9 @@ impl Parser {
                     stmts.push(Stmt::Expr(e, true));
                 }
             } else if self.is(P::RBrace) || self.done() || ends_itself(e) {
-                last = if there { Some(e) } else { before };
+                if there {
+                    last = Some(e);
+                }
             } else {
                 return self.fail("`;` or `}`");
             }

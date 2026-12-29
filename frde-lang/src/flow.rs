@@ -314,7 +314,7 @@ impl<'a> Net<'a> {
     }
     /// What must be so for a type like this to exist: what is behind a reference lasts longer.
     pub fn implied(&mut self, t: Ty, f: &mut dyn FnMut(&mut Self, Ty, Ty)) {
-        if !t.has(LIFE) {
+        if !t.has(LIFE | PARAM) {
             return;
         }
         match *t {

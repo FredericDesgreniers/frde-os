@@ -290,3 +290,38 @@ unsafe fn g() {}
 fn f() -> fn() { g }
 //# recursion_type
 fn f(n: i32) -> impl Fn() { let g = f(n - 1); move || g() }
+//# not_send_deep_inside
+use std::rc::Rc;
+struct A0(Rc<u32>);
+struct A1(A0);
+struct A2(A1);
+struct A3(A2);
+struct A4(A3);
+struct A5(A4);
+struct A6(A5);
+struct A7(A6);
+struct A8(A7);
+struct A9(A8);
+struct A10(A9);
+struct A11(A10);
+struct A12(A11);
+struct A13(A12);
+struct A14(A13);
+struct A15(A14);
+struct A16(A15);
+struct A17(A16);
+struct A18(A17);
+struct A19(A18);
+struct A20(A19);
+struct A21(A20);
+struct A22(A21);
+struct A23(A22);
+struct A24(A23);
+struct A25(A24);
+struct A26(A25);
+struct A27(A26);
+struct A28(A27);
+struct A29(A28);
+struct A30(A29);
+fn send<T: Send>(_: T) {}
+fn main() { send(A30(A29(A28(A27(A26(A25(A24(A23(A22(A21(A20(A19(A18(A17(A16(A15(A14(A13(A12(A11(A10(A9(A8(A7(A6(A5(A4(A3(A2(A1(A0(Rc::new(1))))))))))))))))))))))))))))))))); }

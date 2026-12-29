@@ -434,6 +434,8 @@ struct Collect {
     derives: Vec<(u32, ast::Item, Sym)>,
     /// Modules in files of their own, with the folder to look in.
     files: Vec<(u32, std::path::PathBuf, Name, Option<Sym>, bool)>,
+    /// Modules that aren't in files of their own.
+    inside: Set<u32>,
     /// Functions and constants with blocks that declare something.
     bodies: Vec<(u32, L<Body>)>,
 }
@@ -898,10 +900,15 @@ impl Collect {
                 let n = new_module(i.name.sym, Some(m), None, Some(it.root), it.rust, ast::has(i.attrs, sym("macro_use")));
                 self.put(m, false, i.name, Def::Mod(n), public);
                 match items {
-                    Some(items) => self.items(n, items, &dir.join(i.name.sym.str())),
+                    Some(items) => {
+                        self.inside.insert(n);
+                        self.items(n, items, &dir.join(i.name.sym.str()));
+                    }
                     None => {
                         let path = ast::attr(i.attrs, kw::path).and_then(|a| a.toks.first()).map(|t| t.sym);
-                        self.files.push((n, dir.to_path_buf(), i.name, path, it.rust));
+                        // A path starts at the folder of this file, and from a module inside it at the folder of that.
+                        let here = std::path::Path::new(i.name.span.place().0).parent().filter(|_| path.is_some() && !self.inside.contains(&m));
+                        self.files.push((n, here.unwrap_or(dir).to_path_buf(), i.name, path, it.rust));
                     }
                 }
             }
