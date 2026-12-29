@@ -30,7 +30,6 @@ pub fn carry_out<D: BlockDevice>(rt: &mut Runtime<D>, screen: u64, now: u64, wan
     let outcome = match wanted {
         Wanted::User(c) => rt.submit_on(screen, now, Actor::User, c)?,
         Wanted::View { name, action } => rt.submit_raw(screen, now, &name, &action)?,
-        Wanted::Passkey(new) => rt.passkey(screen, now, new)?,
     };
     Ok(match outcome {
         Outcome::Rejected(why) => Some(why),

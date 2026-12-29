@@ -9,6 +9,7 @@ pub mod looks;
 pub mod google;
 pub mod model;
 pub mod net;
+pub mod passkey;
 pub mod photo;
 pub mod t3;
 pub mod tiles;

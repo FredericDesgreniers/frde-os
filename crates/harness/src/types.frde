@@ -333,6 +333,9 @@ pub enum Command {
     /// Go on without this account, for all that waits until someone connects it.
     #[json(rename = "account.skip")]
     AccountSkip { account: String },
+    /// The person made this on their device. Only they can say so, on a screen: an agent could make one of its own.
+    #[json(rename = "passkey.add")]
+    PasskeyAdd { passkey: Passkey },
     /// Hand in the person's approval. Anyone may, since only the signature counts.
     #[json(rename = "permission.give")]
     PermissionGive { id: String, proof: Proof },
@@ -476,6 +479,7 @@ impl Command {
             Power { reboot: false } => "Shut the computer down".into(),
             Update => "Update the system".into(),
             AccountSkip { account } => format!("Go on without {account}"),
+            PasskeyAdd { .. } => "Add a passkey".into(),
             PermissionGive { .. } => "Approve a request".into(),
             PermissionEnd { .. } => "Refuse a request".into(),
             PasskeyRemove { .. } => "Ask to remove a passkey".into(),

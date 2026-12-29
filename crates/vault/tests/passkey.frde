@@ -1,0 +1,34 @@
+//! The way that the system takes to the cryptography: through the piece that rustc made of it.
+use fos_vault::{hash, is_key, signed};
+
+/// Made once with OpenSSL, for "yes".
+const KEY: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004d642b9ef465e613679c5d930cbc04a4457c480a6eab52a9b32fe1dd0d73151b8976d9ac9b38a17e71516f948c513b654dc838dec30561756b5c7aa05868534a9";
+const SIGNATURE: &str = "304502207b5973e7b1c501b116e24e7b04e08ca3fb99943338ba7d9cb0e7cbc072c78cd9022100891d3b1a95c5f4956fbb6502e6e6a13d27cd09aeada33f45695e9394cf0a4ee0";
+
+fn bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn a_changed_signature_is_refused() {
+    let (key, signature) = (bytes(KEY), bytes(SIGNATURE));
+    assert!(is_key(&key) && signed(&key, b"yes", &signature));
+    assert!(!signed(&key, b"no", &signature) && !signed(&key, b"", &signature));
+    for i in 0..signature.len() {
+        let mut bad = signature.clone();
+        bad[i] ^= 1;
+        assert!(!signed(&key, b"yes", &bad) && !signed(&key, b"yes", &signature[..i]), "at {i}");
+    }
+    for i in 0..key.len() {
+        let mut bad = key.clone();
+        bad[i] ^= 1;
+        assert!(!signed(&bad, b"yes", &signature) && !is_key(&key[..i]), "at {i}");
+    }
+    assert!(!is_key(&[]) && !is_key(&[0; 5000]) && !signed(&[], &[], &[]));
+}
+
+#[test]
+fn the_hash_is_sha_256() {
+    assert_eq!(hash(b"abc")[..], bytes("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")[..]);
+    assert_eq!(hash(b"")[..4], [0xe3, 0xb0, 0xc4, 0x42]);
+}

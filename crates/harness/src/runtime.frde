@@ -1426,6 +1426,8 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::PermissionEnd { id } => need(s.permits.waiting.iter().any(|p| p.id == *id), "nothing with that id waits for an answer"),
             Command::PasskeyRemove { id } => s.permits.removal(id).map(|_| ()),
+            // That depends on who says so, see `new_passkey`.
+            Command::PasskeyAdd { .. } => Ok(()),
         }
     }
 
@@ -1772,6 +1774,10 @@ impl<D: BlockDevice> Runtime<D> {
                 });
             }
             Command::PermissionEnd { id } => self.emit(by, Body::PermissionEnded { id }),
+            Command::PasskeyAdd { passkey } => match self.new_passkey(by, passkey) {
+                Ok(body) => self.emit(by, body),
+                Err(why) => return self.reject(by, &done, why),
+            },
             Command::PasskeyRemove { id } => {
                 let permits = &self.state.permits;
                 let asked = self.checks().and_then(|c| permits.question(by, permits.removal(&id)?, self.now, self.state.events + 1, &c));
@@ -2093,29 +2099,19 @@ impl<D: BlockDevice> Runtime<D> {
         self.checks.ok_or_else(|| "this system can't check approvals here".into())
     }
 
-    /// Someone at a screen made a passkey there. This is no command, or an agent could make one of its
-    /// own. The first one counts at once, and the person has to approve the others with one that does.
-    pub fn passkey(&mut self, screen: u64, now: u64, new: Passkey) -> Result<Outcome, Fatal> {
-        self.tick(now);
-        self.screen = self.state.place(screen);
-        let (by, permits) = (Actor::User, &self.state.permits);
-        let next = self.checks().and_then(|checks| {
-            permits.check_new(&new, &checks)?;
-            if permits.passkeys.is_empty() {
-                return Ok(Body::PasskeyAdded { passkey: new });
-            }
-            let permission = permits.question(&by, What::PasskeyAdd { passkey: new }, self.now, self.state.events + 1, &checks)?;
-            Ok(Body::PermissionAsked { permission })
-        });
-        let out = match next {
-            Ok(body) => {
-                self.emit(&by, body);
-                Outcome::Done("Added a passkey".into())
-            }
-            Err(why) => self.reject(&by, "Add a passkey", why),
-        };
-        self.commit()?;
-        Ok(out)
+    /// What comes of a new passkey. The first one counts at once, and the person has to approve the others with one that does.
+    fn new_passkey(&self, by: &Actor, passkey: Passkey) -> Result<Body, String> {
+        // A script can be someone else's, whoever starts it.
+        if !(*by == Actor::User && !self.scripting) {
+            return Err("only the person can add a passkey, on one of their screens".into());
+        }
+        let (checks, permits) = (self.checks()?, &self.state.permits);
+        permits.check_new(&passkey, &checks)?;
+        if permits.passkeys.is_empty() {
+            return Ok(Body::PasskeyAdded { passkey });
+        }
+        let permission = permits.question(by, What::PasskeyAdd { passkey }, self.now, self.state.events + 1, &checks)?;
+        Ok(Body::PermissionAsked { permission })
     }
 
     /// The computer that runs this one said which versions of the system there are, or that it doesn't know of any.

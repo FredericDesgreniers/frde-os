@@ -92,12 +92,13 @@ machine what it did when asked.
 | `link` | Carries the question to a screen, and the approval back |
 | the page around the screen | The sheet and the passkey. It's outside the picture that apps draw in |
 
-**Commands**, the same for everyone:
+**Commands**, the same for everyone but the last:
 
 - `permission.ask`: ask for a lasting one ahead of time. Not built yet.
 - `permission.give`: hand in an approval. Anyone may, since only the signature counts.
 - `permission.end`: refuse or cancel. An agent may too, since that only takes something away.
 - `passkey.remove`: ask to remove a passkey.
+- `passkey.add`: only from the person at a screen.
 
 **Events**: asked, given (with the whole approval, so it can be checked again later), used, ended, passkey added, passkey removed.
 They are in the log like everything else, so every screen changes at once and History shows who asked for what.
@@ -112,8 +113,8 @@ Rules that need a test and an entry in `rules.toml`:
 
 ## Passkeys
 
-- The first one is added on a screen that shows the machine, and arrives the way that keys and clicks do. There is no
-  command for it, or an agent could make a key of its own.
+- The first one is added on a screen that shows the machine, with `passkey.add`. That is the one command that isn't the same
+  for everyone: it only counts from the person, and never from a script, or an agent could make a key of its own.
 - Each further one, and removing one, needs an approval with one that is known.
 - Services outside get their first passkey from the person directly, and follow the same rule for the rest.
 - Someone who lost all of them starts over from the computer that runs the machine, not from inside.

@@ -279,10 +279,11 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         69 | 70 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
-        71 => match rng.below(3) {
+        71 => match rng.below(4) {
             0 => json!({"do": "permission.give", "id": "x", "proof": {"passkey": "x", "client": "", "auth": "", "signature": ""}}),
             1 => json!({"do": "permission.end", "id": "x"}),
-            _ => json!({"do": "passkey.remove", "id": "x"}),
+            2 => json!({"do": "passkey.add", "passkey": {"id": "id-agent", "key": "a2V5IGFnZW50", "site": "box", "name": "agent"}}),
+            _ => json!({"do": "passkey.remove", "id": *rng.pick(&["id-d0", "id-d1", "id-d2"])}),
         },
         63 | 72 => match rng.below(9) {
             8 => json!({"do": "system.update"}),
