@@ -74,6 +74,11 @@ pub struct Infer {
 const DEEPEST: u32 = 64;
 /// So many types in one that isn't known to end, because each has another one in it.
 const MOST_IN_ONE: usize = 20_000;
+/// Whether a type is made of at most so many.
+fn fits_in(t: Ty, most: &mut u32) -> bool {
+    *most = most.saturating_sub(1);
+    *most > 0 && t.parts().iter().all(|t| fits_in(*t, most))
+}
 
 impl Infer {
     pub fn new(env: Vec<Pred>) -> Infer {
@@ -550,7 +555,8 @@ impl Infer {
             return *h;
         }
         let first = self.autos.is_empty();
-        if self.autos.len() > MOST_IN_ONE {
+        // One that has a larger one of itself in it never ends.
+        if self.autos.len() > MOST_IN_ONE || !fits_in(me, &mut 10_000) {
             return Has::No;
         }
         self.autos.insert((t, me), Has::Yes(From::Known));

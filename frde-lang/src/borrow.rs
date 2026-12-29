@@ -150,11 +150,11 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
             let own = |n: &mut Net, t: Ty| n.filled(t, &mut |n| n.fresh_own());
             let params: Vec<Ty> = b.vars[2..=b.params].iter().map(|v| own(&mut net, v.ty)).collect();
             net.guess = false;
+            let ours: Vec<u32> = (first as u32..net.edges.len() as u32).collect();
             // What has to be so for its parameters to exist is for those to know who call it.
             for t in held.iter().chain(&params) {
                 net.implied(*t, &mut |n, t, l| n.know(t, l));
             }
-            let ours: Vec<u32> = (first as u32..net.edges.len() as u32).collect();
             let name = |t: &Ty| named(*t, &ours);
             let it = ClosureIn { types, lives, held: held.iter().map(name).collect(), params: params.iter().map(name).collect(), found: Default::default() };
             CLOSED.put(c, keep(it));
@@ -227,7 +227,7 @@ pub fn check_impl(i: u32) {
     let name = tr.name.sym;
     let mut cx = Infer::new(impl_preds(i).clone());
     // What the trait asks for itself, and of its types.
-    if args.iter().any(|t| t.has(LIFE)) || !impl_(i).types.is_empty() || !impl_(i).consts.is_empty() {
+    if args.iter().any(|t| t.has(LIFE | PARAM)) || !impl_(i).types.is_empty() || !impl_(i).consts.is_empty() {
         let mut net = Net::new(&mut cx, Some(&it.bounds), at);
         let args: Vec<Ty> = args.iter().map(|t| net.own_put(*t)).collect();
         for t in &args {
@@ -268,7 +268,7 @@ pub fn check_impl(i: u32) {
     for (x, f) in &impl_(i).fns {
         let Some((_, g)) = tr.fns.iter().find(|y| y.0 == *x) else { continue };
         let (mine, said) = (lives::sig(*f), lives::sig(*g));
-        if !mine.params.iter().chain([&mine.ret]).any(|t| t.has(LIFE)) && mine.bounds.outlives.is_empty() || said.ret.has(OPAQUE) {
+        if !mine.params.iter().chain([&mine.ret]).any(|t| t.has(LIFE | PARAM)) && mine.bounds.outlives.is_empty() || said.ret.has(OPAQUE) {
             continue;
         }
         let at = func(*f).name.span;
@@ -285,6 +285,7 @@ pub fn check_impl(i: u32) {
             outlives: it.bounds.outlives.iter().copied().chain(said.bounds.outlives.iter().map(|(a, b)| (put(*a), put(*b)))).collect(),
         };
         let mut net = Net::new(&mut cx, Some(&known), at);
+        net.settle();
         let inside = |net: &mut Net, t: Ty| {
             let t = net.own_put(t);
             net.norm(t)
@@ -368,7 +369,12 @@ fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32, holds
     let fine = |n: u32| n < outer || ours.contains(&n);
     let mut found = Found { ret: named(c.tys[0], &ours), all: ours.len(), edges: vec![], once: false };
     let mut bad = false;
-    for (a, b, at) in wrong {
+    // Those who call it know more of what a type of a trait is worked out from.
+    let wrong = wrong.into_iter().flat_map(|(a, b, at)| match c.net.from(a) {
+        Some(all) => all.iter().filter(|n| !c.net.is_known(**n, b)).map(|n| (*n, b, at)).collect(),
+        None => vec![(a, b, at)],
+    });
+    for (a, b, at) in wrong.collect::<Vec<_>>() {
         if fine(a) && fine(b) {
             found.edges.push((named(mk(Kind::Life(a)), &ours), named(mk(Kind::Life(b)), &ours)));
         } else if a == itself && a != 0 && fine(b) {
@@ -497,6 +503,7 @@ impl Check<'_, '_> {
                 };
                 all.extend((0..lives).map(|_| self.net.fresh()));
                 self.net.exist(&all);
+                self.net.need(lives::const_bounds(*c), &all);
                 for t in lives::relies_impl(it.owner) {
                     self.net.show(t.put(&all, n));
                 }
@@ -592,53 +599,68 @@ impl Check<'_, '_> {
             look(b, self.net.cx, Of::Closure(c, held), self.around);
         }
     }
-    /// What a closure is made into is mostly said where it goes: in the type of a field, of what is made in the end, or
-    /// of what is called. If all that could be meant agree, it's that.
-    fn said(&mut self, plain: Ty) -> Option<Ty> {
-        let mut open: Vec<Ty> = self.net.made.into_iter().chain(self.b.vars.iter().map(|v| v.ty)).collect();
-        for (s, _) in self.b.blocks.iter().flat_map(|b| &b.steps) {
-            if let Step::Call(_, Callee::Fn(f, _), _) = s {
-                open.extend(lives::sig(*f).params);
-            }
+    /// What is said of the type of a local where it goes: a field, or what is made in the end.
+    fn goes(&self, l: Loc, depth: u32) -> Option<Ty> {
+        if l == 0 {
+            return self.net.made;
         }
-        let mut seen = Set::default();
-        let mut found: Option<(Ty, Ty)> = None;
-        while let Some(t) = open.pop() {
-            let mut all = vec![];
-            t.walk(&mut |t| match *t {
-                Kind::Adt(a, _) if seen.insert(a) => open.extend(lives::field_types(a).iter().flatten()),
-                Kind::Fn(..) if t.has(LIFE) && t.erase() == plain => all.push(t),
-                _ => {}
-            });
-            for t in all {
-                // Which number stands for any lifetime says nothing.
-                let mut any = vec![];
-                let same = t.fold(&mut |t| match *t {
-                    Kind::Life(n) if n >= lives::ANY => {
-                        let i = any.iter().position(|a| *a == n).unwrap_or(any.len());
-                        if i == any.len() {
-                            any.push(n);
+        if depth > 20 {
+            return None;
+        }
+        let mine = |v: &Val| matches!(v, Val::Copy(p) | Val::Move(p) if p.local == l && p.path.is_empty());
+        self.b.blocks.iter().flat_map(|b| &b.steps).find_map(|(s, _)| match s {
+            Step::Set(p, r) if p.path.is_empty() => {
+                let to = || self.goes(p.local, depth + 1);
+                match r {
+                    Rv::Use(v) if mine(v) => to(),
+                    // It can be a list there.
+                    Rv::Unsize(v, ..) if mine(v) => to(),
+                    Rv::Ref(_, q) if q.local == l && q.path.is_empty() => match *to()? {
+                        Kind::In(_, r) => match *r {
+                            Kind::Ref(_, t) => Some(t),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    Rv::Agg(kind, _, all) => {
+                        let i = all.iter().position(mine)?;
+                        match kind {
+                            Agg::Adt(a, v) => {
+                                let t = lives::field_types(*a)[*v as usize][i];
+                                if !t.has(PARAM) {
+                                    return Some(t);
+                                }
+                                let Kind::Adt(_, args) = *to()? else { return None };
+                                Some(t.put(args, adt(*a).generics.names.len()))
+                            }
+                            Agg::Tuple => match *to()? {
+                                Kind::Tuple(l) => l.get(i).copied(),
+                                _ => None,
+                            },
+                            Agg::Array => match *to()? {
+                                Kind::Array(t, _) | Kind::Slice(t) => Some(t),
+                                _ => None,
+                            },
+                            _ => None,
                         }
-                        Some(mk(Kind::Life(lives::ANY + i as u32)))
                     }
-                    _ => (!t.has(LIFE)).then_some(t),
-                });
-                if found.is_some_and(|f| f.1 != same) {
-                    return None;
+                    _ => None,
                 }
-                found = Some((t, same));
             }
-        }
-        let t = found?.0.fold(&mut |t| match *t {
-            Kind::Param(i, _) if i >= LIVES => Some(self.net.fresh()),
-            _ => (!t.has(LIFE)).then_some(t),
-        });
-        Some(self.net.again(t))
+            Step::Call(_, Callee::Fn(f, _), all) => {
+                let i = all.iter().position(mine)?;
+                match as_ctor(*f) {
+                    Some((a, v)) => lives::field_types(a)[v as usize].get(i).copied(),
+                    None => lives::sig(*f).params.get(i).copied(),
+                }
+            }
+            _ => None,
+        })
     }
     /// The type of what a step makes, if that can be seen from it alone.
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
         let t = match s {
-            Step::Set(_, r) => match r {
+            Step::Set(to, r) => match r {
                 Rv::Use(v) => self.val(v)?,
                 Rv::Ref(m, q) => {
                     let t = self.place(*q);
@@ -651,8 +673,13 @@ impl Check<'_, '_> {
                 }
                 Rv::FnPtr(from, _) => {
                     let Kind::Fn(abi, ..) = *plain else { return None };
-                    if let (Kind::Closure(..), Some(t)) = (**from, self.said(plain)) {
-                        return Some(t);
+                    if let (Kind::Closure(..), Some(t)) = (**from, self.goes(to.local, 0)) {
+                        if t.erase() == plain {
+                            return Some(t.fold(&mut |t| match *t {
+                                Kind::Param(i, _) if i >= LIVES => Some(self.net.fresh()),
+                                _ => (!t.has(LIFE)).then_some(t),
+                            }));
+                        }
                     }
                     let t = self.net.fill(*from);
                     let (l, r) = self.net.call_as(t, true)?;

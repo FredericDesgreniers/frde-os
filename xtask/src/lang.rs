@@ -115,11 +115,17 @@ pub const SCRIPTS: [&str; 5] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w
 
 /// This compiler makes the next ones from now on, in all checkouts on this computer. It's there in one moment, because
 /// someone could be using the one before.
-fn approve(made: &Path, name: &str) -> Res<()> {
+fn approve(made: &Path, tried: &str) -> Res<()> {
     let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");
-    let new = folder.join(name);
-    let put = || fs::create_dir_all(&folder).and_then(|()| fs::copy(made, &new)).and_then(|_| fs::rename(&new, folder.join("frde")));
-    put().map_err(|e| format!("{}: {e}", folder.display()))
+    let new = folder.join(tried);
+    let bad = |e| format!("{}: {e}", folder.display());
+    fs::create_dir_all(&folder).and_then(|()| fs::copy(made, &new)).map_err(bad)?;
+    // Someone can have made another one while this one was tried.
+    if hash(&[&new]) != tried {
+        fs::remove_file(&new).map_err(bad)?;
+        return Err("the compiler changed while it was tested. Try again.".into());
+    }
+    fs::rename(&new, folder.join("frde")).map_err(bad)
 }
 
 /// The hash of all that decides whether these pass. Another compiler can have made the one that is used here, so it
@@ -139,6 +145,7 @@ pub fn problems(passed: &Passed) -> Vec<String> {
     };
     let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
     let made = root().join("frde-lang/target/frde");
+    let tried = hash(&[&made]);
     let all = decides(&files, &made);
     let (mut wrong, mut new) = (vec![], false);
     for name in SCRIPTS.map(|script| script.trim_start_matches("frde-lang/")) {
@@ -159,7 +166,7 @@ pub fn problems(passed: &Passed) -> Vec<String> {
     }
     // One that something is wrong with doesn't make any others.
     if new && wrong.is_empty() {
-        wrong.extend(approve(&made, &all).err());
+        wrong.extend(approve(&made, &tried).err());
     }
     wrong
 }

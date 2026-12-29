@@ -49,6 +49,9 @@ What is different:
 - Any function can run while compiling, not only a `const fn`.
 - A trait can be implemented for any type, anywhere. Two that overlap are refused, as the compiler sees the whole program.
 - There are no lifetimes to write where only one answer is possible, also in `impl Trait for Type<'_>`.
+- A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two
+  parameters share a lifetime (name its type in a struct), `&` to a constant that could have a `Cell` in it but doesn't, and
+  `Send` for types that lead to each other through an `Arc` in a `Mutex`.
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
 
@@ -62,7 +65,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 812 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 966 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
@@ -73,7 +76,8 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 - **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
   under three seconds. It's approved if all of these scripts are fine with it, and `i.sh` sees that it makes the same one
-  again, to the last byte. rustc only makes the first one on a computer.
+  again, to the last byte. rustc only makes one if there is none yet on this computer,
+  or if the approved one doesn't understand the new source. `make.sh` says so then.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 

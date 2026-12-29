@@ -732,6 +732,9 @@ impl<'a> Check<'a> {
             let made = self.cx.fresh_args(impl_(*i).generics.names.len());
             let of = impl_ty(*i).subst(&made);
             if self.cx.commit(|c| c.unify(of, t).then_some(())).is_some() {
+                for p in impl_preds(*i) {
+                    self.cx.need(p.subst(&made), at);
+                }
                 return self.const_item(*c, list(&made), at);
             }
         }

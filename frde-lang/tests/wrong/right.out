@@ -198,3 +198,118 @@ mine mine
 //# lives-right-w2_annot
 //# right-read_before_the_call
 [2, 2, 2, 2]
+//# lives-right-known_and_param
+1
+//# lives-right-self_method
+2 9 Some(2)
+//# lives-right-struct_two
+2
+//# lives-right-two_box
+2
+//# lives-right-two_iter
+Some(2)
+//# lives-right-two_known
+2
+//# lives-right-cell_promote_none
+true
+//# lives-right-deref_target
+1 2
+//# lives-right-elided_two
+2
+//# lives-right-generic_const_opt
+true 0
+//# lives-right-iter_peek_collect
+1
+2
+3
+//# lives-right-iter_real
+[2] 2
+//# lives-right-known_static
+1
+2
+//# lives-right-known_static_T
+1
+2
+//# lives-right-log_first
+1
+2
+//# lives-right-min_by
+(5, 7)
+//# lives-right-once_struct_static
+[1]
+//# lives-right-spawn_static_T
+4 3
+//# lives-right-ev_order2
+3
+100
+100 1
+100
+//# lives-right-reg_closure_static_box
+"x"
+//# lives-right-reg_fnptr_static_param
+lit true
+k
+//# lives-right-reg_two_mk
+"x"2
+//# lives-right-said_mislead
+"x"
+//# lives-right-said_mislead2
+["loc"]
+//# lives-right-said_mislead3
+2 a
+//# lives-right-tab_infn
+["a"]
+//# lives-right-tab_let
+x
+//# lives-right-tab_ok_call
+3
+//# lives-right-tab_opt
+["q"]
+//# lives-right-tab_reg_fn
+ab2
+//# lives-right-tab_ret
+b
+//# lives-right-tab_struct
+["a"]
+["b"]
+//# lives-right-tab_two_kinds
+x x
+//# lives-right-tab_two_structs
+x x
+//# lives-right-cloned_ext_ok
+["abc", "d", "abc", "d"] {1: 1}
+//# lives-right-const_drop_ref
+[]Some("")
+//# lives-right-const_stay
+[["a", "b"], []](1, [2, 3])Some("w")
+//# lives-right-drops_assign
+d v
+d new
+end
+d z
+d a
+//# lives-right-scope_ok
+[1, 2, 3, 6]
+[9, 2, 8, 6]
+//# lives-right-shifts
+(2, 1073741824, -1073741824) (5, 5, 5) 2
+None
+//# lives-right-static_loops
+12121
+//# lives-right-cache_iter
+2
+1
+//# lives-right-cb_table
+aa
+//# lives-right-cb_vec
+["a"]
+//# lives-right-parser_like
+true
+//# lives-right-two_flows
+2
+//# lives-right-gat_ok
+2
+//# lives-right-said_wrong_hint
+b
+//# lives-right-generic_static
+[1, 2] 2 18 7

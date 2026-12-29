@@ -1524,3 +1524,552 @@ fn main() {}
 //# right-w2_annot
 static F: &[(&str, for<'b> fn(&mut Vec<&'b str>, &'b str))] = &[("p", |d: &mut Vec<_>, s: &_| d.push(s))];
 fn main() {}
+//# const_bound_6
+struct S<'a,'b>(&'a u8,&'b u8);
+impl<'a,'b:'a> S<'a,'b>{ const F: fn(&'b str)->&'a str = |x| x; }
+fn g<'a,'b>(x:&'b str)->&'a str { (S::<'a,'b>::F)(x) }
+fn main(){ let r: &'static str; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r}"); }
+//# const_generic_trait
+trait Tr<'a,'b> { const F: fn(&'b str)->&'a str; }
+impl<'a,'b:'a> Tr<'a,'b> for u8 { const F: fn(&'b str)->&'a str = |x| x; }
+fn g<'a,'b,X:Tr<'a,'b>>(x:&'b str)->&'a str{ (X::F)(x) }
+fn main(){ let r: &'static str; { let s = String::from("gone gone gone gone"); r = g::<u8>(&s); } println!("{r}"); }
+//# const_impl_of_trait
+trait Tr<'a,'b> { const F: fn(&'b str)->&'a str; }
+impl<'a,'b:'a> Tr<'a,'b> for u8 { const F: fn(&'b str)->&'a str = |x| x; }
+fn main(){ let r: &'static str; { let s = String::from("gone gone gone gone"); r = (<u8 as Tr<'static,'_>>::F)(&s); } println!("{r}"); }
+//# const_static_T
+use std::fmt::Debug;
+struct S<T>(T);
+impl<T:Debug+'static> S<T>{ const F: fn(T)->Box<dyn Debug> = |x| Box::new(x); }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = (S::<&str>::F)(&s); } println!("{r:?}"); }
+//# const_static_life
+struct S<'b>(&'b u8);
+impl S<'static>{ const F: for<'x> fn(&'x S<'static>, &'static str)->&'static str = |_,x| x; const G: S<'static> = S(&1); }
+impl<'b:'static> S<'b> { const H: fn(&'b str)->&'static str = |x| x; }
+fn main(){ let r: &'static str; { let s = String::from("gone gone gone gone"); r = S::H(&s); } println!("{r}"); }
+//# const_trait_bound
+trait Tr<'a,'b> where 'b:'a { const F: fn(&'b str)->&'a str = |x| x; }
+impl<'a,'b:'a> Tr<'a,'b> for u8 {}
+fn main(){ let r: &'static str; { let s = String::from("gone gone gone gone"); r = (<u8 as Tr<'static,'_>>::F)(&s); } println!("{r}"); }
+//# dyn_trait_param
+use std::fmt::Debug;
+trait Tr<T:'static>{}
+fn f<T:Debug, U:Tr<T>+?Sized>(x:T)->Box<dyn Debug> { Box::new(x) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = f::<&str, dyn Tr<&str>>(&s); } println!("{r:?}"); }
+//# dyn_trait_self
+use std::fmt::Debug;
+trait Tr<'a>: 'a {}
+fn f<'a,'b,U:Tr<'a>+?Sized>(x:&'b str, _:Option<&'b U>)->&'a str where U: 'b { x }
+fn main(){ }
+//# impl_trait_param
+use std::fmt::Debug;
+trait Tr<T:'static>{}
+impl<T,X> Tr<T> for X {}
+fn f<T:Debug, U:Tr<T>>(x:T)->Box<dyn Debug> { Box::new(x) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = f::<&str, u8>(&s); } println!("{r:?}"); }
+//# right-known_and_param
+use std::fmt::Debug;
+trait Tr { type O: Debug + Clone; }
+fn f<'a,'b,T:Tr+'b>(x:&'a T::O, y:&'b u8)->Box<dyn Debug + 'b> { let z = x.clone(); Box::new(z) }
+impl Tr for u8 { type O = u8; }
+fn main(){ println!("{:?}", f::<u8>(&1,&2)); }
+//# opaque_closure
+use std::fmt::Debug;
+fn mk<T>(_:&T)->impl Copy + 'static { 0u8 }
+fn call<O:'static,T,R>(o:&'static O, x:T, f: impl Fn(&'static O,T)->R)->R { f(o,x) }
+fn f<T:Debug>(x:T)->Box<dyn Debug> { let o: &'static _ = Box::leak(Box::new(mk(&x))); call(o, x, |_o, x| Box::new(x) as Box<dyn Debug>) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = f::<&str>(&s); } println!("{r:?}"); }
+//# right-self_method
+trait Store { type K; type V; fn get<'a>(&'a self, k: &Self::K) -> Option<&'a Self::V>; }
+struct Cache<'s, S: Store> { s: &'s S, last: Option<&'s S::V> }
+impl<'s, S: Store> Cache<'s, S> { fn get<'k>(&mut self, k: &'k S::K, or: &'k S::V) -> &'k S::V where 's: 'k { match self.s.get(k) { Some(v) => { self.last = Some(v); v } None => or } } }
+struct M(Vec<u8>); impl Store for M { type K = usize; type V = u8; fn get<'a>(&'a self, k:&usize)->Option<&'a u8>{ self.0.get(*k) } }
+fn main(){ let m = M(vec![1,2]); let mut c = Cache{s:&m,last:None}; println!("{} {} {:?}", c.get(&1,&9), c.get(&7,&9), c.last); }
+//# right-struct_two
+struct P<'a, I: Iterator> { a: &'a I::Item, }
+impl<'a, I: Iterator> P<'a, I> { fn with<'b>(&self, b: &'b I::Item) -> P<'b, I> { P { a: b } } fn get(&self)->&'a I::Item { self.a } }
+fn main(){ let x=1u8; let y=2u8; let p = P::<std::vec::IntoIter<u8>>{a:&x}; println!("{}", p.with(&y).get()); }
+//# right-two_box
+use std::fmt::Debug;
+trait Tr { type O: Debug; }
+fn f<'a,'b,T:Tr>(x:&'a T::O, y:&'b T::O)->Box<dyn Debug + 'b> { Box::new(y) }
+impl Tr for u8 { type O = u8; }
+fn main(){ println!("{:?}", f::<u8>(&1,&2)); }
+//# right-two_iter
+fn later<'a,'b,I:Iterator>(a:&'a I::Item, b:&'b I::Item, n:bool)->Option<&'b I::Item> where I::Item: PartialOrd { if n && a < b { Some(b) } else { None } }
+fn main(){ println!("{:?}", later::<std::vec::IntoIter<u8>>(&1,&2,true)); }
+//# right-two_known
+trait Tr { type O; }
+fn f<'a,'b,T:Tr>(x:&'a T::O, y:&'b T::O)->&'b T::O { let z = y; z }
+impl Tr for u8 { type O = u8; }
+fn main(){ println!("{}", f::<u8>(&1,&2)); }
+//# atomic_const
+use std::sync::atomic::*; const R: &AtomicU32 = &AtomicU32::new(0); fn main(){ R.store(1,Ordering::SeqCst); println!("{}",R.load(Ordering::SeqCst)); }
+//# cell_block
+use std::cell::Cell; const R: &Cell<u8> = { let x = &Cell::new(0); x }; fn main(){ R.set(1); }
+//# cell_box_const
+use std::cell::Cell; struct S{a:u8,c:Cell<u8>} const Z: S = S{a:1,c:Cell::new(1)}; const R: &S = &S{a:2,..Z}; fn main(){ R.c.set(1); }
+//# cell_dyn
+use std::cell::Cell; trait T{fn s(&self);} impl T for Cell<u8>{fn s(&self){self.set(1)}} const R: &dyn T = &Cell::new(0); fn main(){ R.s(); }
+//# cell_field
+use std::cell::Cell; const R: &Cell<u8> = &(Cell::new(0), 1).0; fn main(){ R.set(1); }
+//# cell_fn
+use std::cell::Cell; const fn id<'a>(x:&'a Cell<u8>)->&'a Cell<u8>{x} const R: &Cell<u8> = id(&Cell::new(0)); fn main(){ R.set(1); }
+//# cell_from_const
+use std::cell::Cell; const C: Cell<u8> = Cell::new(0); const R: &Cell<u8> = &C; fn main(){ R.set(1); }
+//# cell_if
+use std::cell::Cell; const R: &Cell<u8> = if true { &Cell::new(0) } else { &Cell::new(1) }; fn main(){ R.set(1); }
+//# cell_index
+use std::cell::Cell; const R: &Cell<u8> = &[Cell::new(0)][0]; fn main(){ R.set(1); }
+//# cell_inline
+use std::cell::Cell; fn main(){ let r: &'static Cell<u8> = const { &Cell::new(0) }; r.set(1); }
+//# cell_match
+use std::cell::Cell; const R: &Cell<u8> = match 1 { 1 => &Cell::new(0), _ => &Cell::new(1) }; fn main(){ R.set(1); }
+//# cell_promote
+use std::cell::Cell; const C: Cell<u8> = Cell::new(0); fn f()->&'static Cell<u8>{ &C } fn main(){ f().set(1); }
+//# right-cell_promote_none
+use std::cell::Cell; fn f()->&'static Option<Cell<u8>>{ &None } fn main(){ println!("{}", f().is_none()); }
+//# cell_ptr
+use std::cell::Cell; struct P(*const Cell<u8>); unsafe impl Sync for P{} static R: P = P(&Cell::new(0) as *const _); fn main(){ unsafe{(*R.0).set(1); println!("{}",(*R.0).get())} }
+//# cell_ref_pat
+use std::cell::Cell; const R: &Cell<u8> = { let ref x = Cell::new(0); x }; fn main(){ R.set(1); }
+//# cell_repeat
+use std::cell::Cell; const R: &[Cell<u8>] = &[const { Cell::new(0) }; 3]; fn main(){ R[0].set(1); }
+//# cell_static
+use std::cell::Cell; static R: &Cell<u8> = &Cell::new(0); fn main(){ R.set(1); }
+//# right-deref_target
+use std::ops::Deref;
+fn pick<'a,'b,D:Deref>(a:&'a D::Target, b:&'b D::Target)->(&'a D::Target, &'b D::Target) { let r = b; (a, r) }
+fn main(){ let p = pick::<Box<u8>>(&1,&2); println!("{} {}", p.0, p.1); }
+//# right-elided_two
+trait Tr { type O; }
+impl Tr for u8 { type O = u8; }
+struct P<'a, T: Tr>(&'a T::O);
+impl<'a, T: Tr> P<'a, T> { fn set(&mut self, x: &'a T::O, _log: &T::O) { let y = x; self.0 = y; } fn new(x:&'a T::O)->Self { P(x) } }
+fn swap<T: Tr>(_quiet: &T::O, p: &T::O) { let q = P::<T>(p); let _ = q; }
+fn main(){ let mut p = P::<u8>::new(&1); p.set(&2,&3); swap::<u8>(&1,&2); println!("{}", p.0); }
+//# generic_const_cell
+use std::cell::Cell; struct G<T>(T); trait Z{const Z:Self;} impl Z for Cell<u8>{const Z:Self=Cell::new(0);} impl<T:Z+'static> G<T>{ const R: &'static T = &T::Z; } fn main(){ G::<Cell<u8>>::R.set(1); }
+//# right-generic_const_opt
+struct G<T>(T); impl<T:'static> G<T>{ const R: &'static Option<T> = &None; const E: &'static [T] = &[]; } fn main(){ println!("{} {}",G::<std::cell::Cell<u8>>::R.is_none(), G::<String>::E.len()); }
+//# generic_const_plain
+struct G<T>(T); trait Z{const Z:Self;} impl Z for u8{const Z:Self=7;} impl<T:Z+'static> G<T>{ const R: &'static T = &T::Z; } fn main(){ println!("{}",G::<u8>::R); }
+//# impl_self_generic_use
+use std::fmt::Debug;
+struct W<T>(T);
+trait Job: Debug + 'static { }
+impl<T> Debug for W<T> { fn fmt(&self, f:&mut std::fmt::Formatter)->std::fmt::Result { f.write_str("w") } }
+impl<T> Job for W<T> { }
+fn f<T:Job>(x:T)->Box<dyn Debug> { Box::new(x) }
+struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = f(W(D(&s))); } println!("{r:?}"); }
+//# impl_self_static
+use std::fmt::Debug;
+trait Job: Debug + 'static {}
+impl<T:Debug> Job for T {}
+fn f<T:Job>(x:T)->Box<dyn Debug> { Box::new(x) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = f::<&str>(&s); } println!("{r:?}"); }
+//# impl_self_thread
+trait Job: Send + 'static { fn go(self); }
+impl<T:Send+AsRef<str>> Job for T { fn go(self) { println!("{}", self.as_ref()) } }
+fn f<T:Job>(x:T) { std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(100)); x.go() }); }
+fn main(){ { let s = String::from("gone gone gone gone"); f::<&str>(&s); } let _z = String::from("other other other o"); std::thread::sleep(std::time::Duration::from_millis(300)); }
+//# impl_self_wrapper
+use std::fmt::Debug;
+struct W<T>(T);
+trait Job: 'static { fn b(self)->Box<dyn Debug>; }
+impl<T:Debug> Job for W<T> { fn b(self)->Box<dyn Debug> { Box::new(self.0) } }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = W::<&str>(&s).b(); } println!("{r:?}"); }
+//# right-iter_peek_collect
+fn group<'a, I: Iterator>(first: &'a I::Item, rest: I) -> Vec<Box<dyn Fn() -> String + 'a>> where I: 'a, I::Item: std::fmt::Debug + 'a { let mut v: Vec<Box<dyn Fn()->String+'a>> = vec![Box::new(move || format!("{first:?}"))]; for x in rest { v.push(Box::new(move || format!("{x:?}"))); } v }
+fn main(){ for f in group(&1, vec![2,3].into_iter()) { println!("{}", f()); } }
+//# right-iter_real
+use std::collections::HashMap;
+trait Graph { type Node: Eq + std::hash::Hash + Copy; fn next(&self, n: &Self::Node) -> Vec<Self::Node>; }
+struct Walk<'g, G: Graph> { g: &'g G, first: &'g G::Node }
+impl<'g, G: Graph> Walk<'g, G> { fn count<'x>(&self, other: &'x G::Node) -> [&'x G::Node; 1] { [other] } fn longer<'x>(&'x self, or: &'x G::Node, b: bool) -> &'x G::Node { if b { or } else { self.first } } }
+struct L; impl Graph for L { type Node = u32; fn next(&self, n:&u32)->Vec<u32>{ vec![n+1] } }
+fn main(){ let (a,b)=(1,2); let w = Walk{g:&L, first:&a}; println!("{:?} {}", w.count(&b), w.longer(&b,true)); }
+//# right-known_static
+use std::fmt::Debug;
+trait Tr { type O: Debug; }
+impl Tr for u8 { type O = u8; }
+fn f<'a, T:Tr>(x:&'a T::O, y: T::O)->Box<dyn Debug> where T::O: 'static { println!("{x:?}"); Box::new(y) }
+fn main(){ println!("{:?}", f::<u8>(&1,2)); }
+//# right-known_static_T
+use std::fmt::Debug;
+trait Tr { type O: Debug; }
+impl Tr for u8 { type O = u8; }
+fn f<T:Tr+'static>(x:&T::O, y: T::O)->Box<dyn Debug> { println!("{x:?}"); Box::new(y) }
+fn main(){ println!("{:?}", f::<u8>(&1,2)); }
+//# right-log_first
+use std::fmt::Display;
+trait Src { type Item: Display; }
+impl Src for u8 { type Item = u8; }
+struct Line<'a, S: Src> { item: &'a S::Item }
+fn line<'a, S: Src>(header: &S::Item, item: &'a S::Item) -> Line<'a, S> { println!("{header}"); Line { item } }
+fn main(){ println!("{}", line::<u8>(&1,&2).item); }
+//# right-min_by
+fn best<'a, 'b, I: Iterator>(seen: &'a [I::Item], more: &'b [I::Item]) -> (&'a I::Item, &'b I::Item) where I::Item: Ord { let x = seen.iter().max().unwrap(); let y = more.iter().max().unwrap(); (x, y) }
+fn main(){ println!("{:?}", best::<std::vec::IntoIter<u8>>(&[1,5],&[7,3])); }
+//# mutex_static_ref
+use std::sync::{Mutex,atomic::*};
+static S: &Mutex<u8> = &Mutex::new(0);
+static A: &AtomicU32 = &AtomicU32::new(1);
+fn main(){ *S.lock().unwrap() = 3; A.fetch_add(1, Ordering::SeqCst); println!("{} {}", S.lock().unwrap(), A.load(Ordering::SeqCst)); }
+//# right-once_struct_static
+use std::sync::*; struct Reg { all: &'static [&'static Mutex<Vec<u8>>] } static M: Mutex<Vec<u8>> = Mutex::new(Vec::new()); static R: Reg = Reg { all: &[&M] };
+fn main(){ R.all[0].lock().unwrap().push(1); println!("{:?}", M.lock().unwrap()); }
+//# right-spawn_static_T
+use std::fmt::Debug;
+trait Work: 'static { type Out: Debug + Send + Clone; fn run(&self)->Self::Out; }
+impl Work for u8 { type Out = u8; fn run(&self)->u8 { *self } }
+fn go<W: Work>(w:&W, last:&W::Out) { let x = last.clone(); let y = w.run(); std::thread::spawn(move || println!("{x:?} {y:?}")).join().unwrap(); }
+fn main(){ go(&3u8,&4); }
+//# static_slice_mutex
+use std::sync::*; static R: &[Mutex<u8>] = &[Mutex::new(1), Mutex::new(2)]; fn main(){ *R[0].lock().unwrap() += 5; println!("{:?}", *R[0].lock().unwrap()); }
+//# ev_bad
+fn f(a: &mut u32, b: &u32) -> u32 { *a = 5; *b }
+fn main(){ let mut x = 1; println!("{}", f(&mut x, &x)); }
+//# ev_bad2
+struct S { v: Vec<u32> } impl S { fn m(&mut self, x: &u32) { self.v.clear(); self.v.push(7); println!("{x}") } }
+fn main(){ let mut s = S { v: vec![1] }; let r = &mut s; r.m(&r.v[0]); }
+//# ev_bad3
+struct S { v: Vec<u32>, n: u32 } fn f(s: &mut S, n: u32) { s.n = n }
+fn main(){ let mut s = S { v: vec![1], n: 2 }; let r = &mut s; f(&mut *r, r.n); println!("{}", r.n); }
+//# ev_move
+fn main(){ let mut v = vec![String::from("a")]; let r = &mut v; r.push(r[0].clone()); r.extend(r.clone()); println!("{r:?}"); let mut o = Some(String::from("z")); let p = &mut o; p.replace(p.take().unwrap() + "y"); println!("{p:?}"); }
+//# ev_order
+struct S { a: Vec<u32>, n: u32 } impl S { fn m(&mut self, x: u32, y: u32) -> u32 { self.n += 1; x * 10 + y + self.n } }
+fn bump(s: &mut u32) -> u32 { *s += 1; *s }
+fn main(){ let mut s = S { a: vec![1,2], n: 3 }; let r = &mut s; let q = r.m(r.n, r.a[1]); println!("{q} {}", r.m(bump(&mut 5), 1)); let mut v = vec![1usize,2]; v.push(v.len()); let k = v[0]; v.insert(v[0], v[1]); println!("{v:?} {k}"); let b = &mut v; b.push(b.len()); b.swap(b[0], b[1]); println!("{b:?}"); }
+//# right-ev_order2
+fn f(a: &mut (u32, u32), b: u32) -> u32 { a.0 = 100; b }
+struct W { t: (u32,u32), p: Box<(u32,u32)> }
+impl W { fn g(&mut self, b: u32, c: &mut u32) -> u32 { self.t.0 = 9; *c += 1; b } }
+fn main(){ let mut w = W { t: (1,2), p: Box::new((3,4)) }; let r = &mut w; println!("{}", f(&mut r.t, r.p.0)); println!("{}", f(&mut r.p, r.t.0)); let mut c = 0; println!("{} {c}", { let z = r.t.0; r.g(z, &mut c) }); let i = r.p.0; println!("{i}"); }
+//# right-reg_closure_static_box
+use std::fmt::Debug;
+struct Tab { mk: fn(&'static str) -> Box<dyn Debug> }
+static T: Tab = Tab { mk: |s| Box::new(s) };
+fn main(){ println!("{:?}", (T.mk)("x")); }
+//# right-reg_fnptr_static_param
+fn apply(f: fn(&'static str) -> &'static str) -> &'static str { f("lit") }
+struct Other { f: for<'a> fn(&'a str) -> &'a str }
+fn main(){ let c: Option<Other> = None; println!("{} {}", apply(|x| x), c.is_none()); let n: &'static str = "k"; let g: fn(&'static str)->&'static str = |x| x; println!("{}", g(n)); }
+//# right-reg_two_mk
+use std::fmt::Debug;
+struct Tab { mk: fn(&'static str) -> Box<dyn Debug>, len: fn(&str) -> Box<dyn Debug> }
+fn main(){ let t = Tab { mk: |s| Box::new(s), len: |s| Box::new(s.len()) }; println!("{:?}{:?}", (t.mk)("x"),(t.len)("xx")); }
+//# right-said_mislead
+use std::fmt::Debug;
+struct Far { g: for<'a> fn(&'a str) -> Box<dyn Debug> } struct Has { far: Option<Far> }
+fn main(){ let _h = Has { far: None }; let g: fn(&'static str) -> Box<dyn Debug> = |s| Box::new(s); println!("{:?}", g("x")); }
+//# right-said_mislead2
+struct Far { g: for<'a> fn(&'a mut Vec<&'static str>, &'static str) } struct Has { far: Option<Far> }
+fn main(){ let _h = Has { far: None }; let s = String::from("loc"); let mut v: Vec<&str> = vec![]; let g: fn(&mut Vec<&str>, &'static str) = |_, _| {}; g(&mut v, "a"); v.push(&s); println!("{v:?}"); }
+//# right-said_mislead3
+struct Far { g: for<'a,'b> fn(&'a str, &'b str) -> &'a str }
+fn use_far(_: Option<Far>) {}
+fn main(){ use_far(None); let g = (|a: &str, b: &str| a.len() + b.len()) as fn(&str,&str)->usize; let h: for<'a> fn(&'a str,&'a str)->&'a str = |a, b| if a < b { a } else { b }; println!("{} {}", g("a","b"), h("a","b")); }
+//# tab_bad_call
+fn call(f: for<'a> fn(&'a str) -> &'static str, s:&str)->&'static str { f(s) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = call(|a| a, &s); } println!("{r}"); }
+//# tab_bad_escape
+struct Op { f: for<'a,'b> fn(&'a str, &'b str) -> &'a str }
+static O: Op = Op { f: |a, b| if a < b { a } else { b } };
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = (O.f)("a", &s); } println!("{r}"); }
+//# tab_bad_escape2
+struct Op { f: for<'b> fn(&mut Vec<&'static str>, &'b str) }
+static O: &[Op] = &[Op { f: |d, s| d.push(s) }];
+fn main(){ let mut v = vec![]; { let s = String::from("gone gone gone gone"); (O[0].f)(&mut v, &s); } println!("{v:?}"); }
+//# tab_bad_generic
+struct Op<'x> { f: fn(&'x str) -> &'static str }
+fn mk<'x>() -> Op<'x> { Op { f: |a| a } }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = (mk().f)(&s); } println!("{r}"); }
+//# tab_bad_guess
+struct Op { f: for<'a> fn(&'a str, &'a str) -> &'a str } struct Pp { f: for<'a,'b> fn(&'a str, &'b str) -> &'a str }
+fn main(){ let _q: Option<Op> = None; let p; let r; { let f = |a, b| -> &str { if a < b { a } else { b } }; p = 1; let s = String::from("gone gone gone gone"); let o = Pp { f: |a, b| if a < b { a } else { b } }; r = (o.f)("a", &s); } println!("{r}{p}"); }
+//# right-tab_infn
+struct Op { n: &'static str, f: for<'b> fn(&mut Vec<&'b str>, &'b str) }
+fn main(){ let mut v = vec![]; let all = [Op { n: "a", f: |d, s| d.push(s) }]; for o in &all { (o.f)(&mut v, o.n); } println!("{v:?}"); }
+//# right-tab_let
+static O: [for<'a> fn(&'a str, &'a str) -> &'a str; 1] = { let f: for<'a> fn(&'a str, &'a str) -> &'a str = |a, b| if a.len() < b.len() { a } else { b }; [f] };
+fn main(){ println!("{}", (O[0])("x","bb")); }
+//# right-tab_ok_call
+fn call(f: for<'a> fn(&'a str, &'a str) -> &'a str, s:&str)->usize { f(s,"abc").len() }
+fn main(){ println!("{}", call(|a, b| if a < b { a } else { b }, "z")); }
+//# right-tab_opt
+static O: Option<for<'b> fn(&mut Vec<&'b str>, &'b str)> = Some(|d, s| d.push(s));
+fn main(){ let mut v = vec![]; O.unwrap()(&mut v,"q"); println!("{v:?}"); }
+//# right-tab_reg_fn
+type F = for<'a> fn(&'a str, &'a str) -> &'a str;
+struct T { f: F } struct U { g: for<'a,'b> fn(&'a str, &'b str) -> &'b str }
+fn main(){ let t = T { f: |a, _| a }; let u = U { g: |_, b| b }; let k: fn(&str,&str)->usize = |a,b| a.len()+b.len(); println!("{}{}{}", (t.f)("a","b"), (u.g)("a","b"), k("a","b")); }
+//# right-tab_ret
+struct Op { cmp: for<'a> fn(&'a str, &'a str) -> &'a str }
+static O: [Op; 1] = [Op { cmp: |a, b| if a < b { a } else { b } }];
+fn main(){ println!("{}", (O[0].cmp)("x","b")); }
+//# right-tab_struct
+struct Op { n: &'static str, f: for<'b> fn(&mut Vec<&'b str>, &'b str) }
+static F: &[Op] = &[Op { n: "a", f: |d, s| d.push(s) }, Op { n: "b", f: |d, s| { d.clear(); d.push(s) } }];
+fn main(){ let mut v = vec![]; for o in F { (o.f)(&mut v, o.n); println!("{v:?}"); } }
+//# right-tab_two_kinds
+struct A { f: for<'a> fn(&'a str, &'a str) -> &'a str, g: for<'a,'b> fn(&'a str, &'b str) -> &'a str }
+static O: A = A { f: |a, b| if a.len() < b.len() { a } else { b }, g: |a, _| a };
+fn main(){ println!("{} {}", (O.f)("x","bb"), (O.g)("x","y")); }
+//# right-tab_two_structs
+struct A { f: for<'a> fn(&'a str, &'a str) -> &'a str } struct B { g: for<'a,'b> fn(&'a str, &'b str) -> &'a str }
+static O: (A, B) = (A { f: |a, b| if a.len() < b.len() { a } else { b }}, B{ g: |a, _| a });
+fn main(){ println!("{} {}", (O.0.f)("x","bb"), (O.1.g)("x","y")); }
+//# any_downcast_6
+use std::any::Any;
+trait Z:Any{fn a(&self)->&dyn Any;} impl<T:Any> Z for T{fn a(&self)->&dyn Any{self}}
+fn main(){ let r:&'static str; { let s=String::from("gone gone gone gone"); let v:&str=&s; r=*v.a().downcast_ref::<&'static str>().unwrap(); } println!("{r}"); }
+//# any_generic
+use std::any::Any;
+fn up<'b>(x:&'b str)->Box<dyn Any>{Box::new(x)}
+fn main(){ let r:&'static str; { let s=String::from("gone gone gone gone"); r=*up(&s).downcast_ref::<&'static str>().unwrap(); } println!("{r}"); }
+//# const_owner_T
+use std::fmt::Debug;
+trait Mk<T>{const F:fn(T)->Box<dyn Debug>;} struct S; impl<T:Debug+'static> Mk<T> for S{const F:fn(T)->Box<dyn Debug>=|x|Box::new(x);}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=(<S as Mk<&str>>::F)(&s); } println!("{r:?}"); }
+//# const_send
+use std::rc::Rc;
+struct S<T>(T); impl<T:Send+'static> S<T>{const GO:fn(T)=|x|{std::thread::spawn(move||{let _y=x;});};}
+fn main(){ (S::<Rc<u8>>::GO)(Rc::new(1)); }
+//# const_thread
+struct S<T>(T);
+impl<T:Send+'static+AsRef<str>> S<T>{const GO:fn(T)=|x|{std::thread::spawn(move||{std::thread::sleep(std::time::Duration::from_millis(100));println!("{}",x.as_ref())});};}
+fn main(){ { let s=String::from("gone gone gone gone"); (S::<&str>::GO)(&s); } let _z=String::from("other other other o"); std::thread::sleep(std::time::Duration::from_millis(300)); }
+//# default_method_relies
+trait Tr<'a,'b> where 'b:'a {fn m(&self,x:&'b str)->&'a str{x}} impl<'a,'b> Tr<'a,'b> for u8{}
+fn main(){ let r:&'static str; { let s=String::from("gone gone gone gone"); r=<u8 as Tr<'static,'_>>::m(&1,&s); } println!("{r}"); }
+//# default_method_self_6
+use std::fmt::Debug;
+trait Tr:Debug+Sized+'static{fn m(self)->Box<dyn Debug>{Box::new(self)}} impl<T:Debug> Tr for T{}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=(&*s).m(); } println!("{r:?}"); }
+//# hide_proj
+use std::fmt::Debug;
+trait Tr{type O:Debug;} impl<T:Debug> Tr for (T,){type O=T;}
+fn f<T:Tr>(x:T::O)->impl Debug+'static {x}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=f::<(&str,)>(&s); } println!("{r:?}"); }
+//# impl_arg_go
+trait Tr<'a,'b,A>{fn m(x:&'b str)->&'a str;} impl<'a,'b> Tr<'a,'b,&'a &'b u8> for u8{fn m(x:&'b str)->&'a str{x}}
+fn go<'a,'b,X:Tr<'a,'b,&'a &'b u8>>(x:&'b str)->&'a str{X::m(x)}
+fn main(){ let r:&'static str; { let s=String::from("gone gone gone gone"); r=go::<u8>(&s); } println!("{r}"); }
+//# impl_arg_go2
+trait P{type A;} struct K<'a,'b>(&'a u8,&'b u8); impl<'a,'b:'a> P for K<'a,'b>{type A=&'a &'b u8;}
+trait Tr<'a,'b,A>{fn m(x:&'b str)->&'a str;} impl<'a,'b> Tr<'a,'b,&'a &'b u8> for u8{fn m(x:&'b str)->&'a str{x}}
+fn go<'a,'b,Q:P,X:Tr<'a,'b,Q::A>>(x:&'b str)->&'a str{X::m(x)}
+fn main(){ let r:&'static str; { let s=String::from("gone gone gone gone"); r=go::<K<'_,'_>,u8>(&s); } println!("{r}"); }
+//# method_bound_control
+use std::fmt::Debug;
+struct S<T>(T); impl<T:Debug+'static> S<T>{fn f(x:T)->Box<dyn Debug>{Box::new(x)}}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=S::<&str>::f(&s); } println!("{r:?}"); }
+//# proj_mixed_life
+use std::fmt::Debug;
+trait Tr<'x>{type O:Debug;} impl<'x> Tr<'x> for u8{type O=&'x str;}
+fn f<'a,'b,U:Tr<'a>+Tr<'b>>(x:<U as Tr<'b>>::O,_:Option<&'a <U as Tr<'a>>::O>)->Box<dyn Debug+'a>{Box::new(x)}
+fn main(){ let r: Box<dyn Debug>; { let s=String::from("gone gone gone gone"); r=f::<u8>(&s,None); } println!("{r:?}"); }
+//# proj_other_known
+use std::fmt::Debug;
+trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=X;}
+fn f<'a,'b,U:Tr<&'b u8>>(x:<U as Tr<&'b u8>>::O,_:Option<&'a <U as Tr<&'a u8>>::O>)->Box<dyn std::any::Any> where <U as Tr<&'b u8>>::O:'static { Box::new(x) }
+fn main(){}
+//# proj_ref
+use std::fmt::Debug;
+trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=();}
+fn f<'a,T:Debug,U:Tr<T>>(x:T,_:Option<&'a U::O>)->Box<dyn Debug+'a>{Box::new(x)}
+fn main(){ let r: Box<dyn Debug>; { let s=String::from("gone gone gone gone"); r=f::<&str,u8>(&s,None); } println!("{r:?}"); }
+//# proj_ref_val
+use std::fmt::Debug;
+trait Tr{type O:Debug;} impl<T:Debug> Tr for (T,){type O=T;} impl<T> Tr for Option<T>{type O=();}
+fn f<'a,T:Tr>(x:T::O,_:Option<&'a T::O>)->Box<dyn Debug+'a>{Box::new(x)}
+fn main(){ let r: Box<dyn Debug>; { let s=String::from("gone gone gone gone"); r=f::<(&str,)>(&s,None); } println!("{r:?}"); }
+//# proj_struct_bound
+use std::fmt::Debug; use std::marker::PhantomData;
+trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=();}
+struct St<T:'static>(PhantomData<T>);
+struct H<U:Tr<St<T>>,T:'static>(PhantomData<(U,T)>);
+fn f<T:Debug,U:Tr<St<T>>>(x:T,_:Option<H<U,T>>)->Box<dyn Debug>{Box::new(x)}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=f::<&str,u8>(&s,None); } println!("{r:?}"); }
+//# trait_ty_static
+use std::fmt::Debug;
+trait Tr{type O:Debug+'static;} impl<T:Debug> Tr for (T,){type O=T;}
+fn f<T:Tr>(x:T::O)->Box<dyn Debug>{Box::new(x)}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=f::<(&str,)>(&s); } println!("{r:?}"); }
+//# where_proj_static
+use std::fmt::Debug;
+trait Tr{type O:Debug;} impl<T:Debug> Tr for (T,){type O=T;}
+fn f<T:Tr>(x:T::O)->Box<dyn Debug> where T::O:'static {Box::new(x)}
+fn main(){ let r; { let s=String::from("gone gone gone gone"); r=f::<(&str,)>(&s); } println!("{r:?}"); }
+//# auto_cycle_order
+use std::rc::Rc; struct A(Option<Box<B>>,Option<Box<C>>); struct B(Option<Box<A>>); struct C(Option<Box<A>>,Rc<u8>);
+fn s<T:Send>(_:T){} fn t<T:Sync>(_:&T){} fn main(){ let b=B(None); t(&b); s(b); }
+//# auto_cycle_rc
+use std::rc::Rc; struct A(Option<Box<B>>,Option<Rc<u8>>); struct B(Option<Box<A>>); struct C(Option<Box<B>>,Option<Box<A>>);
+fn s<T:Send>(_:T){} fn main(){ s(C(None,None)); }
+//# auto_generic_deep
+struct N<T>(Option<Box<N<(T,T)>>>,T); fn s<T:Send>(_:T){} fn main(){ s(N(None,std::rc::Rc::new(1))); }
+//# right-cloned_ext_ok
+use std::collections::*; fn main(){ let s=String::from("abc"); let mut v:Vec<&str>=vec![]; { let w=[&*s,"d"]; v.extend(&w); v.extend(w.iter().cloned()); } let mut h:HashSet<u8>=HashSet::new(); h.extend(&[1,1]); let mut b:BTreeMap<u8,u8>=BTreeMap::new(); b.extend(h.iter().map(|x|(x,x))); println!("{v:?} {b:?}"); }
+//# components_gone
+use std::path::*; fn main(){ let c; { let p=PathBuf::from("/aaaaaaaaaaaaaaaaaaaaaaaaa/b"); c=p.components().next_back(); } println!("{c:?}"); }
+//# condvar_other
+use std::sync::*; fn main(){ let m=Mutex::new(1); let c=Condvar::new(); let g=m.lock().unwrap(); let r=&*g; let g2=c.wait(g); println!("{r}"); drop(g2); }
+//# right-const_drop_ref
+const T:&Vec<u8>=&Vec::new(); const Q:&Option<String>=&Some(String::new()); fn main(){println!("{T:?}{Q:?}")}
+//# const_mut
+const M:&mut u32=&mut 5; fn main(){*M=6}
+//# right-const_stay
+const T:&[&[&str]]=&[&["a",&*"b"],&[]]; const U:&(u8,&[u8;2])=&(1,&[1+1,3]); static W:&Option<&str>=&Some("w"); fn main(){println!("{T:?}{U:?}{W:?}")}
+//# copied_gone
+fn main(){ let mut v:Vec<&str>=vec![]; { let s=String::from("gone gone gone gone"); let w=[&*s]; v.extend(&w); v.extend(w.iter().copied()); } println!("{v:?}"); }
+//# right-drops_assign
+struct D(&'static str); impl Drop for D{fn drop(&mut self){println!("d {}",self.0)}} struct H{d:D,v:Vec<D>} fn take(h:&mut H)->D{std::mem::replace(&mut h.d,D("new"))} fn main(){let mut h=H{d:D("a"),v:vec![D("v")]}; let r=&mut h; r.v[0]=take(r); r.d=D("z"); println!("end")}
+//# leak_short
+fn main(){ let r:&'static mut &'static str; { let s=String::from("gone gone gone gone"); r=Box::leak(Box::new(&*s)); } println!("{r}"); }
+//# leak_vec
+fn main(){ let r:&'static [&str]; { let s=String::from("gone gone gone gone"); r=vec![&*s].leak(); } println!("{r:?}"); }
+//# rw_variance
+use std::sync::*; fn put<'a>(m:&RwLock<Vec<&'a str>>,s:&'a str){m.write().unwrap().push(s)} fn main(){ let m:RwLock<Vec<&str>>=RwLock::new(vec![]); { let s=String::from("gone gone gone"); put(&m,&s); } println!("{:?}",m.read().unwrap()); }
+//# rw_write_two
+use std::sync::*; fn main(){ let m=RwLock::new(vec![1]); let r; { let g=m.read().unwrap(); r=&g[0]; } m.write().unwrap().clear(); println!("{r}"); }
+//# scope_guard
+use std::sync::Mutex; fn main(){ let m=Mutex::new(1); std::thread::scope(|s|{ let g=m.lock().unwrap(); s.spawn(move||println!("{}",*g)); }); }
+//# scope_leak_ref
+fn main(){ let mut k:Option<&i32>=None; std::thread::scope(|s|{ let x=5; let h=s.spawn(||&x); k=Some(h.join().unwrap()); }); println!("{k:?}"); }
+//# right-scope_ok
+fn main(){ let mut v=vec![1,2,3]; let mut n=0; std::thread::scope(|s|{ let h=s.spawn(||v.iter().sum::<i32>()); n=h.join().unwrap(); }); v.push(n); println!("{v:?}"); let (a,b)=v.split_at_mut(2); std::thread::scope(|s|{s.spawn(||a[0]=9);s.spawn(||b[0]=8);}); println!("{v:?}"); }
+//# scope_race
+fn main(){ let mut n=0; std::thread::scope(|s|{ s.spawn(||n+=1); s.spawn(||n+=1); }); println!("{n}"); }
+//# right-shifts
+fn sh(a:u32,b:u32)->(u32,u32,i32){(a.wrapping_shl(b),a.wrapping_shr(b),(a as i32).wrapping_shr(b))} fn main(){println!("{:?} {:?} {}",sh(0x80000001,33),sh(5,64),1u8.wrapping_shl(9)); println!("{:?}",5u32.checked_shl(32));}
+//# static_cell_6
+use std::cell::Cell; static S:Cell<u8>=Cell::new(1); fn main(){S.set(2)}
+//# static_dyn
+trait T{} impl T for std::cell::Cell<u8>{} static S:&dyn T=&3u8; impl T for u8{} fn main(){}
+//# right-static_loops
+struct N{n:u32,next:Option<&'static N>} static A:N=N{n:1,next:Some(&B)}; static B:N=N{n:2,next:Some(&A)}; fn main(){ let mut p=&A; let mut t=0; for _ in 0..5{t=t*10+p.n;p=p.next.unwrap();} println!("{t}"); }
+//# static_rc_fn
+use std::rc::Rc; static S:Option<Rc<u8>>=None; fn main(){}
+//# right-cache_iter
+struct Pairs<'a,I:Iterator>{last:Option<&'a I::Item>} impl<'a,I:Iterator> Pairs<'a,I>{ fn after(x:&'a I::Item,log:&I::Item)->Option<Self> where I::Item:std::fmt::Debug { println!("{log:?}"); Some(Pairs{last:Some(x)}) } } fn main(){println!("{}",Pairs::<std::vec::IntoIter<u8>>::after(&1,&2).unwrap().last.unwrap())}
+//# right-cb_table
+type Pick=for<'a> fn(&'a str,&'a str)->&'a str; type First=for<'a,'b> fn(&'a str,&'b str)->&'a str;
+struct Cmd{pick:Pick,first:First} static ALL:&[Cmd]=&[Cmd{pick:|a,b|if a<b{a}else{b},first:|a,_|a}]; fn main(){println!("{}{}",(ALL[0].pick)("a","b"),(ALL[0].first)("a","b"))}
+//# right-cb_vec
+struct Cmd{f:for<'b> fn(&mut Vec<&'b str>,&'b str),g:for<'a,'b> fn(&mut Vec<&'a str>,&'b str)} static ALL:&[Cmd]=&[Cmd{f:|v,s|v.push(s),g:|v,_|{v.pop();}}]; fn main(){let mut v=vec![];(ALL[0].f)(&mut v,"a");(ALL[0].f)(&mut v,"b");(ALL[0].g)(&mut v,"");println!("{v:?}")}
+//# const_send_min
+use std::rc::Rc; struct S<T>(T);
+impl<T:Send+Clone+'static> S<T>{const GO:fn(T)=|x|{std::thread::spawn(move||{for _ in 0..3000000{let _=x.clone();}});};}
+fn main(){ let r=Rc::new(1); (S::<Rc<u8>>::GO)(r.clone()); for _ in 0..3000000{let _=r.clone();} std::thread::sleep(std::time::Duration::from_millis(300)); println!("{}",Rc::strong_count(&r)); }
+//# right-parser_like
+trait Tok{type K:PartialEq;} struct C; impl Tok for C{type K=char;}
+struct Rule<'r,T:Tok>{want:&'r T::K} impl<'r,T:Tok> Rule<'r,T>{ fn fits(&self,k:&T::K)->bool{self.want==k} fn other<'n>(&self,k:&'n T::K)->Rule<'n,T>{Rule{want:k}} } fn main(){let r=Rule::<C>{want:&'a'};println!("{}",r.other(&'b').fits(&'b'))}
+//# trait_unsat_const
+struct S<T>(T); impl<T:Copy> S<T>{const N:u32=1;} fn main(){println!("{}",S::<String>::N)}
+//# right-two_flows
+trait Tr{type O;} impl Tr for u8{type O=u8;}
+fn f<'a,'b,T:Tr>(a:&'a T::O,b:&'b T::O)->&'b T::O{ let _=a; std::convert::identity(b) } fn main(){println!("{}",f::<u8>(&1,&2))}
+//# box_dyn_fn
+fn mk<'a>(x:&'a str)->Box<dyn Fn(&str)->&'a str+'a>{Box::new(move|_|x)} fn main(){let r;{let s=String::from("gone gone gone gone");let f=mk(&s);r=f("a");}println!("{r}")}
+//# closure_param_implied
+fn c<'a,'b,F:Fn(&'a &'b str)->&'a str>(f:F,x:&'a &'b str)->&'a str{f(x)} fn main(){let r;{let s=String::from("gone gone gone gone");let q:&str=&s;r=c(|x|*x,&q);}println!("{r}")}
+//# gat_escape
+trait It{type I<'a>:AsRef<str> where Self:'a; fn nx<'a>(&'a self)->Self::I<'a>;} impl It for String{type I<'a>=&'a str; fn nx<'a>(&'a self)->&'a str{self}}
+fn f<X:It+'static>(x:X)->X::I<'static>{let r=x.nx(); r} fn main(){println!("{}",f(String::from("gone gone gone")).as_ref())}
+//# right-gat_ok
+trait It{type I<'a> where Self:'a; fn nx<'a>(&'a mut self)->Option<Self::I<'a>>;} struct W(Vec<u8>,usize); impl It for W{type I<'a>=&'a mut [u8]; fn nx<'a>(&'a mut self)->Option<&'a mut [u8]>{self.1+=1;if self.1>2{None}else{Some(&mut self.0)}}}
+fn all<X:It>(x:&mut X)->u32{let mut n=0;while let Some(_i)=x.nx(){n+=1}n} fn main(){println!("{}",all(&mut W(vec![1],0)))}
+//# hrtb_all
+fn ap<'b,F>(f:F)->&'static str where F:for<'c> Fn(&'c &'b str)->&'b str{let s=String::from("gone gone gone gone");let q:&'static str="q";let r=f(&q);let _=s;r} fn main(){println!("{}",ap(|x|*x))}
+//# iter_state
+trait It{type I<'a> where Self:'a; fn nx<'a>(&'a mut self)->Option<Self::I<'a>>;} struct W(Vec<u8>); impl It for W{type I<'a>=&'a mut [u8]; fn nx<'a>(&'a mut self)->Option<&'a mut [u8]>{Some(&mut self.0)}}
+fn two<X:It>(x:&mut X){let a=x.nx();let b=x.nx();drop(a);drop(b);} fn main(){}
+//# proj_box_other
+use std::fmt::Debug; trait Tr{type O:Debug;} impl<'x> Tr for &'x u8{type O=&'x u8;}
+fn f<'a,'b,T:Tr>(x:&'a T::O,y:T::O,_:&'b u8)->Box<dyn Debug+'b>{Box::new(y)} fn main(){}
+//# proj_from_first
+trait Tr{type O;} impl Tr for u8{type O=String;}
+fn f<'a,'b,T:Tr>(x:&'a T::O,y:&'b T::O)->&'a T::O{y} fn main(){let k=String::from("k");let r;{let s=String::from("gone gone gone gone");r=f::<u8>(&k,&s);}println!("{r}");}
+//# proj_nested_leak
+use std::fmt::Debug; trait Tr{type O;} trait M<X>{type Z:Debug;} impl<T> Tr for (T,){type O=u8;} impl<T,X:Debug> M<X> for T{type Z=X;}
+fn f<'a,T:Debug,U:M<T>>(_:Option<&'a U::Z>,y:T)->Box<dyn Debug+'a>{Box::new(y)}
+fn main(){let r:Box<dyn Debug>;{let s=String::from("gone gone gone gone");r=f::<&str,u8>(None,&s);}println!("{r:?}");}
+//# proj_pair_leak
+use std::fmt::Debug; trait Tr{type O:Debug;type P:Debug;} impl<T:Debug,U:Debug> Tr for (T,U){type O=T;type P=U;}
+fn f<'a,T:Tr>(_:Option<&'a T::O>,y:T::P)->Box<dyn Debug+'a>{Box::new(y)}
+fn main(){let r:Box<dyn Debug>;{let s=String::from("gone gone gone gone");r=f::<(u8,&str)>(None,&s);}println!("{r:?}");}
+//# proj_static_escape
+trait Tr{type O;} impl<T> Tr for (T,){type O=T;}
+fn f<T:Tr>(x:&T::O)->&'static T::O where T::O:'static {x} fn main(){}
+//# th_static_t
+fn f<T:Send+'static>(x:T){std::thread::spawn(move||{let _=x;});} fn g<'a>(s:&'a str){f(s)} fn main(){}
+//# through_alias
+struct S{v:Vec<u32>,n:usize} impl S{fn m(&mut self,a:&u32,n:usize)->u32{self.v.clear();self.v.shrink_to_fit();*a+n as u32}} fn main(){let mut s=S{v:vec![1,2],n:0};let r=&mut s;let k=&r.v[1];println!("{}",r.m(k,r.n))}
+//# through_val
+struct S{v:Vec<Vec<u32>>} fn f(s:&mut S,x:Vec<u32>){s.v.clear();println!("{x:?}")} fn main(){let mut s=S{v:vec![vec![1]]};let r=&mut s;f(r,r.v[0])}
+//# dynfn_lastlock
+static F:std::sync::OnceLock<Box<dyn for<'a,'b> Fn(&'a str,&'b str)->&'a str+Send+Sync>>=std::sync::OnceLock::new(); fn main(){let _=F.set(Box::new(|_,b|b));let r;{let s=String::from("gone gone gone gone");r=F.get().unwrap()("a",&s);}println!("{r}")}
+//# dynfn_ret
+fn mk()->Box<dyn for<'a,'b> Fn(&'a str,&'b str)->&'a str>{Box::new(|_,b|b)} fn main(){let r;{let s=String::from("gone gone gone gone");r=mk()("a",&s);}println!("{r}")}
+//# dynfn_static_const
+const F:&(dyn for<'a,'b> Fn(&'a str,&'b str)->&'a str+Sync)=&|_,b|b; fn main(){let r;{let s=String::from("gone gone gone gone");r=F("a",&s);}println!("{r}")}
+//# dynfn_struct
+struct H{f:Box<dyn for<'a,'b> Fn(&'a str,&'b str)->&'a str>} fn main(){let h=H{f:Box::new(|_,b|b)};let r;{let s=String::from("gone gone gone gone");r=(h.f)("a",&s);}println!("{r}")}
+//# dynfn_use
+fn main(){let f:Box<dyn for<'a,'b> Fn(&'a str,&'b str)->&'a str>=Box::new(|_,b|b);let r;{let s=String::from("gone gone gone gone");r=f("a",&s);}println!("{r}")}
+//# fnptr_let_wrong
+fn main(){let f:for<'a,'b> fn(&'a str,&'b str)->&'a str=|_,b|b;let r;{let s=String::from("gone gone gone gone");r=f("a",&s);}println!("{r}")}
+//# right-said_wrong_hint
+struct Far{g:for<'a,'b> fn(&'a str,&'b str)->&'a str} fn main(){let _h:Option<Far>=None;let f:for<'a,'b> fn(&'a str,&'b str)->&'b str=|_,b|b;println!("{}",f("a","b"))}
+//# right-generic_static
+use std::{fmt::Debug, collections::HashMap, hash::Hash};
+struct W<T>(T);
+trait Job: 'static { type O: Debug; fn go(self) -> Self::O; }
+impl<T: Debug + 'static> Job for W<T> { type O = Box<dyn Debug>; fn go(self) -> Self::O { Box::new(self.0) } }
+trait Tr<T: 'static> { fn put(&mut self, t: T); }
+impl<T: 'static> Tr<T> for Vec<T> { fn put(&mut self, t: T) { self.push(t) } }
+fn all<T: Debug + 'static>(x: Vec<T>) -> Vec<Box<dyn Debug>> { let mut v: Box<dyn Tr<T>> = Box::new(vec![]); let mut o: Vec<Box<dyn Debug>> = vec![]; for t in x { o.push(Box::new(W(t).go())); } let _ = &mut v; o }
+fn count<K: Eq + Hash + Clone, I: IntoIterator<Item = K>>(i: I) -> HashMap<K, usize> { let mut m = HashMap::new(); for k in i { *m.entry(k).or_insert(0) += 1; } m }
+fn twice<T, F: Fn(&T) -> T>(f: F) -> impl Fn(&T) -> T { move |x| f(&f(x)) }
+struct S<T>(T); impl<T: Copy + 'static> S<T> { const F: fn(T) -> Box<dyn Fn() -> T> = |x| Box::new(move || x); }
+fn use_it<T: Copy + 'static>(x: T) -> T { (S::<T>::F)(x)() }
+fn main() { println!("{:?} {:?} {} {}", all(vec![1, 2]), count("aab".chars())[&'a'], twice(|x: &i32| x * 3)(&2), use_it(7)); }
+//# const_generic_6
+use std::fmt::Debug;
+struct S<T>(T); impl<T: Debug + 'static> S<T> { const F: fn(T) -> Box<dyn Debug> = |x| Box::new(x); }
+fn g<T: Debug>(x: T) -> Box<dyn Debug> { (S::<T>::F)(x) }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }
+//# dyn_super
+use std::fmt::Debug;
+trait Tr<T:'static>{} trait Sub<T: 'static>: Tr<T> {}
+fn f<T:Debug, U:Sub<T>+?Sized>(x:T)->Box<dyn Debug> { Box::new(x) }
+fn g<T:Debug>(x:T)->Box<dyn Debug> { f::<T, dyn Sub<T>>(x) }
+fn main(){ let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }
+//# param_impl
+use std::fmt::Debug;
+struct W<T>(T);
+trait Job: 'static { fn go(self) -> Box<dyn Debug>; }
+impl<T: Debug + 'static> Job for W<T> { fn go(self) -> Box<dyn Debug> { Box::new(self.0) } }
+fn f<J: Job>(x: J) -> Box<dyn Debug> { x.go() }
+fn g<T: Debug>(x: T) -> Box<dyn Debug> { f(W(x)) }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }
+//# param_impl2
+use std::fmt::Debug;
+struct W<T>(T);
+trait Job { fn go(self) -> Box<dyn Debug>; }
+impl<T: Debug + 'static> Job for W<T> { fn go(self) -> Box<dyn Debug> { Box::new(self.0) } }
+fn f<J: Job>(x: J) -> Box<dyn Debug> { x.go() }
+fn g<T: Debug>(x: T) -> Box<dyn Debug> { f(W(x)) }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }
+//# param_impl3
+use std::fmt::Debug;
+struct W<T>(T);
+trait Job { type O: Debug; fn go(self) -> Self::O; }
+impl<T: Debug + 'static> Job for W<T> { type O = Box<dyn Debug>; fn go(self) -> Box<dyn Debug> { Box::new(self.0) } }
+fn g<T: Debug>(x: T) -> Box<dyn Debug> { W(x).go() }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }

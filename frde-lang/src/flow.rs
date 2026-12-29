@@ -23,8 +23,9 @@ pub struct Net<'a> {
     /// there before one of them can't depend on it.
     all: Vec<bool>,
     pub known: Vec<(u32, u32)>,
-    /// The same of types of traits that aren't known here.
-    known_types: Vec<(Ty, u32)>,
+    /// Types of traits that aren't known here. Each has a lifetime that stands for it, and lasts at least as long as
+    /// all these do, which it's worked out from.
+    projected: Vec<(Ty, u32, Vec<u32>)>,
     /// How many lifetimes the function has. Behind them is one for each type that it's generic over,
     /// which stands for all in that type.
     pub lives: u32,
@@ -168,7 +169,7 @@ impl<'a> Net<'a> {
         let (lives, types) = b.map_or((0, 0), |b| (b.lives.len(), b.types));
         let n = 1 + lives + types;
         let mut me = Net {
-            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], known_types: vec![], lives: lives as u32, types: types as u32,
+            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], projected: vec![], lives: lives as u32, types: types as u32,
             at, guess: false, made: None, any: Map::default(), depth: 0, hides: None, hidden: vec![],
         };
         if let Some(b) = b {
@@ -192,6 +193,27 @@ impl<'a> Net<'a> {
             }
         }
         me
+    }
+    /// What is known, also with the types of traits in it worked out: `F: Fn(Self::Item)` in an impl that says what `Item` is.
+    pub fn settle(&mut self) {
+        for i in 0..self.env.len() {
+            let p = self.env[i];
+            let mut open = false;
+            p.each(&mut |t| open |= t.has(PROJ));
+            if open {
+                let p = match p {
+                    Pred::Trait(t, l) => Pred::Trait(t, self.norm_all(l)),
+                    Pred::Proj(t, n, l, ty) => Pred::Proj(t, n, self.norm_all(l), self.norm(ty)),
+                };
+                // Before the others, because it's looked for like that.
+                if !self.env.contains(&p) {
+                    self.env[i] = p;
+                }
+            }
+        }
+    }
+    fn norm_all(&mut self, l: Tys) -> Tys {
+        list(&l.iter().map(|t| self.norm(*t)).collect::<Vec<_>>())
     }
     fn assume(&mut self, p: Pred) {
         if self.env.contains(&p) {
@@ -297,13 +319,40 @@ impl<'a> Net<'a> {
         }
         let l = self.number(l);
         for p in self.projected(t) {
-            if let Some(k) = self.known_types.iter().find(|k| k.0 == p) {
-                self.edge_n(k.1, l);
-            } else {
-                self.regions(p, &mut |s, n| s.edge_n(n, l));
+            match self.stands_for(p) {
+                Some(n) => self.edge_n(n, l),
+                None => self.regions(p, &mut |s, n| s.edge_n(n, l)),
             }
         }
         self.regions_but(t, false, &mut |s, n| s.edge_n(n, l));
+    }
+    /// The lifetime that stands for a type of a trait, if it's worked out from what is known here.
+    fn stands_for(&mut self, t: Ty) -> Option<u32> {
+        if let Some(p) = self.projected.iter().find(|p| p.0 == t) {
+            return Some(p.1);
+        }
+        let from = self.all_regions(t);
+        if from.iter().any(|n| !self.own[*n as usize]) {
+            return None;
+        }
+        let new = self.fresh_own();
+        let new = self.number(new);
+        self.projected.push((t, new, from));
+        // And it can last longer if the trait says so.
+        if let Kind::Proj(tr, name, args) = *t {
+            for (_, l) in type_bounds(tr, name).outlives.iter().filter(|o| matches!(*o.0, Kind::Proj(u, n, _) if u == tr && n == name)) {
+                let l = l.put(args, trait_(tr).generics.names.len());
+                if matches!(*l, Kind::Life(n) if n < ANY) {
+                    let l = self.number(l);
+                    self.known.push((new, l));
+                }
+            }
+        }
+        Some(new)
+    }
+    /// What this lifetime stands for is worked out from these.
+    pub fn from(&self, n: u32) -> Option<&[u32]> {
+        self.projected.iter().find(|p| p.1 == n).map(|p| &p.2[..])
     }
     /// The types of traits in this of which it isn't known what they are.
     fn projected(&self, t: Ty) -> Vec<Ty> {
@@ -340,7 +389,11 @@ impl<'a> Net<'a> {
             return self.known.push((t, l));
         }
         // How long the type of a trait lasts says nothing of what it's worked out from.
-        self.known_types.extend(self.projected(t).into_iter().map(|t| (t, l)));
+        for p in self.projected(t) {
+            if let Some(n) = self.stands_for(p) {
+                self.known.push((n, l));
+            }
+        }
         self.regions_but(t, false, &mut |s, n| s.known.push((n, l)));
     }
     /// What must be so for a type like this to exist: what is behind a reference lasts longer. The type of a trait can
@@ -526,7 +579,7 @@ impl<'a> Net<'a> {
             (Kind::Proj(c, n, l), Kind::Proj(d, m, k)) if c == d && n == m => l.iter().zip(k).for_each(|(x, y)| self.flow(*x, *y, SAME)),
             (Kind::Never | Kind::Error, _) | (_, Kind::Error) => {}
             _ => {
-                if !a.has(LIFE) && !b.has(LIFE) {
+                if !a.has(LIFE | PARAM) && !b.has(LIFE | PARAM) {
                     return;
                 }
                 if odd() {
@@ -849,7 +902,7 @@ impl<'a> Net<'a> {
         for p in &b.preds {
             let p = put_pred(*p, all, b.types);
             let mut any = matches!(p, Pred::Trait(t, _) if is_call(t));
-            p.each(&mut |t| any |= t.has(LIFE));
+            p.each(&mut |t| any |= t.has(LIFE | PARAM));
             if any {
                 let p = self.for_all(p, &mut chosen);
                 self.prove(p);
@@ -885,7 +938,7 @@ impl<'a> Net<'a> {
             return;
         }
         let mut any = matches!(p, Pred::Trait(t, _) if is_call(t));
-        p.each(&mut |t| any |= t.has(LIFE));
+        p.each(&mut |t| any |= t.has(LIFE | PARAM));
         if !any {
             return;
         }
@@ -904,6 +957,9 @@ impl<'a> Net<'a> {
         self.depth -= 1;
     }
     fn has(&mut self, t: u32, args: Tys) {
+        if matches!(*args[0], Kind::In(_, d) if matches!(*d, Kind::Dyn(_))) {
+            self.allowed(t, args);
+        }
         if let Some(p) = self.given(|p| if let Pred::Trait(u, w) = p { (*u == t).then_some(*w) } else { None }, args) {
             if let Pred::Trait(_, with) = p {
                 self.fit(p, with, args);
@@ -929,6 +985,20 @@ impl<'a> Net<'a> {
         if let Has::Yes(From::Impl(i, _)) = self.cx.has(t, erase_all(args)) {
             let all = self.pick(i, t, args);
             self.need(&impl_in(i).bounds, &all);
+        }
+    }
+    /// What a trait asks of what it's generic over. Nobody has shown that yet for a `dyn` of it.
+    fn allowed(&mut self, t: u32, args: Tys) {
+        let n = trait_(t).generics.names.len();
+        for (a, l) in &trait_bounds(t).outlives {
+            if !matches!(**a, Kind::Param(0, _)) {
+                self.outlives(a.put(args, n), l.put(args, n));
+            }
+        }
+        for p in supers(t) {
+            if let Pred::Trait(u, args) = put_pred(*p, args, n) {
+                self.allowed(u, args);
+            }
         }
     }
     /// The type with all types of traits in it worked out, as far as they are known.
@@ -1149,7 +1219,7 @@ impl<'a> Net<'a> {
             }
             i += 1;
         }
-        false
+        all.iter().any(|n| self.from(*n).is_some_and(|l| l.iter().all(|n| self.is_known(*n, b))))
     }
     /// What flows from one of the own lifetimes to another without being known to be right.
     pub fn wrong(&self) -> Vec<(u32, u32, Span)> {
