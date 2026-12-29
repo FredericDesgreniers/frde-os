@@ -308,8 +308,15 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                     break;
                 };
                 partial += (r.w * r.h < w * h / 2) as u32;
-                let same = |i: usize| r.contains(i as i32 % (w * n) / n, i as i32 / (w * n) / n) || px[i] == before[i];
-                assert!((0..px.len()).all(same), "seed {seed}: drew outside of {r:?}");
+                // By whole rows, because it's millions of pixels.
+                let wide = (w * n) as usize;
+                let from = (r.x * n).clamp(0, w * n) as usize;
+                let to = ((r.x + r.w) * n).clamp(from as i32, w * n) as usize;
+                let same = |(y, (new, old)): (usize, (&[u32], &[u32]))| {
+                    let (from, to) = if (r.y..r.y + r.h).contains(&(y as i32 / n)) { (from, to) } else { (0, 0) };
+                    new[..from] == old[..from] && new[to..] == old[to..]
+                };
+                assert!(px.chunks(wide).zip(before.chunks(wide)).enumerate().all(same), "seed {seed}: drew outside of {r:?}");
                 let mut whole = vec![0; px.len()];
                 shell.forget();
                 shell.draw_moved(rt.state(), &mut Canvas::sharp(&mut whole, w, h, (w * n) as usize, n), &mut fonts);
@@ -717,7 +724,31 @@ struct Desk {
     shell: Shell,
     now: u64,
     px: Vec<u32>,
-    fonts: Fonts,
+    fonts: Shared,
+}
+/// The fonts of a desk that is gone, for the next one: reading them takes longer than most tests of one.
+struct Shared(Option<Fonts>);
+thread_local!(static SPARE: std::cell::Cell<Option<Fonts>> = const { std::cell::Cell::new(None) });
+impl Shared {
+    fn get() -> Shared {
+        Shared(Some(SPARE.take().unwrap_or_default()))
+    }
+}
+impl Drop for Shared {
+    fn drop(&mut self) {
+        SPARE.set(self.0.take());
+    }
+}
+impl std::ops::Deref for Shared {
+    type Target = Fonts;
+    fn deref(&self) -> &Fonts {
+        self.0.as_ref().unwrap()
+    }
+}
+impl std::ops::DerefMut for Shared {
+    fn deref_mut(&mut self) -> &mut Fonts {
+        self.0.as_mut().unwrap()
+    }
 }
 impl Desk {
     fn new(name: &str, code: &str) -> Desk {
@@ -727,7 +758,7 @@ impl Desk {
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap();
         let shell = Shell::new(rt.state());
-        let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts: Fonts::new() };
+        let mut d = Desk { rt, shell, now: 1000, px: vec![0; (W * H) as usize], fonts: Shared::get() };
         d.pass(0);
         d
     }
