@@ -386,12 +386,12 @@ impl Shared {
         self.bridge.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn open(accounts: Vec<(String, Account)>) -> Result<Arc<Shared>, String> {
+    fn open(accounts: Vec<(String, Account)>, start: Instant) -> Result<Arc<Shared>, String> {
         let mut word = [0; 8];
         SystemRandom::new().fill(&mut word).map_err(|_| "this computer can't make random numbers")?;
         let names: Vec<String> = accounts.iter().map(|(name, _)| name.clone()).collect();
         let bridge = Mutex::new(Bridge::new(&base64url(&word), &names));
-        let shared = Arc::new(Shared { bridge, news: Condvar::new(), files: Mutex::default(), over: AtomicBool::new(false), start: Instant::now() });
+        let shared = Arc::new(Shared { bridge, news: Condvar::new(), files: Mutex::default(), over: AtomicBool::new(false), start });
         for (n, (_, account)) in accounts.into_iter().enumerate() {
             let s = shared.clone();
             thread::spawn(move || s.stay_connected(n, &Arc::new(account)));
@@ -440,6 +440,11 @@ impl Shared {
                 let mut b = self.bridge();
                 (b.say(n), b.fetches(n), b.uploads(n))
             };
+            // They can take long, and the connection has to answer meanwhile. First, because each is told only once.
+            for u in uploads {
+                let (s, account) = (self.clone(), account.clone());
+                thread::spawn(move || s.upload(&account, &u));
+            }
             for frame in out {
                 said = Instant::now();
                 if socket.send(Message::text(frame)).is_err() {
@@ -448,11 +453,6 @@ impl Shared {
             }
             for f in fetches {
                 self.fetch(account, &f);
-            }
-            // They can take long, and the connection has to answer meanwhile.
-            for u in uploads {
-                let (s, account) = (self.clone(), account.clone());
-                thread::spawn(move || s.upload(&account, &u));
             }
             if said.elapsed() > PING {
                 said = Instant::now();
@@ -652,7 +652,7 @@ impl T3 {
                 old.news.notify_all();
             }
             let accounts = accounts(&kept(file)?)?;
-            open.1 = if accounts.is_empty() { None } else { Some(Shared::open(accounts)?) };
+            open.1 = if accounts.is_empty() { None } else { Some(Shared::open(accounts, Instant::now())?) };
             open.0 = stamp;
         }
         Ok(open.1.clone())
@@ -1101,20 +1101,20 @@ mod tests {
         // What isn't as long as was said is refused there.
         let short = taking(Some("Hel"), 5);
         assert_eq!((&short["state"], &short["why"]), (&json!("failed"), &json!("T3 Code keeps no place for it any more. Add it once more")));
-        let shared = t.shared().unwrap().unwrap();
-        assert!(shared.files.lock().unwrap().is_empty());
-        // While that computer is off, nothing piles up either.
-        (server.lock().unwrap().mood, server.lock().unwrap().cut) = (Mood::Refuses, 1);
+        assert!(t.shared().unwrap().unwrap().files.lock().unwrap().is_empty());
+        // While its computer is off, a file isn't kept forever either. This one came a minute ago.
+        server.lock().unwrap().mood = Mood::Refuses;
+        let off = Shared::open(accounts(&kept(&file).unwrap()).unwrap(), Instant::now() - Duration::from_secs(60)).unwrap();
+        let late = off.bridge().offer(0, "a.txt", "text/plain", 9).unwrap();
+        off.bridge().ask(0, &Ask { method: "PUT".into(), url: format!("t3://files/{late}"), body: json!({"id": "take-it-1", "to": thread}).to_string(), watch: false });
+        off.files.lock().unwrap().insert(late.clone(), vec![0; 9]);
+        assert!(off.bridge().waits(&late));
         let since = Instant::now();
-        while ask(t, "GET", "t3://threads", json!(null), false).1["about"]["machines"][0]["there"] == true {
-            assert!(since.elapsed() < Duration::from_secs(10));
+        while off.bridge().waits(&late) || !off.files.lock().unwrap().is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(10), "it's kept for nobody");
             thread::sleep(TURN);
         }
-        shared.files.lock().unwrap().insert("gone".into(), vec![0; 9]);
-        while !shared.files.lock().unwrap().is_empty() {
-            assert!(since.elapsed() < Duration::from_secs(20), "it's kept for nobody");
-            thread::sleep(TURN);
-        }
+        off.over.store(true, SeqCst);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

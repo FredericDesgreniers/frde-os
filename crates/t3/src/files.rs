@@ -242,7 +242,7 @@ impl Bridge {
     pub(crate) fn tidy_files(&mut self, now: u64) {
         let late: Vec<String> = self.files.iter().filter(|f| matches!(f.state, State::Asked | State::Ready { .. }) && now >= f.since + CALL_MS).map(|f| f.id.clone()).collect();
         for id in late {
-            self.becomes(&id, None, State::Failed("T3 Code took too long to answer".into()));
+            self.becomes(&id, None, State::Failed("T3 Code didn't answer, so that computer may be off".into()));
         }
     }
 }

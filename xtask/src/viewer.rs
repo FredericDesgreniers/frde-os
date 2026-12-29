@@ -11,7 +11,7 @@ use crate::{
     site::Page,
     t3::T3,
     vm::{Machine, Picture, Qmp},
-    web,
+    web::{self, Said},
 };
 use fos_json::{json, Value};
 use fos_t3::trust;
@@ -122,11 +122,13 @@ fn host() -> String {
 fn read_file(from: &mut impl Read, size: usize, told: impl Fn(&[u8])) -> Option<Vec<u8>> {
     let mut all = vec![];
     while all.len() < size {
-        let (text, part) = web::read_any(from, 1 << 16)?;
-        if text {
-            told(&part);
-            continue;
-        }
+        let part = match web::read_any(from, 1 << 16)? {
+            Said::Bytes(part) => part,
+            Said::Text(m) => {
+                told(&m);
+                continue;
+            }
+        };
         if part.is_empty() || part.len() > size - all.len() {
             return None;
         }
@@ -223,9 +225,10 @@ impl Viewer {
                     news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
                 });
             };
-            while let Some((text, m)) = web::read_any(&mut from, 1 << 16) {
-                // What is left of a file that went wrong isn't something that the page tells.
-                let Some(v) = object(&m).filter(|_| text) else { continue };
+            while let Some(m) = web::read_any(&mut from, 1 << 16) {
+                // Bytes are what is left of a file that went wrong.
+                let Said::Text(m) = m else { continue };
+                let Some(v) = object(&m) else { continue };
                 // A file is no more secret than the screen, which this page shows as well.
                 if v["file"].is_object() {
                     let done = self.t3.add(&v["file"], |size| {
@@ -446,6 +449,9 @@ fn links_only_from_where_nobody_reads_along() {
             page.send(tungstenite::Message::text(junk)).unwrap();
             assert!(page.read().unwrap().to_string().contains("\"added\":false"));
         }
+        // What is left of a file that went wrong tells nothing, although the same words would.
+        page.send(tungstenite::Message::binary("{}")).unwrap();
+        assert!(page.read().is_err());
         // Nonsense does no harm either.
         for junk in ["{\"file\": 7}", "{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
             page.send(tungstenite::Message::text(junk)).unwrap();
@@ -467,7 +473,6 @@ fn links_only_from_where_nobody_reads_along() {
     let told = std::cell::RefCell::new(vec![]);
     let file = read_file(&mut all.as_slice(), forget.len() + 3, |m| told.borrow_mut().push(m.to_vec())).unwrap();
     assert_eq!((file, told.into_inner()), (format!("{forget}end").into_bytes(), vec![link.as_bytes().to_vec()]));
-    assert_eq!(web::read_any(&mut sent(0x82, forget).as_slice(), 99), Some((false, forget.into())), "left over from a file that went wrong");
 }
 
 /// What a page sends of a file is as long as it said, or it's nothing.

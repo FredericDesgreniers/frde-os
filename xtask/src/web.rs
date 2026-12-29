@@ -99,11 +99,18 @@ fn wrap(kind: u8, body: &[u8]) -> Vec<u8> {
 
 /// The browser's next message, or `None` when it is gone or says more than `most` bytes.
 pub fn read_message(from: &mut impl Read, most: usize) -> Option<Vec<u8>> {
-    read_any(from, most).map(|(_, m)| m)
+    read_any(from, most).map(|m| match m { Said::Text(m) | Said::Bytes(m) => m })
 }
 
-/// The same, and whether it's a text.
-pub fn read_any(from: &mut impl Read, most: usize) -> Option<(bool, Vec<u8>)> {
+/// What a page says in words, and what it only passes on, such as a part of a file. The one is never taken for the other.
+#[derive(Debug, PartialEq)]
+pub enum Said {
+    Text(Vec<u8>),
+    Bytes(Vec<u8>),
+}
+
+/// The same, told apart.
+pub fn read_any(from: &mut impl Read, most: usize) -> Option<Said> {
     // Browsers send a long one in parts, and only the first says what it is.
     let (mut all, mut text) = (vec![], false);
     loop {
@@ -136,7 +143,7 @@ pub fn read_any(from: &mut impl Read, most: usize) -> Option<(bool, Vec<u8>)> {
         match head[0] {
             0x80..=0x82 => {
                 all.extend(body);
-                return Some((text, all));
+                return Some(if text { Said::Text(all) } else { Said::Bytes(all) });
             }
             0..=2 => all.extend(body),
             0x89 | 0x8a => {} // Keep-alives.

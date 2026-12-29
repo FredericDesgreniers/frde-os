@@ -2176,6 +2176,23 @@ fn files_go_with_a_message() {
     assert!(!fos_json::to_string(d.state()).contains("upload/"), "the address lets anyone in");
 }
 
+/// T3 Code made a place for a file, and then its computer is gone: that it can't go there is said, and it isn't kept.
+#[test]
+fn a_file_without_a_way() {
+    let mut w = World::new();
+    w.good(&get("t3://threads"));
+    let file = w.bridge.offer(w.now, "a.png", "image/png", 9).unwrap();
+    w.bridge.ask(w.now, &put(&format!("t3://files/{file}"), json!({"id": "file-12", "to": THREAD})));
+    w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
+    w.t3.say().iter().for_each(|f| w.bridge.heard(0, f).unwrap());
+    w.cut();
+    w.bridge.tidy(w.now + 30_000);
+    assert!(w.bridge.waits(&file), "it may come back");
+    w.bridge.tidy(w.now + 60_000);
+    assert!(!w.bridge.waits(&file) && w.bridge.uploads(0).is_empty());
+    assert_eq!(w.good(&get("t3://threads"))["files"][0]["state"], "failed");
+}
+
 /// The program next to the machine starts again while a file is on its way: nobody waits for it forever.
 #[test]
 fn a_file_that_was_interrupted() {
