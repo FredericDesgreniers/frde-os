@@ -1,4 +1,9 @@
-//! What every stage uses: memory that is never freed, names as numbers, places in the source, errors, and threads.
+//! What every layer uses: memory that is never freed, names as numbers, places in the source, errors, and threads.
+//!
+//! Owns: numbers for names, files and places in them, the list of mistakes, and how work is shared among threads.
+//! Never: knows what a program is.
+//! Instead: what the numbers mean is in the layer that hands them out.
+//! Distrusts: nothing. What is read from files is for `syntax` to look at.
 //!
 //! A compiler lives for a fraction of a second, so it takes memory in big pieces and gives nothing back.
 use std::{
@@ -306,14 +311,15 @@ impl Span {
         (&f.path, l as u32 + 1, at - lines[l] + 1)
     }
 }
+/// Where the standard library is.
+pub static LIBRARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 /// What a program says about where it's from: without the folders of this computer, which are nobody's business,
 /// and would make the same program another one in another folder.
 pub fn short(path: &str) -> &str {
     if let Some((_, rest)) = path.split_once("/registry/src/") {
         return rest.split_once('/').map_or(rest, |r| r.1);
     }
-    let library = crate::std_root();
-    if let Some(rest) = library.parent().and_then(|p| path.strip_prefix(p.parent()?.to_str()?)) {
+    if let Some(rest) = LIBRARY.get().and_then(|l| l.parent()).and_then(|p| path.strip_prefix(p.parent()?.to_str()?)) {
         return rest.trim_start_matches('/');
     }
     let own = path.trim_start_matches("../");

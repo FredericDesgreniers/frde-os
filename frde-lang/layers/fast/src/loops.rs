@@ -1,6 +1,6 @@
 //! Changes the shape of the code: goes past tests that come out the same every time on some way,
 //! tests loops at their end instead of their start, and does once what a loop would do each time.
-use crate::{whose::Whose, ir::*, layout::T, opt::Over, util::*};
+use crate::*;
 
 /// Blocks that are there twice now, and what each value of the first is in the second.
 #[derive(Default)]
@@ -246,38 +246,6 @@ fn known(f: &mut Func, b: B, v: V, args: &[V], deep: u32) -> Option<i64> {
     let v = f.simple(&mut op, t)?;
     f.as_int(v)
 }
-
-pub struct Loop {
-    pub head: B,
-    /// Those that lead back.
-    pub ends: Vec<B>,
-    pub inside: Vec<bool>,
-    pub size: usize,
-}
-/// The loops, the inner ones first.
-pub fn loops(f: &Func, over: &Over) -> Vec<Loop> {
-    let mut out: Vec<Loop> = vec![];
-    for h in &over.order {
-        let ends: Vec<B> = over.before[*h as usize].iter().copied().filter(|b| over.over(*h, *b)).collect();
-        if ends.is_empty() {
-            continue;
-        }
-        let mut inside = vec![false; f.blocks.len()];
-        inside[*h as usize] = true;
-        let mut size = 1;
-        let mut todo = ends.clone();
-        while let Some(b) = todo.pop() {
-            if !std::mem::replace(&mut inside[b as usize], true) {
-                size += 1;
-                todo.extend(&over.before[b as usize]);
-            }
-        }
-        out.push(Loop { head: *h, ends, inside, size });
-    }
-    out.sort_by_key(|l| l.size);
-    out
-}
-
 /// A loop that starts with a test does the test once before, and then at its end.
 pub fn turn(f: &mut Func) -> bool {
     let over = Over::new(f);
@@ -348,7 +316,7 @@ pub fn unroll(f: &mut Func) -> bool {
         };
         let t = f.t(p);
         let mut times = 1;
-        while crate::simple::compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays && times < 17 {
+        while compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays && times < 17 {
             now = sign(now.wrapping_add(step), t);
             times += 1;
         }
@@ -402,7 +370,7 @@ fn times(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[B], first: &[V], b
             now[params.iter().position(|q| *q == p)?].map(|n| sign(n.wrapping_add(by), f.t(v)))
         };
         for i in 1..17 {
-            if crate::simple::compare(cc, sign(now[k]?.wrapping_add(ahead), f.t(p)), n, f.t(p)) != stays {
+            if compare(cc, sign(now[k]?.wrapping_add(ahead), f.t(p)), n, f.t(p)) != stays {
                 return Some(i);
             }
             now = back.iter().map(|v| next(&now, *v)).collect();
@@ -562,48 +530,6 @@ pub fn before(f: &mut Func) -> bool {
         added.push((n, l.head));
     }
     more
-}
-
-/// Looks whether everything is worked out before it's used, for whoever looks for a mistake here.
-pub fn sound(f: &Func) -> Result<(), String> {
-    let over = Over::new(f);
-    let mut home = vec![(NONE, 0); f.all.len()];
-    for b in &over.order {
-        let x = &f.blocks[*b as usize];
-        for (i, v) in x.params.iter().chain(&x.all).enumerate() {
-            if home[*v as usize].0 != NONE {
-                return Err(format!("v{v} is there twice"));
-            }
-            home[*v as usize] = (*b, i);
-        }
-        for (i, p) in x.params.iter().enumerate() {
-            if f.op(*p) != Op::Param(i as u32) {
-                return Err(format!("v{p} isn't parameter {i} of {b}"));
-            }
-        }
-    }
-    for b in &over.order {
-        let x = &f.blocks[*b as usize];
-        let mut bad = NONE;
-        let mut see = |v: V, at: usize| {
-            let h = home[v as usize];
-            if !f.op(v).floats() && !(h.0 == *b && h.1 < at || h.0 != *b && h.0 != NONE && over.over(h.0, *b)) {
-                bad = v;
-            }
-        };
-        x.all.iter().enumerate().for_each(|(i, v)| f.uses(*v, &mut |v| see(v, x.params.len() + i)));
-        x.end.uses(&mut |v| see(v, usize::MAX));
-        if bad != NONE {
-            return Err(format!("v{bad} isn't known in {b}"));
-        }
-        for t in x.end.targets() {
-            let p = &f.blocks[t.b as usize].params;
-            if p.len() != t.args.len() || p.iter().zip(&t.args).any(|(p, a)| f.t(*p) != f.t(*a)) {
-                return Err(format!("{b} gives {} the wrong things", t.b));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Large numbers take a step of their own each time. Those that a loop needs are put in registers before it.

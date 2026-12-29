@@ -185,7 +185,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         // What comes from elsewhere has no place here, and its number can be higher than all that have.
         let once = |h: Gid| called.get(h as usize) == Some(&1);
         let ready = |h: Gid| at.get(h as usize).filter(|x| **x < at[g as usize]).and_then(|_| optimised(h));
-        let f = opt::optimise(raw(g), &once, &ready);
+        let f = opt::optimise(raw(g), &World { once: &once, done: &ready });
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {

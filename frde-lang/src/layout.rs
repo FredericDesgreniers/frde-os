@@ -1,41 +1,7 @@
 //! Where everything in a value is, and how small values travel in registers.
+pub use crate::ir::T;
 use crate::{defs::*, infer::CLOSURES, mono::*, ty::*, util::*};
 
-/// What a register holds.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
-pub enum T {
-    I8,
-    I16,
-    I32,
-    I64,
-    F32,
-    F64,
-    /// Nothing at all.
-    No,
-}
-impl T {
-    pub fn size(self) -> u64 {
-        match self {
-            T::I8 => 1,
-            T::I16 => 2,
-            T::I32 | T::F32 => 4,
-            T::I64 | T::F64 => 8,
-            T::No => 0,
-        }
-    }
-    pub fn int(size: u64) -> T {
-        match size {
-            1 => T::I8,
-            2 => T::I16,
-            4 => T::I32,
-            8 => T::I64,
-            _ => T::No,
-        }
-    }
-    pub fn is_float(self) -> bool {
-        matches!(self, T::F32 | T::F64)
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape_ {
     Nothing,

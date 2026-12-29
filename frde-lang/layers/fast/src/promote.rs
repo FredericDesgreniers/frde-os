@@ -1,5 +1,5 @@
 //! Takes what is on the stack apart into single values, wherever nothing else can point at it.
-use crate::{ir::*, layout::T};
+use crate::*;
 
 /// A part of a slot that is one value.
 #[derive(Clone, Copy, Debug)]

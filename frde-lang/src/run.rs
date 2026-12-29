@@ -1,6 +1,6 @@
 //! Runs code while compiling, to know what constants are. It works on real memory of its own,
 //! and refuses to touch any other. What comes out is written down as bytes and links.
-use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, simple, ty::*, util::*};
+use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, ty::*, util::*};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -245,19 +245,19 @@ impl Machine {
             Ok(match it.op {
                 Op::Int(n) => n,
                 Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Fence => 0,
-                Op::Bin(b, x, y) => simple::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
-                Op::Un(u, x) => simple::un(u, r(x), f.t(x)).unwrap(),
-                Op::Conv(c, x) => simple::conv(c, r(x), f.t(x), t),
-                Op::Cmp(c, x, y) => simple::compare(c, r(x), r(y), f.t(x)) as i64,
+                Op::Bin(b, x, y) => crate::ir::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
+                Op::Un(u, x) => crate::ir::un(u, r(x), f.t(x)).unwrap(),
+                Op::Conv(c, x) => crate::ir::conv(c, r(x), f.t(x), t),
+                Op::Cmp(c, x, y) => crate::ir::compare(c, r(x), r(y), f.t(x)) as i64,
                 Op::Select(c, x, y) => if r(c) as u8 != 0 { r(x) } else { r(y) },
-                Op::Over(b, s, x, y, at) => match simple::exact(b, s, r(x), r(y), t) {
+                Op::Over(b, s, x, y, at) => match crate::ir::exact(b, s, r(x), r(y), t) {
                     Some(v) => v,
                     None => {
                         self.at = at;
                         return Err("this constant doesn't fit in its type".into());
                     }
                 },
-                Op::Spills(b, s, x, y) => simple::exact(b, s, r(x), r(y), f.t(x)).is_none() as i64,
+                Op::Spills(b, s, x, y) => crate::ir::exact(b, s, r(x), r(y), f.t(x)).is_none() as i64,
                 Op::Check(c, what, at) => {
                     if r(c) as u8 != 0 {
                         self.at = at;

@@ -1,5 +1,6 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
-use crate::{ast, borrow::Whole, defs::*, ir::Gid, mir, mono::*, util::*};
+pub use crate::ir::Blob;
+use crate::{ast, borrow::Whole, defs::*, ir::{Gid, Means, Help}, mir, mono::*, util::*};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -10,14 +11,6 @@ pub enum Global {
     /// It never changes, so what looks the same is the same.
     Data(&'static Blob),
     Static(u32),
-}
-/// Bytes with addresses in them.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Blob {
-    pub bytes: Vec<u8>,
-    /// Where, which, and how far into it.
-    pub links: Vec<(u32, Gid, i64)>,
-    pub align: u32,
 }
 static ALL: Table<Global> = Table::new();
 static IDS: Memo<Global, Gid> = Memo::new();
@@ -118,5 +111,35 @@ pub fn lang_fn(n: &str) -> u32 {
     match lang(n) {
         Def::Fn(f) => f,
         _ => panic!("std has no `{n}`"),
+    }
+}
+
+/// What `fast` has to know of the program around a function.
+pub struct World<'a> {
+    pub once: &'a dyn std::ops::Fn(Gid) -> bool,
+    pub done: &'a dyn std::ops::Fn(Gid) -> Option<&'static crate::ir::Func>,
+}
+impl crate::opt::World for World<'_> {
+    fn data(&self, g: Gid) -> Option<&'static Blob> {
+        if let Global::Data(b) = get(g) { Some(b) } else { None }
+    }
+    fn means(&self, g: Gid) -> Means {
+        static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
+        let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(lang_fn));
+        match get(g) {
+            Global::Code(Inst::Fn(f, _)) if f == assume => Means::Assume,
+            Global::Code(Inst::Fn(f, _)) if f == old => Means::Old,
+            Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Means::Door(crate::lower::lowered(i)),
+            _ => Means::Other,
+        }
+    }
+    fn helper(&self, h: Help) -> Gid {
+        code(Inst::Fn(lang_fn(match h { Help::Move => "mem_move", Help::Fill => "mem_fill", Help::Compare => "mem_compare" }), &[]))
+    }
+    fn once(&self, g: Gid) -> bool {
+        (self.once)(g)
+    }
+    fn done(&self, g: Gid) -> Option<&'static crate::ir::Func> {
+        (self.done)(g)
     }
 }

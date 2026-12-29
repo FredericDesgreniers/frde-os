@@ -3,5 +3,29 @@
 version = 4
 
 [[package]]
+name = "frde-base"
+version = "0.1.0"
+
+[[package]]
+name = "frde-fast"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-ir",
+]
+
+[[package]]
+name = "frde-ir"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+]
+
+[[package]]
 name = "frde-lang"
 version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-fast",
+ "frde-ir",
+]

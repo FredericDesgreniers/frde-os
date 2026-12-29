@@ -1,6 +1,6 @@
 //! Turns the steps of a body into values, for one set of types. From here on nothing knows
 //! about types any more: only about registers, addresses and sizes.
-use crate::{whose::Does, 
+use crate::{
     ast::{self, BinOp},
     defs::*,
     globals::*,

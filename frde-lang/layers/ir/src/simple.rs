@@ -1,5 +1,5 @@
 //! What a single step comes to when enough is known of what goes in.
-use crate::{ir::*, layout::T};
+use crate::*;
 
 pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
     match b {

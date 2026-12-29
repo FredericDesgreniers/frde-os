@@ -1,5 +1,5 @@
 //! What was read or written before isn't read again, whichever way led here.
-use crate::{ir::*, layout::T, opt::Over, promote::Ssa, util::*, whose::Whose};
+use crate::{promote::Ssa, *};
 
 type Key = (V, i32, T);
 /// As many places in memory as there are bits to keep track of them.
@@ -34,7 +34,7 @@ fn step(f: &Func, whose: &Whose, keys: &[Key], at: &Map<V, u128>, i: V, known: &
         // What was on this part of the stack is gone.
         Op::Done(s) => {
             for (n, (q, ..)) in keys.iter().enumerate() {
-                if matches!(f.op(crate::opt::base(f, *q)), Op::Slot(r, _) if r == s) {
+                if matches!(f.op(base(f, *q)), Op::Slot(r, _) if r == s) {
                     *known &= !(1 << n);
                 }
             }

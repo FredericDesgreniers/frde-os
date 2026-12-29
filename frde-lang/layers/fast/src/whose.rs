@@ -1,22 +1,7 @@
 //! Whose memory an address leads to: a slot of this function, what a parameter points at, or anybody's.
 //! What nobody else can know of doesn't have to be read again after something else was written.
-use crate::{ir::*, opt::Over};
+use crate::*;
 
-/// What a function does with the memory that it's given, as far as that matters to whoever calls it.
-#[derive(Clone, Copy, Debug)]
-pub struct Does {
-    /// The arguments that are still known somewhere when it's done, one bit for each.
-    pub keeps: u64,
-    /// Those behind which it writes.
-    pub changes: u64,
-    /// It writes elsewhere too.
-    pub wild: bool,
-    /// It's hardly ever called, says whoever wrote it.
-    pub rare: bool,
-}
-impl Does {
-    pub const ALL: Does = Does { keeps: !0, changes: !0, wild: true, rare: false };
-}
 fn bit(i: usize) -> u64 {
     1 << i.min(63)
 }
@@ -175,7 +160,7 @@ impl Whose {
             return false;
         }
         let slot = |r: u32| r < self.slots;
-        let global = |v: V| match f.op(crate::opt::base(f, v)) {
+        let global = |v: V| match f.op(base(f, v)) {
             Op::Global(g, _) => Some(g),
             _ => None,
         };

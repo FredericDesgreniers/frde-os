@@ -1,5 +1,5 @@
 //! Decides where every value is while the program runs: in which register, or on the stack.
-use crate::{asm::*, ir::*, layout::T, loops::loops, opt::Over, ty::Abi, util::*};
+use crate::{asm::*, ir::*, util::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Loc {
@@ -481,29 +481,6 @@ fn arrange(f: &Func, depth: &[u32]) -> Vec<B> {
     out.reverse();
     out.sort_by_key(|b| f.blocks[*b as usize].cold);
     out
-}
-pub fn depths(f: &Func) -> Vec<u32> {
-    let over = Over::new(f);
-    let mut depth = vec![0u32; f.blocks.len()];
-    let mut inside = vec![NONE; f.blocks.len()];
-    for h in &over.order {
-        // All that leads back to it without leaving through it is in its loop.
-        let mut todo: Vec<B> = over.before[*h as usize].iter().copied().filter(|b| over.over(*h, *b)).collect();
-        if todo.is_empty() {
-            continue;
-        }
-        inside[*h as usize] = *h;
-        depth[*h as usize] += 1;
-        while let Some(b) = todo.pop() {
-            if inside[b as usize] == *h {
-                continue;
-            }
-            inside[b as usize] = *h;
-            depth[b as usize] += 1;
-            todo.extend(over.before[b as usize].iter().copied().filter(|p| over.over(*h, *p)));
-        }
-    }
-    depth
 }
 /// Gives an edge a block of its own where values have to be moved only on that way.
 fn split(f: &mut Func) {

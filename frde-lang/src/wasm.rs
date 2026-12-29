@@ -4,7 +4,7 @@
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
 //! registers of x86-64. What is used once is made where it's used, and values that aren't needed at the same time share a
 //! local (`homes`), so that nothing else has to look for something better.
-use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, ty::{Abi, Int, Kind}, util::*, whole};
+use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, regs::Bits, ty::{Abi, Int, Kind}, util::*, whole};
 
 /// The memory for the stack comes first, so that one that is too deep stops the program.
 const STACK: u64 = 2 << 20;

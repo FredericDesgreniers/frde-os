@@ -1,79 +1,31 @@
 //! Makes code faster without changing what it does: works things out once, forgets what nobody
 //! needs, and puts small functions where they are called.
-use crate::whose::{Does, Whose};
-use crate::{globals, ir::*, layout::T, ty::Abi, util::*};
+//!
+//! Owns: every way to make a function do the same in less time, and what is proven of it on the way.
+//! Never: knows where a function came from or what it's called. A function that does something else afterwards is a mistake here.
+//! Instead: what it has to know of others is asked through `World`.
+//! Distrusts: itself: with `sound`, every step is looked over.
+mod copies;
+mod loops;
+mod promote;
+mod prove;
+mod recall;
+mod whose;
+use frde_base::*;
+use frde_ir::*;
+use whose::Whose;
 
-/// Which blocks can only be reached through which others.
-pub struct Over {
-    pub order: Vec<B>,
-    /// The nearest one that every way to it goes through.
-    pub parent: Vec<B>,
-    from: Vec<u32>,
-    to: Vec<u32>,
-    pub before: Vec<Vec<B>>,
-}
-impl Over {
-    pub fn new(f: &Func) -> Over {
-        let order = f.order();
-        let n = f.blocks.len();
-        let mut at = vec![NONE; n];
-        order.iter().enumerate().for_each(|(i, b)| at[*b as usize] = i as u32);
-        let mut before = f.before();
-        before.iter_mut().for_each(|l| l.retain(|b| at[*b as usize] != NONE));
-        let mut parent = vec![NONE; n];
-        parent[0] = 0;
-        let mut more = true;
-        while more {
-            more = false;
-            for b in &order[1..] {
-                let mut p = NONE;
-                for q in &before[*b as usize] {
-                    if parent[*q as usize] == NONE {
-                        continue;
-                    }
-                    if p == NONE {
-                        p = *q;
-                        continue;
-                    }
-                    let mut q = *q;
-                    while p != q {
-                        while at[p as usize] > at[q as usize] {
-                            p = parent[p as usize];
-                        }
-                        while at[q as usize] > at[p as usize] {
-                            q = parent[q as usize];
-                        }
-                    }
-                }
-                if parent[*b as usize] != p {
-                    parent[*b as usize] = p;
-                    more = true;
-                }
-            }
-        }
-        // Numbers for going in and out, so that being below something is two comparisons: each has as many as there are
-        // below it, and those come right after its own.
-        let (mut from, mut to, mut next) = (vec![0; n], vec![0; n], vec![0u32; n]);
-        for b in order.iter().rev() {
-            to[*b as usize] += 1;
-            if *b != 0 {
-                to[parent[*b as usize] as usize] += to[*b as usize];
-            }
-        }
-        for b in &order {
-            let (b, p) = (*b as usize, parent[*b as usize] as usize);
-            if b != 0 {
-                from[b] = next[p];
-                next[p] += to[b];
-            }
-            next[b] = from[b] + 1;
-        }
-        order.iter().for_each(|b| to[*b as usize] += from[*b as usize]);
-        Over { order, parent, from, to, before }
-    }
-    pub fn over(&self, a: B, b: B) -> bool {
-        self.from[a as usize] <= self.from[b as usize] && self.to[b as usize] <= self.to[a as usize]
-    }
+/// What is outside of the function that is looked at.
+pub trait World {
+    /// What is at an address that never changes.
+    fn data(&self, g: Gid) -> Option<&'static Blob>;
+    fn means(&self, g: Gid) -> Means;
+    /// The function that does this.
+    fn helper(&self, h: Help) -> Gid;
+    /// Whether this is only called once.
+    fn once(&self, g: Gid) -> bool;
+    /// How it became, if it was made before.
+    fn done(&self, g: Gid) -> Option<&'static Func>;
 }
 
 fn look(new: &[V], mut v: V) -> V {
@@ -81,15 +33,6 @@ fn look(new: &[V], mut v: V) -> V {
         v = new[v as usize];
     }
     v
-}
-/// The start of what an address leads to.
-pub fn base(f: &Func, mut v: V) -> V {
-    loop {
-        match f.op(v) {
-            Op::Bin(Bin::Add, a, _) => v = a,
-            _ => return v,
-        }
-    }
 }
 /// What a number can be at most, if that's easy to see.
 fn at_most(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32) -> Option<i64> {
@@ -158,7 +101,7 @@ impl Mem {
 }
 
 /// One round over all of it. Says whether another one may find more.
-fn round(f: &mut Func) -> bool {
+fn round(f: &mut Func, w: &dyn World) -> bool {
     // A choice between less, the same and more is made by comparing.
     for b in 0..f.blocks.len() {
         let End::Switch(c, l, d) = &f.blocks[b].end else { continue };
@@ -325,7 +268,7 @@ fn round(f: &mut Func) -> bool {
                         }
                     }
                     if let Op::Global(g, go) = f.op(p) {
-                        if let Some(v) = constant(f, g, go as i64 + o as i64, t) {
+                        if let Some(v) = constant(f, w, g, go as i64 + o as i64, t) {
                             new.resize(f.all.len(), NONE);
                             new[i as usize] = v;
                             more = true;
@@ -566,8 +509,8 @@ fn same_way(a: &To, b: &To) -> bool {
     a.b == b.b && a.args == b.args
 }
 /// A number that never changes.
-fn constant(f: &mut Func, g: Gid, at: i64, t: T) -> Option<V> {
-    let globals::Global::Data(b) = globals::get(g) else { return None };
+fn constant(f: &mut Func, w: &dyn World, g: Gid, at: i64, t: T) -> Option<V> {
+    let b = w.data(g)?;
     if at < 0 || at as u64 + t.size() > b.bytes.len() as u64 {
         return None;
     }
@@ -629,7 +572,7 @@ fn ways(f: &mut Func) -> bool {
                             Some(i) if i == c && used[*i as usize] == 1 => {
                                 let Op::Cmp(cc, p, q) = f.op(*i) else { unreachable!() };
                                 match (f.as_int(put(p, t)), f.as_int(put(q, t))) {
-                                    (Some(m), Some(n)) => Some(crate::simple::compare(cc, m, n, f.t(p)) as i64),
+                                    (Some(m), Some(n)) => Some(compare(cc, m, n, f.t(p)) as i64),
                                     _ => None,
                                 }
                             }
@@ -1010,7 +953,7 @@ thread_local! {
 thread_local!(static LAST: std::cell::RefCell<Option<Func>> = const { std::cell::RefCell::new(None) });
 fn trace(what: &str, f: &Func) {
     if cfg!(feature = "sound") {
-        if let Err(e) = crate::loops::sound(f) {
+        if let Err(e) = sound(f) {
             panic!("{what}: {e}\n{f}\nBefore that:\n{}", LAST.take().unwrap());
         }
         LAST.set(Some(f.clone()));
@@ -1020,33 +963,33 @@ fn trace(what: &str, f: &Func) {
     }
 }
 /// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
-pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) -> Func {
+pub fn optimise(raw: &Func, w: &dyn World) -> Func {
     let mut f = raw.clone();
     for c in &mut f.calls {
         if let Callee::Global(g) = c.to {
-            c.does = done(g).map_or(Does::ALL, |f| f.does);
+            c.does = w.done(g).map_or(Does::ALL, |f| f.does);
         }
     }
     trace("raw", &f);
-    inline(&mut f, once, done);
+    inline(&mut f, w);
     f.never_ends();
     trace("inlined", &f);
-    crate::promote::promote(&mut f);
+    promote::promote(&mut f);
     trace("promoted", &f);
     // A round that found nothing doesn't have to be there again before something else has changed.
     let mut stale = true;
     for _ in 0..6 {
         f.never_ends();
-        let more = round(&mut f);
+        let more = round(&mut f, w);
         trace("a round", &f);
         sweep(&mut f);
         trace("swept", &f);
         // An address that went through something else on the stack is known to be one now.
-        let more = more | crate::loops::thread(&mut f);
+        let more = more | loops::thread(&mut f);
         trace("threaded", &f);
-        let more = more | crate::copies::forward(&mut f);
+        let more = more | copies::forward(&mut f);
         trace("copied less", &f);
-        if !(crate::promote::promote(&mut f) | more) {
+        if !(promote::promote(&mut f) | more) {
             stale = false;
             break;
         }
@@ -1056,116 +999,94 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         if !beside(&mut f) {
             break;
         }
-        stale = round(&mut f);
+        stale = round(&mut f, w);
         sweep(&mut f);
         trace("side by side", &f);
     }
-    if crate::loops::turn(&mut f) {
-        crate::promote::promote(&mut f);
+    if loops::turn(&mut f) {
+        promote::promote(&mut f);
         stale = true;
         trace("turned", &f);
     }
     for i in 0..3 {
         if std::mem::replace(&mut stale, false) {
-            stale = round(&mut f);
+            stale = round(&mut f, w);
             sweep(&mut f);
         }
-        if i < 2 && (crate::loops::unroll(&mut f) | crate::loops::unfold(&mut f)) {
+        if i < 2 && (loops::unroll(&mut f) | loops::unfold(&mut f)) {
             trace("unrolled", &f);
-            crate::promote::promote(&mut f);
-            round(&mut f);
+            promote::promote(&mut f);
+            round(&mut f, w);
             sweep(&mut f);
-            crate::promote::promote(&mut f);
-            stale = round(&mut f);
+            promote::promote(&mut f);
+            stale = round(&mut f, w);
             sweep(&mut f);
             trace("after unrolling", &f);
         }
-        let more = crate::recall::recall(&mut f);
+        let more = recall::recall(&mut f);
         trace("recalled", &f);
-        if !(crate::loops::before(&mut f) | more) {
+        if !(loops::before(&mut f) | more) {
             break;
         }
         stale = true;
         trace("before loops", &f);
     }
     for _ in 0..2 {
-        if !crate::prove::prove(&mut f) {
+        if !prove::prove(&mut f) {
             break;
         }
         trace("proven", &f);
-        stale = round(&mut f);
+        stale = round(&mut f, w);
         sweep(&mut f);
-        if crate::loops::before(&mut f) || stale {
-            stale = round(&mut f);
+        if loops::before(&mut f) || stale {
+            stale = round(&mut f, w);
             sweep(&mut f);
         }
         trace("after proofs", &f);
     }
-    if crate::loops::choose(&mut f, true) {
+    if loops::choose(&mut f, true) {
         trace("flags", &f);
         stale = true;
-        round(&mut f);
+        round(&mut f, w);
         sweep(&mut f);
         trace("flags are known", &f);
-        if crate::loops::thread(&mut f) {
+        if loops::thread(&mut f) {
             trace("threaded once more", &f);
-            crate::promote::promote(&mut f);
+            promote::promote(&mut f);
             trace("promoted once more", &f);
-            round(&mut f);
+            round(&mut f, w);
             sweep(&mut f);
         }
-        if crate::loops::turn(&mut f) {
-            crate::promote::promote(&mut f);
-            round(&mut f);
+        if loops::turn(&mut f) {
+            promote::promote(&mut f);
+            round(&mut f, w);
             sweep(&mut f);
             trace("turned again", &f);
         }
         trace("threaded again", &f);
     }
-    if masks(&mut f) | crate::loops::ranges(&mut f) | stale {
-        round(&mut f);
+    if masks(&mut f) | loops::ranges(&mut f) | stale {
+        round(&mut f, w);
         sweep(&mut f);
         trace("ranges", &f);
     }
     for _ in 0..3 {
-        if !crate::loops::choose(&mut f, false) {
+        if !loops::choose(&mut f, false) {
             break;
         }
         trace("chosen", &f);
-        round(&mut f);
+        round(&mut f, w);
         sweep(&mut f);
     }
     if ask(&mut f) {
         sweep(&mut f);
     }
     trace("done", &f);
-    f.does = crate::whose::does(&f);
+    f.does = whose::does(&f);
     chill(&mut f, false);
     f.compact();
     f
 }
-impl Func {
-    /// After a call that doesn't come back there is nothing.
-    fn never_ends(&mut self) {
-        for b in 0..self.blocks.len() {
-            let x = &self.blocks[b];
-            let end = x.all.iter().position(|i| match self.op(*i) {
-                Op::Call(c) => self.calls[c as usize].never,
-                Op::Check(c, ..) => self.as_int(c).is_some_and(|n| n != 0),
-                _ => false,
-            });
-            if let Some(i) = end {
-                let x = &mut self.blocks[b];
-                x.all.truncate(i + 1);
-                x.end = End::Never;
-            }
-        }
-    }
-    pub fn steps(&self) -> usize {
-        self.blocks.iter().map(|b| b.all.len() + 1).sum()
-    }
-}
-
 /// Whether asking this twice in a row gives the same answer twice: nothing is changed, and nobody else is asked.
 fn steady(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
@@ -1180,16 +1101,7 @@ fn short(f: &Func) -> bool {
     let over = Over::new(f);
     f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
 }
-fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) {
-    use std::sync::OnceLock;
-    static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
-    let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(crate::globals::lang_fn));
-    let is = |g: Gid, n: u32| matches!(crate::globals::get(g), crate::globals::Global::Code(crate::mono::Inst::Fn(f, _)) if f == n);
-    // The door of a function that calls itself isn't done yet. It can be made part of this one as it was written.
-    let door = |g: Gid| match crate::globals::get(g) {
-        crate::globals::Global::Code(i @ crate::mono::Inst::Fn(f, _)) if crate::defs::func(f).ast.role == crate::ast::Role::Door => Some(crate::lower::lowered(i)),
-        _ => None,
-    };
+fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
     let mut b = 0;
     let mut first = f.blocks.len();
@@ -1204,8 +1116,8 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
             i += 1;
             let Op::Call(n) = f.op(c) else { continue };
             let Callee::Global(g) = f.calls[n as usize].to else { continue };
-            if is(g, assume) {
-                match done(g).filter(|i| !odd && steady(i) && short(i)) {
+            if matches!(w.means(g), Means::Assume) {
+                match w.done(g).filter(|i| !odd && steady(i) && short(i)) {
                     Some(inner) => {
                         at = splice(f, at, i - 1, c, inner);
                         let one = f.int(T::I8, 1);
@@ -1222,8 +1134,8 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
                 }
                 continue;
             }
-            let Some(inner) = done(g) else {
-                if let Some(inner) = door(g).filter(|_| doors < 8) {
+            let Some(inner) = w.done(g) else {
+                if let Some(inner) = match w.means(g) { Means::Door(f) => Some(f), _ => None }.filter(|_| doors < 8) {
                     doors += 1;
                     at = splice(f, at, i - 1, c, inner);
                     i = 0;
@@ -1231,7 +1143,7 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
                 }
                 continue;
             };
-            odd |= is(g, old) && !steady(inner);
+            odd |= matches!(w.means(g), Means::Old) && !steady(inner);
             if inner.abi != Abi::Own || inner.inline == Inline::Never {
                 continue;
             }
@@ -1243,7 +1155,7 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
                 Inline::Always => true,
                 Inline::Want => size <= WANTED,
                 _ => size <= SMALL + args * 2 + sure * 6,
-            } || once(g) && size < 400;
+            } || w.once(g) && size < 400;
             if !ok || total + size > LARGEST && size > SMALL && inner.inline != Inline::Always {
                 continue;
             }
@@ -1361,7 +1273,7 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
 }
 
 /// Work on memory that takes a loop becomes a call.
-pub fn settle(f: &mut Func) {
+pub fn settle(f: &mut Func, w: &dyn World) {
     // What was relied on has done its work.
     if !cfg!(feature = "doubt") {
         let mut some = false;
@@ -1429,7 +1341,7 @@ pub fn settle(f: &mut Func) {
                         }
                         continue;
                     }
-                    ("mem_fill", vec![p, v, n], T::No)
+                    (Help::Fill, vec![p, v, n], T::No)
                 }
                 Op::Compare(p, q, n) if asked.contains_key(&i) => {
                     let n = f.as_int(n).unwrap();
@@ -1471,14 +1383,14 @@ pub fn settle(f: &mut Func) {
                     new.extend(puts);
                     continue;
                 }
-                Op::Move(p, q, n) => ("mem_move", vec![p, q, n], T::No),
-                Op::Compare(p, q, n) => ("mem_compare", vec![p, q, n], T::I32),
+                Op::Move(p, q, n) => (Help::Move, vec![p, q, n], T::No),
+                Op::Compare(p, q, n) => (Help::Compare, vec![p, q, n], T::I32),
                 _ => {
                     new.push(i);
                     continue;
                 }
             };
-            let to = Callee::Global(globals::code(crate::mono::Inst::Fn(globals::lang_fn(name), &[])));
+            let to = Callee::Global(w.helper(name));
             f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Own, never: false, does: Does::ALL, at: Span(0) });
             f.all[i as usize].op = Op::Call(f.calls.len() as u32 - 1);
             new.push(i);
@@ -1486,9 +1398,9 @@ pub fn settle(f: &mut Func) {
         f.blocks[b].all = new;
     }
     chill(f, true);
-    crate::loops::hold(f);
-    let depth = crate::regs::depths(f);
-    crate::loops::later(f, &depth);
+    loops::hold(f);
+    let depth = depths(f);
+    loops::later(f, &depth);
 }
 
 /// Dividing by a number that is known takes a multiplication by a part of a power of two, which is much

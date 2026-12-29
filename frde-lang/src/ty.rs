@@ -1,4 +1,5 @@
 //! Types. Each exists once, so two are the same if they are in the same place.
+pub use crate::ir::Abi;
 use crate::util::*;
 use std::{
     cell::RefCell,
@@ -93,13 +94,6 @@ pub struct How {
     pub abi: Abi,
     /// Only in `unsafe`.
     pub risky: bool,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Abi {
-    Own,
-    C,
-    Efi,
-    Interrupt,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DynBound {

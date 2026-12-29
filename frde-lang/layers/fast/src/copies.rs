@@ -1,6 +1,6 @@
 //! What was copied is read from where it came from, as long as both are still the same. Mostly nobody needs
 //! the copy any more then, and `sweep` takes it away.
-use crate::{ir::*, layout::T, opt::Over, util::*, whose::Whose};
+use crate::*;
 
 /// As many copies as there are bits to keep track of them.
 const MOST: usize = 128;
@@ -28,7 +28,7 @@ impl Known<'_> {
     }
     fn step(&self, i: V, now: &mut u128) {
         let f = self.f;
-        let slot = |v: V| match f.op(crate::opt::base(f, v)) {
+        let slot = |v: V| match f.op(base(f, v)) {
             Op::Slot(s, _) => Some(s),
             _ => None,
         };

@@ -5,7 +5,7 @@
 //! place comes from the tests that every way to it went through, and from how each number was made.
 //! For what comes around in a loop, it's shown for the first time, and for each next time if it was
 //! so the time before. Whatever isn't found in a few steps counts as unknown, which is never wrong.
-use crate::{ir::*, layout::T, opt::Over, util::*};
+use crate::*;
 
 /// A value, read as a number that may be below zero or as one that isn't.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -291,11 +291,11 @@ impl Prover<'_> {
         }
         // The same question further down would only go around in circles.
         self.taken.push((NONE - 1, goal.clone()));
-        if crate::opt::TRACE.get() {
+        if TRACE.get() {
             eprintln!("{:1$}{goal:?} >= 0 in {2} after {3}?", "", 20 - deep.min(20) as usize, at.0, at.1);
         }
         let r = self.search(goal, at, deep);
-        if crate::opt::TRACE.get() {
+        if TRACE.get() {
             eprintln!("{:1$}{r}, {2} left", "", 20 - deep.min(20) as usize, self.left);
         }
         self.taken.pop();

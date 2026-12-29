@@ -1,13 +1,93 @@
 //! Code for a machine that isn't chosen yet. Every value is made once and fits in a register;
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
-use crate::whose::Does;
-use crate::{layout::T, ty::Abi, util::*};
+//!
+//! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
+//! Never: knows a type of the language, where a function came from, or on what it will run.
+//! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
+//! Distrusts: whoever made or changed a function: `sound` looks it over.
+mod graph;
+mod simple;
+mod wrong;
+use frde_base::*;
+pub use {graph::*, simple::*, wrong::*};
+
 
 pub type V = u32;
 pub type B = u32;
 /// Something with an address that is known when the program starts.
 pub type Gid = u32;
 pub const NONE: V = u32::MAX;
+/// What people call something with an address. Whoever hands out the numbers knows.
+pub static NAMES: std::sync::OnceLock<fn(Gid) -> String> = std::sync::OnceLock::new();
+fn name(g: Gid) -> String {
+    NAMES.get().map_or(format!("{g}"), |f| f(g))
+}
+
+/// What a register holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+pub enum T {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    /// Nothing at all.
+    No,
+}
+impl T {
+    pub fn size(self) -> u64 {
+        match self {
+            T::I8 => 1,
+            T::I16 => 2,
+            T::I32 | T::F32 => 4,
+            T::I64 | T::F64 => 8,
+            T::No => 0,
+        }
+    }
+    pub fn int(size: u64) -> T {
+        match size {
+            1 => T::I8,
+            2 => T::I16,
+            4 => T::I32,
+            8 => T::I64,
+            _ => T::No,
+        }
+    }
+    pub fn is_float(self) -> bool {
+        matches!(self, T::F32 | T::F64)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Abi {
+    Own,
+    C,
+    Efi,
+    Interrupt,
+}
+/// What a function does with the memory that it's given, as far as that matters to whoever calls it.
+#[derive(Clone, Copy, Debug)]
+pub struct Does {
+    /// The arguments that are still known somewhere when it's done, one bit for each.
+    pub keeps: u64,
+    /// Those behind which it writes.
+    pub changes: u64,
+    /// It writes elsewhere too.
+    pub wild: bool,
+    /// It's hardly ever called, says whoever wrote it.
+    pub rare: bool,
+}
+impl Does {
+    pub const ALL: Does = Does { keeps: !0, changes: !0, wild: true, rare: false };
+}
+/// Bytes with addresses in them.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Blob {
+    pub bytes: Vec<u8>,
+    /// Where, which, and how far into it.
+    pub links: Vec<(u32, Gid, i64)>,
+    pub align: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bin {
@@ -454,6 +534,28 @@ impl Func {
     }
 }
 
+impl Func {
+    /// After a call that doesn't come back there is nothing.
+    pub fn never_ends(&mut self) {
+        for b in 0..self.blocks.len() {
+            let x = &self.blocks[b];
+            let end = x.all.iter().position(|i| match self.op(*i) {
+                Op::Call(c) => self.calls[c as usize].never,
+                Op::Check(c, ..) => self.as_int(c).is_some_and(|n| n != 0),
+                _ => false,
+            });
+            if let Some(i) = end {
+                let x = &mut self.blocks[b];
+                x.all.truncate(i + 1);
+                x.end = End::Never;
+            }
+        }
+    }
+    pub fn steps(&self) -> usize {
+        self.blocks.iter().map(|b| b.all.len() + 1).sum()
+    }
+}
+
 pub fn each_use(op: &mut Op, calls: &mut [Call], lists: &mut [Vec<V>], f: &mut dyn FnMut(&mut V)) {
     match op {
         Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::Done(_) | Op::Gone => {}
@@ -483,8 +585,8 @@ impl std::fmt::Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let v = |v: V| match self.all.get(v as usize).map(|i| i.op) {
             Some(Op::Int(n)) => format!("{n}"),
-            Some(Op::Global(g, 0)) => format!("@{}", crate::globals::name(g)),
-            Some(Op::Global(g, o)) => format!("@{}+{o}", crate::globals::name(g)),
+            Some(Op::Global(g, 0)) => format!("@{}", name(g)),
+            Some(Op::Global(g, o)) => format!("@{}+{o}", name(g)),
             Some(Op::Slot(s, 0)) => format!("s{s}"),
             Some(Op::Slot(s, o)) => format!("s{s}+{o}"),
             Some(Op::Undef) => "?".into(),
@@ -522,7 +624,7 @@ impl std::fmt::Display for Func {
                     Op::Done(s) => format!("Done s{s}"),
                     Op::Special(x, _) => format!("{x:?}"),
                     Op::Call(c) => match self.calls[c as usize].to {
-                        Callee::Global(g) => format!("Call {}", crate::globals::name(g)),
+                        Callee::Global(g) => format!("Call {}", name(g)),
                         _ => "Call".into(),
                     },
                     op => format!("{op:?}").split('(').next().unwrap().to_string(),
@@ -539,4 +641,22 @@ impl std::fmt::Display for Func {
         }
         Ok(())
     }
+}
+
+/// What a function is besides its code, for those who change others that call it.
+pub enum Means {
+    /// What it's asked is so. Nobody has to look.
+    Assume,
+    /// What something was before.
+    Old,
+    /// The outside of a function with a contract, as it was written.
+    Door(&'static Func),
+    Other,
+}
+/// What a program has functions for when there is no instruction for it.
+#[derive(Clone, Copy, Debug)]
+pub enum Help {
+    Move,
+    Fill,
+    Compare,
 }

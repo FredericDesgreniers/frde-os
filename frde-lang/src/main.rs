@@ -13,43 +13,35 @@ mod borrow;
 mod build;
 mod check;
 mod contract;
-mod copies;
 mod flow;
 mod globals;
 mod defs;
 mod emit;
 mod fits;
 mod infer;
-mod ir;
 mod json_derive;
 mod konst;
 mod layout;
 mod lex;
 mod link;
 mod lives;
-mod loops;
 mod lower;
 mod mac;
 mod mir;
 mod mono;
-mod opt;
 mod own;
 mod own_fns;
 mod parse;
 #[cfg(feature = "sound")]
 mod placed;
-mod promote;
-mod prove;
-mod recall;
 mod regs;
 mod run;
-mod simple;
 mod tree;
 mod ty;
-mod util;
 mod wasm;
 mod whole;
-mod whose;
+// Those of these that are layers of their own already.
+use {frde_base as util, frde_fast as opt, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -255,6 +247,8 @@ fn wrong(why: &str) {
 
 fn main() {
     util::start_names();
+    let _ = util::LIBRARY.set(std_root());
+    let _ = ir::NAMES.set(globals::name);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);

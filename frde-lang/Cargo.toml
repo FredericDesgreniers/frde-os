@@ -7,11 +7,16 @@ edition = "2021"
 name = "frde"
 path = "src/main.rs"
 
+[dependencies]
+frde-base = { path = "layers/base" }
+frde-ir = { path = "layers/ir" }
+frde-fast = { path = "layers/fast" }
+
 [features]
 # Every step of the optimiser is looked over, for whoever changes it.
-sound = []
+sound = ["frde-fast/sound"]
 # Programs look for themselves whether what was shown to be so is so.
-doubt = []
+doubt = ["frde-fast/doubt"]
 
 [workspace]
 
