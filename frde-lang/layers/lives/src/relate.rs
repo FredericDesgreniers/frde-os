@@ -4,6 +4,7 @@
 //! What someone counts on and what someone else has to show for that are the two halves of one `Contract`: `assume` and
 //! `show`. They're next to each other here, and so has to be whatever is added to them.
 use crate::{solve::*, *};
+use frde_form::mir::Said;
 
 const CO: u8 = 1;
 const CONTRA: u8 = 2;
@@ -22,6 +23,8 @@ pub struct Look<'a> {
     /// How many lifetimes and types the function has. Its lifetimes have the numbers from 1 on.
     pub lives: u32,
     pub types: u32,
+    /// Those types, and then the lifetimes.
+    pub all: Vec<Ty>,
     pub at: Span,
     /// Inside of which `for<..>` we are.
     world: u32,
@@ -177,7 +180,7 @@ fn varies(names: &dyn Names, a: u32) -> &'static [u8] {
 impl<'a> Look<'a> {
     pub fn new(names: &'a dyn Names, whys: Whys<'a>, at: Span) -> Look<'a> {
         Look {
-            names, whys, rules: Rules::new(), env: vec![], lives: 0, types: 0, at, world: 0, guess: false, made: None, hides: None, hidden: vec![],
+            names, whys, rules: Rules::new(), env: vec![], lives: 0, types: 0, all: vec![], at, world: 0, guess: false, made: None, hides: None, hidden: vec![],
             shown: Map::default(), worked_out: Map::default(), depth: 0, steps: 0,
         }
     }
@@ -582,6 +585,54 @@ impl<'a> Look<'a> {
         }
     }
 
+    // ---- What someone wrote in a body ----
+
+    /// That type here. `new` says which lifetime it is where none was written.
+    pub fn written(&mut self, t: Ty, new: &mut dyn FnMut(&mut Self) -> Ty) -> Ty {
+        let t = t.fold(&mut |t| match *t {
+            Kind::At(Life::Open(_)) => Some(new(self)),
+            // Nothing can be looked up for what isn't written.
+            Kind::Proj(..) if t.has(ERROR) => Some(Ty::error()),
+            _ => (!t.has(LIFE)).then_some(t),
+        });
+        let t = t.put(&self.all, self.types as usize);
+        self.norm(t)
+    }
+    /// The type of something of which someone wrote the type: just that, and where a part wasn't written, all that fits.
+    pub fn as_written(&mut self, said: Ty, plain: Ty) -> Ty {
+        let t = self.written(said, &mut |s| s.fresh());
+        if !t.has(ERROR) && t.erase() == plain {
+            self.exists(t);
+            return t;
+        }
+        let mine = self.guessed(plain);
+        self.relate(mine, t, SAME);
+        mine
+    }
+    /// What something generic is used with is what someone wrote there.
+    fn is_written(&mut self, all: &[Ty], types: usize, me: Option<Ty>, said: Option<&Said>) {
+        let Some(said) = said else { return };
+        let (t, l) = all.split_at(types);
+        for (mine, t) in t.iter().zip(said.types).chain(l.iter().zip(said.lives)) {
+            let t = self.written(*t, &mut |s| s.fresh());
+            self.relate(*mine, t, SAME);
+        }
+        if let (Some(me), Some(t)) = (me, said.me) {
+            let me = self.norm(me.put(all, types));
+            let t = self.written(t, &mut |s| s.fresh());
+            self.relate(me, t, SAME);
+        }
+    }
+    /// A constant with these types: all that it's generic over.
+    pub fn const_with(&mut self, it: &Const, types: &[Ty], said: Option<&Said>) -> Vec<Ty> {
+        let b = &it.contract.bounds;
+        let mut all = types.to_vec();
+        all.extend(b.lives.iter().map(|_| self.fresh()));
+        self.is_written(&all, b.types, it.me, said);
+        self.show(&it.contract, &all);
+        all
+    }
+
     /// A value of the first type is used as the second, or as `how` says.
     pub fn relate(&mut self, a: Ty, b: Ty, how: u8) {
         if a == b || !self.step() {
@@ -951,7 +1002,7 @@ impl<'a> Look<'a> {
                 let ret = l.pop()?;
                 (l, ret)
             }
-            Kind::FnDef(f, args) => return Some(self.call_fn(f, args)),
+            Kind::FnDef(f, args) => return Some(self.call_fn(f, args, None)),
             Kind::Closure(c, args) => {
                 let c = closed(c);
                 let f = c.found.get()?;
@@ -996,11 +1047,12 @@ impl<'a> Look<'a> {
         Some(vec![with[1], ret.unwrap_or_else(|| mk(Kind::Proj(once, kw::Output, with)))])
     }
     /// A function by its name, with these types.
-    pub fn call_fn(&mut self, f: u32, args: Tys) -> (Vec<Ty>, Ty) {
+    pub fn call_fn(&mut self, f: u32, args: Tys, said: Option<&Said>) -> (Vec<Ty>, Ty) {
         let it = self.names.func(f);
         let b = &it.contract.bounds;
         let mut all = args.to_vec();
         all.extend(b.lives.iter().map(|_| self.fresh()));
+        self.is_written(&all, b.types, it.me, said);
         // Also those that it only has in it.
         args.iter().for_each(|t| self.exists(*t));
         self.call_with(it, &all)
@@ -1275,20 +1327,13 @@ impl<'a> Look<'a> {
         }
     }
     /// The types that a function is called with. What can be called has the lifetimes that its arguments say.
-    pub fn types_for(&mut self, f: u32, types: Tys, given: &[Option<Ty>]) -> Vec<Ty> {
-        fn find(p: Ty, a: Ty, i: u32) -> Option<Ty> {
-            if matches!(*p, Kind::Param(n, _) if n == i) {
-                return Some(a);
-            }
-            let (x, y) = (p.parts(), a.parts());
-            if x.len() != y.len() {
-                return None;
-            }
-            x.into_iter().zip(y).find_map(|(p, a)| find(p, a, i))
-        }
+    pub fn types_for(&mut self, f: u32, types: Tys, given: &[Option<Ty>], said: Option<&Said>) -> Vec<Ty> {
         let params = self.names.func(f).params;
         types.iter().enumerate().map(|(i, t)| {
-            let found = self.can_call(*t).then(|| params.iter().zip(given).find_map(|(p, a)| find(*p, (*a)?, i as u32))).flatten();
+            if let Some(s) = said.and_then(|s| s.types.get(i)).filter(|s| **s != Ty::error()) {
+                return self.as_written(*s, *t);
+            }
+            let found = self.can_call(*t).then(|| params.iter().zip(given).find_map(|(p, a)| found_in(*p, (*a)?, i as u32))).flatten();
             match found.filter(|a| a.erase() == *t && !a.loose()) {
                 Some(a) => self.again(a),
                 None => self.guessed(*t),
@@ -1371,6 +1416,17 @@ fn put_deep(l: &[Ty], args: &[Ty], n: usize) -> Option<Vec<Ty>> {
         _ => (!t.has(PARAM)).then_some(t),
     })).collect();
     fine.then_some(l)
+}
+/// What the parameter `i` is in `a`, which is the same type as `p` with something for its parameters.
+pub fn found_in(p: Ty, a: Ty, i: u32) -> Option<Ty> {
+    if matches!(*p, Kind::Param(n, _) if n == i) {
+        return Some(a);
+    }
+    let (x, y) = (p.parts(), a.parts());
+    if x.len() != y.len() {
+        return None;
+    }
+    x.into_iter().zip(y).find_map(|(p, a)| found_in(p, a, i))
 }
 fn is_in(l: Ty, all: &[Ty]) -> bool {
     let mut found = false;

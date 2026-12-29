@@ -6,7 +6,8 @@
 //!
 //! Three kinds: `hand_on` hands something borrowed through functions, traits, constants, closures and pointers that say other
 //! things of its lifetime. `keep` puts something of a type that isn't known in a box that lasts longer. `body` does things
-//! with variables in a row. They're many in a file, because most of the time goes to reading `std`.
+//! with variables in a row. Sometimes they write a lifetime inside a body, which is a promise like any other.
+//! They're many in a file, because most of the time goes to reading `std`.
 use std::{collections::HashMap, fmt::Write, process::Command};
 
 /// What each program starts with.
@@ -29,6 +30,7 @@ impl<T: Look + ?Sized> Look for Box<T> { fn look(&self) { (**self).look() } }
 impl<T: Look> Look for Option<T> { fn look(&self) { if let Some(x) = self { x.look() } } }
 impl<T: Look> Look for Vec<T> { fn look(&self) { for x in self { x.look() } } }
 impl<T: Look, U: Look> Look for (T, U) { fn look(&self) { self.0.look(); self.1.look() } }
+pub fn id<T>(x: T) -> T { x }
 pub fn look<T: Look + ?Sized>(x: &T) { x.look() }
 pub fn coin() -> bool { static N: AtomicUsize = AtomicUsize::new(0); N.fetch_add(1, SeqCst) % 3 != 1 }
 pub struct Pair<'a, 'b>(Option<&'a &'b V>);
@@ -112,6 +114,17 @@ fn text(w: What, l: L) -> String {
         What::Ref => format!("&{l} V"),
         What::Some => format!("Option<&{l} V>"),
         What::Any => format!("Box<dyn Look + {l}>"),
+    }
+}
+/// `x`, by way of a place in a body where someone wrote that it's of this type.
+fn written(d: &mut Dice, x: &str, ty: &str) -> String {
+    match d.below(7) {
+        0 | 1 => format!("{{ let y: {ty} = {x}; y }}"),
+        2 => format!("({{ {x} }} as {ty})"),
+        3 => format!("id::<{ty}>({x})"),
+        4 => format!("(|y: {ty}| y)({x})"),
+        5 => format!("Some::<{ty}>({x}).unwrap()"),
+        _ => format!("{{ let (y, _): ({ty}, u8) = ({x}, 1); y }}"),
     }
 }
 /// Something that takes a thing for a lifetime, and returns it for another one.
@@ -249,12 +262,24 @@ impl Hand<'_> {
             _ => s.call(&f, x),
         }
     }
+    /// `x`, and sometimes someone wrote its lifetime there, mostly the one that it should have.
+    fn says(&mut self, t: &Sig, l: L, x: &str) -> String {
+        if !self.d.chance(12) {
+            return x.into();
+        }
+        let mut all = t.lives();
+        all.push(0);
+        let l = if self.d.chance(self.odd) { self.d.one(&all) } else { l };
+        written(self.d, x, &text(t.what, l))
+    }
     /// One more step around `f`. Returns how to call it, and its form.
     fn step(&mut self, f: &str, s: &Sig) -> (String, Sig) {
         self.n += 1;
         let n = self.n;
         let t = self.other(s);
-        let inside = self.passed(f, s, "x");
+        let x = self.says(&t, t.takes, "x");
+        let inside = self.passed(f, s, &x);
+        let inside = self.says(&t, t.gives, &inside);
         let (g, p, r, w, give) = (t.generics(""), t.params(), t.ret(), t.wheres(), t.give(&inside));
         let lives: Vec<String> = t.lives().into_iter().map(life).collect();
         let args = if lives.is_empty() { String::new() } else { format!("<{}>", lives.join(", ")) };
@@ -425,6 +450,7 @@ impl Keep<'_> {
         let b = "Box<dyn Look + 'v>";
         let how = self.d.below(9);
         self.last_asks = how == 2;
+        let x = &if self.d.chance(4) { format!("{{ let y: Box<dyn Look + 'v> = Box::new({x}); y }}") } else { x.to_string() };
         match how {
             0 | 1 => format!("Box::new({x})"),
             2 => format!("{x}.ask()"),
@@ -573,6 +599,8 @@ impl Row<'_> {
         self.n += 1;
         let v = format!("v{}", self.n);
         let ty = match is { Is::Ref => ": &V", Is::Mut => ": &mut V", Is::Refs => ": Vec<&V>", Is::Maybe => ": Option<&V>", Is::Muts => ": Vec<&mut V>", _ => "" };
+        // Few things last forever, so this is mostly wrong.
+        let ty = if self.d.chance(3) { ty.replace('&', "&'static ") } else { ty.to_string() };
         let _ = writeln!(self.out, "let mut {v}{ty} = {value};");
         self.vars.push((v, is));
     }

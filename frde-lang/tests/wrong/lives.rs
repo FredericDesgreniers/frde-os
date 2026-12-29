@@ -2226,3 +2226,168 @@ fn main() {
     std::thread::scope(|s| { s.spawn(move || { let f = f; println!("{}", f.0) }); });
     println!("{} {} {} {} {}", b.0, c.0, d.0, e.0, g.1);
 }
+//# said_let
+fn main() { let s = String::from("a"); let x: &'static str = &s; println!("{x}"); }
+//# said_let_later
+fn main() { let s = String::from("a"); let x: &'static str; x = &s; println!("{x}"); }
+//# said_let_no_value
+fn f<'a>(s: &'a str) { let _: &'static str = s; } fn main() { f("a") }
+//# said_let_pattern
+fn f<'a>(s: &'a str) { let (a, _): (&'static str, u8) = (s, 1); println!("{a}"); } fn main() { f("a") }
+//# said_let_of_a_place
+fn f<'a>(t: (&'a str, u8)) { let (a, _): (&'static str, u8) = t; println!("{a}"); } fn main() { f(("a", 1)) }
+//# said_let_is_no_more
+fn f<'a>(_: &'a str) -> &'static str { let x: &'a str = "a"; x } fn main() { println!("{}", f("b")) }
+//# said_let_for_the_function
+fn f<'a, 'b>(_: &'a str, b: &'b str) { let x: &'a str = b; println!("{x}"); } fn main() { f("b", "c") }
+//# said_let_with_a_hole
+fn f(s: &str) { let v: Vec<(&'static str, _)> = vec![(s, 1)]; println!("{}", v.len()); } fn main() { f("b") }
+//# said_let_by_alias
+type S = &'static str; fn f(s: &str) { let v: S = s; println!("{v}"); } fn main() { f("b") }
+//# said_let_dyn
+fn f(s: &str) { let v: Box<dyn std::fmt::Debug + 'static> = Box::new(s); println!("{v:?}"); } fn main() { f("b") }
+//# said_let_fn
+fn f<'a>(s: &'a str) { let g: fn(&'static str) -> usize = |s| s.len(); println!("{}", g(s)); } fn main() { f("b") }
+//# said_let_struct
+struct W<'a>(&'a str); fn f(s: &str) { let v: W<'static> = W(s); println!("{}", v.0); } fn main() { f("b") }
+//# said_let_else
+fn f(s: Option<&str>) { let Some(x): Option<&'static str> = s else { return }; println!("{x}"); } fn main() { f(None) }
+//# said_let_mut
+fn f(s: &str) { let mut x: Option<&'static str> = None; println!("{x:?}"); x = Some(s); println!("{x:?}"); } fn main() { f("b") }
+//# said_cast
+fn f(s: &str) { let x = s as &'static str; println!("{x}"); } fn main() { f("b") }
+//# said_cast_dyn
+fn f(s: &String) { let x = s as &'static dyn std::fmt::Debug; println!("{x:?}"); } fn main() { f(&String::new()) }
+//# said_cast_ptr
+struct W<'a>(&'a str); fn f(s: &W) { let x = s as *const W<'static>; println!("{}", x.is_null()); } fn main() { f(&W("a")) }
+//# said_turbofish
+fn id<T>(t: T) -> T { t } fn f(s: &str) { println!("{}", id::<&'static str>(s)); } fn main() { f("b") }
+//# said_turbofish_life
+fn id<'a: 'a>(t: &'a str) -> &'a str { t } fn f(s: &str) { println!("{}", id::<'static>(s)); } fn main() { f("b") }
+//# said_turbofish_method
+fn f(s: &str) { let v = Some(s).into_iter().collect::<Vec<&'static str>>(); println!("{v:?}"); } fn main() { f("b") }
+//# said_turbofish_value more
+fn id<T>(t: T) -> T { t } fn f(s: &str) { let g = id::<&'static str>; println!("{}", g(s)); } fn main() { f("b") }
+//# said_type_before_name
+fn f(s: &str) { let c = std::cell::Cell::<&'static str>::new("a"); c.set(s); println!("{}", c.get()); } fn main() { f("b") }
+//# said_type_before_name_life
+struct W<'a>(&'a str); impl<'a> W<'a> { fn new(s: &'a str) -> W<'a> { W(s) } } fn f(s: &str) { println!("{}", W::<'static>::new(s).0); } fn main() { f("b") }
+//# said_type_before_name_value more
+struct W<T>(T); impl<T> W<T> { fn new(s: T) -> W<T> { W(s) } } fn f(s: &str) { let g = W::<&'static str>::new; println!("{}", g(s).0); } fn main() { f("b") }
+//# said_self
+struct W<'a>(&'a str); impl<'a> W<'a> { fn new(s: &'a str) -> W<'a> { W(s) } fn other(&self, s: &str) -> usize { Self::new(s).0.len() } } fn main() { println!("{}", W("a").other("b")); }
+//# said_self_made
+struct W<'a>(&'a str); impl<'a> W<'a> { fn other(&self, s: &str) -> usize { Self(s).0.len() } } fn main() { println!("{}", W("a").other("b")); }
+//# said_self_fields
+struct W<'a> { s: &'a str } impl<'a> W<'a> { fn other(&self, s: &str) -> usize { Self { s }.s.len() } } fn main() { println!("{}", W { s: "a" }.other("b")); }
+//# said_trait
+trait T<X> { fn go(self) -> usize; } impl<X> T<X> for X { fn go(self) -> usize { 1 } } fn f(s: &str) -> usize { <&str as T<&'static str>>::go(s) } fn main() { println!("{}", f("b")); }
+//# said_trait_me
+trait T { fn go(self) -> usize; } impl<X> T for X { fn go(self) -> usize { 1 } } fn f(s: &str) -> usize { <&'static str as T>::go(s) } fn main() { println!("{}", f("b")); }
+//# said_ctor
+fn f(s: &str) { println!("{:?}", Some::<&'static str>(s)); } fn main() { f("b") }
+//# said_ctor_enum
+fn f(s: &str) { println!("{:?}", Option::<&'static str>::Some(s)); } fn main() { f("b") }
+//# said_ctor_value
+fn f(s: &str) { println!("{:?}", Some(s).map(Some::<&'static str>)); } fn main() { f("b") }
+//# said_fields
+struct W<'a> { s: &'a str } fn f(s: &str) { println!("{}", W::<'static> { s }.s); } fn main() { f("b") }
+//# said_const
+struct H<'a>(&'a str); impl<'a> H<'a> { const E: &'a str = "e"; fn s(&self) -> &'static str { Self::E } } fn main() { println!("{}{}", H("a").s(), H("a").0); }
+//# said_const_trait
+trait K { const E: Self; } impl<'a> K for &'a str { const E: &'a str = "e"; } fn f<'a>(_: &'a str) -> &'static str { <&'a str as K>::E } fn main() { println!("{}", f("b")); }
+//# said_const_item
+fn main() { const N: u8 = 1; const F: fn(&'static u8) -> u8 = |x| *x; let y = N; println!("{}", F(&y)); }
+//# said_closure_param
+fn f(s: &str) { let g = |x: &'static str| x.len(); println!("{}", g(s)); } fn main() { f("b") }
+//# said_closure_param_life
+fn f<'a>(a: &'a str) { let g = |x: &'a str| x.len(); { let s = String::from("a"); println!("{}", g(&s)); } println!("{a}"); } fn main() { f("b") }
+//# said_closure_param_any
+fn call(f: impl Fn(&str) -> usize) -> usize { f(&String::new()) } fn main() { println!("{}", call(|x: &'static str| x.len())); }
+//# said_closure_result
+fn call<F: Fn() -> R + 'static, R: 'static>(f: F) -> R { f() } fn foo<'a>(_: &'a u8) -> &'static u8 { let c = || -> &'a u8 { &5 }; call(c) } fn main() { println!("{}", foo(&1)); }
+//# said_closure_result_inside
+fn f(s: &str) { let g = || -> &'static str { s }; println!("{}", g()); } fn main() { f("b") }
+//# said_closure_let
+fn f(s: &str) { let g = || { let x: &'static str = s; x.len() }; println!("{}", g()); } fn main() { f("b") }
+//# said_in_const
+const N: usize = { let x = 1u8; let y: &'static u8 = &x; *y as usize }; fn main() { println!("{N}"); }
+//# said_unknown
+fn main() { let x: &'q str = "a"; println!("{x}"); }
+//# said_size
+struct W<T>(T); fn f<T: 'static>(_: T) -> usize { 1 } fn g(s: &str) -> usize { f::<W<&'static str>>(W(s)) } fn main() { println!("{}", g("b")); }
+//# said_turbofish_given_on
+fn id<T>(t: T) -> T { t } fn f(s: &str) { println!("{:?}", Some(s).map(id::<&'static str>)); } fn main() { f("b") }
+//# said_turbofish_life_given_on more
+fn id<'a: 'a>(t: &'a str) -> &'a str { t } fn f(s: &str) { println!("{:?}", Some(s).map(id::<'static>)); } fn main() { f("b") }
+//# said_closure_param_with_a_hole
+fn f(s: &str) { let g = |x: (&'static str, _)| x.0.len() + x.1; println!("{}", g((s, 1usize))); } fn main() { f("b") }
+//# fn_pointer_to_another
+fn f<'a, 'b>(_: Option<&'a &'b u8>, x: &'b str) -> &'a str { x }
+fn long<'x>(s: &'x str) -> &'static str {
+    let p: for<'a, 'b> fn(Option<&'a &'b u8>, &'b str) -> &'a str = f;
+    let g: fn(Option<&'static &'static u8>, &'x str) -> &'static str = p;
+    g(None, s)
+}
+fn main() { println!("{}", long(&String::from("a"))); }
+//# right-cast_to_the_same
+#[derive(Debug)] struct D(u8);
+impl Drop for D { fn drop(&mut self) { println!("gone {}", self.0); } }
+fn f<'a>(x: Option<&'a D>) -> Option<&'a D> { x as Option<&'a D> }
+fn g(x: Option<u8>) -> Option<u8> { x as Option<u8> }
+fn h(x: (D, String)) -> (D, String) { ({ x }) as (D, String) }
+fn main() {
+    let d = D(1);
+    println!("{:?} {:?} {:?}", f(Some(&d)), g(Some(3)), h((D(2), "a".to_string())));
+    let e = D(4) as D;
+    let n = 5u8 as u8;
+    println!("{e:?} {n} {}", "b" as &str);
+}
+//# right-said_and_covariant
+fn f(s: &str) { let mut v = Vec::<&'static str>::new(); v.push(s); println!("{v:?}"); } fn main() { f("b") }
+//# right-said
+use std::fmt::Debug;
+type S = &'static str;
+struct W<'a>(&'a str);
+#[derive(Debug)] struct P<'a, T> { a: &'a str, t: T }
+impl<'a> W<'a> { const E: &'a str = "e"; fn new(s: &'a str) -> Self { Self(s) } fn both(&self) -> Self { Self::new(if self.0 == "" { Self::E } else { self.0 }) } }
+trait K { const D: Self; fn go(self) -> usize; }
+impl<'a> K for &'a str { const D: &'a str = "dd"; fn go(self) -> usize { self.len() } }
+fn id<T>(t: T) -> T { t }
+fn pick<'a: 'a, 'b>(a: &'a str, _: &'b str) -> &'a str { a }
+fn f<'a, 'b: 'a, T: Debug>(a: &'a str, b: &'b str, t: T) -> &'a str {
+    let x: &'static str = "x";
+    let y: &'a str = b;
+    let z: &'a str;
+    z = if a == "" { x } else { y };
+    let v: Vec<(&'a str, _)> = vec![(a, 1), (b, 2), (x, 3)];
+    let _: &'b str = b;
+    let (p, _): (&'a str, &T) = (b, &t);
+    let Some(q): Option<&'a str> = Some(b) else { return a };
+    let d: Box<dyn Debug + 'a> = Box::new(b);
+    let e = &t as &dyn Debug;
+    let g: &dyn Fn(&'a str) -> &'a str = &|s| s;
+    let h = |s: &'a str, n: &str| -> &'a str { if n == "" { s } else { a } };
+    let k: fn(&str) -> &str = |s| s;
+    let s = String::from("s");
+    println!("{y}{z}{v:?}{p}{q}{d:?}{e:?}{}{}{}", g(b), h(b, &s), k(&s));
+    let m: Option<&'static str> = None;
+    println!("{m:?} {} {}", id::<&'a str>(b), pick::<'a>(b, &s));
+    let mut l = Vec::<&'a str>::with_capacity(2);
+    l.push(b);
+    l.push(<&'a str as K>::D);
+    let c = l.iter().copied().collect::<Vec<&'a str>>();
+    println!("{c:?} {} {:?} {:?}", <&str as K>::go(&s), Some::<&'a str>(a), [b].map(Some::<&'a str>));
+    println!("{:?} {}", P::<'a, &'static str> { a: b, t: x }, W::<'a>::new(b).both().0);
+    let o = || -> &'static str { x };
+    let r = if o() == "" { b } else { b as &'a str };
+    let w: W<'_> = W(&s);
+    println!("{r} {}", w.0);
+    c[0]
+}
+const T: [(&str, fn(&'static str) -> usize); 2] = [("a", |s: &'static str| s.len()), ("b", |s| { let t: S = s; t.len() + 1 })];
+fn main() {
+    println!("{}", f("a", "b", 1));
+    println!("{} {}", T[0].1("abc"), T[1].1("abc"));
+    println!("{}", W("").both().0);
+}

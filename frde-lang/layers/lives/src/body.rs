@@ -90,10 +90,22 @@ fn look(b: &Body, of: Of, around: Around) {
                 (!t.has(LIFE)).then_some(t)
             })).collect();
             let lives = ours.len();
-            let params: Vec<Ty> = b.vars[2..=b.params].iter().map(|v| look.filled(v.ty, 0, &mut |s, _| {
-                ours.push(s.given());
-                ours[ours.len() - 1]
-            })).collect();
+            let params: Vec<Ty> = (2..=b.params).map(|l| {
+                let mut new = |s: &mut Look| {
+                    ours.push(s.given());
+                    ours[ours.len() - 1]
+                };
+                let plain = b.vars[l].ty;
+                let said = said_of(b, l).map(|t| look.written(t, &mut new));
+                match said {
+                    Some(t) if !t.has(ERROR) && t.erase() == plain => t,
+                    _ => {
+                        let mine = look.filled(plain, 0, &mut |s, _| new(s));
+                        said.iter().for_each(|t| look.relate(mine, *t, SAME));
+                        mine
+                    }
+                }
+            }).collect();
             look.guess = false;
             // What has to be so for these to exist is for those to show who call it.
             held.iter().chain(&params).for_each(|t| look.assume_exists(*t, true));
@@ -111,8 +123,7 @@ fn look(b: &Body, of: Of, around: Around) {
                 me = mk(Kind::In(l, me.refer(m)));
                 (out.itself, out.holds) = (Some(l), Some(look.given()));
             }
-            let t = b.vars[0].ty;
-            tys.push(if look.can_call(t) { Ty::error() } else { look.fill(t) });
+            tys.push(local(&mut look, b, 0));
             tys.push(me);
             tys.extend(params);
             closure = Some(out);
@@ -120,18 +131,17 @@ fn look(b: &Body, of: Of, around: Around) {
     }
     look.made = tys.first().copied();
     let first = tys.len();
-    for v in &b.vars[first..] {
+    for (l, v) in b.vars.iter().enumerate().skip(first) {
         look.at = v.span;
-        // Those that can be called are looked at below.
-        tys.push(if look.can_call(v.ty) { Ty::error() } else { look.fill(v.ty) });
+        tys.push(local(&mut look, b, l));
     }
     let holds = closure.as_ref().and_then(|c| c.holds);
     let mut c = Check { look: &mut look, around, b, tys, loans: vec![], holds, once: vec![0; b.vars.len()] };
     c.count();
     c.callable(first);
     if let Some(out) = &mut closure {
-        // That what it returns exists is for those to show who call it too.
-        let t = c.tys[0].fold(&mut |t| if t.is_life() && !t.has(FOR) {
+        // That what it returns exists is for those to show who call it too. A lifetime that someone wrote there stays.
+        let t = c.tys[0].fold(&mut |t| if matches!(*t, Kind::At(Life::Open(_))) {
             out.ours.push(c.look.given());
             Some(out.ours[out.ours.len() - 1])
         } else {
@@ -151,6 +161,19 @@ fn look(b: &Body, of: Of, around: Around) {
     let drops = if c.loans.is_empty() { vec![] } else { c.tys.clone().into_iter().map(|t| dropped(c.look, t)).collect() };
     if c.fits(closure) {
         borrows(&mut c, drops);
+    }
+}
+/// What someone wrote as the type of a local, if there's a lifetime in it.
+fn said_of(b: &Body, l: usize) -> Option<Ty> {
+    b.said.iter().find(|s| s.0 as usize == l).map(|s| s.1)
+}
+/// The type of a local. Those that can be called are looked at in `callable`, if nobody wrote what they are.
+fn local(look: &mut Look, b: &Body, l: usize) -> Ty {
+    let t = b.vars[l].ty;
+    match said_of(b, l) {
+        Some(said) => look.as_written(said, t),
+        None if look.can_call(t) => Ty::error(),
+        None => look.fill(t),
     }
 }
 /// A type of a closure as others see it.
@@ -287,15 +310,19 @@ impl Check<'_, '_> {
     fn val(&mut self, v: &Val) -> Option<Ty> {
         match v {
             Val::Copy(p) | Val::Move(p) => Some(self.place(*p)),
-            Val::Con(Con::Named(c, args), _) => {
+            Val::Con(Con::Named(c, args, said), _) => {
                 let it = self.around.names.konst(*c);
-                let b = &it.contract.bounds;
-                let mut all: Vec<Ty> = args.iter().map(|t| self.look.fill(*t)).collect();
-                all.extend(b.lives.iter().map(|_| self.look.fresh()));
-                self.look.show(&it.contract, &all);
-                let t = self.look.norm(it.ty.put(&all, b.types));
+                let types: Vec<Ty> = args.iter().map(|t| self.look.fill(*t)).collect();
+                let all = self.look.const_with(it, &types, *said);
+                let t = self.look.norm(it.ty.put(&all, it.contract.bounds.types));
                 self.look.exists(t);
                 Some(t)
+            }
+            Val::Con(Con::Fn(said), t) => {
+                let Kind::FnDef(f, args) = **t else { return None };
+                let types = list(&self.look.types_for(f, args, &[], Some(said)));
+                self.look.call_fn(f, types, Some(said));
+                Some(mk(Kind::FnDef(f, types)))
             }
             Val::Con(Con::Static(c), t) => {
                 let of = self.around.names.konst(*c).ty;
@@ -306,13 +333,13 @@ impl Check<'_, '_> {
                 })
             }
             Val::Con(Con::Kept(b), t) => {
-                let t = self.look.fill(*t);
+                let t = self.look.guessed(*t);
                 let Kind::In(_, r) = *t else { return None };
                 let Kind::Ref(_, inside) = *r else { return None };
                 if matters(self.around.names, inside) {
                     // What it's made of says for how long that lasts.
                     let mut tys = vec![inside];
-                    tys.extend(b.vars[1..].iter().map(|v| if self.look.can_call(v.ty) { Ty::error() } else { self.look.fill(v.ty) }));
+                    tys.extend((1..b.vars.len()).map(|l| local(self.look, b, l)));
                     let (was, made) = (self.look.at, self.look.made.replace(inside));
                     let mut c = Check { look: self.look, around: self.around, b, tys, loans: vec![], holds: None, once: vec![0; b.vars.len()] };
                     c.count();
@@ -348,7 +375,7 @@ impl Check<'_, '_> {
                     if !known {
                         continue;
                     }
-                    if let Some(t) = self.made(s, self.b.vars[p.local as usize].ty) {
+                    if let Some(t) = self.towards(p.local, |c| c.made(s, c.b.vars[p.local as usize].ty)) {
                         // What is only on its way somewhere else is the same.
                         let on_its_way = matches!(s, Step::Set(_, Rv::Use(_))) && self.b.vars[p.local as usize].name.is_none();
                         self.tys[p.local as usize] = if on_its_way { t } else { self.look.again(t) };
@@ -395,6 +422,9 @@ impl Check<'_, '_> {
         if l == 0 {
             return self.look.made;
         }
+        if said_of(self.b, l as usize).is_some() {
+            return Some(self.tys[l as usize]);
+        }
         if depth > 20 {
             return None;
         }
@@ -440,12 +470,37 @@ impl Check<'_, '_> {
                     _ => None,
                 }
             }
-            Step::Call(_, Callee::Fn(f, _), all) => names.func(*f).params.get(all.iter().position(mine)?).copied(),
+            Step::Call(to, Callee::Fn(f, ..), all) => {
+                let f = names.func(*f);
+                let t = *f.params.get(all.iter().position(mine)?)?;
+                if !t.has(PARAM) || !to.path.is_empty() {
+                    return Some(t);
+                }
+                // What it makes can say what it's generic over.
+                let made = self.goes(to.local, depth + 1);
+                Some(t.fold(&mut |t| if let Kind::Param(i, _) = *t { found_in(f.ret, made?, i) } else { None }))
+            }
             _ => None,
         })
     }
+    /// Does something about a step that makes this. What someone wrote can say more of what can be called in it than a guess.
+    fn towards<R>(&mut self, to: Loc, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.look.made;
+        if !self.b.said.is_empty() {
+            self.look.made = self.goes(to, 0).or(was);
+        }
+        let r = f(self);
+        self.look.made = was;
+        r
+    }
     /// The type of what a step makes, if that can be seen from it alone.
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
+        if let (Step::Set(to, Rv::Unsize(..) | Rv::FnPtr(..)), false) = (s, self.b.said.is_empty()) {
+            // Someone wrote what it becomes in the end.
+            if let Some(t) = self.goes(to.local, 0).filter(|t| t.erase() == plain && !t.loose()) {
+                return Some(t);
+            }
+        }
         let t = match s {
             Step::Set(to, r) => match r {
                 Rv::Use(v) => self.val(v)?,
@@ -513,10 +568,10 @@ impl Check<'_, '_> {
                 }
                 _ => return None,
             },
-            Step::Call(_, Callee::Fn(f, targs), vals) => {
+            Step::Call(_, Callee::Fn(f, targs, said), vals) => {
                 let given: Vec<Option<Ty>> = vals.iter().map(|v| self.val(v)).collect();
-                let all = self.look.types_for(*f, targs, &given);
-                self.look.call_fn(*f, list(&all)).1
+                let all = self.look.types_for(*f, targs, &given, *said);
+                self.look.call_fn(*f, list(&all), *said).1
             }
             Step::Call(_, Callee::Ptr(v, _), _) => {
                 let t = self.val(v)?;
@@ -532,21 +587,27 @@ impl Check<'_, '_> {
     }
     fn types(&mut self) {
         let b = self.b;
+        for (p, said) in &b.fits {
+            self.look.at = b.vars[p.local as usize].span;
+            let t = self.place(*p);
+            let said = self.look.written(*said, &mut |s| s.fresh());
+            self.look.relate(t, said, 1);
+        }
         for (i, bl) in b.blocks.iter().enumerate() {
             for (k, (s, at)) in bl.steps.iter().enumerate() {
                 self.look.at = *at;
                 match s {
                     Step::Set(p, r) => {
                         let to = self.place(*p);
-                        self.set(*p, to, r, (i, k), *at);
+                        self.towards(p.local, |c| c.set(*p, to, r, (i, k), *at));
                     }
                     Step::Call(p, c, args) => {
                         let to = self.place(*p);
                         let (made, skip) = match c {
-                            Callee::Fn(f, targs) => {
+                            Callee::Fn(f, targs, said) => {
                                 let given: Vec<Option<Ty>> = args.iter().map(|v| self.val(v)).collect();
-                                let targs = self.look.types_for(*f, targs, &given);
-                                (Some(self.look.call_fn(*f, list(&targs))), 0)
+                                let targs = self.towards(p.local, |c| c.look.types_for(*f, targs, &given, *said));
+                                (Some(self.look.call_fn(*f, list(&targs), *said)), 0)
                             }
                             Callee::Ptr(v, t) => {
                                 let t = match self.val(v) {

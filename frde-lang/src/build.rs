@@ -67,6 +67,8 @@ struct Build<'a> {
     /// The first of those stay forever, and so do these locals that they were put in.
     staying: usize,
     stay: Vec<Loc>,
+    said: Vec<(Loc, Ty)>,
+    fits: Vec<(Place, Ty)>,
     copies: Map<Ty, bool>,
     ret_ty: Ty,
 }
@@ -156,7 +158,10 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
             k => me.refer(k == Fns::Mut),
         };
         let tys: Vec<Ty> = std::iter::once(me).chain(cl.params.iter().map(|p| p.ty)).collect();
-        let b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret).body(&tys, &cl.params, 1, cl.body, cl.span);
+        let mut b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret);
+        // Its parameters are behind the closure itself.
+        b.said = cl.said.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
+        let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
     env.lasting = matches!(of, Whole::Const(_));
@@ -300,7 +305,7 @@ impl Taker<'_> {
             return self.takes(e, by);
         }
         match e.kind {
-            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::Label(_, a) | EK::Cast(a) | EK::Never(a) | EK::Unsize(a) | EK::FnPtr(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
+            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::Label(_, a) | EK::Cast(a) | EK::Said(a, _) | EK::Never(a) | EK::Unsize(a) | EK::FnPtr(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
             EK::Bin(op, a, b) => {
                 let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 if compares {
@@ -347,7 +352,7 @@ impl Taker<'_> {
             EK::Block(all, last) => {
                 for s in all {
                     match s {
-                        St::Let(p, init, els, _) => {
+                        St::Let(p, init, els, ..) => {
                             if let Some(e) = init {
                                 self.matched(e, &[*p]);
                             }
@@ -546,8 +551,8 @@ pub fn is_place(e: E) -> bool {
 /// It only looks something up, so what was worked out before it stays as it is.
 fn simple(e: E) -> bool {
     match e.kind {
-        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::Param(_) | EK::Fn => true,
-        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::Unsize(a) => simple(a),
+        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::Param(_) | EK::Fn(_) => true,
+        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => simple(a),
         EK::Bin(_, a, b) | EK::Index(a, b) => simple(a) && simple(b),
         EK::Tuple(l) => l.iter().all(|a| simple(a)),
         _ => false,
@@ -623,7 +628,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], copies: Map::default(), lent: vec![],
+            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], said: vec![], fits: vec![], copies: Map::default(), lent: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt], skip: usize, e: E, span: Span) -> Body {
@@ -661,7 +666,7 @@ impl<'a> Build<'a> {
         self.pop();
         self.pop();
         self.end(End::Return);
-        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, span };
+        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, said: self.said, fits: self.fits, span };
         prune(&mut b);
         crate::own::settle_drops(&mut b, self.cx);
         b
@@ -840,7 +845,7 @@ impl<'a> Build<'a> {
                 let r = self.borrow(m, a);
                 let l = self.local(ty.refer(m), e.span);
                 let tr = if m { t_deref_mut() } else { t_deref() };
-                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t])), keep_all(vec![r])), e.span);
+                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t]), None), keep_all(vec![r])), e.span);
                 Place::of(l).deref(ty)
             }
             EK::Index(a, i) => {
@@ -855,7 +860,7 @@ impl<'a> Build<'a> {
                 let i = self.value(i);
                 let l = self.local(ty.refer(m), e.span);
                 let tr = if m { t_index_mut() } else { t_index() };
-                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t, u])), keep_all(vec![r, i])), e.span);
+                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t, u]), None), keep_all(vec![r, i])), e.span);
                 Place::of(l).deref(ty)
             }
             _ => self.held(e),
@@ -893,9 +898,10 @@ impl<'a> Build<'a> {
             EK::Float(v) => Con::Float(v),
             EK::Str(s) => Con::Str(s),
             EK::Bytes(s) => Con::Bytes(s),
-            EK::Const(c, args) => Con::Named(c, list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>())),
+            EK::Const(c, args, said) => Con::Named(c, list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said),
             EK::Param(t) => Con::Param(t),
-            EK::Fn | EK::Tuple([]) => Con::Nothing,
+            EK::Fn(Some(said)) => Con::Fn(said),
+            EK::Fn(None) | EK::Tuple([]) => Con::Nothing,
             _ => return None,
         })
     }
@@ -991,7 +997,7 @@ impl<'a> Build<'a> {
                     self.set(to, if neg { Rv::Neg(v, t) } else { Rv::Not(v, t) }, at);
                 } else {
                     let tr = if neg { t_neg() } else { t_not() };
-                    self.call(to, Callee::Fn(trait_(tr).fns[0].1, list(&[t])), vec![v], at);
+                    self.call(to, Callee::Fn(trait_(tr).fns[0].1, list(&[t]), None), vec![v], at);
                 }
             }
             EK::Bin(op, a, b) => {
@@ -1000,7 +1006,7 @@ impl<'a> Build<'a> {
                     let v = self.values(&[a, b]);
                     return self.set(to, Rv::Bin(op, v[0], v[1], t, u), at);
                 }
-                let f = Callee::Fn(op_fn(op), list(&[t, u]));
+                let f = Callee::Fn(op_fn(op), list(&[t, u]), None);
                 if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
                     let x = self.borrow(false, a);
                     let y = self.borrow(false, b);
@@ -1045,7 +1051,7 @@ impl<'a> Build<'a> {
                     let x = self.borrow(true, a);
                     let y = self.value(b);
                     let l = self.local(Ty::unit(), at);
-                    self.call(Place::of(l), Callee::Fn(trait_(op_trait(op, true)).fns[0].1, list(&[t, u])), vec![x, y], at);
+                    self.call(Place::of(l), Callee::Fn(trait_(op_trait(op, true)).fns[0].1, list(&[t, u]), None), vec![x, y], at);
                 }
                 self.unit(to, at);
             }
@@ -1065,13 +1071,14 @@ impl<'a> Build<'a> {
                 let t = self.ty(f.ty);
                 match *t {
                     Kind::FnDef(n, targs) => {
-                        if !matches!(f.kind, EK::Fn) {
+                        let said = if let EK::Fn(said) = f.kind { said } else {
                             self.run(f);
-                        }
+                            None
+                        };
                         let v = self.values(args);
                         match as_ctor(n) {
                             Some((a, i)) => self.set(to, Rv::Agg(Agg::Adt(a, i), ty, keep_all(v)), at),
-                            None => self.call(to, Callee::Fn(n, targs), v, at),
+                            None => self.call(to, Callee::Fn(n, targs, said), v, at),
                         }
                     }
                     _ => {
@@ -1248,10 +1255,19 @@ impl<'a> Build<'a> {
                 let id = self.env.checked.closures[n as usize].id;
                 self.set(to, Rv::Agg(Agg::Closure(id), ty, keep_all(v)), at);
             }
+            // It's of that type already.
+            EK::Cast(a) if self.ty(a.ty) == ty => self.make(to, a),
             EK::Cast(a) => {
                 let t = self.ty(a.ty);
                 let v = self.value(a);
                 self.set(to, Rv::Cast(v, t, ty), at);
+            }
+            EK::Said(a, said) => {
+                let l = self.local(ty, at);
+                self.said.push((l, said));
+                self.make(Place::of(l), a);
+                let v = self.take(Place::of(l), ty);
+                self.set(to, Rv::Use(v), at);
             }
             EK::Never(a) => {
                 self.run(a);
@@ -1301,7 +1317,8 @@ impl<'a> Build<'a> {
             EK::Tuple(l) | EK::Array(l) => l.iter().any(|a| self.changes(a)),
             EK::Adt(_, _, l, None) => l.iter().any(|a| self.changes(a.1)),
             EK::Call(f, l) if as_ctor_ty(self.cx.full(f.ty)) => l.iter().any(|a| self.changes(a)),
-            EK::Fn => false,
+            EK::Said(a, _) => self.changes(a),
+            EK::Fn(_) => false,
             _ => {
                 let t = self.ty(e.ty);
                 !is_frozen(self.cx, t, 0)
@@ -1311,13 +1328,14 @@ impl<'a> Build<'a> {
     fn keeps(&mut self, e: E) -> bool {
         match e.kind {
             EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Param(_) => true,
-            EK::Fn => as_ctor_ty(e.ty),
-            EK::Const(_, _) => {
+            EK::Fn(_) => as_ctor_ty(e.ty),
+            EK::Const(..) => {
                 let t = self.ty(e.ty);
                 !may_drop(self.cx, &mut self.copies, t) && is_frozen(self.cx, t, 0)
             }
             EK::Neg(a) => matches!(a.kind, EK::Int(_) | EK::Float(_)),
-            EK::Cast(a) | EK::Unsize(a) => self.keeps(a),
+            EK::FnPtr(a) => matches!(a.kind, EK::Fn(_)),
+            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.keeps(a),
             EK::Tuple(l) | EK::Array(l) => l.iter().all(|a| self.keeps(a)),
             EK::Repeat(a, _) => self.keeps(a),
             EK::Ref(false, a) => !is_place(a) && self.keeps(a) || matches!(a.kind, EK::Deref(b) if self.keeps(b)),
@@ -1348,7 +1366,7 @@ impl<'a> Build<'a> {
             self.temp_scope = self.scopes.len() - 1;
             match *s {
                 St::Expr(e) => self.run(e),
-                St::Let(p, init, els, span) => self.let_(p, init, els, span),
+                St::Let(p, init, els, said, span) => self.let_(p, init, els, said, span),
             }
             self.pop();
             self.temp_scope = temps;
@@ -1373,12 +1391,15 @@ impl<'a> Build<'a> {
         self.pop();
         (self.var_scope, self.temp_scope) = (vars, temps);
     }
-    fn let_(&mut self, p: Pt, init: Option<E>, els: Option<E>, span: Span) {
+    fn let_(&mut self, p: Pt, init: Option<E>, els: Option<E>, said: Option<Ty>, span: Span) {
         let Some(e) = init else {
             bound(p, &mut |n, _| {
                 let l = self.declare(n);
                 self.ends(self.var_scope, l);
             });
+            if let (PK::Bind(n, ..), Some(t)) = (p.kind, said) {
+                self.said.push((self.places[n as usize].unwrap(), t));
+            }
             return;
         };
         self.extend(e, binds_by_ref(p));
@@ -1386,16 +1407,18 @@ impl<'a> Build<'a> {
             // The value goes right where the variable is.
             let l = self.declare(n);
             self.places[n as usize] = None;
+            self.said.extend(said.map(|t| (l, t)));
             self.make(Place::of(l), e);
             self.places[n as usize] = Some(l);
             return self.ends(self.var_scope, l);
         }
-        if let PK::Wild = p.kind {
+        if let (PK::Wild, None) = (p.kind, said) {
             // Nothing is taken, so it's gone at the end of the statement.
             self.run(e);
             return;
         }
         let from = self.held(e);
+        self.fits.extend(said.map(|t| (from, t)));
         match els {
             None => self.bind(from, p, None),
             Some(x) => {
@@ -1433,7 +1456,7 @@ impl<'a> Build<'a> {
             }
             EK::Tuple(l) | EK::Array(l) => l.iter().for_each(|a| self.extend(a, false)),
             EK::Adt(_, _, l, _) => l.iter().for_each(|a| self.extend(a.1, false)),
-            EK::Cast(a) | EK::Unsize(a) => self.extend(a, false),
+            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.extend(a, false),
             EK::Block(_, Some(a)) => self.extend(a, false),
             EK::If(_, a, Some(b)) => {
                 self.extend(a, false);
@@ -1943,7 +1966,7 @@ impl<'a> Build<'a> {
             EK::Int(v) => Some(v),
             EK::Neg(a) => self.number(a).map(|v| -v),
             EK::Block([], Some(a)) => self.number(a),
-            EK::Const(c, args) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
+            EK::Const(c, args, _) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
                 // One that takes more work is compared while the program runs.
                 crate::konst::value_of(c, args)
             }
@@ -2015,7 +2038,7 @@ impl<'a> Build<'a> {
             (r(self, p, t), r(self, Place::of(hold), vt), t)
         };
         let f = trait_(t_eq()).fns[0].1;
-        self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t])), keep_all(vec![x, y])), at);
+        self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t]), None), keep_all(vec![x, y])), at);
     }
 }
 /// A case for each side of a `|`.
@@ -2071,7 +2094,7 @@ fn cut(r: &Rest, lo: i128, hi: i128, inside: bool) -> Rest {
 fn same_con(a: E, b: E) -> bool {
     match (a.kind, b.kind) {
         (EK::Str(a), EK::Str(b)) | (EK::Bytes(a), EK::Bytes(b)) => a == b,
-        (EK::Const(a, x), EK::Const(b, y)) => a == b && x == y,
+        (EK::Const(a, x, _), EK::Const(b, y, _)) => a == b && x == y,
         (EK::Float(a), EK::Float(b)) => a == b,
         (EK::Neg(a), EK::Neg(b)) => same_con(a, b),
         _ => std::ptr::eq(a, b),

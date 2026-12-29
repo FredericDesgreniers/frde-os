@@ -9,21 +9,31 @@ declared.rs | look.exists(ty); | (); | random | The types of an impl can exist
 relate.rs | self.lasts(t.put(all, b.types), l.put(all, b.types)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
 relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever uses something shows that its types can exist
 relate.rs | self.prove(put_pred(*p, all, b.types)); | let _ = p; | random | Whoever uses something shows which traits its types have
-relate.rs | SAME } else { (*v).max(CO) }); | CO } else { CO }); | random | What can be changed behind a type can't become something that lasts shorter
+relate.rs | SAME } else { (*v).max(CO) }); | CO } else { CO }); | cell | What can be changed behind a type can't become something that lasts shorter
 relate.rs | self.relate(x, y, if m && !(is_dyn(x) && is_dyn(y)) { SAME } else { how }), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
-relate.rs | from.iter().for_each(|t| s.exists(*t)); | (); | random | A function only becomes a pointer that is called with what can exist
+relate.rs | from.iter().for_each(|t| s.exists(*t)); | (); | fn_pointer_to_another | A function only becomes a pointer that is called with what can exist
 relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
 relate.rs | self.lasts(a, l); | (); | random | What is in a `dyn` lasts as long as that says
 relate.rs | self.lasts(a.put(&all, c.types), b.put(&all, c.types)); | let _ = (a, b); | random | Whoever calls a closure sees to what it needs
 relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | random | What something is called with can exist
 relate.rs | self.lasts(t, all); | let _ = all; | opaque1 | What an `impl Trait` hides is only what it says it can hold
-solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | random | What is right for any lifetime can't depend on one from outside
+solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | hr_generic_fact | What is right for any lifetime can't depend on one from outside
 solve.rs | if a == b || free | if a == b || free || self.is(a) == Is::Given && self.is(b) == Is::Given | random | Whoever uses it gives two lifetimes that have nothing to do with each other
 body.rs | self.look.relate(ret, to, 1); | let _ = (ret, to); | random | What a call returns is what the function says
-body.rs | self.look.relate(t, inner, if *m { SAME } else { 1 });\n                self.borrow | self.borrow | random | A reference is to something of the type that it says
+body.rs | self.look.relate(t, inner, if *m { SAME } else { 1 });\n                self.borrow | self.borrow | const_local_ref3 | A reference is to something of the type that it says
 body.rs | self.look.lasts(l, life); | (); | random | What is borrowed through a reference can't last longer than that
 body.rs | self.look.lasts(holds, life); | (); | closure_gives_what_it_holds | What a closure holds is gone after its only call
 loans.rs | args[..n].iter().for_each(|t| inside(look, *t, seen, out)); | (); | dropck3 | What is dropped can still look at what is in it
 loans.rs | (_, Drops::Yes) => return out.extend(look.lives_in(t)), | (_, Drops::Yes) => {} | drop_uses | Something that does more when it's dropped looks at all that it has
 loans.rs | if p.local != l.place.local || | if p.local != l.place.local || matches!(does, Does::End) || matches!(does, Does::Drop) || | random | What is still needed can't go away
 loans.rs | (!l.mutable || waits) && matches! | matches! | mut_arg_then_read | What is borrowed to be changed can't be looked at
+body.rs | Some(said) => look.as_written(said, t), | Some(_) => look.fill(t), | said_let | A local is of the type that someone wrote for it
+body.rs | self.look.relate(t, said, 1); | let _ = (t, said); | said_let_of_a_place | What a pattern takes apart fits the type that someone wrote for it
+body.rs | let said = said_of(b, l).map(|t| look.written(t, &mut new)); | let said = None::<Ty>; | said_closure_param | A closure is called with what someone wrote for its parameters
+body.rs | said.iter().for_each(|t| look.relate(mine, *t, SAME)); | (); | said_closure_param_with_a_hole | The same where only a part of that type is written
+body.rs | if matches!(*t, Kind::At(Life::Open(_))) { | if t.is_life() && !t.has(FOR) { | said_closure_result_inside | A closure returns what someone wrote for its result
+body.rs | &[], Some(said)));\n                self.look.call_fn(f, types, Some(said)); | &[], None));\n                let _ = said; | said_turbofish_given_on | A function that is given on has the types that someone wrote behind its name
+body.rs | self.look.const_with(it, &types, *said) | self.look.const_with(it, &types, None) | said_const | A constant is the one of the type that someone wrote before its name
+relate.rs | self.relate(mine, t, SAME); | let _ = t; | said_let_with_a_hole | Where only a part of a type is written, that part is so
+relate.rs | self.relate(*mine, t, SAME); | let _ = (mine, t); | said_turbofish_life | Something generic is used with what someone wrote behind its name
+relate.rs | self.relate(me, t, SAME); | let _ = (me, t); | said_type_before_name_life | What belongs to a type is used with the one that someone wrote before its name

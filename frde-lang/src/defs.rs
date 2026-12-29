@@ -1283,6 +1283,8 @@ pub enum Unnamed {
     Is(Ty),
     /// Whatever it's used with.
     Any,
+    /// In a body, it's found out later.
+    Open,
     No,
 }
 /// The lifetimes that are known where a type is written.
@@ -1360,6 +1362,7 @@ impl Lives {
             Unnamed::New => self.add(),
             Unnamed::Is(t) => t,
             Unnamed::Any => any_life(),
+            Unnamed::Open => mk(Kind::At(Life::Open(0))),
             Unnamed::No => {
                 error(at, "how long this can be used has to be said here, with a lifetime");
                 crate::lives::fixed()
@@ -1442,7 +1445,10 @@ impl<'a> Scope<'a> {
             }),
             TyKind::Dyn(b, life) => {
                 let d = self.dynamic(b, t.span);
-                self.lives.map_or(d, |l| mk(Kind::In(l.life(Some(life.unwrap_or(kw::static_life)), t.span), d)))
+                self.lives.map_or(d, |l| {
+                    let open = matches!(l.unnamed.get(), Unnamed::Open);
+                    mk(Kind::In(l.life(life.or((!open).then_some(kw::static_life)), t.span), d))
+                })
             }
             TyKind::Impl(bounds, life) => match &self.impl_trait {
                 ImplTrait::No => {

@@ -58,6 +58,15 @@ impl Place {
         self.local == o.local && self.path.len() >= o.path.len() && self.path.iter().zip(o.path).all(|(a, b)| a.0 == b.0)
     }
 }
+/// What someone wrote in a body of what something is generic over, with lifetimes. Those that weren't written are `Open`, and
+/// types that weren't are `Error`.
+#[derive(Debug, PartialEq)]
+pub struct Said {
+    /// The type that it's in: `Vec<&'static str>` in `Vec::<&'static str>::new`.
+    pub me: Option<Ty>,
+    pub types: Tys,
+    pub lives: Tys,
+}
 #[derive(Clone, Copy, Debug)]
 pub enum Con {
     Int(i128),
@@ -65,11 +74,13 @@ pub enum Con {
     Str(Sym),
     Bytes(Sym),
     /// The value of a constant by its name.
-    Named(u32, Tys),
+    Named(u32, Tys, Option<&'static Said>),
     /// The number that a parameter stands for.
     Param(Ty),
     /// Everything about it is in its type.
     Nothing,
+    /// A function by its name, where someone wrote for which lifetimes.
+    Fn(&'static Said),
     /// Where a constant is that has no name.
     Kept(&'static Body),
     /// Where a static is.
@@ -108,7 +119,7 @@ pub enum Rv {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Callee {
-    Fn(u32, Tys),
+    Fn(u32, Tys, Option<&'static Said>),
     Ptr(Val, Ty),
     /// Something of this type that has one of the `Fn` traits. It's the first argument.
     By(Fns, Ty),
@@ -153,6 +164,10 @@ pub struct Body {
     pub blocks: Vec<Block>,
     /// What a constant refers to, which stays after it's worked out.
     pub stay: Vec<Loc>,
+    /// The types that someone wrote for locals, if they name a lifetime.
+    pub said: Vec<(Loc, Ty)>,
+    /// The same for what a pattern takes apart: that has to fit there.
+    pub fits: Vec<(Place, Ty)>,
     pub span: Span,
 }
 impl Body {

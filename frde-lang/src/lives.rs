@@ -308,7 +308,7 @@ fn owner_scope<'a>(module: u32, g: &'a Generics, owner: Owner, l: &'a Lives) -> 
     }
     s
 }
-fn owner_lives(owner: Owner) -> &'static [Sym] {
+pub fn owner_lives(owner: Owner) -> &'static [Sym] {
     match owner {
         Owner::Impl(i) => &impl_in(i).bounds.lives,
         Owner::Trait(t) => &trait_(t).generics.lives,

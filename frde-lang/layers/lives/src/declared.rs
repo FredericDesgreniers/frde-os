@@ -4,6 +4,7 @@ use crate::{relate::*, *};
 /// The lifetimes of something are given here, and so are its types. Returns both, as something generic has them.
 pub fn start(look: &mut Look, c: &Contract) -> Vec<Ty> {
     let all: Vec<Ty> = c.names.iter().copied().chain(c.bounds.lives.iter().map(|_| look.given())).collect();
+    look.all = all.clone();
     (look.types, look.lives) = (c.names.len() as u32, c.bounds.lives.len() as u32);
     look.assume(c, &all);
     all

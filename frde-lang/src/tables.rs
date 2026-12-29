@@ -10,6 +10,9 @@ fn head(owner: Owner) -> Vec<Ty> {
     let it = lives::impl_in(i);
     it.of.map_or(vec![it.ty], |o| o.1.to_vec())
 }
+fn me(owner: Owner) -> Option<Ty> {
+    if let Owner::Impl(i) = owner { Some(lives::impl_in(i).ty) } else { None }
+}
 fn contract(g: &Generics, b: &Bounds, exist: Vec<Ty>) -> Contract {
     let bounds = Bounds { types: b.types, lives: b.lives.clone(), preds: b.preds.clone(), outlives: b.outlives.clone(), numbers: numbers(g) };
     Contract { names: g.identity(), bounds, exist }
@@ -21,7 +24,7 @@ fn numbers(g: &Generics) -> Vec<u32> {
 fn func_of(f: u32) -> Func {
     if let Some((a, v)) = as_ctor(f) {
         let it = adt(a);
-        return Func { contract: contract(&it.generics, lives::adt_bounds(a), vec![]), span: it.name.span, params: list(&lives::field_types(a)[v as usize]), ret: lives::adt_me(a), hides: vec![] };
+        return Func { contract: contract(&it.generics, lives::adt_bounds(a), vec![]), span: it.name.span, params: list(&lives::field_types(a)[v as usize]), ret: lives::adt_me(a), me: None, hides: vec![] };
     }
     let (it, s) = (func(f), lives::sig(f));
     let exist = s.params.iter().chain([&s.ret]).copied().chain(head(it.owner)).collect();
@@ -40,11 +43,11 @@ fn func_of(f: u32) -> Func {
             lasts: s.bounds.outlives.iter().filter(|o| matches!(*o.0, Kind::Opaque(g, k, _) if g == f && k as usize == n)).map(|o| own(o.1)).collect(),
         }
     }).collect();
-    Func { contract: c, span: it.name.span, params: s.params, ret: s.ret, hides }
+    Func { contract: c, span: it.name.span, params: s.params, ret: s.ret, me: me(it.owner), hides }
 }
 fn const_of(c: u32) -> frde_lives::Const {
     let it = konst(c);
-    frde_lives::Const { contract: contract(&it.generics, lives::const_bounds(c), head(it.owner)), ty: lives::const_ty(c) }
+    frde_lives::Const { contract: contract(&it.generics, lives::const_bounds(c), head(it.owner)), ty: lives::const_ty(c), me: me(it.owner) }
 }
 fn adt_of(a: u32) -> frde_lives::Adt {
     let it = adt(a);

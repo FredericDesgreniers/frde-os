@@ -43,6 +43,8 @@ pub struct Func {
     pub span: Span,
     pub params: Tys,
     pub ret: Ty,
+    /// The type that the impl is for that it's in.
+    pub me: Option<Ty>,
     /// For each `impl Trait` that it returns: what it says of that, which lifetimes that can hold, and how long that lasts.
     pub hides: Vec<Hides>,
 }
@@ -54,6 +56,7 @@ pub struct Hides {
 pub struct Const {
     pub contract: Contract,
     pub ty: Ty,
+    pub me: Option<Ty>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Special {

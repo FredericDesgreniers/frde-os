@@ -330,3 +330,20 @@ Ok("ab") Err(3)
 //# lives-right-copied_if_its_type_is
 4
 1 1 1 2 3
+//# lives-right-said
+bb[("a", 1), ("b", 2), ("x", 3)]bb"b"1bas
+None b b
+["b", "dd"] 1 Some("a") [Some("b")]
+P { a: "b", t: "x" } b
+b s
+b
+3 4
+e
+//# lives-right-said_and_covariant
+["b"]
+//# lives-right-cast_to_the_same
+Some(D(1)) Some(3) (D(2), "a")
+gone 2
+D(4) 5 b
+gone 4
+gone 1
