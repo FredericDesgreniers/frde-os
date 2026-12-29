@@ -364,6 +364,8 @@ pub struct Shell {
     waved: Option<Tour>,
     /// Whether it asks for an account, as in `Status`.
     asks: bool,
+    /// Someone swiped that away, which the system doesn't know yet.
+    skips: bool,
     outside: Option<Outside>,
     /// What hands do to the maps on the page.
     travel: Travel,
@@ -453,6 +455,7 @@ impl Shell {
             hinted: None,
             waved: None,
             asks: false,
+            skips: false,
             outside: None,
             travel: Travel::default(),
             seen_now: 0,
@@ -651,14 +654,17 @@ impl Shell {
         }
     }
 
-    /// Tell the system when the view it thinks is open has left the screen, or
-    /// when the conversation has come up that the tour ends with.
+    /// Tell the system when the view it thinks is open has left the screen, when the conversation
+    /// has come up that the tour ends with, or when a question was swiped away.
     pub fn left(&mut self, state: &State) -> Option<Command> {
         self.sync(state);
         self.toured &= state.tour == Some(Tour::Look);
         if state.tour == Some(Tour::Look) && self.agent.is_open() && !self.toured {
             self.toured = true;
             return Some(Command::Tour { on: false });
+        }
+        if core::mem::take(&mut self.skips) && self.asks {
+            return Some(Command::AccountSkip { account: GOOGLE.into() });
         }
         if let Some(command) = self.rested(state) {
             return Some(command);

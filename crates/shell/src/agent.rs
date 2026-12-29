@@ -27,6 +27,8 @@ const SWAP_MS: i64 = 60;
 /// A finger that took the bubble down this far puts it away, and this far down it can't be seen.
 const AWAY: i32 = 24;
 const SUNK: i32 = 96;
+/// A finger that pushed the conversation down this far closes it.
+const CLOSES: i32 = 60;
 /// Lines that the bubble has room for.
 const SAID: usize = 5;
 /// How long the hint stays before the pill makes room for a game.
@@ -63,6 +65,9 @@ pub struct Agent {
     /// How far a finger pulls it down, and whether one still does.
     sunk: Ease,
     held: bool,
+    /// How far one pushes the open conversation back into the pill, and whether what is in it still goes along with that.
+    low: i32,
+    slid: bool,
     /// How an answer began that was put away while it was still coming.
     waved: Option<String>,
     kind: u32,
@@ -340,6 +345,8 @@ impl Agent {
             over: 0,
             sunk: Ease::default(),
             held: false,
+            low: 0,
+            slid: false,
             waved: None,
             kind: 0,
             saying: None,
@@ -380,6 +387,7 @@ impl Agent {
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
         self.opened.aim(if open { 256 } else { 0 });
+        self.low = 0;
         if open {
             self.scroll = Ease::default();
             self.hush();
@@ -403,16 +411,31 @@ impl Agent {
         (self.bubble.target() > 0 && !self.open).then_some((&self.problem, !self.words.hint.is_empty()))
     }
 
-    /// A finger pulls the bubble along, but never up from where it stands.
+    /// Whether a finger that goes down from here closes the open conversation. On its words that
+    /// scrolls to the earlier ones, as long as there are any.
+    pub fn closes(&self, x: i32, y: i32) -> bool {
+        let p = self.panel;
+        let words = Rect { y: p.y + self.above.head, h: p.h - self.above.head - RULE - self.above.foot, ..p };
+        self.open && (!words.contains(x, y) || self.ends().0)
+    }
+
+    /// A finger takes the bubble along, or the open conversation, but never up from where that stands.
     pub fn sink(&mut self, by: i32) {
         self.held = true;
+        if self.open {
+            self.slid = true;
+            self.low = self.low.saturating_add(by).clamp(0, 9999);
+            return;
+        }
         let now = self.sunk.target();
         self.sunk = Ease::rest(now.saturating_add(by).clamp(0, 9999));
     }
 
     /// The finger let go of it. True if that was far enough down to put it away. If not, it comes back.
     pub fn let_go(&mut self) -> bool {
-        core::mem::take(&mut self.held) && self.sunk.target() >= AWAY
+        let far = if self.open { self.low >= CLOSES } else { self.sunk.target() >= AWAY };
+        self.low = 0;
+        core::mem::take(&mut self.held) && far
     }
 
     /// Put away what the agent says, also the rest of it if it's still coming.
@@ -477,11 +500,15 @@ impl Agent {
     /// layer looks different now.
     pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
-        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.sunk, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
+        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.sunk, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
         for scroll in [&mut self.scroll, &mut self.strip] {
             moved |= go(scroll, crate::GLIDE_MS);
         }
-        moved |= go(&mut self.opened, PACE) | self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
+        // A finger that has hold of the conversation decides how high it is.
+        if !(self.held && self.open) {
+            moved |= go(&mut self.h, PACE) | go(&mut self.opened, PACE);
+        }
+        moved |= self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
         moved |= self.orbit.spring(ms, ORBIT_MS) | self.sends.spring(ms, PACE);
         // The light keeps going round until the ring has closed.
         if self.working || self.orbit.get() > 0 {
@@ -731,7 +758,17 @@ impl Agent {
             more = self.scroll.get() < self.most;
         }
         self.w.aim(if small { PILL } else { w });
-        self.h.aim(if self.open { head + chat_h + RULE + foot } else { foot });
+        let all = head + chat_h + RULE + foot;
+        self.h.aim(if self.open { all } else { foot });
+        if self.held && self.open {
+            let low = self.low.min(all - foot);
+            (self.h, self.opened) = (Ease::rest(all - low), Ease::rest(256 - 256 * low / (all - foot)));
+            self.h.aim(all);
+            self.opened.aim(256);
+        }
+        self.slid &= self.held || self.h.get() != self.h.target();
+        // What is in it slides down behind the prompt.
+        let slid = if self.slid { (all - self.h.get()).max(0) } else { 0 };
         if self.panel.w == 0 {
             // Nothing to move from yet.
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
@@ -871,7 +908,8 @@ impl Agent {
         // What fades keeps its lines, and those may be from when the screen was wider.
         let fits = shown || b.w <= full.w;
         // Everything keeps its distance to the bottom while the panel grows.
-        let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head);
+        let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head + slid);
+        let above_rule = Rect { h: (bottom - BOTTOM - foot - RULE).max(0), ..full };
         for (r, _, _) in &mut chips {
             (r.x, r.y) = (r.x + left + 20 - self.strip.get(), r.y + top + 16);
         }
@@ -963,7 +1001,7 @@ impl Agent {
             }
             // The words are there only while the glass is wide enough for them, with their 20 at each side.
             let mut room = (panel.w - (open_w - 40)) * 256 / 40;
-            if opened < 256 {
+            if opened < 256 && slid == 0 {
                 // And high enough, with 16 above the names.
                 room = room.min((panel.h - (head + chat_h + RULE + foot - 16)) * 256 / 16);
             }
@@ -976,7 +1014,7 @@ impl Agent {
                 let ends = [(strip.x, 1, self.strip.get() > 0), (strip.x + strip.w, -1, self.strip.get() < hidden)];
                 let ends = ends.map(|(x, way, more)| (x, way, if more { Rect::new(x.min(x + way * NAMES_FADE), strip.y, NAMES_FADE, strip.h).intersect(&panel).intersect(&full) } else { Rect::default() }));
                 let under = ends.map(|(_, _, r)| c.read(r));
-                c.clipped(strip, |c| {
+                c.clipped(strip.intersect(&above_rule), |c| {
                     for (r, page, name) in &self.above.chips {
                         let on = page == talk.page;
                         if on {
@@ -989,10 +1027,10 @@ impl Agent {
                     }
                 });
                 if talking {
-                    let seen = Rect::new(left, top + head, open_w, chat_h);
+                    let seen = Rect::new(left, top + head, open_w, chat_h).intersect(&above_rule);
                     let mut placed = Vec::new();
                     // What scrolls out at the top fades into the glass.
-                    let edge = Rect { h: 18.min(chat_h), ..seen }.intersect(&panel).intersect(&full);
+                    let edge = Rect { h: 18.min(seen.h), ..seen }.intersect(&panel).intersect(&full);
                     let glass = if more { c.read(edge) } else { Vec::new() };
                     c.clipped(seen, |c| {
                         self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut undo, &mut placed);
@@ -1003,7 +1041,7 @@ impl Agent {
                     if more {
                         c.melt(edge, &glass, (seen.y + 18, seen.y));
                     }
-                    let line = Rect::new(left + 20, top + head + chat_h + RULE / 2, open_w - 40, 1);
+                    let line = Rect::new(left + 20, top + head + chat_h - slid + RULE / 2, open_w - 40, 1);
                     c.fill(line, t.edge);
                     self.placed = placed.iter().rev().map(|r| r.intersect(&seen)).collect();
                     // Only what can be seen can be pressed.
