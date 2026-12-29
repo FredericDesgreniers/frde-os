@@ -72,7 +72,7 @@ impl Pool {
                 // Every block starts at a multiple of its own size, if that is a power of two.
                 let step = n & n.wrapping_neg();
                 let at = AT.wrapping_add(step.wrapping_sub(1)) & step.wrapping_neg();
-                if at.wrapping_add(n) > END { let m = map(1 << 22); if m.is_null() { break } AT = m as usize; END = AT.wrapping_add(1 << 22); p = m; } else { p = at as *mut u8; }
+                if at.wrapping_add(n) > END { let m = map_as(1 << 22, DIRTY); if m.is_null() { break } AT = m as usize; END = AT.wrapping_add(1 << 22); p = m; } else { p = at as *mut u8; }
                 AT = (p as usize).wrapping_add(n);
             }
             if out.is_null() { out = p; } else { let p = p as *mut Free; (*p).next = 0 as *mut Free; if last.is_null() { self.lists[c] = p; } else { (*last).next = p; } last = p; self.counts[c] = self.counts[c].wrapping_add(1); }
@@ -96,7 +96,10 @@ fn class(l: Layout) -> usize {
     let b = 63 - n.leading_zeros() as usize;
     b * 4 - 20 + (n >> (b - 2) & 3)
 }
-unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
+/// It doesn't have to be empty. Linux clears it even so.
+const DIRTY: u64 = 0x4000022;
+unsafe fn map(n: usize) -> *mut u8 { map_as(n, 0x22) }
+unsafe fn map_as(n: usize, how: u64) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, how, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 /// How much is asked of Linux for this much: one of a few sizes, so that what is given back fits the next one.
 fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
 /// Large blocks that were given back, in a list for each of those sizes. Getting them from Linux again would take
@@ -104,7 +107,8 @@ fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as us
 static mut KEPT: [*mut Free; 80] = [0 as *mut Free; 80];
 static mut HOLDS: usize = 0;
 static mut NEXT: usize = 0;
-const MOST_KEPT: usize = 1 << 26;
+/// On a web page, where asking for more is quick, and phones have less.
+const MOST_KEPT: usize = if cfg!(target_arch = "wasm32") { 1 << 22 } else { 1 << 26 };
 /// How large the blocks in a list are.
 const fn size_kept(k: usize) -> usize requires k < 80 { (1 << (k / 8 + 12)) * (k % 8 + 8) }
 /// Which list, and how much is asked for. Nothing for what is too large to be kept.
@@ -119,7 +123,7 @@ unsafe fn kept(n: usize) -> *mut u8 {
     p as *mut u8
 }
 #[cold]
-unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map(large(n)) } else { p } }
+unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map_as(large(n), DIRTY) } else { p } }
 #[cold]
 unsafe fn give_large(p: *mut u8, n: usize) {
     let (k, n) = which(n);
@@ -291,12 +295,15 @@ unsafe fn mem_move(to: *mut u8, from: *const u8, n: usize) {
         if (to as usize).wrapping_sub(from as usize) >= n {
             let (c, d) = (word(from, n - 16), word(from, n - 8));
             let mut o = 0;
+            // On a web page this is right for all of them, also behind each other.
+            if cfg!(target_arch = "wasm32") && n >= 128 { i::x86_rep_movs(to, from, n); return }
             // The processor is quick with much at once, but not if the one is right behind the other.
             if n >= 1024 && (from as usize).wrapping_sub(to as usize) >= 64 { i::x86_rep_movs(to, from, n); return }
             while i::sub_wrap(n, o) > 64 { i::copy_apart(from.add(o) as *const [u8; 64], to.add(o) as *mut [u8; 64], 1); o = i::add_wrap(o, 64); }
             while i::sub_wrap(n, o) > 16 { i::copy_apart(from.add(o) as *const [u8; 16], to.add(o) as *mut [u8; 16], 1); o = i::add_wrap(o, 16); }
             put_word(to, n - 16, c); put_word(to, n - 8, d);
         } else {
+            if cfg!(target_arch = "wasm32") && n >= 128 { i::x86_rep_movs(to, from, n); return }
             let (a, b) = (word(from, 0), word(from, 8));
             let mut o = n;
             while o > 16 { o = i::sub_wrap(o, 16); i::copy_apart(from.add(o) as *const [u8; 16], to.add(o) as *mut [u8; 16], 1); }

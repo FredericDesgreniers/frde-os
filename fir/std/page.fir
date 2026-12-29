@@ -17,21 +17,30 @@ unsafe fn give(at: usize, size: usize) {
 /// Two that touch become one.
 unsafe fn join(a: *mut Free) {
     let b = (*a).next;
-    if !b.is_null() && a as usize + (*a).size == b as usize { (*a).size += (*b).size; (*a).next = (*b).next; }
+    if b.is_null() || a as usize + (*a).size != b as usize { return }
+    (*a).size += (*b).size;
+    (*a).next = (*b).next;
+    b.write(Free { next: 0 as *mut Free, size: 0 });
 }
-/// Pieces of 4 kB that are empty.
-unsafe fn take(size: usize) -> i64 {
+/// Nobody ever wrote anything from here on.
+static mut FRESH: usize = 0;
+/// Whole pieces of 4 kB, empty if that is asked for.
+unsafe fn take(size: usize, clean: bool) -> i64 {
     let size = size.next_multiple_of(4096);
     loop {
         let mut before = &raw mut FREE;
         while !(*before).next.is_null() {
             let it = (*before).next;
-            if (*it).size >= size {
-                // The end of it, so that the rest stays where it is.
-                (*it).size -= size;
-                let at = it as usize + (*it).size;
-                if (*it).size == 0 { (*before).next = (*it).next; }
-                (at as *mut u8).write_bytes(0, size);
+            let Free { next, size: has } = it.read();
+            if has >= size {
+                let at = it as usize;
+                if has == size { (*before).next = next; } else {
+                    let rest = (at + size) as *mut Free;
+                    rest.write(Free { next, size: has - size });
+                    (*before).next = rest;
+                }
+                if clean { (at as *mut u8).write_bytes(0, FRESH.saturating_sub(at).clamp(size_of::<Free>(), size)); }
+                FRESH = FRESH.max(at + size);
                 return at as i64
             }
             before = it;
@@ -56,13 +65,15 @@ extern "C" {
     fn turn() -> i32;
     fn test(name: *const u8, n: usize, fails: i32);
 }
+/// Linux's flag for memory that doesn't have to be empty.
+const DIRTY: u64 = 0x4000000;
 /// The few calls of Linux that the library can't do without. All others don't work.
-pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, _: u64, _: u64, _: u64) -> i64 {
+pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, _: u64, _: u64) -> i64 {
     match n {
-        9 => take(b as usize),
+        9 => take(b as usize, d & DIRTY == 0),
         11 => { give(a as usize, (b as usize).next_multiple_of(4096)); 0 }
         25 => {
-            let new = take(c as usize);
+            let new = take(c as usize, false);
             if new >= 0 {
                 crate::ptr::copy_nonoverlapping(a as usize as *const u8, new as usize as *mut u8, b.min(c) as usize);
                 give(a as usize, (b as usize).next_multiple_of(4096));
