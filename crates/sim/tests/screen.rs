@@ -4188,9 +4188,21 @@ fn news_of_apps_is_one_line_each() {
     s.apply(&Event { at: s.now, by: Actor::View { name: "Busy".into() }, cause: None, asker: None, screen: 0, body: Body::Noticed { text: "new".into() } });
     assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier)).collect::<Vec<_>>(), [("Busy: new", 20)]);
 
-    // With the app goes what led to it.
+    // Without the app, its news leads nowhere, and what was said before isn't said again.
+    let hush = |d: &mut Desk| {
+        d.shell.glide(60_000);
+        settle(d);
+    };
+    hush(&mut d);
+    let before = lines(&d);
     tell(&mut d, Command::ViewDelete { name: "Busy".into() });
-    assert_eq!(lines(&d), ["Calm: Rain at five.", "remember me"]);
+    settle(&mut d);
+    assert_eq!(lines(&d), before);
+    assert!(!d.shell.read().iter().any(|r| r.role == Role::Said), "{:?}", d.shell.read());
+    d.key(Key::Agent);
+    settle(&mut d);
+    let words: Vec<String> = d.shell.read().into_iter().map(|r| r.text).collect();
+    assert!(words.contains(&"Open Calm".into()) && !words.contains(&"Open Busy".into()), "{words:?}");
 }
 
 /// A finished text has no word alone on its last line, and lines of a title are about as long as

@@ -210,6 +210,8 @@ struct Told {
     w: i32,
     /// What the request changed, below the last thing said in it.
     did: Option<Changes>,
+    /// It leads to the app whose news it is.
+    leads: bool,
 }
 
 struct Changes {
@@ -828,7 +830,7 @@ impl Agent {
         };
         self.problem = talk.notice.map(String::from).or(said.map(about)).unwrap_or_default();
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
-        let news = said.filter(|_| talk.notice.is_none()).and_then(|item| item.app.clone());
+        let news = said.filter(|_| talk.notice.is_none()).filter(|item| leads(state, item)).and_then(|item| item.app.clone());
         let shown = !self.open && (text.is_some() || hint.is_some());
         // It waits until the words of the conversation are gone.
         let shown = shown && self.opened.get() < 96 && !talk.fading;
@@ -1107,7 +1109,7 @@ impl Agent {
         let undone = |item: &ChatItem| item.turn.is_some_and(|t| state.undone(t));
         let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
             let old = o.did.as_ref().map(|d| (&d.did, d.undo, d.undone));
-            o.item == **item && old == did.map(|d| (d, undoable(state, item), undone(item)))
+            o.item == **item && o.leads == leads(state, item) && old == did.map(|d| (d, undoable(state, item), undone(item)))
         };
         if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
@@ -1122,7 +1124,7 @@ impl Agent {
             let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, style, &text, w, item.from == Chat::User) };
             let widest = lines.iter().map(|l| fonts.width(style, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
-            Told { item: (*item).clone(), lines, w: widest, did }
+            Told { item: (*item).clone(), lines, w: widest, did, leads: leads(state, item) }
         };
         // While an answer is coming, only its last lines are new.
         let mut told = core::mem::take(&mut self.told);
@@ -1140,7 +1142,7 @@ impl Agent {
         let body = Style::BODY;
         let line_h = body.line_height();
         let mut y = end - 4;
-        for Told { item, lines, w, did } in self.told.iter().rev() {
+        for Told { item, lines, w, did, leads } in self.told.iter().rev() {
             if let Some(did) = did {
                 let small = Style::CAPTION;
                 y -= (did.lines.len() as i32 * small.line_height() + 10).max(UNDO_H);
@@ -1166,7 +1168,9 @@ impl Agent {
                 y -= h + if placed.is_empty() { 4 } else { 0 };
                 let r = Rect::new(x, y, *w, h);
                 placed.push(r);
-                links.push((r.inset(-6), Touch::App(app.clone())));
+                if *leads {
+                    links.push((r.inset(-6), Touch::App(app.clone())));
+                }
                 if let Some(c) = &mut c {
                     for (i, l) in lines.iter().enumerate() {
                         c.text(fonts, small, x, y + i as i32 * small.line_height(), t.muted, l);
@@ -1328,6 +1332,11 @@ fn draw_ring(r: Rect, c: &mut Canvas, t: &Theme) {
 /// The request that this was said in, if it can be undone.
 fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
+}
+
+/// Whether this is the news of an app that is still there.
+fn leads(state: &State, item: &ChatItem) -> bool {
+    item.app.as_ref().is_some_and(|app| state.views.contains_key(app))
 }
 
 const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything else.";
