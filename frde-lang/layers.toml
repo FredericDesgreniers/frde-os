@@ -1,6 +1,9 @@
 # The layers of the compiler, and which others each of them may use. `./os check` enforces it, in both directions, and
 # that they only use each other: the compiler knows nothing of the system, and needs no library of others.
 #
+# A change here is a change to the architecture, so ask the owner first. For the split of the compiler into the layers of
+# `ARCHITECTURE.md`, the owner said: "Do whatever you think is needed for layers".
+#
 # It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.rs`, and where all of
 # this is going is in `ARCHITECTURE.md`. `own.sh` has the same list for the compiler, which refuses the rest itself.
 
@@ -9,7 +12,7 @@ uses = []
 
 [frde-ir]
 uses = ["frde-base"]
-attacks = ["frde-lang/r.sh"]
+attacks = ["frde-lang/b.sh"]
 
 [frde-fast]
 uses = ["frde-base", "frde-ir"]

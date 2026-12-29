@@ -2,7 +2,7 @@
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
 //!
 //! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
-//! Never: knows a type of the language, where a function came from, or on what it will run.
+//! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
 //! Distrusts: whoever made or changed a function: `sound` looks it over.
 mod eval;
@@ -502,35 +502,26 @@ impl Func {
     }
     /// The blocks that can be reached, each after those that lead to it, except around loops.
     pub fn order(&self) -> Vec<B> {
+        const DONE: B = 1 << 31;
         let mut seen = vec![false; self.blocks.len()];
         let mut out = Vec::with_capacity(self.blocks.len());
-        // Where else each block on the way here leads, all in one list, and from where on they are its own.
-        let mut rest: Vec<B> = vec![0];
-        let mut todo: Vec<(B, usize)> = vec![];
-        loop {
-            // The last ones first, so that they come last when it's turned around.
-            if rest.len() > todo.last().map_or(0, |t| t.1) {
-                let b = rest.pop().unwrap();
-                if !std::mem::replace(&mut seen[b as usize], true) {
-                    todo.push((b, rest.len()));
-                    rest.extend(self.blocks[b as usize].end.targets().map(|t| t.b));
+        // Where else it leads, and under that each block on the way here, marked, for when all of that is done.
+        let mut todo: Vec<B> = Vec::with_capacity(self.blocks.len() + 8);
+        todo.push(0);
+        // The last ones first, so that they come last when it's turned around.
+        while let Some(b) = todo.pop() {
+            if b & DONE != 0 {
+                out.push(b & !DONE);
+            } else if !std::mem::replace(&mut seen[b as usize], true) {
+                todo.push(b | DONE);
+                for t in self.blocks[b as usize].end.targets() {
+                    if !seen[t.b as usize] {
+                        todo.push(t.b);
+                    }
                 }
-            } else {
-                let Some((b, _)) = todo.pop() else { break };
-                out.push(b);
             }
         }
         out.reverse();
-        out
-    }
-    /// Those before each block, once for each way.
-    pub fn before(&self) -> Vec<Vec<B>> {
-        let mut out = vec![vec![]; self.blocks.len()];
-        for (b, x) in self.blocks.iter().enumerate() {
-            for t in x.end.targets() {
-                out[t.b as usize].push(b as B);
-            }
-        }
         out
     }
 }
@@ -642,22 +633,4 @@ impl std::fmt::Display for Func {
         }
         Ok(())
     }
-}
-
-/// What a function is besides its code, for those who change others that call it.
-pub enum Means {
-    /// What it's asked is so. Nobody has to look.
-    Assume,
-    /// What something was before.
-    Old,
-    /// The outside of a function with a contract, as it was written.
-    Door(&'static Func),
-    Other,
-}
-/// What a program has functions for when there is no instruction for it.
-#[derive(Clone, Copy, Debug)]
-pub enum Help {
-    Move,
-    Fill,
-    Compare,
 }

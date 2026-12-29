@@ -106,6 +106,17 @@ impl Eval<'_> {
             Op::Look(p) => self.read(is(p), t)?,
             Op::Store(p, o, v) => self.write(is(p).wrapping_add(o as i64), f.t(v), is(v)).map(|()| 0)?,
             Op::Put(p, v) => self.write(is(p), f.t(v), is(v)).map(|()| 0)?,
+            Op::Atomic(a, p, x, y) => {
+                let (p, t) = (is(p), if a == At::Store { f.t(x) } else { t });
+                let old = self.read(p, t)?;
+                match a {
+                    At::Load => {}
+                    At::Store | At::Swap => self.write(p, t, is(x))?,
+                    At::Add => self.write(p, t, old.wrapping_add(is(x)))?,
+                    At::Cas => if old == is(x) { self.write(p, t, is(y))? },
+                }
+                old
+            }
             Op::Copy(to, from, n) => {
                 let b = self.bytes(is(from), n as usize)?;
                 self.put(is(to), &b).map(|()| 0)?
@@ -132,7 +143,13 @@ impl Eval<'_> {
                 a
             }
             Op::Second(_) => is(i),
-            Op::Undef | Op::Done(_) | Op::Fence | Op::Gone => 0,
+            // Anything can be there from now on, so whoever still counts on it gets caught.
+            Op::Done(s) => {
+                let first = self.areas.len() - f.slots.len();
+                self.areas[first + s as usize].fill(0xa5);
+                0
+            }
+            Op::Undef | Op::Fence | Op::Gone => 0,
             op => return Err(Stop::Wrong(format!("nothing is said of {op:?}"))),
         })
     }

@@ -10,7 +10,7 @@ Each takes data in and gives data out, and keeps nothing for itself.
 
 | layer | in | out | never |
 |---|---|---|---|
-| `base` | | numbers for names and things, places in the source, mistakes, threads | knows what a program is |
+| `base` | | numbers for names and things, places in the source, mistakes, memory, threads | knows what a name means, or how a program is written |
 | `syntax` | text | a tree | knows what a name means |
 | `names` | trees | tables of all that is declared, with full types | looks into a body |
 | `form` | | types, and the steps of a body: their form and their text | works anything out |
@@ -76,9 +76,9 @@ Where the time goes when the compiler makes itself (one thread, 7.7 s; with all 
 Everything works and lands after each step. One layer at a time, from the back, because that's nearly apart already:
 
 1. ✓ `base` and `ir` are libraries. `ir` says what is wrong in a function, and has an interpreter that says what it means.
-2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. **Next: its speed.**
+2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. It took a third off the work of the whole compiler.
 3. ✓ `form` and `lives` are libraries, and `r.sh lives` looks for holes with random programs. `types` hands out the reasons, each
    when it's needed first. It isn't a library of its own yet.
-4. `x64`, `web` and `link`, tested against the interpreter.
+4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
 6. Results are kept between runs.

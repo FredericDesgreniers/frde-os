@@ -1,7 +1,7 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
 use frde_lives::Whole;
-use crate::{ast, defs::*, ir::{Gid, Means, Help}, mir, mono::*, util::*};
+use crate::{ast, defs::*, ir::Gid, mir, mono::*, opt::{Help, Means}, util::*};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

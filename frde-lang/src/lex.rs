@@ -19,6 +19,11 @@ pub enum T {
     Done,
 }
 
+/// Whether it's a word of the language, that nothing else can be called.
+pub fn is_keyword(s: Sym) -> bool {
+    s.0 > 0 && s.0 < kw::LastKeyword.0
+}
+
 macro_rules! punct {
     ($($name:ident $text:literal)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -192,7 +197,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                     i += 1;
                 }
                 // With `r#` before it, it's never a keyword.
-                let name = if start > from && sym(&s[start..i]).is_keyword() { sym(&s[from..i]) } else { sym(&s[start..i]) };
+                let name = if start > from && is_keyword(sym(&s[start..i])) { sym(&s[from..i]) } else { sym(&s[start..i]) };
                 out.push(Token { t: T::Ident, sym: name, ctx: 0, span });
             }
             _ => {

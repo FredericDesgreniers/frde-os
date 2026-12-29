@@ -6,7 +6,7 @@ bad=0; good=0
 for f in "$@"; do
   n=$(basename $f .rs); o=target/run/$n
   rm -f $o.wasm
-  timeout -s KILL 20 ${FRDE:-./target/frde} a=$f --node -o $o.wasm > $o.err 2>&1 || { echo "$n: doesn't compile"; head -${N:-6} $o.err; bad=$((bad+1)); continue; }
+  timeout -s KILL 20 ${FRDE:-./target/frde} a=$f:told --node -o $o.wasm > $o.err 2>&1 || { echo "$n: doesn't compile"; head -${N:-6} $o.err; bad=$((bad+1)); continue; }
   timeout -s KILL 20 node node.mjs $o.wasm < $f > $o.node 2>$o.nodeerr; echo "exit $?" >> $o.node
   if cmp -s ${f%.rs}.out $o.node; then good=$((good+1)); else bad=$((bad+1)); echo "$n: differs"; diff ${f%.rs}.out $o.node | head -${N:-6}; head -3 $o.nodeerr | cut -c1-200; fi
 done
