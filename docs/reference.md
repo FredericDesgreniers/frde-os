@@ -187,7 +187,8 @@ second, `./os review` prints a brief for an agent that didn't write the change.
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
-Any edit needs a new review, and so does a change on `main` to the same files. Three things are taken on trust:
+Any edit needs a new review. A change on `main` to the same files doesn't, if git merges the
+two by itself and that is exactly what lands: the checks run on the result. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,

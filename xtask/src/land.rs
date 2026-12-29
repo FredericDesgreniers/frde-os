@@ -33,17 +33,35 @@ fn changed(dir: &Path) -> Res<Vec<String>> {
     Ok(git(dir, &["diff", "--name-only", "--no-renames", "main...HEAD"])?.lines().map(String::from).collect())
 }
 
-/// Where the review of this change goes. The name comes from the exact change,
-/// so any edit needs a new review, but not when main changes other files.
-fn review_file(dir: &Path) -> Res<PathBuf> {
-    let base = git(dir, &["merge-base", "main", "HEAD"])?;
-    if git(dir, &["diff", "--name-only", &base, "HEAD"])?.is_empty() {
+/// Where the review of this change goes, up to this commit. The name comes from the
+/// exact change, so any edit needs a new review.
+fn review_file(dir: &Path, commit: &str) -> Res<PathBuf> {
+    let base = git(dir, &["merge-base", "main", commit])?;
+    if git(dir, &["diff", "--name-only", &base, commit])?.is_empty() {
         return Err("There is nothing here that main doesn't have.".into());
     }
-    let hash = format!("git diff-tree -p --binary --full-index {base} HEAD | git hash-object --stdin");
+    let hash = format!("git diff-tree -p --binary --full-index {base} {commit} | git hash-object --stdin");
     let out = Command::new("sh").current_dir(dir).args(["-c", &hash]).output().map_err(|e| e.to_string())?;
     let id = String::from_utf8_lossy(&out.stdout);
     Ok(dir.join("run/review").join(format!("{}.md", id.trim())))
+}
+
+/// The latest review of what lands, if there is one. When main has changed the same files
+/// since, it still counts if nobody had a hand in that: the reviewed commit and main, merged
+/// by git alone and without a conflict, have to be exactly what is here.
+fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
+    let own = review_file(dir, "HEAD")?;
+    if own.exists() {
+        return Ok(Some(own));
+    }
+    for commit in git(dir, &["rev-list", "--topo-order", "main..HEAD"])?.lines() {
+        let Some(file) = review_file(dir, commit).ok().filter(|f| f.exists()) else { continue };
+        // This fails if there is a conflict.
+        let merged = git(dir, &["merge-tree", "--write-tree", "main", commit]);
+        let same = merged.is_ok_and(|tree| git(dir, &["rev-parse", "HEAD^{tree}"]) == Ok(tree));
+        return Ok(same.then_some(file));
+    }
+    Ok(None)
 }
 
 /// What in this change only the owner may decide: what stands, who uses what,
@@ -77,9 +95,8 @@ fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
 fn prepare(dir: &Path, owner_said_yes: bool) -> Res<String> {
     head(dir)?;
     git(dir, &["merge", "--no-edit", "main"]).map_err(|e| format!("Merge main and solve the conflicts first.\n{e}"))?;
-    let file = review_file(dir)?;
-    let review = fs::read_to_string(&file)
-        .map_err(|_| "Nobody has reviewed this version. Give what `./os review` prints to a fresh agent.".to_string())?;
+    let file = review_that_counts(dir)?.ok_or("Nobody has reviewed this version. Give what `./os review` prints to a fresh agent.")?;
+    let review = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     if review.lines().next().map(str::trim) != Some("PASS") {
         return Err(format!("The review found problems ({}):\n\n{review}", file.display()));
     }
@@ -121,7 +138,7 @@ pub fn or_stop<T>(r: Res<T>) -> T {
 pub fn review() {
     let dir = root();
     or_stop(head(&dir));
-    let (file, changed) = (or_stop(review_file(&dir)), or_stop(changed(&dir)));
+    let (file, changed) = (or_stop(review_file(&dir, "HEAD")), or_stop(changed(&dir)));
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     println!("{}", include_str!("review.md"));
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
@@ -215,7 +232,7 @@ fn only_reviewed_and_current_work_lands() {
     };
     let refused = |r: Res<String>, why: &str| assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
     let pass = || {
-        let f = review_file(&dir).unwrap();
+        let f = review_file(&dir, "HEAD").unwrap();
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(f, "PASS\n").unwrap();
     };
@@ -233,7 +250,7 @@ fn only_reviewed_and_current_work_lands() {
     commit("b", "1");
     refused(prepare(&dir, false), "Nobody has reviewed");
     fs::create_dir_all(dir.join("run/review")).unwrap();
-    fs::write(review_file(&dir).unwrap(), "FAIL\nwrong layer").unwrap();
+    fs::write(review_file(&dir, "HEAD").unwrap(), "FAIL\nwrong layer").unwrap();
     refused(prepare(&dir, false), "wrong layer");
     pass();
     let first = prepare(&dir, false).unwrap();
@@ -263,6 +280,48 @@ fn only_reviewed_and_current_work_lands() {
     assert_ne!(checked, other);
     advance(&dir, &checked).unwrap();
     assert_eq!(g(&["rev-parse", "main"]), checked);
+
+    // Also when it changes another part of the same file, but only if git merges that by itself.
+    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+    let main_has = |text: &str| {
+        g(&["checkout", "-q", "main"]);
+        commit("d", text);
+        g(&["checkout", "-q", "topic"]);
+    };
+    main_has(&lines("1", "1"));
+    prepare(&dir, false).unwrap_err();
+    commit("d", &lines("ours", "1"));
+    pass();
+    for theirs in ["2", "3"] {
+        main_has(&lines("1", theirs));
+        prepare(&dir, false).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("d")).unwrap(), lines("ours", theirs));
+        assert!(!review_file(&dir, "HEAD").unwrap().exists(), "then this shows nothing");
+    }
+    // Not with an edit after it, nor with one that hides in the merge.
+    let merged = g(&["rev-parse", "HEAD"]);
+    commit("e", "more");
+    refused(prepare(&dir, false), "Nobody has reviewed");
+    g(&["reset", "-q", "--hard", &merged]);
+    write("d", &lines("ours too", "3"));
+    g(&["commit", "-qa", "--amend", "-m", "x"]);
+    assert_eq!(g(&["rev-list", "--parents", "-n1", "HEAD"]).split(' ').count(), 3, "it's still a merge");
+    refused(prepare(&dir, false), "Nobody has reviewed");
+    // A later review that found something counts more than an earlier one.
+    g(&["reset", "-q", "--hard", &merged]);
+    fs::write(review_file(&dir, "HEAD").unwrap(), "FAIL\nnot together").unwrap();
+    main_has(&lines("1", "4"));
+    refused(prepare(&dir, false), "not together");
+    // Someone has to solve a conflict, and that is new.
+    g(&["reset", "-q", "--hard", &merged]);
+    main_has(&lines("theirs", "4"));
+    refused(prepare(&dir, false), "solve the conflicts");
+    let _ = git(&dir, &["merge", "main"]);
+    commit("d", &lines("ours", "4"));
+    refused(prepare(&dir, false), "Nobody has reviewed");
+    pass();
+    let checked = prepare(&dir, false).unwrap();
+    advance(&dir, &checked).unwrap();
 
     // The owner decides about the layers. Main moves its own folder along.
     // An exception under a rule changes it as much as another rule would.
