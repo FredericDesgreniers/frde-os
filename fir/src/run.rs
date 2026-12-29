@@ -11,12 +11,12 @@ use std::{
 };
 
 // Always at the same place, so that every build does the same.
-const HEAP: usize = 0x5e3a_0000_0000;
+const HEAP: usize = 0x1e3a_0000_0000;
 const HEAP_SIZE: usize = 1 << 35;
 /// Where functions seem to be. Nothing is there.
-const FNS: usize = 0x5d3a_0000_0000;
+const FNS: usize = 0x1d3a_0000_0000;
 /// Where statics seem to be, which can change later, so nobody may look now.
-const STATICS: usize = 0x5c3a_0000_0000;
+const STATICS: usize = 0x1c3a_0000_0000;
 const STATIC_ROOM: usize = 1 << 32;
 const STACK: usize = 64 << 20;
 const MOST_STEPS: u64 = 1 << 30;

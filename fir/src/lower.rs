@@ -1372,7 +1372,7 @@ impl Build {
                     };
                     self.give(v);
                 }
-                mir::End::Switch(v, _, cases, d) => {
+                mir::End::Switch(v, of, cases, d) => {
                     // When all cases are named, the last one is what is left.
                     let left = &body.blocks[d as usize];
                     let (cases, d) = match cases {
@@ -1381,7 +1381,10 @@ impl Build {
                     };
                     match self.val(&vars, &v, false) {
                         Vl::One(x) => {
-                            if let [(n, b)] = cases {
+                            if let ([(n @ 0..=1, b)], Kind::Bool) = (cases, &*of) {
+                                let (yes, no) = if *n == 1 { (*b, d) } else { (d, *b) };
+                                self.end(ir::End::If(x, To::new(first + yes), To::new(first + no)));
+                            } else if let [(n, b)] = cases {
                                 let k = self.int(self.f.t(x), *n as i64);
                                 let c = self.cmp(Cc::Eq, x, k);
                                 self.end(ir::End::If(c, To::new(first + b), To::new(first + d)));

@@ -172,6 +172,9 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
     roots.iter().for_each(|g| called[*g as usize] += 2);
     let start = order.iter().copied().filter(|g| waits[*g as usize].load(Relaxed) == 0).collect();
     spread(start, |g, more| {
+        if let Ok(n) = std::env::var("FIR_STEPS") {
+            opt::TRACE.set(name(g) == n);
+        }
         let f = opt::optimise(raw(g), &|h| called[h as usize] == 1, &|h| if at[h as usize] < at[g as usize] { optimised(h) } else { None });
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {

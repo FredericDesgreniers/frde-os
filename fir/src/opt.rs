@@ -360,7 +360,7 @@ fn round(f: &mut Func) -> bool {
                         *c = v;
                         std::mem::swap(x, y);
                     }
-                    Op::Cmp(cc @ (Cc::Eq | Cc::Ne), v, z) if f.as_int(z) == Some(0) && f.t(v) == T::I8 => {
+                    Op::Cmp(cc @ (Cc::Eq | Cc::Ne), v, z) if f.as_int(z) == Some(0) && f.is_truth(v) => {
                         *c = v;
                         if cc == Cc::Eq {
                             std::mem::swap(x, y);
@@ -715,15 +715,29 @@ const WANTED: usize = 120;
 const LARGEST: usize = 12_000;
 
 /// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
+thread_local! {
+    /// Whether to show every step of what is being optimised, for whoever looks for a mistake here.
+    pub static TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn trace(what: &str, f: &Func) {
+    if TRACE.get() {
+        eprintln!("---- {what}\n{f}");
+    }
+}
 pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) -> Func {
     let mut f = raw.clone();
+    trace("raw", &f);
     inline(&mut f, once, done);
     f.never_ends();
+    trace("inlined", &f);
     crate::promote::promote(&mut f);
+    trace("promoted", &f);
     for _ in 0..6 {
         f.never_ends();
         let more = round(&mut f);
+        trace("a round", &f);
         sweep(&mut f);
+        trace("swept", &f);
         if !more {
             break;
         }
