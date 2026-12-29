@@ -15,7 +15,7 @@ use fos_json::{json, Value};
 use std::{
     fs,
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::exit,
     sync::{
@@ -41,6 +41,9 @@ const RENEW: Duration = Duration::from_secs(45 * 60);
 const REACH: Duration = Duration::from_secs(10);
 /// The largest frame to take. A long thread's first one can have several megabytes.
 const MOST: usize = 128 << 20;
+
+/// Where T3 Code is on this computer, unless someone changed it.
+const HERE: &str = "http://127.0.0.1:3773";
 
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 
@@ -79,9 +82,11 @@ impl Site {
         if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) {
             return Err(bad());
         }
+        // T3 Code's app puts the address in the local network in a link. If that's this computer, it goes no further than here.
+        let host = if !trust::may_name(secure, &host) && host.parse().is_ok_and(is_here) { "127.0.0.1".into() } else { host };
         let site = Site { secure, host, port };
         if !trust::may_name(site.secure, &site.host) {
-            return Err(format!("{} isn't encrypted, so others could read along. Use an address that starts with https://, one of Tailscale, or this computer's own", site.origin()));
+            return Err(format!("{} isn't encrypted, so others in your network could read along. Choose another address for the link in T3 Code: T3 Connect, or one of Tailscale", site.origin()));
         }
         Ok(site)
     }
@@ -101,6 +106,11 @@ impl Site {
     }
 }
 
+/// Whether an address is one of this computer itself. Nobody can listen at another's.
+fn is_here(ip: IpAddr) -> bool {
+    TcpListener::bind((ip, 0)).is_ok()
+}
+
 /// Where a pairing link leads, and its code. There are links to the computer
 /// itself, to T3 Code's website that name the computer, and for its app.
 fn pairing(link: &str) -> Result<(Site, String), String> {
@@ -115,6 +125,32 @@ fn pairing(link: &str) -> Result<(Site, String), String> {
     let code = find(hash, "token").or_else(|| find(query, "token")).filter(|c| !c.trim().is_empty());
     let code = code.ok_or("that isn't a pairing link. It has a code at the end, after #token=")?;
     Ok((Site::parse(&find(query, "host").unwrap_or(at.into()))?, code.trim().into()))
+}
+
+/// The code of a pairing link without the rest, as people read it off a screen.
+fn bare(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let fits = (4..=128).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    fits.then_some(text)
+}
+
+/// Where a computer is, as people write it: `box.tail1.ts.net` is enough.
+fn address(text: &str) -> Result<Site, String> {
+    // Someone may paste a whole link here, and errors repeat the address.
+    let text = text.trim().split(['?', '#']).next().unwrap_or("");
+    if text.contains("://") {
+        return Site::parse(text);
+    }
+    let place = text.split('/').next().unwrap_or("");
+    let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+    // It may be the code, in the wrong field. That is never looked up or repeated.
+    if !host.contains('.') && !host.eq_ignore_ascii_case("localhost") {
+        return Err("that isn't an address. One looks like laptop.example.ts.net".into());
+    }
+    match trust::may_name(false, &host.to_ascii_lowercase()) || host.parse().is_ok_and(is_here) {
+        true => Site::parse(&format!("http://{host}:{}", port.unwrap_or("3773"))),
+        false => Site::parse(&format!("https://{place}")),
+    }
 }
 
 /// A computer that we're paired with.
@@ -488,7 +524,14 @@ impl T3 {
         let file = self.file.get().ok_or("this one has no place for a pairing")?;
         let _one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
         let done = match (v["link"].as_str(), v["forget"].as_str()) {
-            (Some(link), _) => pair(file, link, None).map(|name| format!("Connected to {name}.")),
+            (Some(link), _) => match bare(link) {
+                // An address that can't be read isn't the same as none: the code may be for another computer.
+                Some(code) => match &v["at"] {
+                    Value::Null => pair_with(file, code, "", HERE),
+                    at => at.as_str().ok_or("that isn't an address".into()).and_then(|at| pair_with(file, code, at, HERE)),
+                },
+                None => pair(file, link, None),
+            }.map(|name| format!("Connected to {name}.")),
             (_, Some(name)) => forget(file, name).map(|_| format!("Disconnected {name}. To end its sign-in too, remove frde_os in T3 Code's settings.")),
             _ => Err("there's nothing to do".into()),
         }?;
@@ -559,6 +602,21 @@ fn accounts(v: &Value) -> Result<Vec<(String, Account)>, String> {
 /// Use a pairing link once, and keep what it gives in this file.
 pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, String> {
     let (site, code) = pairing(link)?;
+    sign_in(file, site, &code, name)
+}
+
+/// The same with only the code. It doesn't say which computer it's for, and it's a key. So without an
+/// address it only goes to T3 Code on this computer, and never to others to see whether it fits.
+fn pair_with(file: &Path, code: &str, at: &str, here: &str) -> Result<String, String> {
+    if !at.trim().is_empty() {
+        return sign_in(file, address(at)?, code, None);
+    }
+    sign_in(file, Site::parse(here)?, code, None)
+        .map_err(|why| format!("{why}. That was T3 Code on the computer that runs this system. If the code is from another one, fill in its address too, or paste the whole link"))
+}
+
+/// Returns the name it has now.
+fn sign_in(file: &Path, site: Site, code: &str, name: Option<&str>) -> Result<String, String> {
     let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).map_err(|_| "this computer can't make a key")?;
     let mut all = kept(file)?;
     let mut account = Account::new(site.clone(), String::new(), key.as_ref())?;
@@ -567,7 +625,7 @@ pub fn pair(file: &Path, link: &str, name: Option<&str>) -> Result<String, Strin
     let plain = |s: &str| s.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
     let name = plain(name.or(about["label"].as_str()).unwrap_or(&site.host));
     let name = if name.is_empty() { site.host.clone() } else { name };
-    let token = account.trade(&code, "urn:t3:params:oauth:token-type:environment-bootstrap").map_err(|(why, _)| why)?;
+    let token = account.trade(code, "urn:t3:params:oauth:token-type:environment-bootstrap").map_err(|(why, _)| why)?;
     // The link that a server prints when it starts gives a sign-in that can't go on. Better to hear that now.
     account.first.clone_from(&token);
     if let Err((_, false)) = account.token() {
@@ -624,7 +682,7 @@ mod tests {
     use super::*;
     use fos_sim::t3::T3 as Fake;
     use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
-    use std::{net::TcpListener, os::unix::fs::PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn links_that_pair() {
@@ -637,14 +695,22 @@ mod tests {
         assert_eq!(plain("t3code://pair?url=http%3A%2F%2F100.64.3.4%3A3773%2Fpair%23token%3DX"), ok("http://100.64.3.4:3773", "X"));
         // Others on the way could read these, or they aren't what they seem.
         for bad in [
-            "http://192.168.1.5:3773/pair#token=X", "http://box.example/pair#token=X", "http://100.128.0.1/pair#token=X", "http://evilts.net/#token=X",
-            "https://app.t3.codes/pair?host=http%3A%2F%2F10.0.0.1#token=X", "https://a@b.example/#token=X", "ftp://127.0.0.1/#token=X", "https://box.example/pair",
+            "http://192.0.2.5:3773/pair#token=X", "http://box.example/pair#token=X", "http://100.128.0.1/pair#token=X", "http://evilts.net/#token=X",
+            "https://app.t3.codes/pair?host=http%3A%2F%2F192.0.2.1#token=X", "https://a@b.example/#token=X", "ftp://127.0.0.1/#token=X", "https://box.example/pair",
             "https:///#token=X", "https://box.example:99999/#token=X", "t3code://pair", "", "#token=X",
         ] {
             assert!(pairing(bad).is_err(), "{bad}");
         }
+        // The address that this computer has in its network is this computer.
+        let way = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if way.connect("192.0.2.1:9").is_ok() {
+            let mine = way.local_addr().unwrap().ip();
+            assert!(plain(&format!("http://{mine}:3773/pair#token=X")).is_ok_and(|(at, _)| at == "http://127.0.0.1:3773" || trust::may_reach(false, mine)), "{mine}");
+            // Also as people type it.
+            assert!(address(&mine.to_string()).is_ok_and(|s| s.origin() == "http://127.0.0.1:3773" || trust::may_reach(false, mine)), "{mine}");
+        }
         // A name that was private can lead somewhere else later.
-        for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.168.1.5", false), ("8.8.8.8", false)] {
+        for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.0.2.5", false), ("8.8.8.8", false)] {
             let site = |secure| Site { secure, host: host.into(), port: 80 };
             assert_eq!((site(false).places().is_ok(), site(true).places().is_ok()), (ok, true), "{host}");
         }
@@ -874,7 +940,7 @@ mod tests {
     /// Without a command: the machine wants a link, a page asks for it, and the machine only hears that it's paired.
     #[test]
     fn a_link_pasted_on_the_page() {
-        let (port, _server) = server();
+        let (port, server) = server();
         let (file, t) = (folder("page"), T3::default());
         t.paired_in(file.clone());
         let want = || ask(&t, "PUT", "t3://pairing", json!({}), false).0;
@@ -884,10 +950,24 @@ mod tests {
         assert_eq!(want(), 200);
         assert_eq!((one.wanted(), one.wanted(), two.wanted()), (true, false, true));
         let link = format!("http://127.0.0.1:{port}/pair#token=CODE");
-        for bad in ["", "hello", "https://CODE", "http://10.0.0.1/pair#token=CODE"] {
+        for bad in ["", "hello", "https://CODE", "http://192.0.2.1/pair#token=CODE"] {
             let why = t.change(&json!({"link": bad})).unwrap_err();
             assert!(!why.contains("CODE"), "{why}");
         }
+        // A code alone goes where the person says, and nowhere else, also not when that isn't somewhere it may go.
+        for bad in [json!("http://192.0.2.1"), json!("CODE"), json!("nobody@127.0.0.1")] {
+            let why = t.change(&json!({"link": "CODE", "at": bad})).unwrap_err();
+            assert!(!why.to_uppercase().contains("CODE@") && !why.contains("CODE isn't") && !why.contains("computer that runs this system"), "{bad}: {why}");
+        }
+        for odd in [json!(3773), json!([format!("127.0.0.1:{port}")])] {
+            let why = t.change(&json!({"link": "CODE", "at": odd})).unwrap_err();
+            assert!(!why.contains("computer that runs this system"), "it isn't as if there was none: {why}");
+        }
+        assert!(server.lock().unwrap().key.is_empty(), "it was given to nobody so far");
+        assert_eq!(t.change(&json!({"link": "CODE", "at": format!("127.0.0.1:{port}")})).unwrap(), "Connected to workbench.");
+        // The server knows one key at a time, so this one has to be in before there's another.
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
+        t.change(&json!({"forget": "workbench"})).unwrap();
         assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
         assert_eq!(t.computers().unwrap(), ["workbench"]);
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
@@ -903,6 +983,41 @@ mod tests {
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 424);
         drop((one, two));
         assert_eq!(want(), 409);
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    /// Only the code: it goes to T3 Code on this computer, or where the person says, and nowhere else.
+    #[test]
+    fn a_code_without_its_link() {
+        for (text, code) in [(" ABCD2345WXYZ\n", Some("ABCD2345WXYZ")), ("AB-CD_2", Some("AB-CD_2")), ("", None), ("two words", None), ("http://127.0.0.1/pair#token=X", None), ("box.example", None)] {
+            assert_eq!(bare(text), code, "{text}");
+        }
+        let at = |text: &str| address(text).map(|s| s.origin());
+        for (text, origin) in [
+            ("box.tail1.ts.net", "http://box.tail1.ts.net:3773"), ("100.64.3.4:4000", "http://100.64.3.4:4000"), (" localhost/ ", "http://localhost:3773"),
+            ("a.t3.example", "https://a.t3.example"), ("https://box.tail1.ts.net/pair", "https://box.tail1.ts.net"), ("box.tail1.ts.net:3773/pair#token=X", "http://box.tail1.ts.net:3773"),
+        ] {
+            assert_eq!(at(text).as_deref(), Ok(origin), "{text}");
+        }
+        for bad in ["", "http://192.0.2.5:3773", "a b", "http://box.example/pair#token=SECRET", "nobody@box.example", "SECRET", "secret:3773"] {
+            assert!(!at(bad).unwrap_err().to_uppercase().contains("SECRET"), "{bad}");
+        }
+
+        let ((port, one), (other, two)) = (server(), server());
+        let (file, here) = (folder("code"), format!("http://127.0.0.1:{port}"));
+        one.lock().unwrap().mood = Mood::Refuses;
+        let why = pair_with(&file, "CODE", "", &here).unwrap_err();
+        assert!(why.contains("used already") && why.contains("address") && !why.contains("CODE"), "{why}");
+        one.lock().unwrap().mood = Mood::Once;
+        let why = pair_with(&file, "CODE", "", &here).unwrap_err();
+        assert!(why.contains("for an hour"), "the reason stays: {why}");
+        assert!(two.lock().unwrap().key.is_empty() && !file.exists());
+        assert_eq!(pair_with(&file, "CODE", &format!("127.0.0.1:{other}"), &here).unwrap(), "workbench");
+        one.lock().unwrap().mood = Mood::Fine;
+        assert_eq!(pair_with(&file, "CODE", " ", &here).unwrap(), "workbench");
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let why = pair_with(&file, "CODE", "", &format!("http://{nobody}")).unwrap_err();
+        assert!(why.contains("can't be reached") && !why.contains("CODE"), "{why}");
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -935,7 +1050,7 @@ mod tests {
             println!("{why}");
         }
         // A damaged file is never a way in.
-        fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://10.0.0.1", "token": "first-secret", "key": []}]}"#).unwrap();
+        fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://192.0.2.1", "token": "first-secret", "key": []}]}"#).unwrap();
         let t = T3::default();
         t.paired_in(file.clone());
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 500);

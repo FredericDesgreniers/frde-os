@@ -233,6 +233,12 @@ impl World {
                                 if new {
                                     s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Tour { on: true } });
                                 }
+                                // Nor without what this build offers instead of what is there. It's only said once.
+                                for (name, v) in &got.views {
+                                    if s.views.get(name).is_some_and(|b| (b.offered, b.newer) != (v.offered, v.newer)) {
+                                        s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::AppOffered { name: name.clone(), version: v.offered, newer: v.newer } });
+                                    }
+                                }
                             }
                         }
                         s
@@ -658,12 +664,14 @@ impl World {
                 // One mirror slowly rots. No disk survives that where a power cut broke
                 // the other one, and this record hasn't been repaired or finished yet.
                 let half = blocks(self.seed) / 2;
-                let b = self.rng.below(half);
-                if self.rt().device().torn_near(b + half) {
-                    self.stats.spared_rot += 1;
-                } else {
-                    self.rt().device().rot(b);
-                    self.stats.rotted += 1;
+                // Breaks can stay for long, so look in a few places.
+                let places = [0; 4].map(|_| self.rng.below(half));
+                match places.into_iter().find(|b| !self.rt().device().torn_near(b + half)) {
+                    Some(b) => {
+                        self.rt().device().rot(b);
+                        self.stats.rotted += 1;
+                    }
+                    None => self.stats.spared_rot += 1,
                 }
             }
         }

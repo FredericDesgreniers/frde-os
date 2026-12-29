@@ -222,10 +222,35 @@ impl<D: BlockDevice> Runtime<D> {
         if new {
             rt.emit(&Actor::System, Body::Tour { on: true });
         }
+        rt.look_for_newer();
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
         }
+    }
+
+    /// This build may be newer than the one that an app was installed from. The app stays as it is
+    /// until someone wants the new one, so this only makes it known, once for each version. Whoever
+    /// undoes an update didn't want that one, so it isn't offered again either.
+    fn look_for_newer(&mut self) {
+        for app in self.library {
+            let Some(v) = self.state.views.get(app.name).filter(|v| app.made(v)) else { continue };
+            let (version, newer) = (app.version(), v.code != app.code);
+            // Also when it's the same code, because one that is changed here later isn't older because of that.
+            if v.offered != version {
+                self.emit(&Actor::System, Body::AppOffered { name: app.name.into(), version, newer });
+            }
+        }
+        // This build can't give it.
+        let gone: Vec<_> = self.state.views.iter().filter(|(n, v)| v.newer && !self.library.iter().any(|a| a.name == **n)).map(|(n, _)| n.clone()).collect();
+        for name in gone {
+            self.emit(&Actor::System, Body::AppOffered { name, version: 0, newer: false });
+        }
+    }
+
+    /// People don't type capitals where they need to.
+    fn offered(&self, name: &str) -> Option<&'static Extension> {
+        self.library.iter().find(|a| a.name.to_lowercase() == name.to_lowercase())
     }
 
     pub fn state(&self) -> &State {
@@ -1273,12 +1298,11 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::AppInstall { name } => {
                 let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
-                let app = self.library.iter().find(|a| a.name == name);
-                let app = app.ok_or_else(|| {
+                let app = self.offered(name).ok_or_else(|| {
                     let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
                     format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
                 })?;
-                self.check(&Command::ViewSave { name: name.clone(), tree: None, code: Some(app.code.into()), file: None })
+                self.check(&Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None })
             }
             Command::MapMove { name, center: (lat, lon), zoom, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
@@ -1570,10 +1594,11 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppPress { name, press } => return self.drive(by, &name, Input::Press(press), None),
             Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
             Command::AppInstall { name } => {
-                let code = self.library.iter().find(|a| a.name == name).map(|a| a.code.into());
-                if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name, tree: None, code, file: None }) {
+                let Some(app) = self.offered(&name) else { return self.reject(by, &done, "that can't be installed".into()) };
+                if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None }) {
                     return Outcome::Rejected(why);
                 }
+                self.emit(by, Body::AppOffered { name: app.name.into(), version: app.version(), newer: false });
             }
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {

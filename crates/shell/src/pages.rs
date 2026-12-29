@@ -340,6 +340,15 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                     ],
                 ));
             }
+            for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
+                children.push(card(
+                    &format!("There's a new version of {name}"),
+                    vec![
+                        text("What you have in it stays. If you had its code changed, that's replaced.", Tone::Muted),
+                        Node::Row { children: vec![button("Update", json!({"do": "app.install", "name": name}))] },
+                    ],
+                ));
+            }
             if !new {
                 let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(sign(name, view.is_app()), color_of(name), 56), name, json!({"do": "view.open", "name": name}));
                 children.push(grid(2 * tiles, s.views.iter().map(one).collect()));

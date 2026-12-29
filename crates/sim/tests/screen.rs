@@ -2992,6 +2992,22 @@ fn what_needs_an_answer_is_one_press_away() {
     }
 }
 
+/// An app that the build has a newer version of: Home says so, and one press installs it.
+#[test]
+fn a_newer_app_is_one_press_away() {
+    let mut d = Desk::new("Threads", "// Threads: from long ago\nlet state = {}; function view() { return [] }").restart();
+    d.key(Key::F(1));
+    d.pass(20);
+    place(&mut d, "There's a new version of Threads").expect("it says so");
+    let at = place(&mut d, "Update").expect("the button");
+    let press = d.shell.click(at.x + at.w / 2, at.y + at.h / 2, d.rt.state());
+    d.carry_out(press);
+    d.pass(20);
+    assert!(place(&mut d, "There's a new version of Threads").is_none());
+    let new = fos_sim::EXTENSIONS.iter().find(|e| e.name == "Threads").unwrap();
+    assert_eq!(d.rt.state().views["Threads"].code, new.code);
+}
+
 /// There can be more screens than fit above the conversation, and then their names scroll.
 #[test]
 fn the_names_above_the_conversation_scroll() {

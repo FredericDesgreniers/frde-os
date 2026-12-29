@@ -610,6 +610,8 @@ pub enum Body {
     /// An app's code failed on this input, which changed nothing. It waits for new code or a restart.
     AppFailed { name: String, input: Input, error: String },
     AppRestarted { name: String, vars: Value },
+    /// Which version of an app the build offers, as a number made from its code, and whether that's newer than what is here.
+    AppOffered { name: String, version: u64, newer: bool },
     ViewOpened { name: String },
     ViewClosed,
     /// Someone looks at the machine from one more place, or no longer does.
