@@ -212,8 +212,12 @@ const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
 fn measures_time(file: &str) -> bool {
-    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
-    ["mod cost", "worked()", "Instant::now", "elapsed()"].iter().any(|word| own.contains(word))
+    // The tests in `src` are one program, and each file in `tests` is one.
+    let own = match file.rsplit_once("/src/") {
+        Some((its, _)) => code(&root().join(its).join("src")),
+        None => fs::read_to_string(root().join(file)).unwrap_or_default(),
+    };
+    ["mod cost", "worked()", "Instant::now", "elapsed()", "schedstat"].iter().any(|word| own.contains(word))
 }
 
 /// They start first, so that none of them is left to run alone at the end. Of those that need
@@ -505,8 +509,9 @@ mod tests {
 
     #[test]
     fn what_measures_time_runs_alone() {
-        for (file, alone) in [("sim/tests/tools", true), ("app/tests/language", true), ("json/tests/hostile", true), ("sim/tests/history", false), ("sim/tests/screen", false)] {
-            assert_eq!(measures_time(&format!("crates/{file}.rs")), alone, "{file}");
+        for (file, alone) in [("xtask/src/main", true), ("crates/sim/tests/tools", true), ("crates/app/tests/language", true), ("crates/json/tests/hostile", true),
+            ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
+            assert_eq!(measures_time(&format!("{file}.rs")), alone, "{file}");
         }
     }
 
