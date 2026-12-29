@@ -456,7 +456,7 @@ mod tests {
         }
         assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of `net`");
         // Each of the names has to be in both of them.
-        let path = std::env::temp_dir().join(format!("fos-names-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id()));
         let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.rs"), folder: String::new(), path: path.to_str().unwrap().into() });
         let wrong = |names: &[&str]| {
             fs::write(&path, names.join(" ")).unwrap();
