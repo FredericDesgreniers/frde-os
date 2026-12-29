@@ -431,10 +431,6 @@ impl Shell {
 
     /// A finger let go here while it moved this fast, in pixels in a second.
     pub fn fling(&mut self, x: i32, y: i32, vx: i32, vy: i32) {
-        // What it swiped away isn't the page.
-        if matches!(self.hand.swipe, Some(Swipe::Over(_))) {
-            return;
-        }
         let speed = [vx, vy].map(|v| v.clamp(-FASTEST, FASTEST) as i64 * 65536 / 1000);
         self.hand.fling = Some(Fling { at: (x, y), speed, left: [0; 2] });
     }
