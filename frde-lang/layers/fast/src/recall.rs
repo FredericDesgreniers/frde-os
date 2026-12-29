@@ -32,9 +32,7 @@ impl Places<'_> {
             Op::Store(p, o, v) => wrote(p, o, f.t(v).size()),
             Op::Copy(p, _, n) => wrote(p, 0, n as u64),
             Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote(p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64)),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => drop(&|(q, ..)| self.whose.hits(f, i, *q)),
-            // What was on this part of the stack is gone.
-            Op::Done(s) => drop(&|(q, ..)| matches!(f.op(base(f, *q)), Op::Slot(r, _) if r == s)),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|(q, ..)| self.whose.hits(f, i, *q)),
             _ => {}
         }
         gone

@@ -28,17 +28,12 @@ impl Known<'_> {
                 }
             }
         };
-        let slot = |v: V| match f.op(base(f, v)) {
-            Op::Slot(s, _) => Some(s),
-            _ => None,
-        };
         let mut wrote = |w: (V, i32, u64)| drop(&|(p, q, n)| !self.whose.apart(f, w, (*p, 0, *n as u64)) || !self.whose.apart(f, w, (*q, 0, *n as u64)));
         match f.op(i) {
             Op::Store(p, o, v) => wrote((p, o, f.t(v).size())),
             Op::Copy(p, _, n) => wrote((p, 0, n as u64)),
             Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => drop(&|(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
-            Op::Done(s) => drop(&|(p, q, _)| slot(*p) == Some(s) || slot(*q) == Some(s)),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
             _ => {}
         }
         gone

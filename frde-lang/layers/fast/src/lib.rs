@@ -256,7 +256,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     asks |= some;
                     some = true;
                 }
-                Op::Copy(..) | Op::Fill(..) | Op::Move(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => asks |= some,
+                Op::Copy(..) | Op::Fill(..) | Op::Move(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => asks |= some,
                 _ => {}
             }
         }
@@ -422,7 +422,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
                     m.wrote(f, &whose, &|v| under.of(&over, v, b).min(), p, 0, n)
                 }
-                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => m.called(f, &whose, i),
+                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.called(f, &whose, i),
                 Op::Bound(x, y, _) => {
                     if let Some(n) = f.as_int(y) {
                         under.add(x, b, n - 1);

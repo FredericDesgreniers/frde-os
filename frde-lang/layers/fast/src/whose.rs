@@ -196,11 +196,16 @@ impl Whose {
         }
         self.strangers(f, p, q)
     }
-    /// Whether what isn't simply written can change what is there: a call, or something else that others see.
+    /// Whether what isn't simply written can change what is there: a call, something else that others see, or that a
+    /// part of the stack is over.
     pub fn hits(&self, f: &Func, i: V, q: V) -> bool {
         let r = self.root(f, q);
         if self.still(r) {
             return false;
+        }
+        if let Op::Done(s) = f.op(i) {
+            // Where others know of it, an address from elsewhere can lead there too.
+            return r == s || self.kept.get(s as usize) != Some(&false) && r >= OUT && !matches!(f.op(base(f, q)), Op::Global(..));
         }
         let Op::Call(c) = f.op(i) else {
             // A slot that others don't know of can still be what this is about.
