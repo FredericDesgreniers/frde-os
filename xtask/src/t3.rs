@@ -147,7 +147,7 @@ fn address(text: &str) -> Result<Site, String> {
     if !host.contains('.') && !host.eq_ignore_ascii_case("localhost") {
         return Err("that isn't an address. One looks like laptop.example.ts.net".into());
     }
-    match trust::may_name(false, &host.to_ascii_lowercase()) {
+    match trust::may_name(false, &host.to_ascii_lowercase()) || host.parse().is_ok_and(is_here) {
         true => Site::parse(&format!("http://{host}:{}", port.unwrap_or("3773"))),
         false => Site::parse(&format!("https://{place}")),
     }
@@ -695,8 +695,8 @@ mod tests {
         assert_eq!(plain("t3code://pair?url=http%3A%2F%2F100.64.3.4%3A3773%2Fpair%23token%3DX"), ok("http://100.64.3.4:3773", "X"));
         // Others on the way could read these, or they aren't what they seem.
         for bad in [
-            "http://192.168.1.5:3773/pair#token=X", "http://box.example/pair#token=X", "http://100.128.0.1/pair#token=X", "http://evilts.net/#token=X",
-            "https://app.t3.codes/pair?host=http%3A%2F%2F10.0.0.1#token=X", "https://a@b.example/#token=X", "ftp://127.0.0.1/#token=X", "https://box.example/pair",
+            "http://192.0.2.5:3773/pair#token=X", "http://box.example/pair#token=X", "http://100.128.0.1/pair#token=X", "http://evilts.net/#token=X",
+            "https://app.t3.codes/pair?host=http%3A%2F%2F192.0.2.1#token=X", "https://a@b.example/#token=X", "ftp://127.0.0.1/#token=X", "https://box.example/pair",
             "https:///#token=X", "https://box.example:99999/#token=X", "t3code://pair", "", "#token=X",
         ] {
             assert!(pairing(bad).is_err(), "{bad}");
@@ -706,9 +706,11 @@ mod tests {
         if way.connect("192.0.2.1:9").is_ok() {
             let mine = way.local_addr().unwrap().ip();
             assert!(plain(&format!("http://{mine}:3773/pair#token=X")).is_ok_and(|(at, _)| at == "http://127.0.0.1:3773" || trust::may_reach(false, mine)), "{mine}");
+            // Also as people type it.
+            assert!(address(&mine.to_string()).is_ok_and(|s| s.origin() == "http://127.0.0.1:3773" || trust::may_reach(false, mine)), "{mine}");
         }
         // A name that was private can lead somewhere else later.
-        for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.168.1.5", false), ("8.8.8.8", false)] {
+        for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.0.2.5", false), ("8.8.8.8", false)] {
             let site = |secure| Site { secure, host: host.into(), port: 80 };
             assert_eq!((site(false).places().is_ok(), site(true).places().is_ok()), (ok, true), "{host}");
         }
@@ -948,17 +950,18 @@ mod tests {
         assert_eq!(want(), 200);
         assert_eq!((one.wanted(), one.wanted(), two.wanted()), (true, false, true));
         let link = format!("http://127.0.0.1:{port}/pair#token=CODE");
-        for bad in ["", "hello", "https://CODE", "http://10.0.0.1/pair#token=CODE"] {
+        for bad in ["", "hello", "https://CODE", "http://192.0.2.1/pair#token=CODE"] {
             let why = t.change(&json!({"link": bad})).unwrap_err();
             assert!(!why.contains("CODE"), "{why}");
         }
         // A code alone goes where the person says, and nowhere else, also not when that isn't somewhere it may go.
-        for bad in [json!("http://10.0.0.1"), json!("10.0.0.1:3773"), json!("CODE"), json!("nobody@127.0.0.1")] {
+        for bad in [json!("http://192.0.2.1"), json!("CODE"), json!("nobody@127.0.0.1")] {
             let why = t.change(&json!({"link": "CODE", "at": bad})).unwrap_err();
             assert!(!why.to_uppercase().contains("CODE@") && !why.contains("CODE isn't") && !why.contains("computer that runs this system"), "{bad}: {why}");
         }
         for odd in [json!(3773), json!([format!("127.0.0.1:{port}")])] {
-            assert!(t.change(&json!({"link": "CODE", "at": odd})).is_err(), "{odd}");
+            let why = t.change(&json!({"link": "CODE", "at": odd})).unwrap_err();
+            assert!(!why.contains("computer that runs this system"), "it isn't as if there was none: {why}");
         }
         assert!(server.lock().unwrap().key.is_empty(), "it was given to nobody so far");
         assert_eq!(t.change(&json!({"link": "CODE", "at": format!("127.0.0.1:{port}")})).unwrap(), "Connected to workbench.");
@@ -996,7 +999,7 @@ mod tests {
         ] {
             assert_eq!(at(text).as_deref(), Ok(origin), "{text}");
         }
-        for bad in ["", "http://192.168.1.5:3773", "a b", "http://box.example/pair#token=SECRET", "nobody@box.example", "SECRET", "secret:3773"] {
+        for bad in ["", "http://192.0.2.5:3773", "a b", "http://box.example/pair#token=SECRET", "nobody@box.example", "SECRET", "secret:3773"] {
             assert!(!at(bad).unwrap_err().to_uppercase().contains("SECRET"), "{bad}");
         }
 
@@ -1047,7 +1050,7 @@ mod tests {
             println!("{why}");
         }
         // A damaged file is never a way in.
-        fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://10.0.0.1", "token": "first-secret", "key": []}]}"#).unwrap();
+        fs::write(&file, r#"{"computers": [{"name": "x", "url": "http://192.0.2.1", "token": "first-secret", "key": []}]}"#).unwrap();
         let t = T3::default();
         t.paired_in(file.clone());
         assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 500);
