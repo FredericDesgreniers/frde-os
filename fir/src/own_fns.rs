@@ -49,6 +49,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         }
         "needs_drop" => Vl::One(b.f.int(T::I8, drops(t) as i64)),
         "is_number" => Vl::One(b.f.int(T::I8, matches!(*t, Kind::Int(_) | Kind::Bool | Kind::Char) as i64)),
+        "is_plain" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
         "is_copy" => Vl::One(b.f.int(T::I8, crate::mono::is_copy(t) as i64)),
         "type_name" => {
             let s = t.to_string();

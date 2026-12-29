@@ -1357,11 +1357,15 @@ impl Emit<'_> {
         }
         let p = self.mem(from, 0, S1);
         let q = self.mem(to, 0, S2);
+        // What is on the stack was mostly put there just now, a field at a time. Asking for more than one of them at
+        // once would have to wait until all of them have arrived in memory.
+        let parts = n <= 64 && matches!(self.f.op(from), Op::Slot(..));
         let mut at = 0;
         while at < n {
             let left = n - at;
             // The end can be copied twice, which is less than many small steps.
             let (s, o) = match left {
+                _ if parts => (1 << left.min(8).ilog2(), at),
                 16.. => (16, at),
                 9.. if n >= 16 => (16, n - 16),
                 8.. => (8, at),

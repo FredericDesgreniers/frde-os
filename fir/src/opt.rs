@@ -494,8 +494,11 @@ fn round(f: &mut Func) -> bool {
                     end = End::If(k, to(x), to(y));
                     more = true;
                 }
-            } else if l.iter().all(|x| same_way(&x.1, d)) {
-                end = End::Goto(d.clone());
+            } else {
+                l.retain(|x| !same_way(&x.1, d));
+                if l.is_empty() {
+                    end = End::Goto(d.clone());
+                }
             }
         }
         if let End::Switch(c, l, d) = &end {

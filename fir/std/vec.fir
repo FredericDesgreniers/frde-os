@@ -77,14 +77,17 @@ impl<T> Vec<T> {
     pub fn split_off(&mut self, i: usize) -> Vec<T> { let n = self.len; if i > n { panic!("`at` split index (is {i}) should be <= len (is {n})") } let mut v = Vec::with_capacity(n - i); unsafe { ptr::copy_nonoverlapping(self.as_ptr().add(i), v.p.as_ptr(), n - i); } v.len = n - i; self.len = i; v }
     pub fn extend_from_slice(&mut self, s: &[T]) where T: Clone {
         self.reserve(s.len());
-        if unsafe { crate::intrinsics::is_copy::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len = self.len.wrapping_add(s.len()); return }
-        for v in s { unsafe { self.p.as_ptr().add(self.len).write(v.clone()); } self.len = self.len.wrapping_add(1); }
+        if unsafe { crate::intrinsics::is_plain::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len = self.len.wrapping_add(s.len()); return }
+        // Counted at the end, because nothing runs after a `clone` that panics.
+        let mut p = unsafe { self.p.as_ptr().add(self.len) };
+        for v in s { unsafe { p.write(v.clone()); p = p.add(1); } }
+        self.len = self.len.wrapping_add(s.len());
     }
     pub fn extend_from_within(&mut self, r: impl RangeBounds<usize>) where T: Clone { let r = slice::range(r, self.len); self.reserve(r.len()); for i in r { let v = self[i].clone(); self.push(v); } }
     /// There has to be room for them.
     #[inline]
     fn add_same(&mut self, v: T, n: usize) where T: Clone {
-        if unsafe { crate::intrinsics::is_copy::<T>() } {
+        if unsafe { crate::intrinsics::is_plain::<T>() } {
             unsafe { mem::fill_same(self.p.as_ptr().add(self.len), &v, n); }
             self.len += n;
         } else if n > 0 {
@@ -154,7 +157,7 @@ unsafe impl<T> Drop for Vec<T> {
 }
 pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> {
     // Memory that is new from the system is empty already.
-    if unsafe { crate::intrinsics::is_copy::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
+    if unsafe { crate::intrinsics::is_plain::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
         if let Ok(l) = Layout::array::<T>(n) {
             unsafe { let p = alloc::alloc_zeroed(l); if p.is_null() { alloc::handle_alloc_error(l) } return Vec::from_raw_parts(p as *mut T, n, n); }
         }

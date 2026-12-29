@@ -977,16 +977,22 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             } else if variants.is_empty() {
                 out!("loop {{}}");
             } else {
+                // What is the same bytes afterwards is copied all at once, and only the rest field by field.
                 out!("match self {{");
                 for (path, v) in &variants {
+                    let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn(..)) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
+                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::std::intrinsics::is_plain::<{t}>()") }).collect();
+                    if ask.is_empty() {
+                        continue;
+                    }
                     let made = match v.fields {
                         Fields::Unit => path.clone(),
                         Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("::std::clone::Clone::clone(a_{}),", f.name.sym)).collect::<String>()),
                         Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: ::std::clone::Clone::clone(a_{}),", f.name.sym, plain(f.name.sym))).collect::<String>()),
                     };
-                    out!("{} => {made},", pattern(path, &v.fields, "a_"));
+                    out!("{} if unsafe {{ {} }} => {made},", pattern(path, &v.fields, "a_"), ask.join("||"));
                 }
-                out!("}}");
+                out!("_ => unsafe {{ ::std::intrinsics::read(self) }} }}");
             }
             out!("}} }}");
         }

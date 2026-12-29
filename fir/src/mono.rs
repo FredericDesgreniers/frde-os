@@ -128,6 +128,22 @@ pub fn is_copy(t: Ty) -> bool {
         _ => has(t_copy(), t),
     }
 }
+/// Whether `clone` gives the same bytes, and nothing has to happen when it goes: it can be copied, or it's cloned field by field and that is so for all of them.
+pub fn is_plain(t: Ty) -> bool {
+    static ALL: Memo<Ty, bool> = Memo::new();
+    let b = match *t {
+        Kind::Tuple(l) => l.iter().all(|t| is_plain(*t)),
+        Kind::Array(e, _) => is_plain(e),
+        Kind::Adt(a, args) if adt(a).lang.is_some_and(|l| l.str() == "option") || adt(a).attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Clone)) => {
+            if let Some(b) = ALL.get(&t) {
+                return b;
+            }
+            ALL.put(t, is_copy(t) || !drops(t) && field_types(a).iter().flatten().all(|f| is_plain(put(*f, args))))
+        }
+        _ => is_copy(t),
+    };
+    b
+}
 
 /// What a call of a function by its name comes to.
 #[derive(Clone, Copy, Debug)]

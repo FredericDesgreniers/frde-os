@@ -7,8 +7,10 @@ extern "fir" {
     pub fn needs_drop<T: ?Sized>() -> bool;
     /// A whole number, a letter or a truth value: the same if the bytes are.
     pub fn is_number<T: ?Sized>() -> bool;
-    /// A copy of it is the same bytes.
+    /// It can be copied, by copying its bytes.
     pub fn is_copy<T>() -> bool;
+    /// A clone of it is the same bytes.
+    pub fn is_plain<T: ?Sized>() -> bool;
     pub fn type_name<T: ?Sized>() -> &static str;
     pub fn type_id<T: ?Sized>() -> u64;
     pub fn drop_in_place<T: ?Sized>(p: *mut T);
