@@ -5352,7 +5352,7 @@ fn a_press_counts_for_what_an_app_named() {
 #[test]
 fn a_press_counts_when_the_clocks_differ() {
     for key in ["open ${i}", "open", ""] {
-        let code = "let state = {on: [0, 1], got: []}; function view() { return state.on.map(i => ({type: 'button', label: `Row ${state.same ? '' : i}, ${Math.floor(now() / 1000)} s ago`, KEY action: () => { state.got = [...state.got, i] }})) }"
+        let code = "let state = {on: [0, 1], got: []}; function view() { return state.on.map(i => ({type: 'button', label: `Row ${state.same ? '' : i}, ${state.same ? 0 : Math.floor(now() / 1000)} s ago`, KEY action: () => { state.got = [...state.got, i] }})) }"
             .replace("KEY", &if key.is_empty() { String::new() } else { format!("key: `{key}`,") });
         let mut d = Desk::new("Rows", &code);
         let press = |d: &mut Desk, set: fos_json::Value| {
@@ -5370,7 +5370,7 @@ fn a_press_counts_when_the_clocks_differ() {
         assert_eq!(press(&mut d, fos_json::json!({"state.on": [0, 1]})), if named { fos_json::json!([1]) } else { fos_json::json!([]) }, "{key}");
         if named {
             assert_eq!(press(&mut d, fos_json::json!({"state.on": [5, 1]})), fos_json::json!([1, 1]), "beside another one");
-            // Now both say the same, and another one is where it was.
+            // Now all say the same, the time too, and another one is where it was.
             d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Rows".into(), values: fos_json::from_value(fos_json::json!({"state.same": true, "state.on": [1, 2]})).unwrap() }).unwrap();
             assert_eq!(press(&mut d, fos_json::json!({"state.on": [3, 2]})), fos_json::json!([1, 1]), "it's gone, so nothing is pressed");
         }
