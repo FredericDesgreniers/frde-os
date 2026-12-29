@@ -14,7 +14,9 @@ one() {
   case $k in
     *+more) [ $e = 0 ] || { echo "$k: frde-lang refuses it now"; head -4 $b.err; };;
     *right-*) [ $e = 0 ] || { echo "$k: is right, and is refused"; head -4 $b.err; return; }
-      timeout -s KILL 300 $b.out 2>&1 | cmp -s - $b.want || echo "$k: prints something else";;
+      # This one waits for itself, so that is how it ends.
+      case $k in *-race_rw_guard_ref) s=10;; *) s=300;; esac
+      timeout -s KILL $s $b.out 2>&1 | cmp -s - $b.want || echo "$k: prints something else";;
     *) [ $e = 1 ] || echo "$k: is wrong, and isn't refused ($e)";;
   esac
 }
