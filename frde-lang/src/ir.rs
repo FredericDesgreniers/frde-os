@@ -423,22 +423,20 @@ impl Func {
     pub fn order(&self) -> Vec<B> {
         let mut seen = vec![false; self.blocks.len()];
         let mut out = Vec::with_capacity(self.blocks.len());
-        let mut todo: Vec<(B, Vec<B>)> = vec![];
-        let next = |b: B| self.blocks[b as usize].end.targets().map(|t| t.b).collect::<Vec<B>>();
-        seen[0] = true;
-        todo.push((0, next(0)));
-        while let Some((b, rest)) = todo.last_mut() {
+        // Where else each block on the way here leads, all in one list, and from where on they are its own.
+        let mut rest: Vec<B> = vec![0];
+        let mut todo: Vec<(B, usize)> = vec![];
+        loop {
             // The last ones first, so that they come last when it's turned around.
-            match rest.pop() {
-                Some(n) if !seen[n as usize] => {
-                    seen[n as usize] = true;
-                    todo.push((n, next(n)));
+            if rest.len() > todo.last().map_or(0, |t| t.1) {
+                let b = rest.pop().unwrap();
+                if !std::mem::replace(&mut seen[b as usize], true) {
+                    todo.push((b, rest.len()));
+                    rest.extend(self.blocks[b as usize].end.targets().map(|t| t.b));
                 }
-                Some(_) => {}
-                None => {
-                    out.push(*b);
-                    todo.pop();
-                }
+            } else {
+                let Some((b, _)) = todo.pop() else { break };
+                out.push(b);
             }
         }
         out.reverse();

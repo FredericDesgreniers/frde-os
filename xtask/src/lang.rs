@@ -42,11 +42,10 @@ pub fn tried_page() -> Res<PathBuf> {
     Ok(to)
 }
 
-/// The compiler itself. Building it takes a moment if it's there already.
+/// The compiler, which makes itself if its source changed.
 pub fn compiler() -> Res<Command> {
-    let cargo = std::env::var("CARGO").unwrap_or("cargo".into());
-    done(nice(&cargo).current_dir(root().join("frde-lang")).args(["build", "--quiet", "--release"]))?;
-    Ok(nice(root().join("frde-lang/target/release/frde").to_str().unwrap()))
+    done(&mut script(&root(), "make.sh"))?;
+    Ok(nice(root().join("frde-lang/target/frde").to_str().unwrap()))
 }
 
 fn script(root: &Path, name: &str) -> Command {
@@ -112,7 +111,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
 }
 
 /// The compiler's own tests. The names of those that attack it are in `layers.toml`.
-pub const SCRIPTS: [&str; 4] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
+pub const SCRIPTS: [&str; 5] = ["frde-lang/i.sh", "frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
 
 /// What these scripts say is wrong. Each compares with what rustc does, or with what is written down.
 pub fn problems(passed: &Passed) -> Vec<String> {

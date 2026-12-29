@@ -1,0 +1,11 @@
+#!/bin/sh
+# Makes the compiler, target/frde, if it's older than its source. The last one that i.sh approved makes a new
+# one, and that makes itself. Without one, or if it doesn't understand the new source, rustc makes the first.
+cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
+exec 9> target/making; flock 9
+of=$(find src std -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)
+[ -x target/frde ] && [ "$(cat target/frde.of 2> /dev/null)" = "$of" ] && exit
+once() { rm -f "$2"; timeout -s KILL 60 "$1" frde=src/main.rs -o "$2"; }
+both() { once "$1" target/frde.first && once target/frde.first target/frde.new; }
+both ~/.cache/frde-lang/frde 2> /dev/null > /dev/null || { ~/.cargo/bin/cargo build --quiet --release && both target/release/frde; } || exit 1
+mv target/frde.new target/frde && echo "$of" > target/frde.of

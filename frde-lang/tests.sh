@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; mkdir -p target/run
 # Encryption and other people's internet stay Rust and C, in pieces of their own.
 ./vault.sh --if-older || exit 1
 sh ../xtask/copy.sh
-~/.cargo/bin/cargo build -q --release && (cd .. && ~/.cargo/bin/cargo build -q --release -p fos-far) || exit 1
+./make.sh && (cd .. && ~/.cargo/bin/cargo build -q --release -p fos-far) || exit 1
 export FAR=$PWD/../target/release/fos-far
 one() {
   l=$1; t=$2; shift 2; echo "== $l $t"; o=$PWD/target/run/$l-$(basename $t).t; rm -f "$o"

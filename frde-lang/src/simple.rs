@@ -220,6 +220,13 @@ impl Func {
                         }
                     }
                     if let Some(n) = cy {
+                        // Only the low bits of how far it shifts count, and the rest of the compiler only knows such.
+                        let most = t.size() as i64 * 8 - 1;
+                        if matches!(b, Bin::Shl | Bin::ShrS | Bin::ShrU) && n != n & most {
+                            let n = self.int(t, n & most);
+                            *op = Op::Bin(b, x, n);
+                            continue;
+                        }
                         match (b, n) {
                             (Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, 0) => return Some(x),
                             (Bin::Mul | Bin::DivU | Bin::DivS, 1) => return Some(x),

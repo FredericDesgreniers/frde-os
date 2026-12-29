@@ -141,3 +141,23 @@ fn main() {
 #![forbid(unsafe_code)]
 thread_local! { static A: std::cell::Cell<u32> = const { std::cell::Cell::new(3) }; }
 fn main() { A.with(|a| println!("{} {:?}", a.get(), vec![1, 2])); }
+//# right-read_before_written
+struct W { from: Vec<u32>, n: u32 }
+impl W { fn both(&mut self, a: u32, b: u32) -> u32 { self.n += 1; a + b } }
+fn go(f: &mut dyn FnMut(&mut u32)) { let mut x = 1; f(&mut x); println!("{x}"); }
+fn main() {
+    let map = std::collections::HashMap::from([(1u32, 5u32)]);
+    go(&mut |v| *v = *map.get(v).unwrap_or(v));
+    go(&mut |v| *v += *Some(&*v).unwrap());
+    let mut x = W { from: vec![1, 2], n: 0 };
+    let w = &mut x;
+    for p in [0u32, 1].iter() { println!("{}", w.both(1, w.from[*p as usize])); }
+    println!("{}", w.n);
+}
+//# right-static_inside
+use std::sync::atomic::{AtomicBool, AtomicPtr};
+struct Table<T: 'static>([AtomicPtr<T>; 4], Option<&'static T>);
+impl<T> Table<T> { const fn new() -> Table<T> { Table([const { AtomicPtr::new(std::ptr::null_mut()) }; 4], None) } }
+static T: Table<u32> = Table::new();
+static A: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(true)];
+fn main() { println!("{} {} {}", T.0.len(), T.1.is_some(), A.len()); }

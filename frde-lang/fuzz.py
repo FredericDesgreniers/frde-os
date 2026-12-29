@@ -5,7 +5,7 @@ import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 AT = os.path.expanduser("~/.cache/frde-fuzz")
-FRDE = os.environ.get("FRDE", HERE + "/target/release/frde")
+FRDE = os.environ.get("FRDE", HERE + "/target/frde")
 INTS = ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "u128", "i128"]
 BITS = {t: 64 if t == "usize" else int(t[1:]) for t in INTS}
 

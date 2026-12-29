@@ -51,30 +51,24 @@ impl Over {
                 }
             }
         }
-        // Numbers for going in and out, so that being below something is two comparisons.
-        let mut below: Vec<Vec<B>> = vec![vec![]; n];
-        for b in &order[1..] {
-            below[parent[*b as usize] as usize].push(*b);
-        }
-        let (mut from, mut to) = (vec![0; n], vec![0; n]);
-        let mut todo = vec![(0 as B, 0usize)];
-        let mut clock = 1;
-        from[0] = 0;
-        while let Some((b, i)) = todo.last_mut() {
-            match below[*b as usize].get(*i) {
-                Some(c) => {
-                    *i += 1;
-                    from[*c as usize] = clock;
-                    clock += 1;
-                    todo.push((*c, 0));
-                }
-                None => {
-                    to[*b as usize] = clock;
-                    clock += 1;
-                    todo.pop();
-                }
+        // Numbers for going in and out, so that being below something is two comparisons: each has as many as there are
+        // below it, and those come right after its own.
+        let (mut from, mut to, mut next) = (vec![0; n], vec![0; n], vec![0u32; n]);
+        for b in order.iter().rev() {
+            to[*b as usize] += 1;
+            if *b != 0 {
+                to[parent[*b as usize] as usize] += to[*b as usize];
             }
         }
+        for b in &order {
+            let (b, p) = (*b as usize, parent[*b as usize] as usize);
+            if b != 0 {
+                from[b] = next[p];
+                next[p] += to[b];
+            }
+            next[b] = from[b] + 1;
+        }
+        order.iter().for_each(|b| to[*b as usize] += from[*b as usize]);
         Over { order, parent, from, to, before }
     }
     pub fn over(&self, a: B, b: B) -> bool {

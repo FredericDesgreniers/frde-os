@@ -12,7 +12,7 @@ one() {
   h=$(md5sum < $f | cut -c1-20); c=~/.cache/frde-wrong
   [ -f $c/$h ] || { ~/.cargo/bin/rustc -A warnings --edition 2021 --emit=metadata -o $b.m $f 2> $b.rerr && echo right > $c/$h || echo wrong > $c/$h; }
   r=$(cat $c/$h)
-  timeout -s KILL 10 ${FRDE:-./target/release/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
+  timeout -s KILL 10 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
   [ $e = 0 ] && w=right || w=wrong
   case $b in *+more) [ $w = right ] || { echo "$(basename $b): frde-lang refuses it now"; head -4 $b.err; }; return;; esac
   [ $e -gt 1 ] && w="crash"

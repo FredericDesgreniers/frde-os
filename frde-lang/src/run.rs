@@ -363,6 +363,10 @@ fn has_links(t: Ty) -> bool {
         _ => true,
     }
 }
+fn is_zero(at: usize, n: usize) -> bool {
+    // SAFETY: it is one of the objects.
+    unsafe { std::slice::from_raw_parts(at as *const u8, n) }.chunks(4096).all(|c| c.iter().fold(0, |a, b| a | b) == 0)
+}
 /// These bytes of an object as they are.
 fn copy(at: usize, from: usize, n: usize, b: &mut Blob) {
     // SAFETY: it is one of the objects.
@@ -425,6 +429,10 @@ impl Writer<'_> {
             Kind::Array(e, n) => {
                 let Kind::Const(n) = *n else { return };
                 let size = layout(e).size as usize;
+                // A large table that is still empty leads nowhere.
+                if is_zero(at + off, size * n as usize) {
+                    return;
+                }
                 for i in 0..n as usize {
                     self.walk(e, at, off + i * size, b);
                 }

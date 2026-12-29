@@ -17,6 +17,12 @@ fn main() {
     println!("{:?} {}", std::fs::read(&p).unwrap(), std::fs::read_to_string(&p).unwrap_err());
     let mut f = std::fs::File::open(&p).unwrap();
     println!("{}", f.read_exact(&mut b).unwrap_err());
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    println!("{}", std::env::temp_dir().is_dir());
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o400)).unwrap();
+    println!("{:?}", std::fs::write(&p, "no").is_err());
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o600)).unwrap();
     // At places of its own, also through another handle, and with a hole.
     use std::os::unix::fs::{FileExt, MetadataExt};
     let f = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&p).unwrap();

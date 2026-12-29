@@ -1,7 +1,7 @@
 #!/bin/sh
 # Where the time goes in a program that frde-lang compiled with FRDE_MAP=target/run/map: prof.sh program [args], or in file.rs.
 cd "$(dirname "$0")"; p=$1; shift
-case $p in *.rs) FRDE_MAP=target/run/map ./target/release/frde a=$p -o target/run/p.out || exit 1; p=target/run/p.out;; esac
+case $p in *.rs) FRDE_MAP=target/run/map ./target/frde a=$p -o target/run/p.out || exit 1; p=target/run/p.out;; esac
 sudo perf record -q -F 5000 -o target/run/perf $p "$@" > /dev/null 2>&1; sudo perf script -i target/run/perf -F ip 2>/dev/null > target/run/ips
 python3 - <<'P'
 import bisect,collections

@@ -156,7 +156,7 @@ publishes `main`, and needs the right to push to the website.
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
-(cd frde-lang; ./target/release/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
+(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
 ```
 
 A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
@@ -204,14 +204,15 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
 `crates/` except for `vault` (the cryptography), `far` (the other end of the simulated internet) and `json-derive`,
-which is part of the compiler. Those, the compiler and `xtask` are Rust.
+which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, and is written so that rustc understands it too.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
 - `xtask` uses some layers too. `os` gives rustc a copy of them in `target/rust`, with names that it knows. So
   a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
-- `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, and runs what
+- `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, compares the compiler that made itself with
+  the one that rustc makes of the same source, and runs what
   goes into the web page once in Node. That takes `node`.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.

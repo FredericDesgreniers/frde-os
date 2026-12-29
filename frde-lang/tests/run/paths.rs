@@ -16,4 +16,7 @@ fn main() {
     println!("{} {}", fs::metadata(d.join("99.txt")).unwrap().len(), d.join("one").is_dir());
     fs::rename(d.join("1.txt"), d.join("one/moved")).unwrap();
     println!("{} {} {:?}", d.join("1.txt").exists(), d.join("one/moved").is_file(), fs::read_dir(d.join("none")).map(|_| ()).map_err(|e| e.kind()));
+    for p in ["/a/./b//../c", "./a/", "..", "", "/"] {
+        println!("{:?}", Path::new(p).components().map(|c| format!("{c:?}")).collect::<Vec<_>>());
+    }
 }

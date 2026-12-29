@@ -462,16 +462,14 @@ impl Prover<'_> {
     }
     /// Whether a value has anything to do with the question.
     fn touches(&self, goal: &Sum, v: V) -> bool {
-        let mut todo = vec![(v, 3)];
-        while let Some((v, n)) = todo.pop() {
-            if goal.all.iter().any(|a| a.0 .0 == v) {
-                return true;
-            }
-            if n > 0 && matches!(self.f.op(v), Op::Bin(..) | Op::Over(..) | Op::Conv(..)) {
-                self.f.uses(v, &mut |u| todo.push((u, n - 1)));
-            }
+        self.comes_from(goal, v, 3)
+    }
+    fn comes_from(&self, goal: &Sum, v: V, deep: u32) -> bool {
+        let mut any = goal.all.iter().any(|a| a.0 .0 == v);
+        if !any && deep > 0 && matches!(self.f.op(v), Op::Bin(..) | Op::Over(..) | Op::Conv(..)) {
+            self.f.uses(v, &mut |u| any = any || self.comes_from(goal, u, deep - 1));
         }
-        false
+        any
     }
     /// The question, less something that is known not to be below zero.
     fn without(&mut self, goal: &Sum, fact: &Sum, at: Here, deep: u32) -> bool {

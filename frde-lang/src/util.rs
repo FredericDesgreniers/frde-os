@@ -173,7 +173,7 @@ struct Names {
 }
 static NAMES: Names = Names { shards: [const { RwLock::new(HashMap::with_hasher(BuildHasherDefault::new())) }; SHARDS], next: AtomicU32::new(0) };
 const MOST_NAMES: usize = 1 << 21;
-static mut TEXTS: [&str; MOST_NAMES] = [""; MOST_NAMES];
+static mut TEXTS: [Option<&str>; MOST_NAMES] = [None; MOST_NAMES];
 
 thread_local! {
     static NEAR: RefCell<Map<&'static str, Sym>> = RefCell::default();
@@ -195,7 +195,7 @@ pub fn sym(s: &str) -> Sym {
             let id = NAMES.next.fetch_add(1, Relaxed);
             assert!((id as usize) < MOST_NAMES, "too many names");
             // SAFETY: this place is only written here, before anyone else knows its number.
-            unsafe { TEXTS[id as usize] = text };
+            unsafe { TEXTS[id as usize] = Some(text) };
             w.insert(text, Sym(id));
             (text, Sym(id))
         });
@@ -207,7 +207,7 @@ impl Sym {
     #[inline]
     pub fn str(self) -> &'static str {
         // SAFETY: a `Sym` only exists once its text is written.
-        unsafe { TEXTS[self.0 as usize] }
+        unsafe { TEXTS[self.0 as usize] }.unwrap()
     }
 }
 impl fmt::Display for Sym {

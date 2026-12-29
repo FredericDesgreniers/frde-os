@@ -26,8 +26,8 @@ proven is also faster.
 ## Use it
 
 ```sh
-./b.sh                              # build the compiler
-target/release/frde run file.frde     # also: test, check, and build -o program
+./make.sh                           # the compiler makes itself, to target/frde
+target/frde run file.frde           # also: test, check, and build -o program
 ./k.sh                              # the whole kernel, to target/run/kernel.efi
 ./web.sh                            # what runs in a web page, to target/run/web.wasm
 ```
@@ -62,7 +62,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 353 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
+- **As safe as Rust.** `w.sh` has 356 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
 - **It does the same as Rust.** `fuzz.py` makes random programs and compares what they say, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
@@ -70,6 +70,10 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   shows that every value is where the machine code expects it.
 - `d.sh` runs programs with both compilers, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
+
+- **It makes itself.** `make.sh` has the last compiler that passed all this make the new one, and that one makes itself, in
+  under three seconds. `i.sh` has rustc make one too, from the same source, and all of them have to say the same to the last
+  byte. So a mistake can't be handed on from one compiler to the next, and only the first one on a computer needs rustc.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 
@@ -114,8 +118,8 @@ The standard library in `std/` is written in frde-lang.
 
 ## What isn't frde-lang
 
-The compiler itself is Rust, and so is the cryptography (`crates/vault`: rustls and RustCrypto). That was made and tested
-to take the same time whatever the secret is, by people who know how, and that depends on the compiler.
+The compiler's source stays something that rustc understands too, for `i.sh`. What isn't compiled by it is the cryptography
+(`crates/vault`: rustls and RustCrypto). That was made and tested to take the same time whatever the secret is, by people who know how, and that depends on the compiler.
 It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
 `./os check` looks over for known holes. All of the unsafe border to it is in `crates/vault/src/lib.frde`.
 

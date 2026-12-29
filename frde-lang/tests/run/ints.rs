@@ -71,4 +71,8 @@ fn main() {
     println!("{} {} {} {}", u128::MAX, i128::MIN, i64::MIN, u8::MAX);
     println!("{:?} {:?} {:?}", "12".parse::<u8>(), "-129".parse::<i8>().is_err(), "+7".parse::<i64>());
     println!("{:#x} {:#010b} {:o} {:+} {:05} {:<5}| {:>5} {:^7}|", 255, 5, 64, 3, -42, 7, 8, 9);
+    // Only the low bits of how far count, also when that is known while compiling.
+    let (a, b) = (r.next() | 1, r.next());
+    println!("{} {} {}", (a << 8 | b & 255).wrapping_shr(72), a.wrapping_shl(65), (a as i64).wrapping_shr(130));
+    println!("{} {}", ((a as u32) << 9 | b as u32 & 511).wrapping_shr(41), ((a as u32) & 0xffff).wrapping_shl(33));
 }
