@@ -1267,7 +1267,8 @@ impl Shell {
                 self.twice(before, i, (px - r.x, py - r.y));
                 return intent;
             }
-            if matches!(self.on.scene.hits[i].target, Target::Input { .. }) {
+            // It may have led to another page, which has nothing on it yet.
+            if matches!(self.on.scene.hits.get(i).map(|h| &h.target), Some(Target::Input { .. })) {
                 self.point(x, y);
                 self.double(before);
             }

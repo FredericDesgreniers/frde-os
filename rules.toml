@@ -1980,3 +1980,47 @@ file = "crates/web/src/surface.frde"
 code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
 without = "self.carrier.picture(&mut self.streets, up, &from)"
 test = "crates/sim/tests/browser.frde the_demo_asks_nobody_for_pictures"
+
+# What only the person can allow
+
+[[rule]]
+rule = "An approval counts only if a known passkey signed it"
+file = "crates/harness/src/permits.frde"
+code = "own && page && there && (checks.signed)(&key, &all, &signature)"
+without = "own && page && there"
+test = "crates/sim/tests/permissions.frde nobody_approves_for_the_person"
+
+[[rule]]
+rule = "An approval counts only for the question that it was given for"
+file = "crates/harness/src/permits.frde"
+code = 'said["challenge"] == challenge'
+without = 'said["challenge"] != ""'
+test = "crates/sim/tests/permissions.frde nobody_approves_for_the_person"
+
+[[rule]]
+rule = "An approval needs the person to be there and to show that it's them"
+file = "crates/harness/src/permits.frde"
+code = "auth[32] & THERE_AND_KNOWN == THERE_AND_KNOWN"
+without = "auth[32] & THERE_AND_KNOWN != 0"
+test = "crates/sim/tests/permissions.frde nobody_approves_for_the_person"
+
+[[rule]]
+rule = "Only the first passkey counts without an approval"
+file = "crates/harness/src/runtime.frde"
+code = "permits.passkeys.is_empty()"
+without = "true"
+test = "crates/sim/tests/permissions.frde the_first_passkey_counts_and_the_others_are_approved"
+
+[[rule]]
+rule = "The last passkey can't be removed"
+file = "crates/harness/src/permits.frde"
+code = "self.passkeys.len() > 1"
+without = "true"
+test = "crates/sim/tests/permissions.frde the_first_passkey_counts_and_the_others_are_approved"
+
+[[rule]]
+rule = "A question is over after a while"
+file = "crates/harness/src/permits.frde"
+code = "now < p.until"
+without = "true"
+test = "crates/sim/tests/permissions.frde an_approval_works_once"

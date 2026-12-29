@@ -263,7 +263,7 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(71) {
+    match rng.below(73) {
         48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
         50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
         51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
@@ -279,7 +279,12 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         69 | 70 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
-        63 => match rng.below(9) {
+        71 => match rng.below(3) {
+            0 => json!({"do": "permission.give", "id": "x", "proof": {"passkey": "x", "client": "", "auth": "", "signature": ""}}),
+            1 => json!({"do": "permission.end", "id": "x"}),
+            _ => json!({"do": "passkey.remove", "id": "x"}),
+        },
+        63 | 72 => match rng.below(9) {
             8 => json!({"do": "system.update"}),
             6 => json!({"do": "timer.find", "text": "T"}),
             7 => json!({"do": "budget.set", "dollars": rng.below(4) as f64 / 10.0}),

@@ -21,7 +21,7 @@ pub use past::{About, Answer};
 pub use wire::{clean, close, say, Door, Line, Lines, MOST, START};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use fos_harness::{Command, Event, State};
+use fos_harness::{Command, Event, Passkey, State};
 use fos_json::{FromJson, ToJson, Value};
 
 /// What a machine and its other screens tell each other. In a browser, all tabs hear everything.
@@ -67,10 +67,12 @@ impl Note {
     }
 }
 
-/// What a person wants from the machine, as in the shell's `Intent`.
+/// What a person wants from the machine, as in the shell's `Intent`, and what only the page around it can do.
 #[derive(Clone, Debug, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum Wanted {
     User(Command),
     View { name: String, action: Value },
+    /// They made this on their device, to approve requests with.
+    Passkey(Passkey),
 }

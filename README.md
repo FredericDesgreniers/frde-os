@@ -29,7 +29,7 @@ you do, and Undo takes a move back.
 ## How it's designed
 
 **You and the agent have the same controls.** Whatever you can press, type or open, the
-agent can too, and there are no permission prompts. The prompt is on every screen, and
+agent can too, and nothing inside the machine asks for permission. The prompt is on every screen, and
 turns amber while the agent works.
 
 **Every change is an event in one log.** Your files, the timers and the variables inside

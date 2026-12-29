@@ -39,6 +39,7 @@ fn describe(wanted: &Wanted) -> Option<String> {
         Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. } | Command::LayoutSet { .. }) => None,
         Wanted::User(c) => Some(c.describe()),
         Wanted::View { name, .. } => Some(format!("The button in {name}")),
+        Wanted::Passkey(_) => Some("Your new passkey".into()),
     }
 }
 
