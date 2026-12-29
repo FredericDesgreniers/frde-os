@@ -10,9 +10,11 @@ mod loops;
 mod promote;
 mod prove;
 mod recall;
+mod same;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
+pub use same::{mark, same};
 use whose::Whose;
 
 /// What is outside of the function that is looked at.
@@ -130,7 +132,7 @@ impl Notes {
     }
 }
 /// All that makes two steps come to the same, as two numbers. Where it is in the source isn't a part of it.
-fn mark(op: Op, t: T) -> (u64, u64) {
+fn key(op: Op, t: T) -> (u64, u64) {
     let two = |x: u32, y: u32| (x as u64) << 32 | y as u64;
     let (kind, how, c, rest) = match op {
         Op::Int(n) => (0, 0, 0, n as u64),
@@ -174,7 +176,7 @@ impl Seen {
         &mut self.0[i]
     }
     fn get(&self, op: Op, t: T) -> Option<(V, B)> {
-        let x = self.0[self.at(mark(op, t))];
+        let x = self.0[self.at(key(op, t))];
         (x.1 != NONE).then_some((x.1, x.2))
     }
 }
@@ -256,7 +258,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
     for v in 0..f.all.len() {
         let Ins { op, t } = f.all[v];
         if op.floats() {
-            let k = mark(op, t);
+            let k = key(op, t);
             let x = floats.place(k);
             if x.1 != NONE {
                 new[v] = x.1;
@@ -414,7 +416,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                             continue;
                         }
                     }
-                    let k = mark(op, T::No);
+                    let k = key(op, T::No);
                     let x = seen.place(k);
                     if x.1 != NONE && over.over(x.2, b) {
                         continue;
@@ -439,7 +441,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                             }
                         }
                     }
-                    let k = mark(op, t);
+                    let k = key(op, t);
                     let x = seen.place(k);
                     if x.1 != NONE && over.over(x.2, b) {
                         new[i as usize] = x.1;
@@ -868,7 +870,9 @@ fn chill(f: &mut Func, rare: bool) {
 
 const SMALL: usize = 40;
 const WANTED: usize = 120;
+/// From here on only what is hardly longer than calling it becomes a part of a function.
 const LARGEST: usize = 12_000;
+const TINY: usize = 6;
 
 /// Numbers that lie next to each other and are compared at the same time are compared as one.
 fn beside(f: &mut Func) -> bool {
@@ -1060,8 +1064,8 @@ fn goes_around(f: &Func) -> bool {
     })
 }
 /// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
-pub fn optimise(raw: &Func, w: &dyn World) -> Func {
-    let mut f = raw.clone();
+pub fn optimise(raw: Func, w: &dyn World) -> Func {
+    let mut f = raw;
     for c in &mut f.calls {
         if let Callee::Global(g) = c.to {
             c.does = w.done(g).map_or(Does::ALL, |f| f.does);
@@ -1259,7 +1263,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 Inline::Want => size <= WANTED,
                 _ => size <= SMALL + args * 2 + sure * 6,
             } || w.once(g) && size < 400;
-            if !ok || total + size > LARGEST && size > SMALL && inner.inline != Inline::Always {
+            if !ok || total + size > LARGEST && size > TINY + args && inner.inline != Inline::Always {
                 continue;
             }
             total += size;

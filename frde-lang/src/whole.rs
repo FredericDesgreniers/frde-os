@@ -137,7 +137,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         let Global::Code(i) = get(g) else { unreachable!() };
         lower::lowered(i)
     };
-    let calls = |f: &Func, to: &mut dyn FnMut(Gid)| {
+    let all_calls = |f: &Func, to: &mut dyn FnMut(Gid)| {
         for c in &f.calls {
             if let Callee::Global(g) = c.to {
                 if is_code(g) {
@@ -147,8 +147,28 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         }
     };
     let code: Vec<Gid> = all.iter().copied().filter(|g| is_code(*g)).collect();
-    let order = opt::bottom_up(&code, |g, f| calls(raw(g), f));
+    let order = opt::bottom_up(&code, |g, f| all_calls(raw(g), f));
     let most = order.iter().max().map_or(0, |g| *g as usize + 1);
+    // For each function, the first one that is the same. That one is called instead, and the work is only done once.
+    // What the compiler knows by its name stays what it is.
+    let mut firsts: Vec<Gid> = (0..most as Gid).collect();
+    let mut found: Map<u64, Vec<Gid>> = Map::default();
+    for (g, m) in order.iter().zip(each(&order, |g| opt::mark(raw(*g)))) {
+        if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
+            continue;
+        }
+        let mut m = m;
+        all_calls(raw(*g), &mut |h| m = hash_of(&(m, firsts[h as usize])));
+        let call = |a: Gid, b: Gid| a == b || firsts.get(a as usize).is_some_and(|a| firsts.get(b as usize) == Some(a));
+        let like = found.entry(m).or_default();
+        match like.iter().find(|h| opt::same(raw(*g), raw(**h), &call)) {
+            Some(h) => firsts[*g as usize] = *h,
+            None => like.push(*g),
+        }
+    }
+    let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
+    let calls = |f: &Func, to: &mut dyn FnMut(Gid)| all_calls(f, &mut |g| to(first(g)));
+    let (order, others): (Vec<Gid>, Vec<Gid>) = order.into_iter().partition(|g| first(*g) == *g);
     // Where each comes in the order, how many call it, and how many of those that it calls aren't done.
     let mut at = vec![u32::MAX; most];
     order.iter().enumerate().for_each(|(i, g)| at[*g as usize] = i as u32);
@@ -183,9 +203,15 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
             opt::TRACE.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
         }
         // What comes from elsewhere has no place here, and its number can be higher than all that have.
-        let once = |h: Gid| called.get(h as usize) == Some(&1);
-        let ready = |h: Gid| at.get(h as usize).filter(|x| **x < at[g as usize]).and_then(|_| optimised(h));
-        let f = opt::optimise(raw(g), &World { once: &once, done: &ready });
+        let once = |h: Gid| called.get(first(h) as usize) == Some(&1);
+        let ready = |h: Gid| Some(first(h)).and_then(|h| at.get(h as usize).filter(|x| **x < at[g as usize]).and_then(|_| optimised(h)));
+        let mut f = raw(g).clone();
+        for c in &mut f.calls {
+            if let Callee::Global(h) = &mut c.to {
+                *h = first(*h);
+            }
+        }
+        let f = opt::optimise(f, &World { once: &once, done: &ready });
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
@@ -193,6 +219,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
             }
         }
     });
+    others.iter().for_each(|g| drop(OPTIMISED.put(*g, optimised(first(*g)).unwrap())));
     // From the roots again: much is part of others now. This is also the order in the program.
     in_order(roots, |g, add| match get(g) {
         Global::Code(_) => {

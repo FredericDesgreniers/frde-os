@@ -365,6 +365,48 @@ fn make(d: &mut Dice, others: u32) -> Func {
     m.f
 }
 
+/// The same function, except for one thing.
+fn alter(d: &mut Dice, f: &Func) -> Func {
+    let mut g = f.clone();
+    let (v, b) = (d.below(g.all.len()), d.below(g.blocks.len()));
+    match d.below(13) {
+        0 if !g.calls.is_empty() => {
+            let c = d.below(g.calls.len());
+            match d.below(3) {
+                0 => g.calls[c].args.swap(2, 3),
+                1 => g.calls[c].to = Callee::Global(99),
+                _ => g.calls[c].at = Span(7),
+            }
+            // Both could have been the same address.
+            if g.calls[c].args == f.calls[c].args {
+                g.calls[c].never ^= true;
+            }
+        }
+        1 => g.slots[0].size += 1,
+        2 => g.points ^= 1,
+        3 => g.only ^= 1,
+        4 => g.fixed ^= 1,
+        5 => g.inline = if g.inline == Inline::Never { Inline::May } else { Inline::Never },
+        6 => g.careful ^= true,
+        7 => g.does.rare ^= true,
+        8 => g.blocks[b].cold ^= true,
+        9 => g.all[v].t = if g.all[v].t == T::I8 { T::I16 } else { T::I8 },
+        10 => g.blocks[b].end = match g.blocks[b].end.clone() {
+            End::Goto(mut t) => { t.b += 1; End::Goto(t) }
+            End::If(c, x, y) => End::If(c, y, x),
+            _ => End::Never,
+        },
+        11 => drop(g.blocks[b].all.push(v as V)),
+        _ => g.all[v].op = match g.all[v].op {
+            Op::Int(n) => Op::Int(n ^ 1),
+            Op::Bin(b, x, y) => Op::Bin(if b == Bin::Add { Bin::Sub } else { Bin::Add }, x, y),
+            Op::Over(b, s, x, y, _) => Op::Over(b, s, x, y, Span(9)),
+            Op::Load(p, o) => Op::Load(p, o + 1),
+            _ => Op::Gone,
+        },
+    }
+    g
+}
 struct Others<'a>(&'a [&'static Func], u64);
 impl World for Others<'_> {
     fn data(&self, _: Gid) -> Option<&'static Blob> { None }
@@ -397,7 +439,7 @@ fn never_fits() {
     let c = put(Op::Bin(Bin::Or, a, b), T::I64);
     put(Op::Bound(c, most, Span(0)), T::No);
     f.blocks[0].end = End::Return(vec![c]);
-    let g = optimise(&f, &Others(&[], 0));
+    let g = optimise(f.clone(), &Others(&[], 0));
     assert_eq!(try_out(&[], &g, [5, 5], false).0, Err(Stop::Check));
 }
 
@@ -414,7 +456,10 @@ fn main() {
         for k in 0..1 + d.below(3) as u32 {
             let f = make(&mut d, k);
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
-            let g = optimise(&f, &Others(&fast, d.next() & d.next()));
+            let (twin, other, call) = (f.clone(), alter(&mut d, &f), |a, b| a == b);
+            assert!(mark(&f) == mark(&twin) && same(&f, &twin, &call), "seed {seed}: it isn't the same as itself");
+            assert!(!same(&f, &other, &call), "seed {seed}: these aren't the same\n{f}\n{other}");
+            let g = optimise(f.clone(), &Others(&fast, d.next() & d.next()));
             sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
             before += f.steps();
             after += g.steps();
