@@ -119,7 +119,8 @@ The standard library in `std/` is written in frde-lang.
 ## What isn't frde-lang
 
 The compiler's source stays something that rustc understands too, for `i.sh`. What isn't compiled by it is the cryptography
-(`crates/vault`: rustls and RustCrypto). That was made and tested to take the same time whatever the secret is, by people who know how, and that depends on the compiler.
+(`crates/vault`: rustls and RustCrypto). That was made and tested to take the same time whatever the secret is, by people
+who know how, and that depends on the compiler.
 It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
 `./os check` looks over for known holes. All of the unsafe border to it is in `crates/vault/src/lib.frde`.
 
