@@ -1766,6 +1766,80 @@ fn other_ways_on() {
     assert!(!d.shows().contains("fork fork") && d.shows().contains("Fix the login page fork"), "{}", d.shows());
 }
 
+/// A question on the side goes to a chat of its own, that knows the conversation. It's listed
+/// with its thread and nowhere else, unless it needs the person, and leads back there.
+#[test]
+fn a_question_on_the_side() {
+    let mut d = Desk::new();
+    d.press("Fix the login page", json!({}));
+    d.w.t3.begin(THREAD, "running");
+    d.pass(500);
+    let (sent, many) = (d.w.t3.messages.len(), d.w.t3.threads.len());
+    // Without a question, it asks for one, and nothing is made yet.
+    d.press("Send", json!({"text": "/side"}));
+    assert!(d.shows().contains("Ask something on the side") && d.w.t3.threads.len() == many, "{}", d.shows());
+    d.press("Cancel", json!({}));
+    // This one is a message like any other.
+    d.press("Send", json!({"text": "/sidebar is broken"}));
+    assert_eq!(d.w.t3.messages.last().unwrap(), &(THREAD.to_string(), "/sidebar is broken".to_string()));
+    d.press("Send", json!({"text": "/btw /btw what is\na token?"}));
+    d.pass(1000);
+    let fork = d.w.t3.done.iter().find(|c| c["type"] == "thread.fork").unwrap().clone();
+    assert_eq!((&fork["sideChat"], &fork["sourcePoint"]), (&json!(true), &json!({"type": "latest_stable"})));
+    let side = fork["targetThreadId"].as_str().unwrap().to_string();
+    assert_eq!(d.w.t3.messages[sent + 1..], [(side.clone(), "what is\na token?".to_string())]);
+    assert_eq!(d.w.t3.done.last().unwrap()["titleSeed"], "what is");
+    assert_eq!(d.state()["on"]["id"], side.as_str());
+    assert!(d.shows().contains("Side chat of") && d.state()["drafts"] == json!({}), "{}", d.shows());
+
+    // From its thread one gets there and back, and the list has only the thread.
+    d.press("Back to its thread", json!({}));
+    assert_eq!(d.state()["on"]["id"], THREAD);
+    d.w.t3.item(&side, json!({"type": "assistant_message", "text": "A sign that you signed in.", "streaming": false}));
+    d.w.t3.end(&side, "completed");
+    d.pass(500);
+    assert!(d.shows().contains("1 side chat, 1 new"), "{}", d.shows());
+    d.press("1 side chat", json!({}));
+    assert!(d.shows().contains(&format!("open {side}")), "{}", d.shows());
+    d.press("All threads", json!({}));
+    assert!(!d.shows().contains(&side), "{}", d.shows());
+    // Unless it needs the person.
+    d.w.t3.begin(&side, "running");
+    d.w.t3.asks(&side, false);
+    d.pass(500);
+    assert!(d.shows().contains("For you") && d.shows().contains("A side chat needs your approval"), "{}", d.shows());
+
+    // One can't have others, and whoever tries gets their words back.
+    d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
+    d.pass(500);
+    d.press("Allow", json!({}));
+    d.press("Send", json!({"text": "/side and why?"}));
+    assert!(d.shows().contains("A side chat cannot start another side chat."), "{}", d.shows());
+    d.press("Leave it", json!({}));
+    assert_eq!(d.state()["drafts"][&*side], "/side and why?");
+
+    // The system's agent can ask on the side too, and it stays where the person is.
+    let ask = json!({"do": "app.run", "name": "Threads", "action": "change", "with": {"id": THREAD, "do": "side", "text": "is it safe?"}});
+    d.tell(ask);
+    d.pass(1000);
+    assert_eq!(d.w.t3.messages.last().unwrap().1, "is it safe?");
+    assert_eq!(d.state()["on"]["id"], side.as_str());
+
+    // After it's deleted, its thread is there again.
+    d.press("More", json!({}));
+    assert!(!d.shows().contains("\"Settle\""), "{}", d.shows());
+    d.press("Delete", json!({}));
+    d.press("Delete it", json!({}));
+    d.pass(500);
+    assert!(!d.w.t3.threads.contains_key(&side) && d.state()["on"]["id"] == THREAD, "{}", d.shows());
+    // The other one goes from there.
+    d.press("1 side chat", json!({}));
+    d.press("Delete is it safe?", json!({}));
+    d.press("Delete it", json!({}));
+    d.pass(500);
+    assert!(d.w.t3.threads.len() == many && !d.shows().contains("1 side chat"), "{}", d.shows());
+}
+
 /// Whoever refuses can say what to do instead, in the same breath.
 #[test]
 fn a_refusal_with_advice() {

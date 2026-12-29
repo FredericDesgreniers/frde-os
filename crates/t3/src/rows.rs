@@ -96,6 +96,11 @@ pub fn busy(status: &str) -> bool {
     matches!(status, "queued" | "preparing" | "starting" | "running" | "waiting")
 }
 
+/// The thread that this one is a side chat of, if it's one.
+pub fn beside(lineage: &Value) -> Option<String> {
+    id_text(&lineage["parentThreadId"]).filter(|_| lineage["sideChat"] == true)
+}
+
 /// A thread for the list, whether it's settled, and when something last happened. `None` if it doesn't belong there.
 pub fn thread(t: &Map, machine: &str, config: &Value) -> Option<(bool, u64, Value)> {
     let get = |name: &str| t.get(name).unwrap_or(&Value::Null);
@@ -128,6 +133,9 @@ pub fn thread(t: &Map, machine: &str, config: &Value) -> Option<(bool, u64, Valu
     }
     if get("branch").is_string() {
         also("branch", get("branch").clone());
+    }
+    if let Some(of) = beside(get("lineage")) {
+        also("side", json!(of));
     }
     if settled {
         also("settled", json!(true));

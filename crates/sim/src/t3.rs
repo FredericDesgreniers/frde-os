@@ -25,6 +25,8 @@ pub struct Thread {
     pub points: Vec<Value>,
     /// It works in a folder of its own.
     pub copy: bool,
+    /// The thread that it's a side chat of.
+    pub side: Option<String>,
 }
 
 pub struct T3 {
@@ -77,7 +79,7 @@ impl T3 {
     }
 
     pub fn add(&mut self, id: &str, title: &str) {
-        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, inherited: Vec::new(), hidden: 0, points: vec![], copy: false };
+        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, inherited: Vec::new(), hidden: 0, points: vec![], copy: false, side: None };
         self.threads.insert(id.into(), t);
         self.show(id);
     }
@@ -101,7 +103,7 @@ impl T3 {
         json!({
             "id": t.id, "projectId": PROJECT, "title": t.title, "status": t.status, "providerInstanceId": "claudeAgent",
             "modelSelection": {"instanceId": "claudeAgent", "model": "claude-test"}, "runtimeMode": "full-access", "interactionMode": "default",
-            "branch": "main", "worktreePath": if t.copy { json!("/home/sam/copy") } else { Value::Null }, "lineage": {"parentThreadId": null, "relationshipToParent": null},
+            "branch": "main", "worktreePath": if t.copy { json!("/home/sam/copy") } else { Value::Null }, "lineage": {"parentThreadId": t.side, "relationshipToParent": t.side.as_ref().map(|_| "fork"), "sideChat": t.side.is_some()},
             "activeRunId": last.filter(|r| r["status"] == "running").map(|r| r["id"].clone()), "pendingRuntimeRequest": t.request,
             "latestVisibleMessage": null, "activityRunStartedAt": last.map(|r| r["startedAt"].clone()), "latestUserMessageAt": last.map(|r| r["requestedAt"].clone()),
             "latestRunCompletedAt": ended, "createdAt": "2026-12-27T09:00:00.000Z", "updatedAt": at(self.clock), "archivedAt": null, "deletedAt": null,
@@ -488,8 +490,18 @@ impl T3 {
         } else if p["type"] == "thread.fork" {
             let (from, to) = (p["sourceThreadId"].as_str().unwrap(), p["targetThreadId"].as_str().unwrap());
             let mut t = self.threads.get(from).ok_or("There's no such thread.")?.clone();
-            let run = t.runs.iter().position(|r| r["id"] == p["sourcePoint"]["runId"] && r["status"] != "running").ok_or("That turn isn't over.")?;
-            t.runs.truncate(run + 1);
+            let side = p["sideChat"] == true;
+            if side && t.side.is_some() {
+                return Err("A side chat cannot start another side chat.");
+            }
+            if p["sourcePoint"]["type"] == "latest_stable" {
+                t.runs.retain(|r| r["status"] == "completed");
+                (t.request, t.early) = (Value::Null, vec![]);
+            } else {
+                let run = t.runs.iter().position(|r| r["id"] == p["sourcePoint"]["runId"] && r["status"] != "running").ok_or("That turn isn't over.")?;
+                t.runs.truncate(run + 1);
+            }
+            t.side = side.then(|| from.to_string());
             t.items.retain(|i| t.runs.iter().any(|r| r["id"] == i["runId"]));
             // Its own turns and their items count from 1 again.
             let marker = json!({"visibility": "synthetic", "item": {"id": format!("turn-item:fork:{to}"), "threadId": to, "runId": null, "ordinal": 0, "type": "fork", "status": "completed"}});
@@ -509,6 +521,9 @@ impl T3 {
                     let stopped = self.threads[&id].runs.iter().rfind(|r| r["status"] != "queued").filter(|r| r["status"] == "interrupted");
                     if !p["manualContinuationOfRunId"].is_null() && stopped.is_none_or(|r| r["id"] != p["manualContinuationOfRunId"]) {
                         return Err("That run can't be continued.");
+                    }
+                    if let Some(title) = p["titleSeed"].as_str() {
+                        self.threads.get_mut(&id).unwrap().title = title.into();
                     }
                     let busy = self.threads[&id].status == "running";
                     let queued = busy && p["dispatchMode"]["type"] == "queue_after_active";

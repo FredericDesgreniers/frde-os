@@ -306,11 +306,43 @@ function heardPut(id, status, a, why) {
   }
   if (s.then) tell(s.thread, s.then[0], s.then[1]);
   if (s.what === "fork" && !s.asked && a.thread) open(a.thread);
+  if (s.what === "side" && a.thread) {
+    // Whoever went elsewhere meanwhile finds it with its thread.
+    if (!s.asked && page === "thread" && state.on && state.on.id === s.thread) open(a.thread);
+    const next = tell(a.thread, "send", {text: s.text, how: "auto", files: s.files, names: true}, "send");
+    if (s.asked) state.sent[next].asked = true;
+    return;
+  }
   // The message comes back to be written differently.
   if (s.what === "back" && s.text) state.drafts[s.thread] = s.text;
-  if (["settle", "archive", "delete"].includes(s.what) && !s.asked && state.on && state.on.id === s.thread) back();
+  if (["settle", "archive", "delete"].includes(s.what) && !s.asked && state.on && state.on.id === s.thread) leave();
   return s.asked ? {done: true, thread: a.thread} : undefined;
 }
+// The words after /side or /btw, as in T3 Code. Nothing if it's any other message.
+function aside(text) {
+  const low = text.toLowerCase(), name = ["/side", "/btw"].find(n => low === n || low.startsWith(`${n} `) || low.startsWith(`${n}\n`));
+  if (!name) return null;
+  const rest = text.slice(name.length).trim();
+  // Claude Code refuses a message that begins with /btw.
+  return name === "/btw" && rest.toLowerCase().startsWith("/btw") ? aside(rest) || rest : rest;
+}
+function beginSide(thread, text, files) {
+  const id = tell(thread, "side", {}, "side");
+  state.sent[id].text = text; state.sent[id].files = files;
+  return id;
+}
+// Ask something on the side: first the chat, and then the words in it.
+function askAside(text) {
+  const id = state.on.id, files = ready(id);
+  if (!files) return;
+  beginSide(id, text, files);
+  setFiles(id, []);
+  menu = "";
+}
+function sides(id) { return Object.values(state.threads).filter(t => t.side === id).sort((a, b) => b.at - a.at) }
+function parent() { return state.on && (state.on.head && state.on.head.side || (state.threads[state.on.id] || {}).side) || "" }
+// Out of a thread: to the list, or to the one that it's a side chat of.
+function leave() { const up = parent(); if (up) open(up); else back() }
 function send(how) {
   const o = state.on, text = (state.drafts[o.id] || "").trim(), h = o.head || {};
   if (!text && !(filesOf(o.id).length && !o.edits)) {
@@ -324,6 +356,9 @@ function send(how) {
     edited(o);
     return;
   }
+  const words = aside(text);
+  if (words === "" && !filesOf(o.id).length) { delete state.drafts[o.id]; menu = "side"; return }
+  if (words !== null) { if (filesOf(o.id).every(f => f.state === "here")) delete state.drafts[o.id]; return askAside(words) }
   const files = ready(o.id);
   if (!files) return;
   tell(o.id, "send", {text, how, files}, "send");
@@ -497,6 +532,7 @@ function isTold(t) { return t.state === "works" && !t.settled && !asleep(t) }
 // With `told`, a heading above it already says that it works.
 function under(t, told) {
   if (t.state === "works" && told) return t.since && minutes(t.since) ? `For ${ago(t.since)}` : "Just started";
+  if (t.state === "asks" && t.side) return (t.asks || "").includes("input") ? "A side chat has a question" : "A side chat needs your approval";
   if (t.state === "asks") return (t.asks || "").includes("input") ? "Has a question for you" : "Needs your approval";
   if (t.state === "works") return `Working${t.since ? minutes(t.since) : ""}`;
   if (t.state === "failed") return t.error || "Ran into a problem";
@@ -555,11 +591,18 @@ function section(title, all, side, named, color) {
   return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill", ...(color ? {color} : {})}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
 }
 
+// What was asked on the side can be asked again later.
+function unsent(id) {
+  const s = state.sent[id];
+  if (s.what !== "side") return;
+  if (!state.drafts[s.thread]) state.drafts[s.thread] = `/side ${s.text}`;
+  setFiles(s.thread, [...s.files.map(f => ({...f, id: f.place, state: "here"})), ...filesOf(s.thread)]);
+}
 function failed() {
   // What went wrong with something that has no place of its own to say it.
   return Object.keys(state.sent).filter(id => state.sent[id].error && !["send", "start", "add", "drive"].includes(state.sent[id].what)).slice(-3).map(id => row([
     icon("triangle-alert", "warn"), text(state.sent[id].error, {width: "fill"}),
-    button("Try again", () => carry(id), false, id), button("Leave it", () => { delete state.sent[id] }, false, id)
+    button("Try again", () => carry(id), false, id), button("Leave it", () => { unsent(id); delete state.sent[id] }, false, id)
   ], {pad: 12, radius: 12, border: "warn"}));
 }
 
@@ -589,7 +632,8 @@ function byHandCard() {
 
 // First what waits for the person or is done, and last what goes on without them.
 function sorted() {
-  const all = Object.values(state.threads).sort((a, b) => b.at - a.at);
+  // Side chats are with their thread, unless one needs the person.
+  const all = Object.values(state.threads).filter(t => !t.side || t.state === "asks").sort((a, b) => b.at - a.at);
   const active = all.filter(t => !t.settled && !asleep(t));
   const needs = active.filter(t => t.state === "asks" || (t.unread && t.state !== "works"));
   const first = t => t.state === "asks" ? 0 : t.state === "failed" ? 1 : 2;
@@ -601,14 +645,14 @@ function sorted() {
 }
 // The list beside a thread, where there is room for it.
 function sideRow(t) {
-  const here = !!state.on && state.on.id === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), told = isTold(t), says = under(t, told);
+  const here = !!state.on && state.on.id === t.id, lit = here || parent() === t.id, [look, color] = mark[t.state] || mark.idle, p = project(t.project), told = isTold(t), says = under(t, told);
   return withMenu(t, row([
     t.state === "works" ? calm(14) : icon(t.state === "asks" && !(t.asks || "").includes("input") ? "shield" : look, t.unread && t.state === "idle" ? "good" : color, 14),
     col([
-      text(t.title || "Untitled", {size: 13, bold: here || !!t.unread || t.state === "asks", lines: 1}),
+      text(t.title || "Untitled", {size: 13, bold: lit || !!t.unread || t.state === "asks", lines: 1}),
       text([says, p && p.title].filter(x => x).join(", ") || ago(t.at), {size: 11, color: t.state === "asks" ? "warn" : t.state === "failed" ? "bad" : t.state === "works" && !told ? "blue" : t.unread && t.state === "idle" ? "good" : "muted", lines: 1})
     ], {gap: 0, width: "fill"})
-  ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
+  ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), lit ? {fill: "control"} : {});
 }
 function older(kind) { return (state.older && state.older[kind]) || 0 }
 function notHere(n, which) { return n > 0 && muted(`And ${n} ${which}. Search finds what was said in them.`, {pad: [4, 8]}) }
@@ -1059,25 +1103,53 @@ function threadPage() {
   const p = project((h && h.project) || t.project);
   // The last place that has the words that someone searched for.
   const hit = o.words && groups.findLast(g => o.sought ? g.id === o.sought : g.item && (!o.by || (o.by === "user") === (g.item.k === "user")) && (g.item.text || "").toLowerCase().includes(o.words)), sought = hit && hit.id;
-  const inside = [p && p.title, h && h.branch].filter(x => x).join(", ");
+  const inside = [p && p.title, h && h.branch].filter(x => x).join(", "), up = parent();
   return {type: "box", follow: `${o.id} ${o.nth}`, max: 860, gap: 16, children: [
-    col([text(title, {size: 24}), inside && muted(inside)], {gap: 2, pad: [0, 0, 8, 0]}),
+    col([text(title, {size: 24}), inside && muted(inside),
+      up && row([icon("chevron-left", "muted", 14), muted(`Side chat of ${quoted(up)}`, {lines: 1})], {gap: 6, pad: [4, 0], radius: 10, width: "fit", key: `up ${o.id}`, action: act(() => open(up))})], {gap: 2, pad: [0, 0, 8, 0]}),
     o.earlier && o.items.length > 0 && row([button("What came before", () => { page = "past"; more("past", `threads/${encodeURIComponent(o.id)}/before/${o.items[0].id}`, {}) })], {justify: "center"}),
     !h && !o.error && muted("Getting the conversation."),
     ...groups.map((g, n) => {
       return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
+    Object.values(state.sent).some(s => s.what === "side" && s.thread === o.id && !s.error) && muted("Starting a side chat"),
     going && !o.items.some(i => i.k === "ask" && i.open) && text(`Working${minutes(h.run.since)}`, {size: 13, color: "blue"}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
-    h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", "All threads", back), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
+    h && !o.gone ? composer(o, h, title, inside, going) : row([sign("chevron-left", up ? "Back to its thread" : "All threads", leave), text(title, {size: 13, bold: true, lines: 1, width: "fill"})], {foot: true, gap: 8})
   ]};
 }
+function quoted(id) { const t = state.threads[id]; return t && t.title ? `"${t.title}"` : "another thread" }
+// The side chats of a thread are one line, which opens.
+function sidesLine(all) {
+  const asks = all.some(t => t.state === "asks"), news = all.filter(t => t.unread).length;
+  return row([icon("message-circle", asks ? "warn" : "muted", 14),
+    text(asks ? "A side chat needs you" : `${plural(all.length, "side chat")}${news ? `, ${news} new` : ""}`, {size: 13, color: asks ? "warn" : news ? "good" : "muted"}),
+    icon(menu === "sides" ? "chevron-down" : "chevron-up", "muted", 12)
+  ], {gap: 6, pad: [4, 8], radius: 999, width: "fit", key: `sides ${topic()}`, action: act(() => { menu = menu === "sides" ? "" : "sides" })});
+}
+function sidesCard(all) {
+  return card(all.map(t => row([
+    row([col([text(t.title || "Untitled", {lines: 1, bold: !!t.unread}), muted([under(t), ago(t.at)].filter(x => x).join(", "), {lines: 1, color: t.state === "asks" ? "warn" : t.state === "works" ? "blue" : "muted"})], {gap: 1, width: "fill"})],
+      {width: "fill", pad: [8, 10], radius: 10, key: `open ${t.id}`, action: act(() => open(t.id))}),
+    sign("trash-2", `Delete ${t.title || "Untitled"}`, () => { menu = `drop ${t.id}` }, {key: `drop ${t.id}`})
+  ], {gap: 4})), {gap: 0, pad: 6, fill: "raised"});
+}
 function composer(o, h, title, inside, going) {
+  const beside = sides(o.id), up = parent(), drops = beside.find(t => menu === `drop ${t.id}`);
   const id = o.id, asks = o.items.find(i => i.k === "ask" && i.open), w = h.with || {}, on = !going && !!(h.stopped || h.held);
   const raised = (children, gap) => card(children, {gap: gap || 12, fill: "raised"});
   return col([
+    menu === "sides" && beside.length > 0 && sidesCard(beside),
+    drops && raised([
+      text(`Delete the side chat "${drops.title}" for good?`, {bold: true}),
+      chips([small("Delete it", () => { tell(drops.id, "delete", {}); menu = "" }, true, drops.id), small("Cancel", () => { menu = "sides" })])
+    ], 10),
+    menu === "side" && raised([
+      text("Ask something on the side", {bold: true}), muted("It knows this conversation. What you say there stays out of here."),
+      row([{type: "input", name: "aside", placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim()) askAside(f.aside.trim()) }, true), button("Cancel", () => { menu = "" })])
+    ], 10),
     menu === "more" && moreCard(id, h, title, inside),
     menu === "access" && raised([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], 10),
     menu === "model" && raised([
@@ -1095,13 +1167,14 @@ function composer(o, h, title, inside, going) {
       ])
     ], 10),
     menu === "delete" && raised([
-      text("Delete this thread for good?", {bold: true}), muted("Archive only puts it out of sight."),
+      text("Delete this thread for good?", {bold: true}), !up && muted("Archive only puts it out of sight."),
       chips([small("Delete it", () => tell(id, "delete", {}), true), small("Cancel", () => { menu = "" })])
     ], 10),
     o.edits && row([icon("pencil", "muted", 14), muted("Changing a message that waits", {width: "fill"}), small("Cancel", () => edited(o), false, "edits")], {gap: 8, pad: [0, 8]}),
+    beside.length > 0 && sidesLine(beside),
     // Its title is far up by now.
     row([
-      sign("chevron-left", "All threads", back),
+      sign("chevron-left", up ? "Back to its thread" : "All threads", leave),
       going && asks && row([icon("circle-help", "warn", 14)], {width: "fit", label: "Waits for you"}),
       text(title, {size: 13, bold: true, lines: 1, width: "fill"}),
       asks && going && small("Stop", () => tell(id, "stop", {})),
@@ -1132,7 +1205,8 @@ function moreCard(id, h, title, inside) {
   return card([
     muted([inside, h.folder].filter(x => x).join("\n")),
     chips([
-      ...doings(id, {...(state.threads[id] || {}), settled: h.settled, pinned: h.pinned}, back),
+      // It comes and goes with its thread.
+      ...(parent() ? [] : [...doings(id, {...(state.threads[id] || {}), settled: h.settled, pinned: h.pinned}, back), chip("Side chat", false, () => { menu = "side" }, "message-circle")]),
       chip("Delete", false, () => { menu = "delete" }, "trash-2"),
       chip("New title", false, () => { tell(id, "retitle", {}); menu = "" }, "sparkles"),
       chip("Plan first", h.plan, () => plan(id, h), "list")
@@ -1414,7 +1488,7 @@ function view() {
 
 // ---- What the agent and other apps can ask
 
-const brief = t => ({id: t.id, title: t.title, project: (project(t.project) || {title: ""}).title, state: t.state, ...(t.asks ? {asks: t.asks} : {}), last: new Date(t.at).toISOString(), ...(t.unread ? {unread: true} : {}), ...(t.settled ? {settled: true} : {})});
+const brief = t => ({id: t.id, title: t.title, project: (project(t.project) || {title: ""}).title, state: t.state, ...(t.asks ? {asks: t.asks} : {}), last: new Date(t.at).toISOString(), ...(t.unread ? {unread: true} : {}), ...(t.settled ? {settled: true} : {}), ...(t.side ? {side_chat_of: t.side} : {})});
 function forIt(id) { state.sent[id].asked = true }
 function which(w) {
   const t = state.threads[w.id];
@@ -1472,8 +1546,12 @@ const actions = {
   },
   answer: {about: "answer what a thread asks. Read it first. with: {id, item, decision: \"accept\" or \"decline\"} for an approval, or {id, item, answers: {question id: answer}}", run(w) { forIt(tell(which(w), "answer", {item: String(w.item), ...(w.decision ? {decision: String(w.decision)} : {answers: w.answers})})) }},
   change: {
-    about: "with: {id, do: \"stop\", \"resume\" after a stop, \"settle\", \"unsettle\", \"archive\", \"delete\", \"pin\", \"unpin\", \"rename\" with title, \"fork\" with item: an answer, or \"back\" with item: the message to go back to before, and files: true to take back changes too}",
-    run(w) { const {id, do: what, ...rest} = w; forIt(tell(which(w), String(what), rest, String(what))) }
+    about: "with: {id, do: \"stop\", \"resume\" after a stop, \"settle\", \"unsettle\", \"archive\", \"delete\", \"pin\", \"unpin\", \"rename\" with title, \"fork\" with item: an answer, \"side\" with text: ask that in a new side chat, which knows the conversation and stays out of it, or \"back\" with item: the message to go back to before, and files: true to take back changes too}",
+    run(w) {
+      const {id, do: what, ...rest} = w, text = String(w.text || "").trim();
+      if (what === "side" && !text) return {error: "give the text to ask"};
+      forIt(what === "side" ? beginSide(which(w), text, []) : tell(which(w), String(what), rest, String(what)));
+    }
   },
   terminal: {
     about: "a terminal of a thread, in its folder: type something and see what it shows. with: {id, text (optional), key (optional): \"enter\" after a command, or \"ctrl-c\", \"up\", \"tab\" and so on, name (optional): \"term-1\"}. Without text and key it only looks",

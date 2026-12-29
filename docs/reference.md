@@ -665,7 +665,7 @@ t3 pair                                    # on the computer that runs T3 Code. 
 `./os connect t3` lists the computers, and `./os connect t3 forget <name>` removes one.
 
 - What it does: read, search, send, queue, steer, stop and go on, approve, refuse with what to do instead, answer, look at changes,
-  reply to an answer or fork from it, go back to before a message, also with the files if the thread has a copy of its own, start
+  reply to an answer or fork from it, ask something on the side, go back to before a message, also with the files if the thread has a copy of its own, start
   threads in the project's folder or in a copy of their own, choose the agent, its model and options, what it
   may do, plan first, and pin, settle, snooze, archive, rename and delete. Also add a folder of the computer
   as a project, find words within one thread, and use its terminals.
@@ -673,6 +673,10 @@ t3 pair                                    # on the computer that runs T3 Code. 
   works. It holds 80 threads, of which the newest 30 settled ones, and says how many open and how many settled ones it leaves out.
   Each thread there can be settled, pinned, snoozed, marked unread and archived without opening it. On a screen of at least
   900 pixels, that list is also beside the thread that is open.
+- `/side` or `/btw` before a question, or **Side chat** under More, asks it in a chat of its own. That one knows the
+  conversation up to then, also while the thread works, and nothing of it goes back. A thread's side chats are one line above
+  its prompt, which opens to go to them or delete them. The list of threads doesn't have them, unless one needs you.
+  The newest 20 are known. A side chat can't have others.
 - A terminal keeps the last 300 lines. One that never stops printing is shown at 8 KB a second, because
   all that shows also goes into history. What you type goes there once: if the connection breaks just then, it
   says so and gives your text back, instead of typing it again.

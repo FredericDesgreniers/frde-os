@@ -61,6 +61,8 @@ const MAX_WINDOW: usize = 36 << 10;
 const MAX_ROWS: usize = 80;
 /// Settled threads in the list.
 const MAX_SETTLED: usize = 30;
+/// Side chats that come along with them.
+const MAX_SIDES: usize = 20;
 
 /// One computer that runs T3 Code.
 struct Machine {
@@ -414,6 +416,10 @@ impl Bridge {
         for m in &self.machines {
             all.extend(m.threads.values().filter_map(|t| rows::thread(t, &m.name, &m.config)));
         }
+        // They belong to their thread, so they take no other's place in the list.
+        let (mut sides, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|(.., row)| !row["side"].is_null());
+        sides.sort_by_key(|(_, at, row)| (row["state"] != "asks", core::cmp::Reverse(*at)));
+        sides.truncate(MAX_SIDES);
         // What isn't settled comes first, and then what is newest.
         all.sort_by_key(|(settled, at, _)| (*settled, core::cmp::Reverse(*at)));
         let done = |all: &[(bool, u64, Value)]| all.iter().filter(|(s, ..)| *s).count();
@@ -428,7 +434,7 @@ impl Bridge {
         let version = self.version + 1;
         let mut new = false;
         let mut rows = BTreeMap::new();
-        for (_, _, row) in all {
+        for (_, _, row) in all.into_iter().chain(sides) {
             let Some(id) = row["id"].as_str().map(String::from) else { continue };
             let mut kept = self.rows.remove(&id).unwrap_or_default();
             new |= kept.set(row, version);
