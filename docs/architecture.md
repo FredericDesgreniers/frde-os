@@ -90,7 +90,7 @@ app         the language of apps
 ui          components                  layout     what is beside what
 map         where things are        picture    reading picture files
 log         the disk                net        the network
-json        reading and writing JSON, with a derive in `json-derive`
+json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 
 One more, `t3`, runs next to the machine and not in it: it speaks with
@@ -99,7 +99,7 @@ One more, `t3`, runs next to the machine and not in it: it speaks with
 Each one starts with a contract, where an agent will read it before editing. This
 is the one of `net`:
 
-```rust
+```frde
 //! Owns: protocols, from frames to HTTPS, whether a failed request may have arrived, and turning an answer into text.
 //! Never: knows about effects, agents or devices, or repeats a request that may change something.
 //! Instead: effects go in `effects`, retries in `harness`, the card in `kernel`.

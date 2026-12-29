@@ -123,8 +123,10 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
+    // All scripts next to the compiler, so that no list of them can fall behind.
+    let script = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
     for f in changed(dir)? {
@@ -136,9 +138,9 @@ fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
         }
         let (old, new) = (check::contract(&text(&base)), check::contract(&text("HEAD")));
         let (old, new) = (check::rules(&old), check::rules(&new));
-        if RULES.contains(&f.as_str()) {
+        if RULES.contains(&f.as_str()) || script(&f) {
             out.push(f);
-        } else if f.ends_with(".rs") && old != new {
+        } else if [".rs", ".frde"].iter().any(|e| f.ends_with(e)) && old != new {
             out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
         }
     }
@@ -402,6 +404,14 @@ fn only_reviewed_and_current_work_lands() {
     advance(&dir, &checked).unwrap();
     assert_eq!(g(&["rev-parse", "main"]), checked);
     assert!(main.join("layers.toml").exists());
+    // So are the scripts next to the compiler, also new ones, but not what it's made of.
+    fs::create_dir_all(dir.join("frde-lang/src")).unwrap();
+    for (file, owner) in [("frde-lang/src/a.rs", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true)] {
+        commit(file, "");
+        pass();
+        assert_eq!(prepare(&dir, false).is_err(), owner, "{file}");
+        advance(&dir, &prepare(&dir, true).unwrap()).unwrap();
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -3,6 +3,9 @@ name = "fos-sim"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/sim/src/lib.rs"
+
 [dependencies]
 fos-link.workspace = true
 fos-log.workspace = true
@@ -12,10 +15,7 @@ fos-ui.workspace = true
 fos-app.workspace = true
 fos-shell.workspace = true
 fos-json.workspace = true
-# The other end of the simulated network.
-smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "aws_lc_rs"] }
-rcgen = "0.14"
+fos-far.workspace = true
 
 [dev-dependencies]
 fos-effects.workspace = true

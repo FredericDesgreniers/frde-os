@@ -61,7 +61,7 @@ impl Passed {
     /// For all checkouts on this computer whose checks are exactly the same. A branch that
     /// changes how things are checked can't say for the others that something passed.
     pub fn shared() -> Passed {
-        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
+        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
         let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
         Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }

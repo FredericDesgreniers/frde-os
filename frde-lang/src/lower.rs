@@ -1,0 +1,1897 @@
+//! Turns the steps of a body into values, for one set of types. From here on nothing knows
+//! about types any more: only about registers, addresses and sizes.
+use crate::{whose::Does, 
+    ast::{self, BinOp},
+    defs::*,
+    globals::*,
+    infer::{Fns, CLOSURES},
+    ir::{self, *},
+    layout::*,
+    mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
+    mono::*,
+    ty::*,
+    util::*,
+};
+
+/// A value in at most two registers, or where it is.
+#[derive(Clone, Copy, Debug)]
+pub enum Vl {
+    No,
+    One(V),
+    Two(V, V),
+    Mem(V, i32, La),
+}
+/// Something in memory. What comes along with a pointer to it says how large it is.
+#[derive(Clone, Copy)]
+struct Pl {
+    at: V,
+    off: i32,
+    meta: V,
+    ty: Ty,
+}
+pub struct Build {
+    pub f: Func,
+    pub cur: B,
+    args: Tys,
+    pub at: Span,
+}
+impl Build {
+    fn new(args: Tys, at: Span) -> Build {
+        let mut b = Build { f: Func::new(), cur: 0, args, at };
+        b.block();
+        b
+    }
+
+    // ---- Small steps ----
+
+    pub fn block(&mut self) -> B {
+        self.f.blocks.push(ir::Block { params: vec![], all: vec![], end: ir::End::Never, cold: false });
+        self.f.blocks.len() as B - 1
+    }
+    fn param(&mut self, b: B, t: T) -> V {
+        let n = self.f.blocks[b as usize].params.len() as u32;
+        let v = self.f.add(Op::Param(n), t);
+        self.f.blocks[b as usize].params.push(v);
+        v
+    }
+    pub fn put(&mut self, mut op: Op, t: T) -> V {
+        if let Some(v) = self.f.simple(&mut op, t) {
+            return v;
+        }
+        let v = self.f.add(op, t);
+        if !op.floats() && op != Op::Gone {
+            self.f.blocks[self.cur as usize].all.push(v);
+        }
+        v
+    }
+    fn end(&mut self, e: ir::End) {
+        self.f.blocks[self.cur as usize].end = e;
+    }
+    /// What comes next is never reached.
+    pub fn stop(&mut self) {
+        self.end(ir::End::Never);
+        self.cur = self.block();
+    }
+    fn goto(&mut self, b: B) {
+        self.end(ir::End::Goto(To::new(b)))
+    }
+    fn int(&mut self, t: T, n: i64) -> V {
+        self.f.int(t, n)
+    }
+    pub fn word(&mut self, n: u64) -> V {
+        self.f.int(T::I64, n as i64)
+    }
+    pub fn bin(&mut self, b: Bin, x: V, y: V) -> V {
+        let t = self.f.t(x);
+        self.put(Op::Bin(b, x, y), t)
+    }
+    pub fn cmp(&mut self, c: Cc, x: V, y: V) -> V {
+        self.put(Op::Cmp(c, x, y), T::I8)
+    }
+    fn conv(&mut self, c: Conv, x: V, t: T) -> V {
+        self.put(Op::Conv(c, x), t)
+    }
+    /// To another size, with a sign or not.
+    pub fn resize(&mut self, x: V, signed: bool, t: T) -> V {
+        let from = self.f.t(x);
+        match from.size().cmp(&t.size()) {
+            std::cmp::Ordering::Equal => x,
+            std::cmp::Ordering::Greater => self.conv(Conv::Cut, x, t),
+            _ => self.conv(if signed { Conv::Sign } else { Conv::Zero }, x, t),
+        }
+    }
+    fn not(&mut self, x: V) -> V {
+        let one = self.int(T::I8, 1);
+        self.bin(Bin::Xor, x, one)
+    }
+    fn and(&mut self, x: V, y: V) -> V {
+        self.bin(Bin::And, x, y)
+    }
+    pub fn select(&mut self, c: V, x: V, y: V) -> V {
+        let t = self.f.t(x);
+        self.put(Op::Select(c, x, y), t)
+    }
+    pub fn global(&mut self, g: Gid) -> V {
+        self.f.add(Op::Global(g, 0), T::I64)
+    }
+    pub fn addr(&mut self, at: V, off: i32) -> V {
+        if off == 0 {
+            return at;
+        }
+        let n = self.word(off as i64 as u64);
+        self.bin(Bin::Add, at, n)
+    }
+    fn load(&mut self, at: V, off: i32, t: T) -> V {
+        self.put(Op::Load(at, off), t)
+    }
+    fn store(&mut self, at: V, off: i32, v: V) {
+        self.put(Op::Store(at, off, v), T::No);
+    }
+    pub fn room(&mut self, l: La) -> V {
+        let s = self.f.slot(l.size, l.align);
+        self.f.slots[s as usize].used = l.used;
+        self.f.add(Op::Slot(s, 0), T::I64)
+    }
+    /// One part of a type that takes two, or the whole.
+    pub fn load_as(&mut self, at: V, off: i32, l: La) -> Vl {
+        match l.shape {
+            Shape_::Nothing => Vl::No,
+            Shape_::One(t) => Vl::One(self.load(at, off, t)),
+            Shape_::Two(t, u, o) => {
+                let x = self.load(at, off, t);
+                Vl::Two(x, self.load(at, off + o as i32, u))
+            }
+            Shape_::Memory => Vl::Mem(at, off, l),
+        }
+    }
+    pub fn store_as(&mut self, at: V, off: i32, l: La, v: Vl) {
+        match (v, l.shape) {
+            (Vl::No, _) => {}
+            (Vl::One(x), _) => self.store(at, off, x),
+            (Vl::Two(x, y), Shape_::Two(_, _, o)) => {
+                self.store(at, off, x);
+                self.store(at, off + o as i32, y);
+            }
+            (Vl::Two(..), _) => unreachable!(),
+            (Vl::Mem(from, o, _), _) => {
+                let to = self.addr(at, off);
+                let from = self.addr(from, o);
+                self.put(Op::Copy(to, from, l.size as u32), T::No);
+            }
+        }
+    }
+    fn ty(&self, t: Ty) -> Ty {
+        put(t, self.args)
+    }
+    fn check(&mut self, bad: V, what: u8) {
+        self.put(Op::Check(bad, what, self.at), T::No);
+    }
+    /// A loop over so many, with what to do for each.
+    pub fn count(&mut self, n: V, f: impl FnOnce(&mut Build, V)) {
+        let (head, inner, out) = (self.block(), self.block(), self.block());
+        let zero = self.word(0);
+        self.end(ir::End::Goto(To { b: head, args: vec![zero] }));
+        let i = self.param(head, T::I64);
+        self.cur = head;
+        let more = self.cmp(Cc::LtU, i, n);
+        self.end(ir::End::If(more, To::new(inner), To::new(out)));
+        self.cur = inner;
+        f(self, i);
+        let one = self.word(1);
+        let next = self.bin(Bin::Add, i, one);
+        self.end(ir::End::Goto(To { b: head, args: vec![next] }));
+        self.cur = out;
+    }
+
+    // ---- Calls ----
+
+    /// The registers that a value takes when it's given to a function.
+    fn flat(&mut self, v: Vl, abi: Abi, to: &mut Vec<V>) {
+        match v {
+            Vl::No => {}
+            Vl::One(x) => to.push(x),
+            Vl::Two(x, y) => to.extend([x, y]),
+            Vl::Mem(at, off, l) if abi == Abi::Own && !l.few.is_empty() => {
+                for (o, t) in &l.few {
+                    let v = self.load(at, off + *o as i32, *t);
+                    to.push(v);
+                }
+            }
+            Vl::Mem(at, off, _) => {
+                let v = self.addr(at, off);
+                to.push(v)
+            }
+        }
+    }
+    /// Calls something, and leaves what it returns at `dest`, or gives it back if that isn't there.
+    fn call(&mut self, to: Callee, vals: &[Vl], ret: Ty, dest: Option<(V, i32)>, abi: Abi, never: bool) -> Vl {
+        let mut args = vec![];
+        let l = layout(ret);
+        let mut place = None;
+        if l.shape == Shape_::Memory && !never {
+            let (at, off) = dest.unwrap_or_else(|| (self.room(l), 0));
+            let p = self.addr(at, off);
+            args.push(p);
+            place = Some((at, off));
+        }
+        for v in vals {
+            self.flat(*v, abi, &mut args);
+        }
+        let rets = match l.shape {
+            Shape_::One(t) if !never => (t, T::No),
+            Shape_::Two(t, u, _) if !never => (t, u),
+            _ => (T::No, T::No),
+        };
+        self.f.calls.push(Call { to, args, rets, abi, never, does: Does::ALL, at: self.at });
+        let c = self.put(Op::Call(self.f.calls.len() as u32 - 1), rets.0);
+        if never {
+            self.end(ir::End::Never);
+            self.cur = self.block();
+            return Vl::No;
+        }
+        let v = match l.shape {
+            Shape_::Nothing => Vl::No,
+            Shape_::One(_) => Vl::One(c),
+            Shape_::Two(_, u, _) => Vl::Two(c, self.put(Op::Second(c), u)),
+            Shape_::Memory => {
+                let (at, off) = place.unwrap();
+                return Vl::Mem(at, off, l);
+            }
+        };
+        if let Some((at, off)) = dest {
+            self.store_as(at, off, l, v);
+        }
+        v
+    }
+    pub fn call_inst(&mut self, i: Inst, vals: &[Vl], ret: Ty, dest: Option<(V, i32)>) -> Vl {
+        let (abi, never) = match i {
+            Inst::Fn(f, _) => (func(f).abi, ret.is_never()),
+            _ => (Abi::Own, ret.is_never()),
+        };
+        self.call(Callee::Global(code(i)), vals, ret, dest, abi, never)
+    }
+    /// A copy that whoever gets it may change.
+    fn own_copy(&mut self, v: Vl, l: La) -> Vl {
+        if let Vl::Mem(..) = v {
+            let r = self.room(l);
+            self.store_as(r, 0, l, v);
+            return Vl::Mem(r, 0, l);
+        }
+        v
+    }
+    /// Calls something that has one of the `Fn` traits, with its arguments one by one.
+    fn call_by(&mut self, k: Fns, t: Ty, me: Vl, args: &[(Ty, Vl)], ret: Ty, dest: Option<(V, i32)>) -> Vl {
+        let vals = |first: Option<Vl>| first.into_iter().chain(args.iter().map(|a| a.1)).collect::<Vec<_>>();
+        match *t {
+            Kind::FnDef(f, a) => {
+                let never = ret.is_never();
+                self.call_fn(f, a, &vals(None), args.iter().map(|a| a.0).collect(), ret, dest, never)
+            }
+            Kind::Fn(abi, ..) => {
+                let p = match (k, me) {
+                    (Fns::Once, Vl::One(p)) => p,
+                    (_, Vl::One(at)) => self.load(at, 0, T::I64),
+                    _ => unreachable!(),
+                };
+                self.call(Callee::Ptr(p), &vals(None), ret, dest, abi.abi, ret.is_never())
+            }
+            Kind::Ref(_, u) => {
+                let l = layout(t);
+                let inner = match (k, me) {
+                    (Fns::Once, v) => v,
+                    (_, Vl::One(at)) => self.load_as(at, 0, l),
+                    _ => unreachable!(),
+                };
+                // The reference can be given to whatever asks for one.
+                let how = if let Kind::Ref(true, _) = *t { Fns::Mut } else { Fns::Ref };
+                self.call_by(how, u, inner, args, ret, dest)
+            }
+            Kind::Closure(c, a) => {
+                let own = *CLOSURES.get(c).kind.get().unwrap();
+                let l = layout(t);
+                let i = Inst::Closure(c, a);
+                match (k, own) {
+                    (Fns::Once, Fns::Once) => self.call_inst(i, &vals(Some(me)), ret, dest),
+                    (Fns::Once, _) => {
+                        let at = match me {
+                            Vl::Mem(at, off, _) => self.addr(at, off),
+                            v => {
+                                let r = self.room(l);
+                                self.store_as(r, 0, l, v);
+                                r
+                            }
+                        };
+                        let v = self.call_inst(i, &vals(Some(Vl::One(at))), ret, dest);
+                        self.drop_at(at, NONE, t);
+                        v
+                    }
+                    (_, Fns::Once) => unreachable!("{t} can only be called once"),
+                    _ => self.call_inst(i, &vals(Some(me)), ret, dest),
+                }
+            }
+            Kind::Dyn(_) => {
+                let (at, table) = match me {
+                    Vl::Two(a, b) => (a, b),
+                    _ => unreachable!(),
+                };
+                let tr = match k {
+                    Fns::Ref => t_fn(),
+                    Fns::Mut => t_fn_mut(),
+                    Fns::Once => t_fn_once(),
+                };
+                let n = methods(t).iter().position(|m| m.0 == trait_(tr).fns[0].1).unwrap();
+                let p = self.load(table, 24 + n as i32 * 8, T::I64);
+                self.call(Callee::Ptr(p), &vals(Some(Vl::One(at))), ret, dest, Abi::Own, ret.is_never())
+            }
+            // Something that says itself what it does when it's called. It gets all arguments in one.
+            _ => {
+                let all = Ty::tuple(&args.iter().map(|a| a.0).collect::<Vec<_>>());
+                let l = layout(all);
+                let r = self.room(l);
+                for (i, (t, v)) in args.iter().enumerate() {
+                    self.store_as(r, l.at[0][i] as i32, layout(*t), *v);
+                }
+                let v = self.load_as(r, 0, l);
+                let tr = match k {
+                    Fns::Ref => t_fn(),
+                    Fns::Mut => t_fn_mut(),
+                    Fns::Once => t_fn_once(),
+                };
+                match reach(trait_(tr).fns[0].1, list(&[t, all])) {
+                    Reach::Inst(i) => self.call_inst(i, &[me, v], ret, dest),
+                    r => unreachable!("{r:?}"),
+                }
+            }
+        }
+    }
+    /// Calls a function by its name.
+    fn call_fn(&mut self, f: u32, args: Tys, vals: &[Vl], tys: Vec<Ty>, ret: Ty, dest: Option<(V, i32)>, never: bool) -> Vl {
+        match reach(f, args) {
+            Reach::Inst(Inst::Make(a, v, args)) => {
+                let t = mk(Kind::Adt(a, args));
+                let l = layout(t);
+                let (at, off) = dest.unwrap_or_else(|| (self.room(l), 0));
+                let fields: Vec<(u32, La, Vl)> = vals.iter().enumerate().map(|(i, v)| (i as u32, layout(tys[i]), *v)).collect();
+                self.make(at, off, t, v, &fields);
+                self.load_as(at, off, l)
+            }
+            Reach::Inst(i) => self.call_inst(i, vals, ret, dest),
+            Reach::Foreign(f) => {
+                let it = func(f);
+                let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
+                self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
+            }
+            Reach::Table(n) => {
+                let Vl::Two(at, table) = vals[0] else { unreachable!() };
+                let p = self.load(table, 24 + n as i32 * 8, T::I64);
+                let mut all = vec![Vl::One(at)];
+                all.extend_from_slice(&vals[1..]);
+                // Arguments that come in one are given one by one to what is behind the table.
+                if let Kind::Dyn(_) = *args[0] {
+                    if let Owner::Trait(t) = func(f).owner {
+                        if [t_fn(), t_fn_mut(), t_fn_once()].contains(&t) {
+                            let spread = self.spread(tys[1], vals[1]);
+                            all.truncate(1);
+                            all.extend(spread.iter().map(|a| a.1));
+                        }
+                    }
+                }
+                self.call(Callee::Ptr(p), &all, ret, dest, Abi::Own, never)
+            }
+            Reach::Call(k, t) => {
+                let spread = self.spread(tys[1], vals[1]);
+                self.call_by(k, t, vals[0], &spread, ret, dest)
+            }
+            Reach::Own(f, args) => {
+                let v = crate::own_fns::call(self, func(f).name.sym.str(), args, vals, &tys, ret);
+                if let Some((at, off)) = dest {
+                    self.store_as(at, off, layout(ret), v);
+                }
+                v
+            }
+        }
+    }
+    /// What is in a tuple.
+    fn spread(&mut self, t: Ty, v: Vl) -> Vec<(Ty, Vl)> {
+        let Kind::Tuple(tys) = *t else { unreachable!("{t}") };
+        let l = layout(t);
+        let at = match v {
+            Vl::Mem(at, off, _) => self.addr(at, off),
+            v => {
+                let r = self.room(l);
+                self.store_as(r, 0, l, v);
+                r
+            }
+        };
+        tys.iter().enumerate().map(|(i, t)| (*t, self.load_as(at, l.at[0][i] as i32, layout(*t)))).collect()
+    }
+    fn drop_at(&mut self, at: V, meta: V, t: Ty) {
+        if !drops(t) {
+            return;
+        }
+        let v = if meta == NONE { Vl::One(at) } else { Vl::Two(at, meta) };
+        self.call_inst(Inst::Drop(t), &[v], Ty::unit(), None);
+    }
+
+    // ---- Values of types ----
+
+    /// Puts a struct or a variant together from its fields.
+    fn make(&mut self, at: V, off: i32, t: Ty, v: u32, fields: &[(u32, La, Vl)]) {
+        let l = layout(t);
+        if l.at.is_empty() {
+            return;
+        }
+        for (i, fl, x) in fields {
+            self.store_as(at, off + l.at[v as usize][*i as usize] as i32, fl, *x);
+        }
+        match l.tag {
+            Tag::Only(_) => {}
+            Tag::Number { at: o, t: tt } => {
+                let Kind::Adt(a, _) = *t else { unreachable!() };
+                let n = self.int(tt, numbers(a)[v as usize] as i64);
+                self.store(at, off + o as i32, n);
+            }
+            Tag::Gap { at: o, t: tt, main, from, to, first } => {
+                if v == main && from == to {
+                    // What is told by this value is something else, so it's not this value: a reference is never zero.
+                    for (i, fl, x) in fields {
+                        let there = l.at[v as usize][*i as usize];
+                        let x = match (*x, fl.shape) {
+                            (Vl::One(x), _) if there == o => x,
+                            (Vl::Two(x, _), _) if there == o => x,
+                            (Vl::Two(_, y), Shape_::Two(_, _, second)) if there + second == o => y,
+                            _ => continue,
+                        };
+                        if self.f.t(x) == tt && !tt.is_float() && !self.f.op(x).floats() {
+                            let n = self.int(tt, first as i64);
+                            let c = self.cmp(Cc::Eq, x, n);
+                            self.put(Op::Check(c, SURE, self.at), T::No);
+                        }
+                    }
+                }
+                if v != main {
+                    let n = self.int(if tt.is_float() { T::int(tt.size()) } else { tt }, first.wrapping_add((v.wrapping_sub(from)) as u64) as i64);
+                    self.store(at, off + o as i32, n);
+                }
+            }
+        }
+    }
+    /// Which variant it is, by its place in the list.
+    fn variant(&mut self, t: Ty, l: La, mut read: impl FnMut(&mut Build, u64, T) -> V) -> V {
+        match l.tag {
+            Tag::Only(v) => self.word(v as u64),
+            Tag::Number { at, t: tt } => {
+                let Kind::Adt(a, _) = *t else { unreachable!() };
+                let nums = numbers(a);
+                let v = read(self, at, tt);
+                let first = nums[0];
+                if nums.iter().enumerate().all(|(i, n)| *n == first + i as i128) {
+                    let wide = self.resize(v, first < 0, T::I64);
+                    let n = self.word(first as u64);
+                    return self.bin(Bin::Sub, wide, n);
+                }
+                let mut out = self.word(nums.len() as u64 - 1);
+                for (i, n) in nums.iter().enumerate().rev().skip(1) {
+                    let n = self.int(tt, *n as i64);
+                    let same = self.cmp(Cc::Eq, v, n);
+                    let i = self.word(i as u64);
+                    out = self.select(same, i, out);
+                }
+                out
+            }
+            Tag::Gap { at, t: tt, main, from, to, first } => {
+                let v = read(self, at, tt);
+                let main = self.word(main as u64);
+                let first = self.int(tt, first as i64);
+                if from == to {
+                    let same = self.cmp(Cc::Eq, v, first);
+                    let from = self.word(from as u64);
+                    return self.select(same, from, main);
+                }
+                let rel = self.bin(Bin::Sub, v, first);
+                let most = self.int(tt, (to - from) as i64);
+                let inside = self.cmp(Cc::LeU, rel, most);
+                let wide = self.resize(rel, false, T::I64);
+                let from = self.word(from as u64);
+                let n = self.bin(Bin::Add, wide, from);
+                self.select(inside, n, main)
+            }
+        }
+    }
+    /// The number that a variant was declared with.
+    pub fn number_of(&mut self, t: Ty, v: Vl) -> V {
+        let Kind::Adt(a, _) = *t else { return self.word(0) };
+        let l = layout(t);
+        let nums = numbers(a);
+        if nums.is_empty() {
+            return self.word(0);
+        }
+        if let (Tag::Number { at, t: tt }, true) = (l.tag, nums.len() > 1) {
+            let v = self.part(v, at, tt, l);
+            let signed = adt(a).repr.int.map_or(nums.iter().any(|n| *n < 0) || adt(a).repr.c, |i| i.signed());
+            return self.resize(v, signed, T::I64);
+        }
+        let n = self.variant(t, l, |b, at, t| b.part(v, at, t, l));
+        if nums.iter().enumerate().all(|(i, n)| *n == i as i128) {
+            return n;
+        }
+        let mut out = self.word(nums[nums.len() - 1] as u64);
+        for (i, x) in nums.iter().enumerate().rev().skip(1) {
+            let i = self.word(i as u64);
+            let same = self.cmp(Cc::Eq, n, i);
+            let x = self.word(*x as u64);
+            out = self.select(same, x, out);
+        }
+        out
+    }
+    fn part(&mut self, v: Vl, at: u64, t: T, l: La) -> V {
+        let x = match v {
+            Vl::One(x) => x,
+            Vl::Two(x, _) if at == 0 => x,
+            Vl::Two(_, y) => y,
+            Vl::Mem(m, off, _) => return self.load(m, off + at as i32, t),
+            Vl::No => unreachable!("{l:?}"),
+        };
+        if self.f.t(x) != t { self.conv(Conv::Bits, x, t) } else { x }
+    }
+    pub fn from_blob(&mut self, b: &'static Blob, l: La) -> Vl {
+        let mut read = |t: T, at: u64| {
+            if let Some(k) = b.links.iter().find(|k| k.0 as u64 == at) {
+                return self.f.add(Op::Global(k.1, k.2 as i32), T::I64);
+            }
+            let mut n = [0; 8];
+            n[..t.size() as usize].copy_from_slice(&b.bytes[at as usize..(at + t.size()) as usize]);
+            self.f.int(t, i64::from_le_bytes(n))
+        };
+        match l.shape {
+            Shape_::Nothing => Vl::No,
+            Shape_::One(t) => Vl::One(read(t, 0)),
+            Shape_::Two(t, u, o) => {
+                let x = read(t, 0);
+                Vl::Two(x, read(u, o))
+            }
+            Shape_::Memory => Vl::Mem(self.global(data(b.clone())), 0, l),
+        }
+    }
+    /// How many bytes something takes, and to what multiple it is placed.
+    pub fn size_align(&mut self, t: Ty, meta: V) -> (V, V) {
+        match tail(t) {
+            Tail::None => {
+                let l = layout(t);
+                (self.word(l.size), self.word(l.align))
+            }
+            how => {
+                match *t {
+                    Kind::Str => return (meta, self.word(1)),
+                    Kind::Slice(e) => {
+                        let l = layout(e);
+                        let n = self.word(l.size);
+                        return (self.bin(Bin::Mul, meta, n), self.word(l.align));
+                    }
+                    Kind::Dyn(_) => return (self.load(meta, 8, T::I64), self.load(meta, 16, T::I64)),
+                    _ => {}
+                }
+                let l = layout(t);
+                let fields = fields_of(t, 0);
+                let last = *fields.last().unwrap();
+                let (s, a) = self.size_align(last, meta);
+                let own = self.word(l.align);
+                let align = if how == Tail::Table {
+                    let less = self.cmp(Cc::LtU, a, own);
+                    self.select(less, own, a)
+                } else {
+                    own
+                };
+                let start = self.tail_at(l.at[0][fields.len() - 1], how, meta);
+                let end = self.bin(Bin::Add, start, s);
+                (self.up(end, align), align)
+            }
+        }
+    }
+    fn up(&mut self, n: V, align: V) -> V {
+        let one = self.word(1);
+        let mask = self.bin(Bin::Sub, align, one);
+        let sum = self.bin(Bin::Add, n, mask);
+        let mask = self.put(Op::Un(Un::Not, mask), T::I64);
+        self.bin(Bin::And, sum, mask)
+    }
+    /// Where a last field starts of which the type isn't known.
+    fn tail_at(&mut self, at: u64, how: Tail, meta: V) -> V {
+        let n = self.word(at);
+        if how == Tail::Table && at > 0 {
+            let a = self.load(meta, 16, T::I64);
+            return self.up(n, a);
+        }
+        n
+    }
+
+    // ---- Arithmetic ----
+
+    fn arith(&mut self, op: BinOp, x: Vl, y: Vl, a: Ty, b: Ty) -> Vl {
+        if let (Vl::Two(x, xh), Vl::Two(y, yh)) = (x, y) {
+            return self.wide(op, (x, xh), (y, yh), a);
+        }
+        if let (Vl::Two(x, xh), Vl::One(n)) = (x, y) {
+            // Shifts of the widest numbers.
+            let n = self.resize(n, false, T::I64);
+            let most = self.word(128);
+            let bad = self.cmp(Cc::GeU, n, most);
+            self.check(bad, 7);
+            let Kind::Int(i) = *a else { unreachable!() };
+            return self.wide_shift(op == BinOp::Shl, i.signed(), (x, xh), n);
+        }
+        let (x, y) = match (x, y) {
+            (Vl::One(x), Vl::One(y)) => (x, y),
+            (Vl::One(x), Vl::Two(y, _)) => (x, y),
+            // Nothing is the same as nothing.
+            _ => {
+                let same = matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge);
+                return Vl::One(self.int(T::I8, same as i64));
+            }
+        };
+        let t = self.f.t(x);
+        let signed = match *a {
+            Kind::Int(i) => i.signed(),
+            Kind::Float(_) => true,
+            _ => false,
+        };
+        if let Some(c) = compares(op, signed) {
+            return Vl::One(self.cmp(c, x, y));
+        }
+        if t.is_float() {
+            let b = match op {
+                BinOp::Add => Bin::Add,
+                BinOp::Sub => Bin::Sub,
+                BinOp::Mul => Bin::Mul,
+                BinOp::Div => Bin::DivS,
+                _ => {
+                    let f = lang_fn(if t == T::F64 { "fmod64" } else { "fmod32" });
+                    return self.call_inst(Inst::Fn(f, &[]), &[Vl::One(x), Vl::One(y)], a, None);
+                }
+            };
+            return Vl::One(self.bin(b, x, y));
+        }
+        let at = self.at;
+        let v = match op {
+            BinOp::And => self.bin(Bin::And, x, y),
+            BinOp::Or => self.bin(Bin::Or, x, y),
+            BinOp::Xor => self.bin(Bin::Xor, x, y),
+            BinOp::Add => self.put(Op::Over(Bin::Add, signed, x, y, at), t),
+            BinOp::Sub => self.put(Op::Over(Bin::Sub, signed, x, y, at), t),
+            BinOp::Mul => self.put(Op::Over(Bin::Mul, signed, x, y, at), t),
+            BinOp::Div | BinOp::Rem => {
+                let div = op == BinOp::Div;
+                let zero = self.int(t, 0);
+                let bad = self.cmp(Cc::Eq, y, zero);
+                self.check(bad, if div { 4 } else { 5 });
+                if signed {
+                    let (least, minus) = (self.int(t, i64::MIN >> (64 - t.size() * 8)), self.int(t, -1));
+                    let p = self.cmp(Cc::Eq, y, minus);
+                    let q = self.cmp(Cc::Eq, x, least);
+                    let bad = self.and(p, q);
+                    self.check(bad, 6);
+                }
+                self.bin(match (div, signed) { (true, true) => Bin::DivS, (true, _) => Bin::DivU, (_, true) => Bin::RemS, _ => Bin::RemU }, x, y)
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let yt = self.f.t(y);
+                let most = self.int(yt, t.size() as i64 * 8);
+                let _ = b;
+                let bad = self.cmp(Cc::GeU, y, most);
+                self.check(bad, 7);
+                let y = self.resize(y, false, t);
+                self.bin(match (op, signed) { (BinOp::Shl, _) => Bin::Shl, (_, true) => Bin::ShrS, _ => Bin::ShrU }, x, y)
+            }
+            _ => unreachable!(),
+        };
+        Vl::One(v)
+    }
+    pub fn add_wide(&mut self, x: (V, V), y: (V, V)) -> (V, V) {
+        let lo = self.bin(Bin::Add, x.0, y.0);
+        let c = self.cmp(Cc::LtU, lo, x.0);
+        let c = self.resize(c, false, T::I64);
+        let hi = self.bin(Bin::Add, x.1, y.1);
+        (lo, self.bin(Bin::Add, hi, c))
+    }
+    pub fn sub_wide(&mut self, x: (V, V), y: (V, V)) -> (V, V) {
+        let lo = self.bin(Bin::Sub, x.0, y.0);
+        let c = self.cmp(Cc::LtU, x.0, y.0);
+        let c = self.resize(c, false, T::I64);
+        let hi = self.bin(Bin::Sub, x.1, y.1);
+        (lo, self.bin(Bin::Sub, hi, c))
+    }
+    pub fn mul_wide(&mut self, x: (V, V), y: (V, V)) -> (V, V) {
+        let lo = self.bin(Bin::Mul, x.0, y.0);
+        let hi = self.bin(Bin::HighU, x.0, y.0);
+        let p = self.bin(Bin::Mul, x.0, y.1);
+        let q = self.bin(Bin::Mul, x.1, y.0);
+        let hi = self.bin(Bin::Add, hi, p);
+        (lo, self.bin(Bin::Add, hi, q))
+    }
+    /// Whether this would not fit in 128 bits.
+    pub fn wide_spills(&mut self, op: BinOp, signed: bool, x: (V, V), y: (V, V), r: (V, V)) -> V {
+        let zero = self.word(0);
+        match (op, signed) {
+            (BinOp::Add, false) => self.wide_cmp(Cc::LtU, r, x),
+            (BinOp::Sub, false) => self.wide_cmp(Cc::LtU, x, y),
+            (BinOp::Add | BinOp::Sub, true) => {
+                // The sign is wrong, compared to both of what went in.
+                let a = self.bin(Bin::Xor, x.1, r.1);
+                let b = if op == BinOp::Add { self.bin(Bin::Xor, y.1, r.1) } else { self.bin(Bin::Xor, x.1, y.1) };
+                let c = self.bin(Bin::And, a, b);
+                self.cmp(Cc::LtS, c, zero)
+            }
+            _ => {
+                let f = lang_fn(if signed { "mul_spills_i128" } else { "mul_spills_u128" });
+                match self.call_inst(Inst::Fn(f, &[]), &[Vl::Two(x.0, x.1), Vl::Two(y.0, y.1)], Ty::bool(), None) {
+                    Vl::One(v) => v,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+    fn wide_cmp(&mut self, c: Cc, x: (V, V), y: (V, V)) -> V {
+        let lo = self.cmp(match c { Cc::LtS => Cc::LtU, Cc::LeS => Cc::LeU, Cc::GtS => Cc::GtU, Cc::GeS => Cc::GeU, c => c }, x.0, y.0);
+        let same = self.cmp(Cc::Eq, x.1, y.1);
+        match c {
+            Cc::Eq => self.and(lo, same),
+            Cc::Ne => {
+                let hi = self.cmp(Cc::Ne, x.1, y.1);
+                self.bin(Bin::Or, lo, hi)
+            }
+            _ => {
+                let strict = match c { Cc::LeS => Cc::LtS, Cc::GeS => Cc::GtS, Cc::LeU => Cc::LtU, Cc::GeU => Cc::GtU, c => c };
+                let hi = self.cmp(strict, x.1, y.1);
+                self.select(same, lo, hi)
+            }
+        }
+    }
+    pub fn wide_shift(&mut self, left: bool, signed: bool, x: (V, V), n: V) -> Vl {
+        // By 64 or more, one half moves into the other. The processor only looks at the lowest six bits.
+        let (sixty, one, zero) = (self.word(63), self.word(1), self.word(0));
+        let (big, small) = (self.word(64), self.bin(Bin::Sub, sixty, n));
+        let far = self.cmp(Cc::GeU, n, big);
+        if left {
+            let lo = self.bin(Bin::Shl, x.0, n);
+            let over = self.bin(Bin::ShrU, x.0, one);
+            let over = self.bin(Bin::ShrU, over, small);
+            let hi = self.bin(Bin::Shl, x.1, n);
+            let hi = self.bin(Bin::Or, hi, over);
+            let hi = self.select(far, lo, hi);
+            Vl::Two(self.select(far, zero, lo), hi)
+        } else {
+            let how = if signed { Bin::ShrS } else { Bin::ShrU };
+            let hi = self.bin(how, x.1, n);
+            let over = self.bin(Bin::Shl, x.1, one);
+            let over = self.bin(Bin::Shl, over, small);
+            let lo = self.bin(Bin::ShrU, x.0, n);
+            let lo = self.bin(Bin::Or, lo, over);
+            let lo = self.select(far, hi, lo);
+            let end = if signed { self.bin(Bin::ShrS, x.1, sixty) } else { zero };
+            Vl::Two(lo, self.select(far, end, hi))
+        }
+    }
+    fn wide(&mut self, op: BinOp, x: (V, V), y: (V, V), a: Ty) -> Vl {
+        let signed = matches!(*a, Kind::Int(i) if i.signed());
+        if let Some(c) = compares(op, signed) {
+            return Vl::One(self.wide_cmp(c, x, y));
+        }
+        let two = |(a, b)| Vl::Two(a, b);
+        match op {
+            BinOp::And | BinOp::Or | BinOp::Xor => {
+                let b = match op { BinOp::And => Bin::And, BinOp::Or => Bin::Or, _ => Bin::Xor };
+                let lo = self.bin(b, x.0, y.0);
+                Vl::Two(lo, self.bin(b, x.1, y.1))
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let r = match op { BinOp::Add => self.add_wide(x, y), BinOp::Sub => self.sub_wide(x, y), _ => self.mul_wide(x, y) };
+                let bad = self.wide_spills(op, signed, x, y, r);
+                self.check(bad, match op { BinOp::Add => 1, BinOp::Sub => 2, _ => 3 });
+                two(r)
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let (zero, most) = (self.word(0), self.word(128));
+                let p = self.cmp(Cc::GeU, y.0, most);
+                let q = self.cmp(Cc::Ne, y.1, zero);
+                let bad = self.bin(Bin::Or, p, q);
+                self.check(bad, 7);
+                self.wide_shift(op == BinOp::Shl, signed, x, y.0)
+            }
+            _ => {
+                let div = op == BinOp::Div;
+                let (zero, minus, least) = (self.word(0), self.word(!0), self.word(1 << 63));
+                let bad = self.wide_cmp(Cc::Eq, y, (zero, zero));
+                self.check(bad, if div { 4 } else { 5 });
+                if signed {
+                    let p = self.wide_cmp(Cc::Eq, y, (minus, minus));
+                    let q = self.wide_cmp(Cc::Eq, x, (zero, least));
+                    let bad = self.and(p, q);
+                    self.check(bad, 6);
+                }
+                let f = lang_fn(match (div, signed) { (true, false) => "div_u128", (true, true) => "div_i128", (_, false) => "rem_u128", _ => "rem_i128" });
+                self.call_inst(Inst::Fn(f, &[]), &[two(x), two(y)], a, None)
+            }
+        }
+    }
+    fn cast(&mut self, v: Vl, from: Ty, to: Ty) -> Vl {
+        let lf = layout(from);
+        let signed = match *from {
+            Kind::Int(i) => i.signed(),
+            Kind::Adt(..) => {
+                let n = self.number_of(from, v);
+                return self.cast(Vl::One(n), Ty::int(Int::I64), to);
+            }
+            _ => false,
+        };
+        match (*to, lf.shape) {
+            (Kind::Float(_), Shape_::Two(..)) => {
+                let Vl::Two(lo, hi) = v else { unreachable!() };
+                let f = lang_fn(if signed { "i128_to_f64" } else { "u128_to_f64" });
+                let r = self.call_inst(Inst::Fn(f, &[]), &[Vl::Two(lo, hi)], mk(Kind::Float(64)), None);
+                self.cast(r, mk(Kind::Float(64)), to)
+            }
+            (Kind::Int(i), Shape_::One(t)) if i.size() == 16 && t.is_float() => {
+                let v = self.cast(v, from, mk(Kind::Float(64)));
+                let f = lang_fn(if i.signed() { "f64_to_i128" } else { "f64_to_u128" });
+                self.call_inst(Inst::Fn(f, &[]), &[v], to, None)
+            }
+            (Kind::Int(i), Shape_::One(_)) if i.size() == 16 => {
+                let Vl::One(x) = v else { unreachable!() };
+                let lo = self.resize(x, signed, T::I64);
+                let hi = if signed {
+                    let n = self.word(63);
+                    self.bin(Bin::ShrS, lo, n)
+                } else {
+                    self.word(0)
+                };
+                Vl::Two(lo, hi)
+            }
+            (_, Shape_::Two(..)) => {
+                let Vl::Two(lo, hi) = v else { unreachable!() };
+                match layout(to).shape {
+                    Shape_::Two(..) => Vl::Two(lo, hi),
+                    Shape_::One(t) => Vl::One(self.resize(lo, false, t)),
+                    _ => unreachable!(),
+                }
+            }
+            (Kind::Float(_), Shape_::One(t)) => {
+                let Vl::One(x) = v else { unreachable!() };
+                let Shape_::One(u) = layout(to).shape else { unreachable!() };
+                if t.is_float() {
+                    return Vl::One(self.conv(Conv::FtoF, x, u));
+                }
+                if !signed && t == T::I64 {
+                    // The processor thinks that large ones are negative. Halve them, but let the last bit count.
+                    let (one, zero) = (self.word(1), self.word(0));
+                    let half = self.bin(Bin::ShrU, x, one);
+                    let last = self.bin(Bin::And, x, one);
+                    let half = self.bin(Bin::Or, half, last);
+                    let big = self.cmp(Cc::LtS, x, zero);
+                    let y = self.select(big, half, x);
+                    let f = self.conv(Conv::ToF, y, u);
+                    let twice = self.bin(Bin::Add, f, f);
+                    return Vl::One(self.select(big, twice, f));
+                }
+                let wide = self.resize(x, signed, T::I64);
+                Vl::One(self.conv(Conv::ToF, wide, u))
+            }
+            (Kind::Int(i), Shape_::One(t)) if t.is_float() => {
+                let Vl::One(x) = v else { unreachable!() };
+                Vl::One(self.float_to_int(x, i))
+            }
+            (_, Shape_::One(_)) => {
+                let Vl::One(x) = v else { unreachable!() };
+                match layout(to).shape {
+                    Shape_::One(t) => Vl::One(self.resize(x, signed, t)),
+                    s => unreachable!("{from} as {to}: {s:?}"),
+                }
+            }
+            _ => {
+                // A function by its name, as an address.
+                if let Kind::FnDef(..) | Kind::Closure(..) = *from {
+                    let p = self.fn_ptr(from);
+                    return self.cast(Vl::One(p), Ty::usize(), to);
+                }
+                unreachable!("{from} as {to}")
+            }
+        }
+    }
+    /// What doesn't fit becomes the nearest that does, and what isn't a number becomes zero.
+    fn float_to_int(&mut self, was: V, i: Int) -> V {
+        let x = was;
+        let t = self.f.t(x);
+        let to = T::int(i.size() as u64);
+        let float = |b: &mut Build, v: f64| {
+            let n = if t == T::F64 { v.to_bits() as i64 } else { (v as f32).to_bits() as i32 as i64 };
+            b.int(t, n)
+        };
+        let bits = i.size() * 8;
+        let least = float(self, if i.signed() { -((1u64 << (bits - 1)) as f64) } else { 0.0 });
+        // Without a sign, what isn't a number becomes zero here too.
+        let x = if i.signed() && bits > 16 { x } else { self.put(Op::Bin(Bin::Max, x, least), t) };
+        let v = match bits {
+            8 | 16 => {
+                let most = float(self, ((1u64 << (bits - i.signed() as u32)) - 1) as f64);
+                let v = self.put(Op::Bin(Bin::Min, x, most), t);
+                self.conv(Conv::ToI, v, T::I32)
+            }
+            32 if !i.signed() => {
+                // Too large for 64 bits looks like 2^63.
+                let v = self.conv(Conv::ToI, x, T::I64);
+                let most = self.word(u32::MAX as u64);
+                let over = self.cmp(Cc::GtU, v, most);
+                self.select(over, most, v)
+            }
+            _ if !i.signed() => {
+                // Below 2^63 it's as with a sign. Above, less 2^63.
+                let half = float(self, 9223372036854775808.0);
+                let end = float(self, 18446744073709551616.0);
+                let low = self.conv(Conv::ToI, x, T::I64);
+                let less = self.bin(Bin::Sub, x, half);
+                let high = self.conv(Conv::ToI, less, T::I64);
+                let top = self.word(1 << 63);
+                let high = self.bin(Bin::Xor, high, top);
+                let small = self.cmp(Cc::LtS, x, half);
+                let v = self.select(small, low, high);
+                let all = self.word(!0);
+                let fits = self.cmp(Cc::GeS, x, end);
+                self.select(fits, all, v)
+            }
+            // What doesn't fit looks like the smallest number.
+            _ => {
+                let v = self.conv(Conv::ToI, x, to);
+                let end = float(self, (1u64 << (bits - 1)) as f64);
+                let over = self.cmp(Cc::GeS, x, end);
+                let most = self.f.int(to, i64::MAX >> (64 - bits));
+                self.select(over, most, v)
+            }
+        };
+        if !i.signed() {
+            return self.resize(v, false, to);
+        }
+        let real = self.cmp(Cc::Eq, was, was);
+        let zero = self.f.int(self.f.t(v), 0);
+        let v = self.select(real, v, zero);
+        self.resize(v, false, to)
+    }
+    /// The address of what a function or a closure without anything in it does.
+    fn fn_ptr(&mut self, t: Ty) -> V {
+        match *t {
+            Kind::FnDef(f, a) => match reach(f, a) {
+                Reach::Inst(i) => self.global(code(i)),
+                Reach::Foreign(f) => self.global(crate::whole::named(func(f).name.sym)),
+                r => {
+                    error(self.at, format!("this function has no address ({r:?})"));
+                    self.word(0)
+                }
+            },
+            Kind::Closure(c, a) => self.global(code(Inst::Plain(c, a))),
+            _ => unreachable!("{t}"),
+        }
+    }
+    /// What has to come along with a pointer when it's no longer known what it leads to.
+    fn meta(&mut self, from: Ty, to: Ty, old: Option<V>) -> V {
+        match (*from, *to) {
+            (Kind::Array(_, n), Kind::Slice(_)) => {
+                let Kind::Const(n) = *n else { unreachable!() };
+                self.word(n as u64)
+            }
+            (Kind::Dyn(_), Kind::Dyn(_)) => {
+                let (a, b) = (methods(from), methods(to));
+                // The table is the same if it starts with the same functions.
+                if b.iter().zip(a).any(|(x, y)| x.0 != y.0) || b.len() > a.len() {
+                    error(self.at, format!("a `{from}` can't become a `{to}` yet"));
+                }
+                old.unwrap()
+            }
+            (_, Kind::Dyn(_)) => {
+                let t = table(from, to);
+                self.global(t)
+            }
+            (Kind::Ref(_, a) | Kind::Ptr(_, a), Kind::Ref(_, b) | Kind::Ptr(_, b)) => self.meta(a, b, old),
+            (Kind::Adt(_, x), Kind::Adt(_, y)) => {
+                let n = (0..x.len()).rev().find(|i| x[*i] != y[*i]);
+                match n {
+                    Some(n) => self.meta(x[n], y[n], old),
+                    None => old.unwrap(),
+                }
+            }
+            (Kind::Slice(_), Kind::Slice(_)) | (Kind::Str, Kind::Str) => old.unwrap(),
+            _ => unreachable!("{from} to {to}"),
+        }
+    }
+}
+fn compares(op: BinOp, signed: bool) -> Option<Cc> {
+    Some(match (op, signed) {
+        (BinOp::Eq, _) => Cc::Eq,
+        (BinOp::Ne, _) => Cc::Ne,
+        (BinOp::Lt, true) => Cc::LtS,
+        (BinOp::Le, true) => Cc::LeS,
+        (BinOp::Gt, true) => Cc::GtS,
+        (BinOp::Ge, true) => Cc::GeS,
+        (BinOp::Lt, _) => Cc::LtU,
+        (BinOp::Le, _) => Cc::LeU,
+        (BinOp::Gt, _) => Cc::GtU,
+        (BinOp::Ge, _) => Cc::GeU,
+        _ => return None,
+    })
+}
+/// The functions of a type for a `dyn`, after how to drop it, its size and its alignment.
+pub fn table(t: Ty, d: Ty) -> Gid {
+    static ALL: Memo<(Ty, Ty), Gid> = Memo::new();
+    if let Some(g) = ALL.get(&(t, d)) {
+        return g;
+    }
+    let l = layout(t);
+    let mut b = Blob { bytes: vec![0; 8], links: vec![], align: 8 };
+    if drops(t) {
+        b.links.push((0, code(Inst::Drop(t)), 0));
+    }
+    b.bytes.extend(l.size.to_le_bytes());
+    b.bytes.extend(l.align.to_le_bytes());
+    for (f, args) in methods(d) {
+        let args = list(&[&[t], &args[1..]].concat());
+        let i = match reach(*f, args) {
+            Reach::Inst(i) => i,
+            Reach::Call(k, t) => {
+                let all = args[1];
+                match *t {
+                    // What's behind the pointer is just what the closure wants.
+                    Kind::Closure(c, a) if k != Fns::Once && *CLOSURES.get(c).kind.get().unwrap() != Fns::Once => Inst::Closure(c, a),
+                    _ => Inst::Call(k, t, all),
+                }
+            }
+            r => unreachable!("{r:?}"),
+        };
+        // An `FnOnce` gets a pointer here, and so does what gets its arguments in one.
+        let i = match (i, func(*f).owner) {
+            (Inst::Fn(..), Owner::Trait(tr)) if [t_fn(), t_fn_mut(), t_fn_once()].contains(&tr) => {
+                let k = if tr == t_fn() { Fns::Ref } else if tr == t_fn_mut() { Fns::Mut } else { Fns::Once };
+                Inst::Call(k, t, args[1])
+            }
+            _ => i,
+        };
+        b.links.push((b.bytes.len() as u32, code(i), 0));
+        b.bytes.extend([0; 8]);
+    }
+    ALL.put((t, d), data(b))
+}
+
+/// What goes in and comes out. The first of a closure is what it holds, or where that is.
+pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
+    match i {
+        Inst::Fn(f, args) => {
+            let s = sig(f);
+            (s.params.iter().map(|t| put(*t, args)).collect(), put(s.ret, args))
+        }
+        Inst::Closure(c, args) => {
+            let it = CLOSURES.get(c);
+            let me = mk(Kind::Closure(c, args));
+            let me = match it.kind.get().unwrap() {
+                Fns::Once => me,
+                k => me.refer(*k == Fns::Mut),
+            };
+            let (p, r) = it.sig.get().unwrap();
+            (std::iter::once(me).chain(p.iter().map(|t| put(*t, args))).collect(), put(*r, args))
+        }
+        Inst::Drop(t) => (vec![t.ptr(true)], Ty::unit()),
+        Inst::Call(_, t, args) => {
+            let ret = settled(mk(Kind::Proj(t_fn_once(), kw::Output, list(&[t, args]))));
+            let Kind::Tuple(l) = *args else { unreachable!() };
+            (std::iter::once(t.ptr(true)).chain(l.iter().copied()).collect(), ret)
+        }
+        Inst::Plain(c, args) => {
+            let (p, r) = CLOSURES.get(c).sig.get().unwrap();
+            (p.iter().map(|t| put(*t, args)).collect(), put(*r, args))
+        }
+        Inst::Make(a, v, args) => {
+            let t = mk(Kind::Adt(a, args));
+            (fields_of(t, v), t)
+        }
+        Inst::Clone(t) => (vec![t.refer(false)], t),
+        Inst::Const(c, args) => (vec![], put(const_ty(c), args)),
+        Inst::Kept(b, args) => (vec![], put(b.0.vars[0].ty, args)),
+    }
+}
+
+static LOWERED: Memo<Inst, &'static Func> = Memo::new();
+pub fn lowered(i: Inst) -> &'static Func {
+    LOWERED.get(&i).unwrap_or_else(|| {
+        let was = NOW.replace(Some(i));
+        let f = LOWERED.put(i, keep(lower(i)));
+        NOW.set(was);
+        f
+    })
+}
+fn lower(i: Inst) -> Func {
+    let (params, ret) = sig_of(i);
+    let args = match i {
+        Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::Plain(_, a) | Inst::Make(_, _, a) | Inst::Const(_, a) | Inst::Kept(_, a) => a,
+        _ => &[],
+    };
+    let mut b = Build::new(args, Span(0));
+    let l = layout(ret);
+    b.f.never = ret.is_never();
+    if let Inst::Fn(f, _) = i {
+        b.f.abi = func(f).abi;
+    }
+    b.f.rets = match l.shape {
+        _ if b.f.never => (T::No, T::No),
+        Shape_::One(t) => (t, T::No),
+        Shape_::Two(t, u, _) => (t, u),
+        _ => (T::No, T::No),
+    };
+    // Where the result goes if it's too large to be returned.
+    let to = if l.shape == Shape_::Memory && !b.f.never { Some(b.param(0, T::I64)) } else { None };
+    if to.is_some() {
+        (b.f.points, b.f.only) = (1, 1);
+    }
+    let vals: Vec<Vl> = params.iter().map(|t| b.entry(*t)).collect();
+    match i {
+        Inst::Fn(f, _) => {
+            let it = func(f);
+            b.f.numbered = it.abi == Abi::Interrupt && params.len() > 1;
+            if ast::has(it.ast.attrs, kw::cold) {
+                b.f.does.rare = true;
+                b.f.inline = Inline::Never;
+            }
+            if let Some(a) = ast::attr(it.ast.attrs, kw::inline) {
+                b.f.inline = if a.toks.iter().any(|t| t.sym.str() == "never") { Inline::Never } else { Inline::Want };
+            }
+            b.f.careful = it.ast.role != ast::Role::Plain || it.ast.prove;
+            if matches!(it.ast.role, ast::Role::Door | ast::Role::Core) {
+                b.f.inline = Inline::Always;
+            }
+            let Some(body) = fn_body(f) else {
+                error(it.name.span, format!("`{}` has no body", inst_name(i)));
+                return b.f;
+            };
+            b.body(body, vals, to, l);
+        }
+        Inst::Closure(c, _) => {
+            b.f.inline = Inline::Want;
+            b.body(closure_body(c), vals, to, l)
+        }
+        Inst::Const(c, _) => match const_body(c) {
+            Some(body) => b.body(body, vals, to, l),
+            None => error(konst(c).name.span, "this constant has no value"),
+        },
+        Inst::Kept(body, _) => b.body(body.0, vals, to, l),
+        Inst::Drop(t) => {
+            let (at, meta) = match vals[0] {
+                Vl::Two(a, m) => (a, m),
+                Vl::One(a) => (a, NONE),
+                _ => unreachable!(),
+            };
+            b.drop_glue(t, at, meta);
+            b.end(ir::End::Return(vec![]));
+        }
+        Inst::Call(k, t, _) => {
+            let me = match (k, vals[0]) {
+                (Fns::Once, Vl::One(p)) => b.load_as(p, 0, layout(t)),
+                (_, v) => v,
+            };
+            let args: Vec<(Ty, Vl)> = params[1..].iter().copied().zip(vals[1..].iter().copied()).collect();
+            let v = b.call_by(k, t, me, &args, ret, to.map(|t| (t, 0)));
+            b.give(v);
+        }
+        Inst::Plain(c, a) => {
+            let t = mk(Kind::Closure(c, a));
+            let me = match CLOSURES.get(c).kind.get().unwrap() {
+                Fns::Once => Vl::No,
+                _ => Vl::One(b.room(layout(t))),
+            };
+            let all: Vec<Vl> = std::iter::once(me).chain(vals).collect();
+            let v = b.call_inst(Inst::Closure(c, a), &all, ret, to.map(|t| (t, 0)));
+            b.give(v);
+        }
+        Inst::Make(_, v, _) => {
+            let fields: Vec<(u32, La, Vl)> = vals.iter().enumerate().map(|(i, v)| (i as u32, layout(params[i]), *v)).collect();
+            let at = to.unwrap_or_else(|| b.room(l));
+            b.make(at, 0, ret, v, &fields);
+            let v = b.load_as(at, 0, l);
+            b.give(v);
+        }
+        Inst::Clone(t) => {
+            let Vl::One(from) = vals[0] else { unreachable!() };
+            let at = to.unwrap_or_else(|| b.room(l));
+            if is_copy(t) {
+                let v = b.load_as(from, 0, l);
+                b.store_as(at, 0, l, v);
+            } else {
+                for (i, ft) in fields_of(t, 0).into_iter().enumerate() {
+                    let off = l.at[0][i] as i32;
+                    let p = b.addr(from, off);
+                    let clone = trait_(t_clone()).fns.iter().find(|f| f.0 == kw::clone).unwrap().1;
+                    if is_copy(ft) {
+                        let v = b.load_as(p, 0, layout(ft));
+                        b.store_as(at, off, layout(ft), v);
+                    } else {
+                        b.call_fn(clone, list(&[ft]), &[Vl::One(p)], vec![ft.refer(false)], ft, Some((at, off)), false);
+                    }
+                }
+            }
+            let v = b.load_as(at, 0, l);
+            b.give(v);
+        }
+    }
+    b.f
+}
+impl Build {
+    fn give(&mut self, v: Vl) {
+        let mut out = vec![];
+        match v {
+            Vl::One(x) => out.push(x),
+            Vl::Two(x, y) => out.extend([x, y]),
+            _ => {}
+        }
+        self.end(ir::End::Return(out));
+    }
+    fn entry(&mut self, t: Ty) -> Vl {
+        let l = layout(t);
+        let n = self.f.blocks[0].params.len();
+        let (points, only, fixed) = match *t {
+            Kind::Ref(true, _) => (true, true, false),
+            Kind::Ref(false, u) => (true, false, frozen(u)),
+            Kind::Ptr(..) => (true, false, false),
+            _ => (l.shape == Shape_::Memory && (self.f.abi != Abi::Own || l.few.is_empty()), true, false),
+        };
+        if points && n < 63 {
+            self.f.points |= 1 << n;
+            self.f.only |= (only as u64) << n;
+            self.f.fixed |= (fixed as u64) << n;
+        }
+        if tail(t) != Tail::None {
+            return Vl::Two(self.param(0, T::I64), self.param(0, T::I64));
+        }
+        match l.shape {
+            Shape_::Nothing => Vl::No,
+            Shape_::One(t) => Vl::One(self.param(0, t)),
+            Shape_::Two(t, u, _) => Vl::Two(self.param(0, t), self.param(0, u)),
+            Shape_::Memory if self.f.abi == Abi::Own && !l.few.is_empty() => {
+                let r = self.room(l);
+                for (o, t) in &l.few {
+                    let v = self.param(0, *t);
+                    self.store(r, *o as i32, v);
+                }
+                Vl::Mem(r, 0, l)
+            }
+            Shape_::Memory => Vl::Mem(self.param(0, T::I64), 0, l),
+        }
+    }
+    fn drop_fields(&mut self, t: Ty, v: u32, at: V, meta: V) {
+        let l = layout(t);
+        let fields = fields_of(t, v);
+        for (i, f) in fields.iter().enumerate() {
+            if !drops(*f) {
+                continue;
+            }
+            let how = if i + 1 == fields.len() { tail(*f) } else { Tail::None };
+            if how != Tail::None {
+                let o = self.tail_at(l.at[v as usize][i], how, meta);
+                let p = self.bin(Bin::Add, at, o);
+                self.drop_at(p, meta, *f);
+            } else {
+                let p = self.addr(at, l.at[v as usize][i] as i32);
+                self.drop_at(p, NONE, *f);
+            }
+        }
+    }
+    fn drop_glue(&mut self, t: Ty, at: V, meta: V) {
+        match *t {
+            Kind::Dyn(_) => {
+                let f = self.load(meta, 0, T::I64);
+                let zero = self.word(0);
+                let some = self.cmp(Cc::Ne, f, zero);
+                let (yes, out) = (self.block(), self.block());
+                self.end(ir::End::If(some, To::new(yes), To::new(out)));
+                self.cur = yes;
+                self.call(Callee::Ptr(f), &[Vl::One(at)], Ty::unit(), None, Abi::Own, false);
+                self.goto(out);
+                self.cur = out;
+            }
+            Kind::Slice(e) | Kind::Array(e, _) => {
+                let n = match *t {
+                    Kind::Array(_, n) => {
+                        let Kind::Const(n) = *n else { unreachable!() };
+                        self.word(n as u64)
+                    }
+                    _ => meta,
+                };
+                let size = layout(e).size;
+                self.count(n, |b, i| {
+                    let s = b.word(size);
+                    let o = b.bin(Bin::Mul, i, s);
+                    let p = b.bin(Bin::Add, at, o);
+                    b.drop_at(p, NONE, e);
+                });
+            }
+            Kind::Tuple(_) | Kind::Closure(..) => self.drop_fields(t, 0, at, meta),
+            Kind::Adt(a, args) if adt(a).lang.is_some_and(|l| l.str() == "box") => {
+                let u = args[0];
+                let p = self.load(at, 0, T::I64);
+                let m = if tail(u) != Tail::None { self.load(at, 8, T::I64) } else { NONE };
+                self.drop_at(p, m, u);
+                self.free(u, p, m);
+            }
+            Kind::Adt(a, _) => {
+                if let Some(i) = drop_impl(t) {
+                    let v = if meta == NONE { Vl::One(at) } else { Vl::Two(at, meta) };
+                    self.call_inst(i, &[v], Ty::unit(), None);
+                }
+                if adt(a).shape == Shape::Union {
+                    return;
+                }
+                if adt(a).shape == Shape::Struct {
+                    return self.drop_fields(t, 0, at, meta);
+                }
+                let with: Vec<u32> = (0..adt(a).variants.len() as u32).filter(|v| !layout_never(t, *v) && fields_of(t, *v).iter().any(|f| drops(*f))).collect();
+                if with.is_empty() {
+                    return;
+                }
+                let l = layout(t);
+                let v = self.variant(t, l, |b, o, tt| b.load(at, o as i32, tt));
+                let from = self.cur;
+                let out = self.block();
+                let mut cases = vec![];
+                for w in with {
+                    let b = self.block();
+                    cases.push((w as i64, To::new(b)));
+                    self.cur = b;
+                    self.drop_fields(t, w, at, meta);
+                    self.goto(out);
+                }
+                self.cur = from;
+                self.end(ir::End::Switch(v, cases, To::new(out)));
+                self.cur = out;
+            }
+            _ => unreachable!("{t}"),
+        }
+    }
+    /// Gives back the memory of a box.
+    fn free(&mut self, of: Ty, p: V, meta: V) {
+        let v = if meta == NONE { Vl::One(p) } else { Vl::Two(p, meta) };
+        self.call_inst(Inst::Fn(f_box_free(), list(&[of])), &[v], Ty::unit(), None);
+    }
+}
+fn layout_never(t: Ty, v: u32) -> bool {
+    fields_of(t, v).iter().any(|f| layout(*f).never)
+}
+
+// ---- Bodies ----
+
+struct Locals {
+    at: Vec<(V, Ty)>,
+    /// Something points at it, so it can be reached in other ways.
+    taken: Vec<bool>,
+    fresh: Vec<bool>,
+}
+impl Build {
+    fn body(&mut self, body: &'static mir::Body, vals: Vec<Vl>, to: Option<V>, ret: La) {
+        let mut taken = vec![false; body.vars.len()];
+        for b in &body.blocks {
+            for (s, _) in &b.steps {
+                if let Step::Set(_, Rv::Ref(_, p) | Rv::Raw(_, p)) = s {
+                    if !p.path.iter().any(|x| x.0 == Pj::Deref) {
+                        taken[p.local as usize] = true;
+                    }
+                }
+            }
+        }
+        self.at = body.span;
+        let mut vars = Locals { at: vec![], taken, fresh: body.vars.iter().map(|v| v.name.is_none() || !v.mutable).collect() };
+        for (i, v) in body.vars.iter().enumerate() {
+            let t = self.ty(v.ty);
+            if i == 0 {
+                if let Some(to) = to {
+                    vars.at.push((to, t));
+                    continue;
+                }
+            }
+            if let Some(Vl::Mem(at, ..)) = (i > 0).then(|| vals.get(i - 1)).flatten() {
+                vars.at.push((*at, t));
+                continue;
+            }
+            // What has no size is only there by its address, with what comes along.
+            if let (true, Some(v @ Vl::Two(..))) = (tail(t) != Tail::None, (i > 0).then(|| vals.get(i - 1)).flatten()) {
+                let s = self.f.slot(16, 8);
+                let r = self.f.add(Op::Slot(s, 0), T::I64);
+                self.store_as(r, 0, layout(Ty::str().ptr(false)), *v);
+                vars.at.push((r, t));
+                continue;
+            }
+            let l = layout(t);
+            let r = self.room(l);
+            vars.at.push((r, t));
+            if let Some(v) = (i > 0).then(|| vals.get(i - 1)).flatten() {
+                self.store_as(r, 0, l, *v);
+            }
+        }
+        let first = self.f.blocks.len() as B;
+        for _ in &body.blocks {
+            self.block();
+        }
+        self.goto(first);
+        for (n, b) in body.blocks.iter().enumerate() {
+            self.cur = first + n as B;
+            for (s, at) in &b.steps {
+                self.at = *at;
+                self.step(&vars, s);
+            }
+            self.at = b.span;
+            match b.end {
+                mir::End::Goto(b) => self.goto(first + b),
+                mir::End::Never => self.end(ir::End::Never),
+                mir::End::Return => {
+                    if self.f.never {
+                        self.end(ir::End::Never);
+                        continue;
+                    }
+                    let v = match ret.shape {
+                        Shape_::Memory => Vl::No,
+                        _ => self.load_as(vars.at[0].0, 0, ret),
+                    };
+                    self.give(v);
+                }
+                mir::End::Switch(v, of, cases, d) => {
+                    // When all cases are named, the last one is what is left.
+                    let left = &body.blocks[d as usize];
+                    let (cases, d) = match cases {
+                        [first @ .., last] if left.steps.is_empty() && matches!(left.end, mir::End::Never) => (first, last.1),
+                        _ => (cases, d),
+                    };
+                    match self.val(&vars, &v, false) {
+                        Vl::One(x) => {
+                            if let ([(n @ 0..=1, b)], Kind::Bool) = (cases, &*of) {
+                                let (yes, no) = if *n == 1 { (*b, d) } else { (d, *b) };
+                                self.end(ir::End::If(x, To::new(first + yes), To::new(first + no)));
+                            } else if let [(n, b)] = cases {
+                                let k = self.int(self.f.t(x), *n as i64);
+                                let c = self.cmp(Cc::Eq, x, k);
+                                self.end(ir::End::If(c, To::new(first + b), To::new(first + d)));
+                            } else {
+                                let t = self.f.t(x);
+                                let cases = cases.iter().map(|(n, b)| (sign(*n as i64, t), To::new(first + b))).collect();
+                                self.end(ir::End::Switch(x, cases, To::new(first + d)));
+                            }
+                        }
+                        Vl::Two(lo, hi) => {
+                            // Too wide for one register, so one after the other.
+                            for (n, b) in cases {
+                                let (p, q) = (self.word(*n as u64), self.word((*n >> 64) as u64));
+                                let c = self.wide_cmp(Cc::Eq, (lo, hi), (p, q));
+                                let next = self.block();
+                                self.end(ir::End::If(c, To::new(first + b), To::new(next)));
+                                self.cur = next;
+                            }
+                            self.goto(first + d);
+                        }
+                        _ => self.goto(first + d),
+                    }
+                }
+            }
+        }
+    }
+    fn place(&mut self, vars: &Locals, p: Place) -> Pl {
+        let (at, ty) = vars.at[p.local as usize];
+        let mut pl = Pl { at, off: 0, meta: NONE, ty };
+        if !p.path.is_empty() || tail(ty) != Tail::None {
+            if tail(ty) != Tail::None {
+                pl.at = self.load(at, 0, T::I64);
+                pl.meta = self.load(at, 8, T::I64);
+            }
+        }
+        let mut variant = 0;
+        for (j, t) in p.path {
+            let ty = self.ty(*t);
+            match *j {
+                Pj::Deref => {
+                    let (at, off) = (pl.at, pl.off);
+                    pl.at = self.load(at, off, T::I64);
+                    pl.meta = if tail(ty) != Tail::None { self.load(at, off + 8, T::I64) } else { NONE };
+                    pl.off = 0;
+                }
+                Pj::Variant(v) => {
+                    variant = v;
+                    continue;
+                }
+                Pj::Field(i) => {
+                    let l = layout(pl.ty);
+                    let o = l.at[variant as usize][i as usize];
+                    let how = tail(ty);
+                    if how == Tail::Table && pl.meta != NONE {
+                        let o = self.tail_at(o, how, pl.meta);
+                        pl.at = self.bin(Bin::Add, pl.at, o);
+                    } else {
+                        pl.off += o as i32;
+                    }
+                    if how == Tail::None {
+                        pl.meta = NONE;
+                    }
+                }
+                Pj::Index(i) => {
+                    let (x, _) = vars.at[i as usize];
+                    let i = self.load(x, 0, T::I64);
+                    let s = self.word(layout(ty).size);
+                    let o = self.bin(Bin::Mul, i, s);
+                    pl.at = self.bin(Bin::Add, pl.at, o);
+                    pl.meta = NONE;
+                }
+                Pj::Nth(n) => {
+                    pl.off += (n * layout(ty).size) as i32;
+                    pl.meta = NONE;
+                }
+                Pj::Last(n) => {
+                    let size = layout(ty).size;
+                    if let Kind::Array(_, k) = *pl.ty {
+                        let Kind::Const(k) = *k else { unreachable!() };
+                        pl.off += ((k as u64 - n) * size) as i32;
+                    } else {
+                        let (n, s) = (self.word(n), self.word(size));
+                        let i = self.bin(Bin::Sub, pl.meta, n);
+                        let o = self.bin(Bin::Mul, i, s);
+                        pl.at = self.bin(Bin::Add, pl.at, o);
+                    }
+                    pl.meta = NONE;
+                }
+                Pj::Cut(a, b) => {
+                    let e = match *pl.ty {
+                        Kind::Array(e, _) | Kind::Slice(e) => e,
+                        _ => unreachable!(),
+                    };
+                    pl.off += (a * layout(e).size) as i32;
+                    if pl.meta != NONE {
+                        let n = self.word(a + b);
+                        pl.meta = self.bin(Bin::Sub, pl.meta, n);
+                    }
+                }
+            }
+            variant = 0;
+            pl.ty = ty;
+        }
+        pl
+    }
+    fn val(&mut self, vars: &Locals, v: &Val, own: bool) -> Vl {
+        match v {
+            Val::Copy(p) | Val::Move(p) => {
+                let pl = self.place(vars, *p);
+                if tail(pl.ty) != Tail::None {
+                    let at = self.addr(pl.at, pl.off);
+                    return Vl::Two(at, pl.meta);
+                }
+                let l = layout(pl.ty);
+                let x = self.load_as(pl.at, pl.off, l);
+                if own && matches!(v, Val::Copy(_)) { self.own_copy(x, l) } else { x }
+            }
+            Val::Con(c, t) => {
+                let t = self.ty(*t);
+                let l = layout(t);
+                let x = self.con(c, t, l);
+                if own { self.own_copy(x, l) } else { x }
+            }
+        }
+    }
+    fn con(&mut self, c: &Con, t: Ty, l: La) -> Vl {
+        match *c {
+            Con::Int(n) => match l.shape {
+                Shape_::One(T::F64) => Vl::One(self.int(T::F64, (n as f64).to_bits() as i64)),
+                Shape_::One(T::F32) => Vl::One(self.int(T::F32, (n as f32).to_bits() as i64)),
+                Shape_::One(t) => Vl::One(self.int(t, n as i64)),
+                Shape_::Two(..) => Vl::Two(self.word(n as u64), self.word((n >> 64) as u64)),
+                _ => Vl::No,
+            },
+            Con::Float(x) => Vl::One(match l.shape {
+                Shape_::One(T::F32) => self.int(T::F32, (x as f32).to_bits() as i64),
+                _ => self.int(T::F64, x.to_bits() as i64),
+            }),
+            Con::Str(s) => Vl::Two(self.global(text(s.str().as_bytes())), self.word(s.str().len() as u64)),
+            Con::Bytes(s) => {
+                // Each character is a byte.
+                let b: Vec<u8> = s.str().chars().map(|c| c as u8).collect();
+                let at = self.global(text(&b));
+                match l.shape {
+                    Shape_::Two(..) => Vl::Two(at, self.word(b.len() as u64)),
+                    Shape_::One(T::I64) if matches!(*t, Kind::Ref(..)) => Vl::One(at),
+                    _ => self.load_as(at, 0, l),
+                }
+            }
+            Con::Param(p) => {
+                let Kind::Const(n) = *self.ty(p) else { unreachable!() };
+                self.con(&Con::Int(n), t, l)
+            }
+            Con::Nothing => Vl::No,
+            Con::Named(k, args) => {
+                let i = match named(k, put_all(args, self.args)) {
+                    Some(i) => i,
+                    None => {
+                        error(self.at, "this constant has no value");
+                        return Vl::No;
+                    }
+                };
+                match crate::run::value(i, self.at) {
+                    Some(b) => self.from_blob(b, l),
+                    None => self.nothing(l),
+                }
+            }
+            Con::Kept(b) => {
+                let i = Inst::Kept(BodyRef(b), self.args);
+                match crate::run::value(i, self.at) {
+                    Some(b) => {
+                        let g = data(b.clone());
+                        let v = self.global(g);
+                        if let Shape_::Two(..) = l.shape {
+                            // Only an array can become a list, and that comes later.
+                            unreachable!()
+                        }
+                        Vl::One(v)
+                    }
+                    None => self.nothing(l),
+                }
+            }
+            Con::Static(s) => {
+                let g = if konst(s).foreign { Global::Foreign(konst(s).name.sym) } else { Global::Static(s) };
+                Vl::One(self.global(global(g)))
+            }
+        }
+    }
+    /// After a mistake, so that others can be found too.
+    pub fn nothing(&mut self, l: La) -> Vl {
+        match l.shape {
+            Shape_::Nothing => Vl::No,
+            Shape_::One(t) => Vl::One(self.int(t, 0)),
+            Shape_::Two(t, u, _) => Vl::Two(self.int(t, 0), self.int(u, 0)),
+            Shape_::Memory => Vl::Mem(self.room(l), 0, l),
+        }
+    }
+    fn step(&mut self, vars: &Locals, s: &Step) {
+        match s {
+            Step::Set(p, rv) => self.set(vars, *p, rv),
+            Step::Call(p, to, args) => {
+                let ret = {
+                    let t = vars.at[p.local as usize].1;
+                    p.path.last().map_or(t, |l| self.ty(l.1))
+                };
+                let vals: Vec<Vl> = args.iter().map(|a| self.val(vars, a, true)).collect();
+                let tys: Vec<Ty> = args.iter().map(|a| self.val_ty(vars, a)).collect();
+                // The result goes straight to where it belongs if nobody can look there in the meantime.
+                let l = p.local as usize;
+                let given = args.iter().any(|a| matches!(a, Val::Move(q) if q.local == p.local));
+                let direct = p.path.is_empty() && !given && (!vars.taken[l] || vars.fresh[l]);
+                let pl = self.place(vars, *p);
+                let lay = layout(ret);
+                let dest = (direct || lay.shape != Shape_::Memory).then_some((pl.at, pl.off));
+                let v = match to {
+                    mir::Callee::Fn(f, a) => {
+                        let a = put_all(a, self.args);
+                        let never = ret.is_never() || put(sig(real(*f)).ret, if real(*f) == *f { a } else { &[] }).is_never();
+                        self.call_fn(*f, a, &vals, tys, ret, dest, never)
+                    }
+                    mir::Callee::Ptr(v, t) => {
+                        let Vl::One(p) = self.val(vars, v, false) else { unreachable!() };
+                        let Kind::Fn(abi, _, r) = *self.ty(*t) else { unreachable!() };
+                        self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
+                    }
+                    mir::Callee::By(k, t) => {
+                        let t = self.ty(*t);
+                        let args: Vec<(Ty, Vl)> = tys[1..].iter().copied().zip(vals[1..].iter().copied()).collect();
+                        self.call_by(*k, t, vals[0], &args, ret, dest)
+                    }
+                };
+                if dest.is_none() {
+                    self.store_as(pl.at, pl.off, lay, v);
+                }
+            }
+            Step::Drop(p) => {
+                let pl = self.place(vars, *p);
+                if drops(pl.ty) {
+                    let at = self.addr(pl.at, pl.off);
+                    self.drop_at(at, pl.meta, pl.ty);
+                }
+            }
+            Step::Free(p) => {
+                let pl = self.place(vars, *p);
+                let Kind::Adt(_, args) = *pl.ty else { unreachable!() };
+                let at = self.load(pl.at, pl.off, T::I64);
+                let m = if tail(args[0]) != Tail::None { self.load(pl.at, pl.off + 8, T::I64) } else { NONE };
+                self.free(args[0], at, m);
+            }
+            Step::Dead(l) => {
+                if let Op::Slot(s, 0) = self.f.op(vars.at[*l as usize].0) {
+                    self.put(Op::Done(s), T::No);
+                }
+            }
+            Step::Bound(i, p) => {
+                let i = self.load(vars.at[*i as usize].0, 0, T::I64);
+                let n = self.len(vars, *p);
+                self.put(Op::Bound(i, n, self.at), T::No);
+            }
+        }
+    }
+    fn val_ty(&mut self, vars: &Locals, v: &Val) -> Ty {
+        match v {
+            Val::Copy(p) | Val::Move(p) => p.path.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1)),
+            Val::Con(_, t) => self.ty(*t),
+        }
+    }
+    fn len(&mut self, vars: &Locals, p: Place) -> V {
+        let t = p.path.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1));
+        if let Kind::Array(_, n) = *t {
+            let Kind::Const(n) = *n else { unreachable!() };
+            return self.word(n as u64);
+        }
+        self.place(vars, p).meta
+    }
+    fn set(&mut self, vars: &Locals, p: Place, rv: &Rv) {
+        let ty = p.path.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1));
+        let l = layout(ty);
+        let v = match rv {
+            Rv::Use(v) => self.val(vars, v, false),
+            Rv::Ref(_, q) | Rv::Raw(_, q) => {
+                let q = self.place(vars, *q);
+                let at = self.addr(q.at, q.off);
+                if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }
+            }
+            Rv::Bin(op, a, b, x, y) => {
+                let (a, b) = (self.val(vars, a, false), self.val(vars, b, false));
+                let (x, y) = (self.ty(*x), self.ty(*y));
+                self.arith(*op, a, b, x, y)
+            }
+            Rv::Neg(v, t) => {
+                let t = self.ty(*t);
+                match self.val(vars, v, false) {
+                    Vl::One(x) if self.f.t(x).is_float() => Vl::One(self.put(Op::Un(Un::Neg, x), self.f.t(x))),
+                    Vl::One(x) => {
+                        let zero = self.int(self.f.t(x), 0);
+                        // The smallest has no other side.
+                        let least = self.int(self.f.t(x), i64::MIN >> (64 - self.f.t(x).size() * 8));
+                        let bad = self.cmp(Cc::Eq, x, least);
+                        self.check(bad, 8);
+                        Vl::One(self.bin(Bin::Sub, zero, x))
+                    }
+                    Vl::Two(x, y) => {
+                        let zero = self.word(0);
+                        self.wide(BinOp::Sub, (zero, zero), (x, y), t)
+                    }
+                    v => v,
+                }
+            }
+            Rv::Not(v, t) => {
+                let t = self.ty(*t);
+                match self.val(vars, v, false) {
+                    Vl::One(x) if *t == Kind::Bool => Vl::One(self.not(x)),
+                    Vl::One(x) => Vl::One(self.put(Op::Un(Un::Not, x), self.f.t(x))),
+                    Vl::Two(x, y) => {
+                        let x = self.put(Op::Un(Un::Not, x), T::I64);
+                        Vl::Two(x, self.put(Op::Un(Un::Not, y), T::I64))
+                    }
+                    v => v,
+                }
+            }
+            Rv::Cast(v, from, to) => {
+                let v = self.val(vars, v, false);
+                let (from, to) = (self.ty(*from), self.ty(*to));
+                self.cast(v, from, to)
+            }
+            Rv::Unsize(v, from, to) => {
+                let v = self.val(vars, v, false);
+                let (from, to) = (self.ty(*from), self.ty(*to));
+                let (at, old) = match v {
+                    Vl::One(x) => (x, None),
+                    Vl::Two(x, m) => (x, Some(m)),
+                    _ => unreachable!("{from} to {to}"),
+                };
+                Vl::Two(at, self.meta(from, to, old))
+            }
+            Rv::FnPtr(from, _) => {
+                let t = self.ty(*from);
+                Vl::One(self.fn_ptr(t))
+            }
+            Rv::Len(q) => Vl::One(self.len(vars, *q)),
+            Rv::Discr(q) => {
+                let q = self.place(vars, *q);
+                let l = layout(q.ty);
+                Vl::One(self.variant(q.ty, l, |b, o, t| b.load(q.at, q.off + o as i32, t)))
+            }
+            Rv::Agg(..) | Rv::Repeat(..) => return self.agg(vars, p, ty, l, rv),
+        };
+        let to = self.place(vars, p);
+        self.store_as(to.at, to.off, l, v);
+    }
+    fn agg(&mut self, vars: &Locals, p: Place, ty: Ty, l: La, rv: &Rv) {
+        match rv {
+            Rv::Agg(a, _, vals) => {
+                let behind = p.path.iter().any(|x| x.0 == Pj::Deref);
+                let mut fields = vec![];
+                for (i, v) in vals.iter().enumerate() {
+                    let t = self.val_ty(vars, v);
+                    let fl = layout(t);
+                    let mut x = self.val(vars, v, false);
+                    if let (Vl::Mem(..), Val::Copy(q) | Val::Move(q)) = (x, v) {
+                        // It may be in what is overwritten.
+                        if q.local == p.local || behind || q.path.iter().any(|x| x.0 == Pj::Deref) && vars.taken[p.local as usize] {
+                            x = self.own_copy(x, fl);
+                        }
+                    }
+                    fields.push((i as u32, fl, x));
+                }
+                let to = self.place(vars, p);
+                match a {
+                    Agg::Array => {
+                        for (i, fl, x) in fields {
+                            self.store_as(to.at, to.off + (i as u64 * fl.size) as i32, fl, x);
+                        }
+                    }
+                    Agg::Adt(_, v) => self.make(to.at, to.off, ty, *v, &fields),
+                    Agg::Tuple | Agg::Closure(_) => self.make(to.at, to.off, ty, 0, &fields),
+                }
+            }
+            Rv::Repeat(v, _) => {
+                let Kind::Array(e, n) = *ty else { unreachable!() };
+                let Kind::Const(n) = *n else { unreachable!() };
+                let el = layout(e);
+                let x = self.val(vars, v, false);
+                let to = self.place(vars, p);
+                if l.size == 0 {
+                    return;
+                }
+                let at = self.addr(to.at, to.off);
+                // Bytes that are all the same can be written at once.
+                let same = match x {
+                    Vl::One(v) => match self.f.as_int(v) {
+                        Some(b) => {
+                            let t = self.f.t(v);
+                            let c = cut(b, t);
+                            (c == cut((c & 255).wrapping_mul(0x0101010101010101) as i64, t)).then(|| self.f.int(T::I8, c as i64))
+                        }
+                        None if self.f.t(v) == T::I8 => Some(v),
+                        None => None,
+                    },
+                    Vl::Two(p, q) if [p, q].iter().all(|v| self.f.as_int(*v) == Some(0)) && el.size == self.f.t(p).size() + self.f.t(q).size() => Some(self.f.int(T::I8, 0)),
+                    _ => None,
+                };
+                if n > 4 || same.is_some() && n > 1 {
+                    if let Some(b) = same {
+                        let s = self.word(l.size);
+                        self.put(Op::Fill(at, b, s), T::No);
+                        return;
+                    }
+                }
+                if n <= 4 {
+                    for i in 0..n as u64 {
+                        self.store_as(at, (i * el.size) as i32, el, x);
+                    }
+                    return;
+                }
+                let n = self.word(n as u64);
+                self.count(n, |b, i| {
+                    let s = b.word(el.size);
+                    let o = b.bin(Bin::Mul, i, s);
+                    let p = b.bin(Bin::Add, at, o);
+                    b.store_as(p, 0, el, x);
+                });
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+fn real(f: u32) -> u32 {
+    if crate::infer::as_ctor(f).is_some() { lang_fn("box_free") } else { f }
+}
+/// The constant that is meant, which can be one of an impl.
+fn named(k: u32, args: Tys) -> Option<Inst> {
+    let it = konst(k);
+    if let Owner::Trait(tr) = it.owner {
+        let n = trait_(tr).generics.names.len();
+        if let Some(From::Impl(i, made)) = how(tr, list(&args[..n])) {
+            if let Some((_, c)) = impl_(i).consts.iter().find(|c| c.0 == it.name.sym) {
+                return Some(Inst::Const(*c, list(&[made, &args[n..]].concat())));
+            }
+        }
+    }
+    it.ast.value.map(|_| Inst::Const(k, args))
+}
+use crate::infer::From;
+thread_local! {
+    /// What is being lowered, to say it when something breaks.
+    pub static NOW: std::cell::Cell<Option<Inst>> = const { std::cell::Cell::new(None) };
+}

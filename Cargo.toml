@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/kernel", "crates/web", "xtask"]
-# The kernel only builds for UEFI; `cargo xtask build` handles it.
-default-members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/shell", "crates/sim", "crates/web", "xtask"]
+members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
+# The kernel is only built by frde-lang.
+default-members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,8 @@ fos-picture = { path = "crates/picture" }
 fos-shell = { path = "crates/shell" }
 fos-web = { path = "crates/web" }
 fos-sim = { path = "crates/sim" }
+fos-far = { path = "crates/far" }
+fos-vault = { path = "crates/vault" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
 

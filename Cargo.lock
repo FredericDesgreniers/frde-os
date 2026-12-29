@@ -632,6 +632,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fos-far"
+version = "0.1.0"
+dependencies = [
+ "fos-json",
+ "rcgen",
+ "rustls",
+ "smoltcp",
+]
+
+[[package]]
 name = "fos-harness"
 version = "0.1.0"
 dependencies = [
@@ -664,7 +674,7 @@ dependencies = [
  "fos-net",
  "fos-shell",
  "fos-ui",
- "getrandom 0.4.4",
+ "fos-vault",
 ]
 
 [[package]]
@@ -701,11 +711,7 @@ dependencies = [
 name = "fos-net"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.4",
- "ml-kem",
- "rustls",
- "rustls-rustcrypto",
- "webpki-roots",
+ "fos-vault",
 ]
 
 [[package]]
@@ -734,6 +740,7 @@ version = "0.1.0"
 dependencies = [
  "fos-app",
  "fos-effects",
+ "fos-far",
  "fos-harness",
  "fos-json",
  "fos-link",
@@ -743,9 +750,6 @@ dependencies = [
  "fos-t3",
  "fos-ui",
  "fos-web",
- "rcgen",
- "rustls",
- "smoltcp",
 ]
 
 [[package]]
@@ -763,6 +767,17 @@ dependencies = [
  "fos-json",
  "fos-map",
  "fos-picture",
+]
+
+[[package]]
+name = "fos-vault"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "ml-kem",
+ "rustls",
+ "rustls-rustcrypto",
+ "webpki-roots",
 ]
 
 [[package]]

@@ -3,5 +3,8 @@ name = "fos-layout"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/layout/src/lib.rs"
+
 [dependencies]
 fos-json.workspace = true

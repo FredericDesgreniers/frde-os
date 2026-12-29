@@ -1,0 +1,22 @@
+//! What goes between a program and a web page, both ways. `border.mjs` is that page.
+#[link(wasm_import_module = "page")]
+extern "C" {
+    fn whole(n: i32) -> i32;
+    fn length(n: usize) -> usize;
+    fn part(n: f64) -> f64;
+}
+#[no_mangle]
+extern "C" fn whole_back(n: i32) -> i32 { unsafe { whole(n.wrapping_mul(2)) } }
+#[no_mangle]
+extern "C" fn unsigned_back(n: u32) -> u32 { n.wrapping_add(1) }
+#[no_mangle]
+extern "C" fn part_back(n: f64) -> f64 { unsafe { part(n / 2.0) } }
+/// These two are as long as what is asked, times `by`.
+#[no_mangle]
+extern "C" fn length_out(n: usize, by: usize) -> usize { n * by }
+#[no_mangle]
+extern "C" fn length_in(n: usize, by: usize) -> f64 { unsafe { length(n * by) as f64 } }
+#[no_mangle]
+extern "C" fn constant_in() { unsafe { length(1 << 32); } }
+#[no_mangle]
+extern "C" fn pointer_out(n: usize) -> *const u8 { n as *const u8 }

@@ -5,8 +5,12 @@ edition.workspace = true
 
 [[bin]]
 name = "fos-kernel"
-path = "src/main.rs"
+path = "../../target/rust/crates/kernel/src/main.rs"
 test = false
+
+[features]
+# For `./os e2e`: interrupts spoil every vector register, and the kernel looks whether anyone notices.
+registers = []
 
 [dependencies]
 fos-link.workspace = true
@@ -16,4 +20,4 @@ fos-net.workspace = true
 fos-effects.workspace = true
 fos-ui.workspace = true
 fos-shell.workspace = true
-getrandom = "0.4"
+fos-vault.workspace = true

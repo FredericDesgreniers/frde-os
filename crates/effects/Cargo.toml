@@ -3,6 +3,9 @@ name = "fos-effects"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/effects/src/lib.rs"
+
 [dependencies]
 fos-harness.workspace = true
 fos-net.workspace = true

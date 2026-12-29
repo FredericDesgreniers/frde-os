@@ -1,0 +1,147 @@
+//! Builds what runs on a computer and in a web page, and the tests of the layers, with our own
+//! language, which is in `frde-lang/`. Its scripts know which files a program is made of.
+use crate::{
+    check::{nice, Program},
+    land::Res,
+    passed::{each, hash, hash_with, Passed},
+    vm::root,
+};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// The kernel with the extensions in this list. With `tested`, one that looks after its own registers and says how that went.
+pub fn kernel(edition: &Path, tested: bool) -> Res<PathBuf> {
+    let to = root().join("target").join(if tested { "kernel-registers.efi" } else { "kernel.efi" });
+    let features = if tested { "registers" } else { "" };
+    compiler()?;
+    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition).env("FEATURES", features))?;
+    Ok(to)
+}
+
+/// What runs in a web page.
+pub fn page() -> Res<PathBuf> {
+    let to = root().join("target/page.wasm");
+    compiler()?;
+    done(script(&root(), "web.sh").arg(&to))?;
+    Ok(to)
+}
+
+/// The same, once the whole system has run in it, in Node. Nothing else goes online. Only who tests or publishes needs Node.
+pub fn tried_page() -> Res<PathBuf> {
+    let to = page()?;
+    let passed = Passed::shared();
+    let program = hash(&[&to, &root().join("frde-lang/page.mjs")]);
+    if !passed.has("page", &program) {
+        done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(&to))?;
+        passed.add("page", &program);
+    }
+    Ok(to)
+}
+
+/// The compiler itself. Building it takes a moment if it's there already.
+pub fn compiler() -> Res<Command> {
+    let cargo = std::env::var("CARGO").unwrap_or("cargo".into());
+    done(nice(&cargo).current_dir(root().join("frde-lang")).args(["build", "--quiet", "--release"]))?;
+    Ok(nice(root().join("frde-lang/target/release/frde").to_str().unwrap()))
+}
+
+fn script(root: &Path, name: &str) -> Command {
+    let mut c = nice("sh");
+    c.current_dir(root.join("frde-lang")).arg(name);
+    c
+}
+
+/// What it said, if it worked. Otherwise that is the error.
+fn said(by: &mut Command) -> Res<String> {
+    let out = by.output().map_err(|e| format!("{by:?}: {e}"))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    // Only its first words, because the compiler is told about every library.
+    let what: Vec<_> = [by.get_program()].into_iter().chain(by.get_args()).take(4).map(|w| w.to_string_lossy()).collect();
+    if out.status.success() { Ok(text(&out.stdout)) } else { Err(format!("{} failed:\n{}{}", what.join(" "), text(&out.stdout), text(&out.stderr))) }
+}
+fn done(by: &mut Command) -> Res<()> {
+    said(by).map(drop)
+}
+
+/// The files with tests of the layers in this folder, from there. Those in `src` are one program, named after its root.
+fn files(root: &Path) -> Vec<String> {
+    let list = |folder: PathBuf| -> Vec<PathBuf> { fs::read_dir(folder).map(|all| all.map(|e| e.unwrap().path()).collect()).unwrap_or_default() };
+    let ours = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde");
+    let mut all = vec![];
+    for layer in list(root.join("crates")) {
+        let inside = list(layer.join("src")).iter().any(|f| ours(f) && fs::read_to_string(f).unwrap().contains("#[test]"));
+        all.extend(inside.then(|| layer.join("src/lib.frde")));
+        all.extend(list(layer.join("tests")).into_iter().filter(ours));
+    }
+    all.sort();
+    all.iter().map(|f| f.strip_prefix(root).unwrap().to_str().expect("a name that is text").to_string()).collect()
+}
+
+/// The program with the other end of the simulated network, which the tests start. Its profile is the one of these tools.
+pub fn far() -> PathBuf {
+    root().join("target/debug/fos-far")
+}
+
+/// Build the test programs of the layers in `root`, which can be a copy: all, or those of these files.
+pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<Program>> {
+    compiler()?;
+    done(script(&root(), "vault.sh").arg("--if-older"))?;
+    fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let files: Vec<String> = files(copy).into_iter().filter(|f| only.is_none_or(|o| o.contains(&f[..]))).collect();
+    // The compiler uses several cores itself.
+    let all = each(&files, 4, None, |file| {
+        let (folder, name) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
+        let test = if file.contains("/src/") { "1" } else { name.trim_end_matches(".frde") };
+        let layer = folder.trim_start_matches("crates/");
+        let words = said(script(copy, "l.sh").arg(layer).env("TEST", test).env("V", "1"))?;
+        let path = to.join(format!("{layer}-{test}"));
+        let made = path.with_extension("new");
+        done(compiler()?
+            .current_dir(copy.join("frde-lang"))
+            .args(words.split_whitespace())
+            .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
+            .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
+        fs::rename(&made, &path).map_err(|e| e.to_string())?;
+        Ok(Program { file: file.clone(), folder: format!("{folder}/"), path: path.to_str().unwrap().into() })
+    });
+    all.into_iter().collect()
+}
+
+/// The compiler's own tests. The names of those that attack it are in `layers.toml`.
+pub const SCRIPTS: [&str; 4] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
+
+/// What these scripts say is wrong. Each compares with what rustc does, or with what is written down.
+pub fn problems(passed: &Passed) -> Vec<String> {
+    if let Err(why) = compiler() {
+        return vec![why];
+    }
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive"])) {
+        Ok(list) => list,
+        Err(why) => return vec![why],
+    };
+    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
+    let all = hash_with(&files.iter().map(|f| f.as_path()).collect::<Vec<_>>(), "");
+    SCRIPTS
+        .iter()
+        .map(|script| script.trim_start_matches("frde-lang/"))
+        .filter_map(|name| {
+            if passed.has(name, &all) {
+                return None;
+            }
+            passed.remove(name, &all);
+            // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
+            if ["false", "true"].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
+                return Some(format!("{name} can't fail: a compiler that does nothing passes it."));
+            }
+            let wrong = done(&mut script(&root(), name)).err();
+            if wrong.is_none() {
+                passed.add(name, &all);
+            }
+            wrong
+        })
+        .collect()
+}

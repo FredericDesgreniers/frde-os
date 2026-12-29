@@ -1,4 +1,4 @@
-//! All of it except for where the tokens come from, so that Fir can have the same.
+//! All of it except for where the tokens come from, so that frde-lang can have the same.
 use super::{Delimiter, TokenStream, TokenTree, Tokens};
 use std::{collections::BTreeMap, fmt::Write};
 

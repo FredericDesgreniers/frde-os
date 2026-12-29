@@ -3,9 +3,8 @@ name = "fos-net"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/net/src/lib.rs"
+
 [dependencies]
-rustls = { version = "0.23", default-features = false, features = ["tls12"] }
-rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["tls12", "alloc"] }
-webpki-roots = "1"
-ml-kem = { version = "0.3", default-features = false, features = ["zeroize"] }
-getrandom = "0.4"
+fos-vault.workspace = true

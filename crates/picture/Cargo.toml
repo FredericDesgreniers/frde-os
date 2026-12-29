@@ -3,6 +3,9 @@ name = "fos-picture"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+path = "../../target/rust/crates/picture/src/lib.rs"
+
 [dependencies]
 miniz_oxide = { workspace = true }
 # Without its features there is no unsafe code in it. `scaled` lets a photo skip the detail that nobody would see.
