@@ -3,7 +3,7 @@
 use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
-use fos_harness::{Chat, ChatItem, Did, State};
+use fos_harness::{Chat, ChatItem, Did, State, THE_SYSTEM};
 use fos_ui::{breaks, span, stops, unfocus, wrap, wrap_well, Canvas, Fonts, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
@@ -298,6 +298,7 @@ impl Touch {
             Touch::Close(_) => "Dismiss".into(),
             Touch::Undo(_) => UNDO.into(),
             Touch::Page(page) => page.name().into(),
+            Touch::App(name) if name == THE_SYSTEM => "Go Home".into(),
             Touch::App(name) => format!("Open {name}"),
             Touch::Offer(offer) => offer.label().into(),
             Touch::Elsewhere | Touch::Prompt | Touch::Talk => String::new(),
@@ -1334,9 +1335,9 @@ fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
 }
 
-/// Whether this is the news of an app that is still there.
+/// Whether this is the news of an app that is still there, or of an update that Home has more about.
 fn leads(state: &State, item: &ChatItem) -> bool {
-    item.app.as_ref().is_some_and(|app| state.views.contains_key(app))
+    item.app.as_ref().is_some_and(|app| state.views.contains_key(app) || app == THE_SYSTEM && (state.updating || state.versions.as_ref().is_some_and(|v| v.ready.is_some())))
 }
 
 const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything else.";

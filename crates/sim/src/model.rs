@@ -279,7 +279,8 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         59 => json!({"do": "view.read", "name": "app", "save": "apps/app.js"}),
         60 => json!({"do": "view.save", "name": "app", "file": "apps/app.js"}),
         69 | 70 => json!({"do": "map.move", "name": *rng.pick(&["v", "app"]), "center": [rng.below(95), rng.below(180)], "zoom": rng.below(21)}),
-        63 => match rng.below(8) {
+        63 => match rng.below(9) {
+            8 => json!({"do": "system.update"}),
             6 => json!({"do": "timer.find", "text": "T"}),
             7 => json!({"do": "budget.set", "dollars": rng.below(4) as f64 / 10.0}),
             0 => json!({"do": "account.skip", "account": "google"}),

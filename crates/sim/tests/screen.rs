@@ -5772,3 +5772,123 @@ fn a_page_holds_still_when_a_picture_comes() {
     d.draw();
     assert_eq!(line(&d), before);
 }
+
+/// A newer version of the system is on Home and in one line, and a press or `/update` asks for it.
+#[test]
+fn an_update_of_the_system() {
+    let mut d = Desk::new("Calm", "function view() { return [] }");
+    let tell = |d: &mut Desk, c: Command| assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
+    tell(&mut d, Command::Tour { on: false });
+    let Outcome::Rejected(why) = d.rt.submit(d.now, Actor::User, Command::Update).unwrap() else { panic!() };
+    assert!(why.contains("can't update itself"), "{why}");
+    let release = |name: &str, news: &[&str]| Release { name: name.into(), news: news.iter().map(|n| n.to_string()).collect(), more: 0 };
+    let said = |d: &Desk| d.rt.state().chat.iter().filter(|c| c.app.as_deref() == Some(THE_SYSTEM)).map(|c| c.text.clone()).collect::<Vec<_>>();
+    let hear = |d: &mut Desk, v: &Versions| {
+        d.now += 10;
+        d.rt.versions(d.now, Some(v.clone())).unwrap();
+    };
+    let settle = |d: &mut Desk| (0..4).for_each(|_| {
+        d.draw();
+        (0..40).for_each(|_| { d.shell.glide(16); });
+    });
+    let find = |d: &Desk, words: &str| d.shell.read().into_iter().find(|r| r.text.contains(words)).map(|r| r.rect);
+
+    let mut v = Versions { now: release("one", &["Old news"]), ..Default::default() };
+    hear(&mut d, &v);
+    assert!(said(&d).is_empty(), "nothing is new");
+    v.ready = Some(release("two", &["Maps show ferries", "B", "C", "D", "E", "F", "G", "H"]));
+    hear(&mut d, &v);
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["An update is ready. Home says what's new."]);
+
+    // One that turned out to be bad is gone everywhere.
+    let good = v.ready.take();
+    hear(&mut d, &v);
+    assert!(said(&d).is_empty());
+    v.ready = good;
+    hear(&mut d, &v);
+
+    // The line leads Home, where the button is.
+    settle(&mut d);
+    let at = find(&d, "An update is ready. Home").expect("it's said");
+    let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
+    d.carry_out(go);
+    let left = d.shell.left(d.rt.state());
+    assert!(matches!(left, Some(Command::ViewClose { .. })), "{left:?}");
+    tell(&mut d, left.unwrap());
+    settle(&mut d);
+    assert!(find(&d, "• Maps show ferries").is_some() && find(&d, "And 2 more.").is_some());
+    let at = find(&d, "Update").filter(|r| r.w > 0).expect("a button");
+    assert!(at.h > 0);
+    d.shell.key(Key::Agent, d.rt.state());
+    "/update".chars().for_each(|k| drop(d.shell.key(Key::Char(k), d.rt.state())));
+    let go = d.shell.key(Key::Enter, d.rt.state());
+    assert_eq!(go, Some(Intent::User(Command::Update)));
+    d.carry_out(go);
+    assert!(d.rt.state().updating);
+    // Asked for once, and with the version that it's from.
+    tell(&mut d, Command::Update);
+    let asks: Vec<_> = d.rt.state().effects.values().map(|e| e.kind.clone()).collect();
+    assert_eq!(asks, [EffectKind::Update { from: "one".into() }]);
+
+    // It never got to say that it was asked. After the restart the new version is there, and it's not asked again.
+    let mut d = d.restart();
+    assert!(d.rt.state().updating);
+    v = Versions { now: release("two", &["Maps show ferries", "B", "C", "D", "E"]), ..Default::default() };
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["The system was updated. New: Maps show ferries; B; C; and 2 more."]);
+    assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
+
+    // Nothing is newer, and then something goes wrong.
+    let ask = |d: &mut Desk| {
+        assert!(matches!(d.rt.submit(d.now, Actor::User, Command::Update).unwrap(), Outcome::Done(_)));
+        d.rt.network(d.now, Some("here".into())).unwrap();
+        for s in d.rt.pump(d.now).unwrap() {
+            d.rt.effect_done(d.now, s.id, EffectResult::Ok("Asked.".into())).unwrap();
+        }
+        assert!(d.rt.state().updating && d.rt.state().effects.is_empty());
+    };
+    ask(&mut d);
+    v.last = Some(Attempt { at: 1, failed: None });
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["This is the newest version."]);
+    ask(&mut d);
+    v.last = Some(Attempt { at: 2, failed: Some("It doesn't start".into()) });
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. It doesn't start."]);
+    assert!(!d.rt.state().updating);
+
+    // History says each of these, and nothing twice.
+    let diary: Vec<_> = d.rt.state().diary.iter().map(|t| t.what.clone()).filter(|w| w.contains("pdate") && !w.contains("itself")).collect();
+    assert_eq!(diary, ["An update was ready", "An update was ready", "Updated to version two", "Looked for an update. There was none", "Couldn't update: It doesn't start"]);
+
+    // The answer came while it was off, before it knew that it had asked. So it doesn't ask again.
+    assert!(matches!(d.rt.submit(d.now, Actor::User, Command::Update).unwrap(), Outcome::Done(_)));
+    d.rt.pump(d.now).unwrap();
+    let mut d = d.restart();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    assert!(d.rt.pump(d.now).unwrap().is_empty(), "it first has to hear which version this is");
+    v.last = Some(Attempt { at: 3, failed: None });
+    hear(&mut d, &v);
+    assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
+
+    // Searching finds what happened, without the state before it.
+    for words in ["update failed", "newest"] {
+        let Outcome::Done(found) = d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "history.find", "text": words})).unwrap()).unwrap() else { panic!() };
+        assert!(found.contains(words), "{words}: {found}");
+    }
+
+    // One that is withdrawn takes only its own line along.
+    v.ready = Some(release("three", &["Ice"]));
+    hear(&mut d, &v);
+    v.last = Some(Attempt { at: 4, failed: Some("GitHub can't be reached".into()) });
+    hear(&mut d, &v);
+    v.ready = None;
+    hear(&mut d, &v);
+    assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. GitHub can't be reached."]);
+
+    // Nobody updates it any more.
+    ask(&mut d);
+    d.rt.versions(d.now, None).unwrap();
+    assert!(!d.rt.state().updating && d.rt.state().versions.is_none());
+}

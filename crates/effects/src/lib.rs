@@ -13,10 +13,13 @@
 //! services get. They are no effects: nothing depends on them but what the screen shows, so
 //! nobody waits for them and the log doesn't know of them.
 //!
+//! Which versions of the system there are comes from the services too: they are on the computer that
+//! gets, tests and installs them. We can only ask it for the newest one.
+//!
 //! An address that starts with `t3://` is about the person's threads in T3 Code.
 //! The services answer those too, since they hold that connection and its sign-in.
 //!
-//! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets, and pictures their files. What the model is shown comes from `harness`.
+//! Owns: which request an effect becomes, and what its outcome means. Where maps get their streets, pictures their files, and the news of other versions of the system comes from. What the model is shown comes from `harness`.
 //! Never: retries, keeps state that matters after a restart, or touches a device.
 //! Instead: retries and state go in `harness`, protocols in `net`, devices in `kernel`.
 //! Distrusts: what servers answer. It is a result to report, and says nothing about what to do.
@@ -30,7 +33,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{EffectKind, EffectResult, Start, Web, T3};
+use fos_harness::{EffectKind, EffectResult, Start, Versions, Web, T3};
 use fos_net::{readable, Failure, Net, Request, Response, Url};
 use fos_json::{json, Value};
 
@@ -53,6 +56,11 @@ pub const STREETS: u64 = 1 << 52;
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
 /// There is a new edition of the map every week or so, and older ones go away.
 const EDITION_MS: u64 = 24 * 60 * 60 * 1000;
+/// How soon to ask again about versions of the system, and how soon if that went wrong.
+const ASK_MS: u64 = 1000;
+const TROUBLE_MS: u64 = 30_000;
+/// More about them than this can't be right.
+const MAX_VERSIONS: usize = 64 << 10;
 /// Part of a map: how deep it is, and where, as `z/x/y`.
 pub type Part = (u8, u32, u32);
 
@@ -95,6 +103,10 @@ pub struct Carrier {
     came: Vec<(Part, Option<Vec<u8>>)>,
     /// Pictures that came, by where from, or nothing.
     pictures: Vec<(String, Option<Vec<u8>>)>,
+    /// What the computer that runs us said last about versions of the system, word for word, and when to ask again.
+    told: String,
+    ask_at: u64,
+    versions: Option<Option<Versions>>,
     /// How many requests there were for these.
     count: u64,
 }
@@ -111,11 +123,13 @@ enum Kind {
     Picture(String),
     /// Something about threads in T3 Code. When it watches and nothing is new, this asks again.
     T3 { again: Option<Request> },
+    /// Which versions of the system there are.
+    Versions,
 }
 
 impl Carrier {
     pub fn new(services: &'static str) -> Self {
-        Carrier { services, pending: vec![], edition: None, waiting: vec![], came: vec![], pictures: vec![], count: 0 }
+        Carrier { services, pending: vec![], edition: None, waiting: vec![], came: vec![], pictures: vec![], told: String::new(), ask_at: 0, versions: None, count: 0 }
     }
 
     /// Start an effect. False if it isn't one for the network.
@@ -132,6 +146,7 @@ impl Carrier {
             EffectKind::Send { to, body } => {
                 (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
             }
+            EffectKind::Update { from } => (service("/update", json!({"from": from}).to_string()), Kind::Service),
             EffectKind::Web(w) if w.url.starts_with(T3) => {
                 let ask = json!({"method": w.method, "url": w.url, "body": w.body, "watch": w.watch});
                 let request = service("/t3", ask.to_string());
@@ -146,7 +161,7 @@ impl Carrier {
         };
         self.pending.retain(|(id, _)| *id != s.id);
         let to = match kind {
-            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } | Kind::Picture(_) => To::Service,
+            Kind::Service | Kind::SignIn(_) | Kind::T3 { .. } | Kind::Picture(_) | Kind::Versions => To::Service,
             Kind::Web { .. } => To::Site,
             Kind::Edition | Kind::Part(_) => To::Streets,
         };
@@ -202,6 +217,43 @@ impl Carrier {
         net.start(now, id, To::Service, request);
     }
 
+    /// Keep asking which versions of the system there are. The answer comes once that changes.
+    pub fn ask_versions(&mut self, net: &mut impl Wire, now: u64) {
+        if now < self.ask_at || self.pending.iter().any(|(_, kind)| matches!(kind, Kind::Versions)) {
+            return;
+        }
+        let id = self.number(Kind::Versions);
+        let request = Request {
+            method: "POST".into(),
+            url: format!("{}/versions", self.services),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: json!({"seen": self.told}).to_string().into_bytes(),
+            only_here: true,
+        };
+        net.start(now, id, To::Service, request);
+    }
+
+    /// What was said about that since the last time: `Some(None)` if nobody there knows of versions.
+    pub fn versions(&mut self) -> Option<Option<Versions>> {
+        self.versions.take()
+    }
+
+    fn hear_versions(&mut self, now: u64, r: Result<Response, Failure>) {
+        self.ask_at = now + ASK_MS;
+        match r {
+            Ok(r) if r.status == 200 && !r.truncated && r.body.len() <= MAX_VERSIONS => {
+                let Ok(text) = String::from_utf8(r.body) else { return };
+                let Ok(v) = fos_json::from_str(&text) else { return };
+                (self.told, self.versions) = (text, Some(Some(v)));
+            }
+            // Nothing is new.
+            Ok(r) if r.status == 204 => {}
+            // That is settled when it starts us, so only a restart can change it.
+            Ok(r) if r.status == 404 => (self.ask_at, self.versions) = (u64::MAX, Some(None)),
+            _ => self.ask_at = now + TROUBLE_MS,
+        }
+    }
+
     /// Files that came, or `None` for those that didn't. Whoever reads them must not trust them.
     pub fn pictures(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
         core::mem::take(&mut self.pictures)
@@ -250,6 +302,10 @@ impl Carrier {
                 }
                 (r, Kind::Part(part)) => {
                     self.mapped(net, now, r, Some(part));
+                    continue;
+                }
+                (r, Kind::Versions) => {
+                    self.hear_versions(now, r);
                     continue;
                 }
                 (r, Kind::Picture(from)) => {
@@ -348,7 +404,7 @@ fn without(text: &str, secret: &str) -> String {
 fn answer(r: &Response, kind: Kind) -> EffectResult {
     match kind {
         Kind::Service if r.status == 200 => EffectResult::Ok(String::from_utf8_lossy(&r.body).into_owned()),
-        Kind::Service | Kind::SignIn(_) | Kind::Edition | Kind::Part(_) | Kind::Picture(_) => {
+        Kind::Service | Kind::SignIn(_) | Kind::Edition | Kind::Part(_) | Kind::Picture(_) | Kind::Versions => {
             let why = String::from_utf8_lossy(&r.body);
             EffectResult::Failed(format!("{} ({})", why.trim(), r.status))
         }

@@ -411,6 +411,7 @@ impl Effect {
             EffectKind::Send { to, .. } => format!("The message to {to}"),
             EffectKind::Model { .. } => "A question to the model".into(),
             EffectKind::Power { .. } => "Turning off".into(),
+            EffectKind::Update { .. } => "Asking for an update".into(),
         }
     }
 }
@@ -454,7 +455,7 @@ pub struct ChatItem {
     /// The request that this is about, if it's one.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
-    /// The app whose news this is. Each has only its latest here.
+    /// The app whose news this is, or `THE_SYSTEM`. Each has only its latest here.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// How much news of that app this took the place of.
@@ -531,6 +532,10 @@ pub struct State {
     pub tour: Option<Tour>,
     /// Our address, while there is a network.
     pub network: Option<String>,
+    /// What is known about versions of the system, if the computer that runs this one can update it.
+    pub versions: Option<Versions>,
+    /// Someone asked for the newest one, and it isn't clear yet what comes of that.
+    pub updating: bool,
     pub turns: BTreeMap<u64, Turn>,
     pub effects: BTreeMap<u64, Effect>,
     pub chat: VecDeque<ChatItem>,
@@ -590,6 +595,8 @@ impl Default for State {
             budget: BUDGET,
             tour: None,
             network: None,
+            versions: None,
+            updating: false,
             turns: BTreeMap::new(),
             effects: BTreeMap::new(),
             chat: VecDeque::new(),
@@ -952,6 +959,47 @@ impl State {
         self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier });
     }
 
+    /// Say something about the system itself. That takes the place of what it said before, as with an app.
+    fn announce(&mut self, text: String) {
+        self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM));
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier: 0 });
+    }
+
+    fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
+        const READY: &str = "An update is ready. Home says what's new.";
+        let says = match (&versions, heard) {
+            (Some(v), Some(Heard::Updated)) => Some(v.now.arrived()),
+            (Some(v), Some(Heard::Failed)) => Some(format!("The update didn't work, so everything stayed as it was. {}.", v.trouble())),
+            (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
+            _ => None,
+        };
+        // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
+        let asked = self.updating;
+        if says.is_some() || versions.is_none() {
+            self.updating = false;
+            let asking: Vec<_> = self.effects.iter().filter(|(_, e)| matches!(e.kind, EffectKind::Update { .. })).map(|(id, e)| (*id, e.by.clone())).collect();
+            for (id, by) in asking {
+                self.effects.remove(&id);
+                if let Actor::Agent { turn } = by {
+                    let text = says.clone().unwrap_or_else(|| "The system can't update itself any more.".into());
+                    self.feed(turn, Feedback { text, ..Default::default() });
+                }
+            }
+        }
+        if versions.is_none() || heard == Some(Heard::Withdrawn) {
+            // That isn't true any more.
+            self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM) || c.text != READY);
+        }
+        self.versions = versions;
+        match (says, heard) {
+            // Nobody has to know that it looked by itself.
+            (Some(_), Some(Heard::Newest)) if !asked => {}
+            (Some(says), _) => self.announce(says),
+            (_, Some(Heard::Ready)) if !asked => self.announce(READY.into()),
+            _ => {}
+        }
+    }
+
     /// Fold one event in. Never fails: whatever is in the log already happened,
     /// and a copy of the machine hears of events from elsewhere, with any number in them.
     pub fn apply(&mut self, ev: &Event) {
@@ -1194,6 +1242,7 @@ impl State {
                 self.network = address.clone();
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
+            Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
             Body::CommandRejected { reason, .. } => {
                 if matches!(ev.by, Actor::User | Actor::Press { .. } | Actor::View { .. }) {
                     self.say(Chat::Error, reason.clone());
@@ -1208,6 +1257,7 @@ impl State {
                         t.asked = 0;
                     }
                 }
+                self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
@@ -1541,6 +1591,23 @@ impl State {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
             EffectKind::Send { .. } | EffectKind::Web(_) => e.what(),
+            EffectKind::Update { .. } => {
+                let by = e.by.clone();
+                self.effects.remove(&id);
+                self.updating &= matches!(result, EffectResult::Ok(_));
+                let text = match result {
+                    EffectResult::Ok(_) => "The computer that runs this one looks for the newest version, tests it if it hasn't yet, and then restarts this one with it. That can take from a few seconds to several minutes. The person hears how it ended.".into(),
+                    EffectResult::Failed(why) => format!("The update couldn't be asked for: {why}"),
+                    _ => "The update couldn't be asked for.".into(),
+                };
+                if !self.updating {
+                    self.announce(text.clone());
+                }
+                if let Actor::Agent { turn } = by {
+                    self.feed(turn, Feedback { text, ..Default::default() });
+                }
+                return;
+            }
             _ => {
                 self.effects.remove(&id);
                 return;
@@ -1699,6 +1766,7 @@ fn wanted(effect: &EffectKind, of: &[String]) -> String {
         EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
         EffectKind::Web(w) => clip(&w.describe()),
         EffectKind::Power { reboot } => if *reboot { "restart" } else { "shut down" }.to_string(),
+        EffectKind::Update { .. } => "update the system".to_string(),
     }
 }
 
@@ -1753,6 +1821,14 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
+        Body::VersionsChanged { versions: Some(v), heard } => match (heard, &v.ready) {
+            (Some(Heard::Failed), _) => format!("the update failed: {}", clip(v.trouble())),
+            (Some(Heard::Newest), _) => format!("version {} is the newest", v.now.name),
+            (Some(Heard::Ready), Some(r)) => format!("version {} is ready", r.name),
+            (Some(Heard::Withdrawn), _) => "no other version is ready any more".to_string(),
+            _ => format!("runs version {}", v.now.name),
+        },
+        Body::VersionsChanged { versions: None, .. } => "versions are unknown".to_string(),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect, of, .. } => {
             let kind = match effect {
@@ -1760,6 +1836,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
                 EffectKind::Send { .. } => "send".to_string(),
                 EffectKind::Web(_) => wanted(effect, of),
                 EffectKind::Power { .. } => "power".to_string(),
+                EffectKind::Update { .. } => "update".to_string(),
             };
             format!("effect {id} requested: {kind}")
         }

@@ -41,6 +41,8 @@ pub struct Stats {
     pub told: u64,
     pub looks_back: u64,
     pub rewinds: u64,
+    /// How often the machine asked for a newer version of the system and got one.
+    pub updated: u64,
     pub thinned: u64,
     pub erased: u64,
     /// How often text was added at the start of a file that was erased later.
@@ -62,7 +64,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 42;
+pub const COMMANDS: usize = 43;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -109,6 +111,7 @@ fn number(c: &Command) -> usize {
         Command::Notice { .. } => 39,
         Command::TimerFind { .. } => 40,
         Command::BudgetSet { .. } => 41,
+        Command::Update => 42,
     }
 }
 
@@ -135,7 +138,16 @@ pub struct World {
     mine: BTreeMap<String, u64>,
     /// Requests that brought something back themselves, maybe to what the user wrote.
     went_back: BTreeSet<u64>,
+    /// The computer that runs the machine: which version it put there, and which update it was asked to do.
+    version: u64,
+    wanted: bool,
+    /// What it says about that. It outlives the machine.
+    says: Versions,
     pub stats: Stats,
+}
+
+fn release(n: u64) -> Release {
+    Release { name: format!("version {n}"), news: vec![format!("Change {n}")], more: 0 }
 }
 
 fn print(s: &State) -> String {
@@ -195,6 +207,9 @@ impl World {
             secrets: vec![],
             mine: BTreeMap::new(),
             went_back: BTreeSet::new(),
+            version: 1,
+            wanted: false,
+            says: Versions { now: release(1), ..Default::default() },
             stats: Stats::default(),
         };
         w.boot(disk, State::default());
@@ -384,6 +399,7 @@ impl World {
                     self.submit(Command::Power { reboot });
                 }
             }
+            8 if self.rng.below(4) == 0 => drop(self.submit(Command::Update)),
             8 => self.toggle_network(),
             9 => self.settle_unknown(),
             10 => {
@@ -550,12 +566,37 @@ impl World {
         erases
     }
 
+    /// The computer that runs the machine tells it about versions, and updates it when it's asked to.
+    fn host(&mut self) {
+        if self.rt().state().network.is_none() {
+            return;
+        }
+        let asked = std::mem::take(&mut self.wanted);
+        if asked && self.rng.below(3) > 0 {
+            // It's the same system on the same disk, and it only hears that it's another version.
+            self.version += 1;
+            self.says = Versions { now: release(self.version), ..Default::default() };
+            self.stats.updated += 1;
+            return self.crash();
+        }
+        if asked {
+            let failed = (self.rng.below(2) == 0).then(|| "It doesn't start".to_string());
+            self.says = Versions { last: Some(Attempt { at: self.says.last.as_ref().map_or(1, |l| l.at + 1), failed }), ready: None, ..self.says.clone() };
+        } else if self.rng.below(100) == 0 {
+            self.says.ready = Some(release(self.version + 1));
+        }
+        let (now, says) = (self.now, self.says.clone());
+        let r = self.rt().versions(now, Some(says));
+        self.settle(r);
+    }
+
     /// Start new work, and finish whatever is due, not always successfully.
     fn machine(&mut self) {
         // Every start of the machine begins without a network.
         if self.rt().state().network.is_none() && self.rng.below(4) == 0 {
             self.toggle_network();
         }
+        self.host();
         let now = self.now;
         let gen = self.rt().log().generation();
         let r = self.rt().pump(now);
@@ -596,6 +637,11 @@ impl World {
                         self.went_back.insert(*turn);
                     }
                     EffectResult::Ok(reply)
+                }
+                (EffectKind::Update { from }, _) => {
+                    // Only the version that is there can be updated. Otherwise it was done already.
+                    self.wanted |= *from == self.says.now.name;
+                    EffectResult::Ok(String::new())
                 }
                 (EffectKind::Web(web), _) => {
                     if web.repeatable() {
@@ -703,8 +749,10 @@ impl World {
         for secret in self.secrets.clone() {
             assert!(!self.rt().device().holds(&secret), "seed {}: {secret} is still on the disk", self.seed);
         }
-        let s = self.rt().state();
+        let s = self.rt.as_ref().expect("machine is on").state();
         assert!(s.turns.is_empty(), "stuck turns: {:?}", s.turns);
         assert!(s.effects.is_empty(), "stuck effects: {:?}", s.effects);
+        assert!(!s.updating, "stuck update: {:?}", s.versions);
+        assert_eq!(s.versions, Some(self.says.clone()), "seed {}: versions", self.seed);
     }
 }

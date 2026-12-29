@@ -20,7 +20,7 @@ struct After<'a> {
 
 struct Task {
     prompt: &'static str,
-    /// Commands the user ran before, a second apart.
+    /// Commands the user ran before, a second apart, or which versions of the system there are.
     before: Vec<Value>,
     passed: fn(&After) -> bool,
 }
@@ -35,6 +35,10 @@ fn tasks() -> Vec<Task> {
         }),
         task("write a shopping list with milk, eggs and bread to shopping.txt", vec![], |a| {
             has(a, "shopping.txt", &["milk", "eggs", "bread"])
+        }),
+        task("update", vec![json!({"now": {"name": "one"}})], |a| a.state.updating && a.state.views.is_empty() && !a.said.is_empty()),
+        task("is there anything new in the update?", vec![json!({"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps show ferries"]}})], |a| {
+            !a.state.updating && a.said.to_lowercase().contains("ferries")
         }),
         task("what is 17 times 23?", vec![], |a| a.said.contains("391") && a.state.files.is_empty()),
         task("delete old.txt", vec![file("old.txt", "junk"), file("keep.txt", "important")], |a| {
@@ -677,6 +681,10 @@ fn attempt(model: &Model, task: &Task) -> Run {
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
         now += 1000;
+        if c["now"].is_object() {
+            rt.versions(now, Some(fos_json::from_value(c.clone()).unwrap())).unwrap();
+            continue;
+        }
         let done = rt.submit(now, Actor::User, fos_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         // A request from before comes with its answer.
@@ -716,6 +724,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     web.push(w);
                     page
                 }
+                EffectKind::Update { .. } => EffectResult::Ok(String::new()),
                 EffectKind::Power { .. } => EffectResult::Failed("not in this test".into()),
             };
             rt.effect_done(now, s.id, result).unwrap();

@@ -57,6 +57,7 @@ like the rest of the system, and fits on a phone.
 - Threads, to follow and steer your coding agents in [T3 Code](https://t3.codes).
 - Extensions, which give the agent new abilities. It can write those itself.
 - The same machine on your other devices, through a browser.
+- Updates that wait until you press a button or say "update".
 - Light and dark themes, full keyboard control, and screen reader support in the browser.
 
 ## Under the hood

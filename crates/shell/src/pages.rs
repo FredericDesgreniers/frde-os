@@ -7,7 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Effect, EffectKind, EffectState, Live, Tour, View, FILES_LISTED};
+use fos_harness::{Effect, EffectKind, EffectState, Live, State, Tour, View, FILES_LISTED};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -282,8 +282,27 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
             ("/budget dollars", "Set what one request may cost"),
             ("/tour", "Be shown around again"),
             ("/reboot, /off", "Restart or shut down"),
+            ("/update", "Move to the newest version of the system"),
         ], roomy),
     ]
+}
+
+/// What there is to say about a newer version of the system.
+fn update(s: &State) -> Option<Node> {
+    if s.updating {
+        let about = "The system restarts once the newest version is there and tested. That can take from a few seconds to several minutes. Everything stays.";
+        return Some(card("Updating", vec![text(about, Tone::Muted)]));
+    }
+    let ready = s.versions.as_ref()?.ready.as_ref()?;
+    let shown = ready.news.len().min(6);
+    let rest = ready.more.saturating_add((ready.news.len() - shown) as u64);
+    let mut inside: Vec<Node> = ready.news[..shown].iter().map(|n| text(format!("• {n}"), Tone::Normal)).collect();
+    if rest > 0 {
+        inside.push(text(format!("And {rest} more. Ask for the rest."), Tone::Muted));
+    }
+    inside.push(text("It's tested. The system restarts, which takes under a minute, and everything stays.", Tone::Muted));
+    inside.push(Node::Row { children: vec![button("Update", json!({"do": "system.update"}))] });
+    Some(card("An update is ready", inside))
 }
 
 /// `width` is how much room there is.
@@ -340,6 +359,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                     ],
                 ));
             }
+            children.extend(update(s));
             for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
                 children.push(card(
                     &format!("There's a new version of {name}"),

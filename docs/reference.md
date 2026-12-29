@@ -736,6 +736,28 @@ For other apps, the addresses are:
 | `GET t3://search?q=`, `t3://agents?on=`, `t3://branches?project=` | Searching, and what a new thread can be started with. |
 | `PUT t3://threads`, `t3://threads/ID/VERB` | Start one, or do something with one: `send`, `stop`, `answer`, `settle` and so on. The body has an `id` of 6 to 80 letters, digits and hyphens. |
 
+## Updates
+
+Something outside the system gets, tests and installs its new versions, and the system says when. `./os run --updates=<folder>`
+connects the two through a folder:
+
+- The updater writes `versions.json` there, under another name first and then renamed. `now` is the version that runs, `ready` one that passed its tests, and `last` how it
+  ended when it tried to update or was asked to, without a new version coming of it. Without `failed`, there was nothing newer.
+
+  ```json
+  {"now": {"name": "29 Dec 2026 (9255145)", "news": ["Side chats"]},
+   "ready": {"name": "30 Dec 2026 (1a2b3c4)", "news": ["Updates from inside"], "more": 3},
+   "last": {"at": 1798556400000, "failed": "It doesn't start"}}
+  ```
+- When there is a `ready`, one line says so and Home shows what is new, with **Update**. That, `/update` and
+  saying "update" to the agent leave an empty file `wanted` in the folder. The updater removes it, looks for the newest version, tests that, and restarts the
+  system with it. So the system can only ask: it never says which version, and nobody in it can choose one.
+- After the restart, `now` has another name, and the system says that it was updated and what is new. If the new one didn't start, the
+  updater puts the old one and its disk back, and `last` says why.
+- A request that a power cut interrupts is made again, with the name of the version that it's from. If that isn't `now` any more, it's done and nothing happens.
+- The system reads the folder within a second or so, and keeps 20 things that are new. A name is one line of up to 80 characters, and another one for each version.
+- Without `--updates`, nothing about this shows, and `/update` says so. The website always has the newest version anyway.
+
 ## Large things
 
 Nothing an agent may do has a limit on size, apart from the storage. Only what the model is

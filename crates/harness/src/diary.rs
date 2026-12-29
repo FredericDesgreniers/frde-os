@@ -1,5 +1,5 @@
 //! What happened, in words for people.
-use crate::{
+use crate::{types::Heard, 
     state::{changed, clip, describe, State, DIARY_KEPT},
     types::{Actor, Body, EffectResult, Event},
 };
@@ -82,6 +82,13 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
         Body::BudgetChanged { millionths } => format!("Let each request cost up to {}", crate::state::dollars(*millionths)),
         Body::NetworkChanged { address: Some(_) } => "Connected".into(),
         Body::NetworkChanged { address: None } => "Lost the network".into(),
+        Body::VersionsChanged { versions: Some(v), heard: Some(heard) } => match heard {
+            Heard::Updated => format!("Updated to version {}", v.now.name),
+            Heard::Failed => format!("Couldn't update: {}", clip(v.trouble())),
+            Heard::Newest => "Looked for an update. There was none".into(),
+            Heard::Ready => "An update was ready".into(),
+            Heard::Withdrawn => return None,
+        },
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),
         Body::EffectFinished { result, of, .. } => match result {
             EffectResult::Failed(_) if !of.is_empty() => "Didn't go through".into(),

@@ -11,7 +11,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_effects::{Carrier, Part};
-use fos_harness::{EffectResult, Start};
+use fos_harness::{EffectResult, Start, Versions};
 use fos_net::{Mac, Net};
 
 /// Where the outside services are: the model, and delivery of messages.
@@ -166,6 +166,11 @@ impl Network {
     /// Get a picture from elsewhere. What came of it is in `pictures` later.
     pub fn picture(&mut self, now: u64, from: &str) {
         self.carrier.picture(&mut self.net, now, from);
+    }
+    /// Hear which versions of the system there are, if that changed.
+    pub fn versions(&mut self, now: u64) -> Option<Option<Versions>> {
+        self.carrier.ask_versions(&mut self.net, now);
+        self.carrier.versions()
     }
     pub fn pictures(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
         self.carrier.pictures()

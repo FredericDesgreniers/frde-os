@@ -36,7 +36,7 @@ use apps::Shown;
 pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When};
+use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, TURNS, Canvas, Fonts, Hit, InputLine, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use history::{History, Look};
@@ -1073,6 +1073,7 @@ impl Shell {
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
             "reboot" => Some(Command::Power { reboot: true }),
             "off" => Some(Command::Power { reboot: false }),
+            "update" => Some(Command::Update),
             _ => None,
         };
         if command.is_none() {
@@ -1312,7 +1313,7 @@ impl Shell {
             Touch::Page(page) => return self.go(page),
             Touch::App(name) => {
                 self.agent.hush();
-                return self.go(Page::View(name));
+                return self.go(if name == THE_SYSTEM { Page::Home } else { Page::View(name) });
             }
             Touch::Undo(turn) => {
                 self.agent.hush();

@@ -30,6 +30,7 @@ pub const CASES: &[Case] = &[
     ("bad-disk", damaged_and_foreign_disks),
     ("bad-net", hostile_network),
     ("restart", restart_and_shutdown),
+    ("update", asks_for_an_update),
     ("mouse", mouse_presses_a_button),
     ("sharp", a_sharp_screen_is_drawn_sharp),
     ("texts", knows_where_its_texts_are),
@@ -434,6 +435,35 @@ fn restart_and_shutdown(m: &mut Machine) {
     m.expect_after(from, "READY");
     m.type_line("/off");
     m.wait_exit();
+}
+
+/// Hears of a newer version, asks for it, and knows after a restart that it's there.
+fn asks_for_an_update(m: &mut Machine) {
+    let folder = m.dir.join("updates");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    m.outside.updates.are_in(folder.clone());
+    let says = |text: &str| fs::write(folder.join("versions.json"), text).unwrap();
+    says(r#"{"now": {"name": "one"}}"#);
+    boot_online(m);
+    m.expect("runs version one");
+    says(r#"{"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps remember where you were", "A new sound for timers"], "more": 4}}"#);
+    m.expect("version two is ready");
+    thread::sleep(Duration::from_secs(1));
+    m.screenshot("17-update");
+    assert!(!folder.join("wanted").exists());
+    // The button on Home.
+    m.keys(&["tab"]);
+    m.keys(&["ret"]);
+    m.expect("requested: update");
+    m.expect("finished: ok");
+    assert!(folder.join("wanted").exists());
+    m.kill();
+    says(r#"{"now": {"name": "two", "news": ["Threads load faster"]}}"#);
+    boot_online(m);
+    m.expect("runs version two");
+    thread::sleep(Duration::from_secs(1));
+    m.screenshot("17-updated");
 }
 
 /// Undo, go back, and erase for good, with the plug pulled after each.

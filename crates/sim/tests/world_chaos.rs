@@ -35,6 +35,7 @@ fn runs(first: u64) {
         t.looks_back += s.looks_back;
         t.rewinds += s.rewinds;
         t.thinned += s.thinned;
+        t.updated += s.updated;
         t.erased += s.erased;
         t.fronted += s.fronted;
         t.regretted += s.regretted;
@@ -51,7 +52,7 @@ fn runs(first: u64) {
     }
     println!("{t:?}");
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked, t.undone, t.spared, t.filed, t.evicted].iter().all(|&n| n > 0));
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.updated, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked, t.undone, t.spared, t.filed, t.evicted].iter().all(|&n| n > 0));
     assert!(t.rotted > 2 * t.spared_rot, "{} blocks rotted, {} didn't", t.rotted, t.spared_rot);
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.squeezed > 0);
