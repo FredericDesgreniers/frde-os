@@ -689,11 +689,7 @@ impl State {
         self.bytes += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
             Some(v) => self.views.insert(name.into(), Rc::new(v)),
-            None => {
-                // Its news leads to it.
-                self.chat.retain(|c| c.app.as_deref() != Some(name));
-                self.views.remove(name)
-            }
+            None => self.views.remove(name),
         };
         self.bytes -= old.map_or(0, |v| v.size);
     }
