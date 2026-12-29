@@ -16,6 +16,10 @@ struct Screen {
     inbox: VecDeque<String>,
     words: Vec<Read>,
     trouble: Option<&'static str>,
+    /// Its connection brings nothing anymore, either way, and nobody was told.
+    asleep: bool,
+    /// How often it gave up a connection by itself.
+    again: u32,
 }
 
 struct World {
@@ -52,13 +56,13 @@ impl World {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::linked(name.into(), screen);
         tab.event(NOW, Event::Size(0, 0), b"").unwrap();
-        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), words: vec![], trouble: None });
+        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);
     }
     fn connect(&mut self, name: &str) {
         self.last += 1;
         let s = self.screens.get_mut(name).unwrap();
-        (s.who, s.inbox) = (Some(self.last), VecDeque::new());
+        (s.who, s.inbox, s.asleep) = (Some(self.last), VecDeque::new(), false);
         // As the page does when its connection opens.
         s.tab.event(NOW + self.up, Event::Rejoin, b"").unwrap();
     }
@@ -104,7 +108,7 @@ impl World {
                     }
                 }
                 Line::Said(who, note) => {
-                    if let Some(s) = self.screens.values_mut().find(|s| s.who == Some(who)) {
+                    if let Some(s) = self.screens.values_mut().find(|s| s.who == Some(who) && !s.asleep) {
                         s.inbox.push_back(String::from_utf8(note).unwrap());
                     }
                 }
@@ -130,10 +134,23 @@ impl World {
         for note in s.tab.notes() {
             let note = fos_json::to_string(&note);
             assert!(clean(note.as_bytes()));
-            if let Some(who) = s.who {
+            if let (Some(who), false) = (s.who, s.asleep) {
                 self.there.extend(say(who, note.as_bytes()));
             }
         }
+        if out.reconnect {
+            s.again += 1;
+            self.connect(name);
+        }
+    }
+    /// The connection dies in silence.
+    fn sleep(&mut self, name: &str) {
+        let s = self.screens.get_mut(name).unwrap();
+        s.asleep = true;
+        s.inbox.clear();
+    }
+    fn event(&mut self, name: &str, event: Event) {
+        self.screens.get_mut(name).unwrap().tab.event(NOW + self.up, event, b"").unwrap();
     }
     fn run(&mut self, steps: u32) {
         for _ in 0..steps {
@@ -211,7 +228,7 @@ fn a_lost_connection_is_said_and_found_again() {
     w.run(5);
     w.ask("b", "/write late x");
     w.run(250);
-    assert!(w.screens["b"].trouble.unwrap().contains("doesn't answer"));
+    assert_eq!(w.screens["b"].trouble, Some("Connecting…"));
     // The machine still thinks that the old one is there. The same screen comes back all the same.
     w.connect("b");
     w.run(5);
@@ -219,6 +236,77 @@ fn a_lost_connection_is_said_and_found_again() {
     assert_eq!(w.state().files["late"].content.as_ref(), "x", "what was asked in between was forgotten");
     w.agree();
     assert_eq!(w.state().screens.len(), 3);
+}
+
+/// A phone slept, and its connection is gone without a word. Whoever comes back doesn't have to do anything
+/// for that to be found out, and what they do right away happens, once and without a warning.
+#[test]
+fn who_comes_back_gets_a_new_connection() {
+    for back in [|| Event::Seen(true), || Event::Online(true)] {
+        let mut w = two();
+        let screen = w.screens["b"].tab.screen();
+        w.sleep("b");
+        w.ask("a", "/write new x");
+        // Much longer than anything waits, but nobody looks.
+        w.run(2000);
+        assert_eq!((w.screens["b"].again, w.screens["b"].trouble), (0, None));
+        w.event("b", back());
+        w.ask("b", "/timer 9999 once");
+        w.run(140);
+        let b = &w.screens["b"];
+        assert_eq!((b.again, b.trouble, b.tab.screen()), (1, None, screen));
+        assert!(b.words.iter().all(|r| !r.text.contains("connection broke")), "{:?}", b.words);
+        assert_eq!(w.state().timers.len(), 1);
+        w.agree();
+    }
+}
+
+/// One that still works stays, also when it's slow.
+#[test]
+fn a_connection_that_works_is_kept() {
+    let mut w = two();
+    for _ in 0..5 {
+        w.event("b", Event::Seen(false));
+        w.run(300);
+        w.event("b", Event::Seen(true));
+        w.ask("b", "/timer 9999 more");
+        w.run(300);
+    }
+    assert_eq!((w.state().timers.len(), w.screens["b"].again), (5, 0));
+    // A new page has nothing to check yet.
+    w.open("c", None);
+    w.event("c", Event::Seen(true));
+    for _ in 0..180 {
+        w.up += 16;
+        w.step("c");
+    }
+    assert_eq!(w.screens["c"].again, 0);
+}
+
+/// Only after a new connection didn't help either.
+#[test]
+fn a_computer_that_is_off_is_said() {
+    let mut w = two();
+    w.sleep("b");
+    w.event("b", Event::Seen(true));
+    let (mut said, mut last) = (vec![], None);
+    for _ in 0..2000 {
+        w.up += 16;
+        w.step("b");
+        let b = w.screens.get_mut("b").unwrap();
+        // Nothing gets through on a new one either.
+        b.asleep = true;
+        if b.trouble != last {
+            last = b.trouble;
+            said.push((last.unwrap(), b.again));
+        }
+    }
+    assert!(matches!(said[..], [("Connecting…", 1), (off, 2)] if off.contains("may be off")), "{said:?}");
+    // It keeps trying, and says nothing more once it works.
+    w.screens.get_mut("b").unwrap().asleep = false;
+    w.run(700);
+    assert_eq!(w.screens["b"].trouble, None);
+    w.agree();
 }
 
 /// On a slow connection the state takes long, and asking for it again would only make that worse.
@@ -229,10 +317,11 @@ fn the_state_is_asked_for_once() {
     let mut hellos = 0;
     for _ in 0..1000 {
         w.up += 16;
+        w.event("a", Event::Coming);
         w.step("a");
         hellos += Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len();
     }
-    assert_eq!(hellos, 1);
+    assert_eq!((hellos, w.screens["a"].trouble), (1, Some("Connecting…")));
     // Without room it asks once more, a while after each time that it hears so.
     for _ in 0..3 {
         w.screens.get_mut("a").unwrap().inbox.push_back(fos_json::to_string(&Note::Full { tab: "a".into() }));
@@ -246,6 +335,7 @@ fn the_state_is_asked_for_once() {
     w.connect("a");
     for _ in 0..1000 {
         w.up += 16;
+        w.event("a", Event::Coming);
         w.step("a");
     }
     assert_eq!(Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
@@ -274,7 +364,7 @@ fn a_full_house_with_much_data_gets_in() {
 /// Connections break and the machine loses power, also halfway through a note. What was
 /// confirmed stays, and in the end everyone agrees.
 fn chaos(seeds: std::ops::Range<u64>) {
-    let (mut cuts, mut halves) = (0, 0);
+    let (mut cuts, mut halves, mut again) = (0, 0, 0);
     for seed in seeds {
         let mut w = World::new(seed);
         w.open("s0", None);
@@ -285,7 +375,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
             w.most = *w.rng.pick(&[50, 3000, 1 << 20]);
             let names: Vec<String> = w.screens.keys().cloned().collect();
             let name = w.rng.pick(&names).clone();
-            match w.rng.below(7) {
+            match w.rng.below(9) {
                 0 if names.len() < 5 => {
                     let screen = (w.rng.below(2) == 0).then(|| w.rng.below(5));
                     w.open(&format!("s{n}"), screen);
@@ -308,10 +398,18 @@ fn chaos(seeds: std::ops::Range<u64>) {
                     cuts += 1;
                 }
                 4 => w.ask(&name, &format!("/write maybe{n} x")),
+                // It dies in silence, and someone comes back to it.
+                5 => {
+                    w.sleep(&name);
+                    w.event(&name, Event::Seen(true));
+                    w.most = 1 << 20;
+                    w.run(140);
+                    again += w.screens[&name].again;
+                }
                 _ => {
                     w.most = 1 << 20;
                     w.run(20);
-                    if w.screens[&name].who.is_none() {
+                    if w.screens[&name].who.is_none() || w.screens[&name].asleep {
                         w.connect(&name);
                         w.run(10);
                     }
@@ -341,6 +439,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
         assert_eq!(labels, sure, "seed {seed}");
         assert!(w.screens.values().all(|s| s.trouble.is_none()), "seed {seed}");
     }
+    assert!(again > 10, "only {again} connections died in silence");
     assert!(cuts > 30 && halves > 5, "only {cuts} power cuts, {halves} of them halfway through something");
 }
 #[test]

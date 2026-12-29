@@ -37,7 +37,10 @@ pub enum Note {
     Full { tab: String },
     /// What happened after the state had `after` events.
     Events { after: u64, events: Vec<Event>, beat: u64, saying: Option<String> },
+    /// Whether anyone can see me. If so, the machine answers with `Heard`.
     Seen { tab: String, seen: bool },
+    /// The machine is there. Someone who comes back to a page can't tell otherwise: a connection can die in silence.
+    Heard { tab: String },
     Do { tab: String, n: u64, wanted: Wanted },
     /// The machine took what `Do` asked, or says why not.
     Did { tab: String, n: u64, refused: Option<String> },
@@ -51,14 +54,14 @@ impl Note {
     fn from(&self) -> Option<&str> {
         match self {
             Note::Hello { tab, .. } | Note::Seen { tab, .. } | Note::Do { tab, .. } | Note::Ask { tab, .. } => Some(tab),
-            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } | Note::Told { .. } => None,
+            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } | Note::Told { .. } => None,
         }
     }
     /// The only one that this is for.
     fn to(&self) -> Option<&str> {
         match self {
             Note::Here { tab } => tab.as_deref(),
-            Note::Welcome { tab, .. } | Note::Full { tab } | Note::Did { tab, .. } | Note::Told { tab, .. } => Some(tab),
+            Note::Welcome { tab, .. } | Note::Full { tab } | Note::Heard { tab } | Note::Did { tab, .. } | Note::Told { tab, .. } => Some(tab),
             Note::Events { .. } | Note::Hello { .. } | Note::Seen { .. } | Note::Do { .. } | Note::Ask { .. } => None,
         }
     }

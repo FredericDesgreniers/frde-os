@@ -18,6 +18,12 @@ use std::collections::BTreeMap;
 const ASK_MS: u64 = 1000;
 /// After this long without an answer, the person should know.
 const STUCK_MS: u64 = 3000;
+/// After this long without a word from another computer, the way there is dead. One that is only slow brings a part now and then.
+const DEAD_MS: u64 = 10_000;
+/// The same for someone who just came back to the page. Phones often end a connection while they sleep, and don't say so.
+const BACK_MS: u64 = 2000;
+/// After this long, a new connection didn't help either, so it may be the computer.
+const OFF_MS: u64 = 15_000;
 
 /// What the shell wants, as the machine hears it.
 pub fn wanted(i: Intent) -> Wanted {
@@ -55,6 +61,13 @@ struct Follower {
     refused: bool,
     /// The machine is on another computer. The way there loses nothing while it's open, and says so when it isn't.
     linked: bool,
+    /// Someone came back, and we don't know yet whether the way still works.
+    checking: bool,
+    /// Something came since the last step.
+    alive: bool,
+    /// Since when we wait without a word, and without one on this connection.
+    quiet: Option<u64>,
+    dead: Option<u64>,
     /// What the machine hasn't confirmed, by number, in words.
     sent: BTreeMap<u64, Option<String>>,
     /// What the person did while there was no machine to tell.
@@ -66,13 +79,14 @@ impl Follower {
     fn new(screen: Option<u64>, linked: bool) -> Self {
         Follower {
             surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
-            asked: None, waiting: None, full: false, refused: false, sent: BTreeMap::new(), queue: vec![], count: 0,
+            asked: None, waiting: None, full: false, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
 
     /// The machine we knew is gone. Whether it still did the last things, only the person can find out.
     fn lose(&mut self) {
         (self.joined, self.asked, self.full) = (false, None, false);
+        (self.checking, self.dead) = (false, None);
         let lost: Vec<String> = std::mem::take(&mut self.sent).into_values().flatten().collect();
         if !lost.is_empty() {
             let what = if self.linked { "The connection broke" } else { "The machine stopped" };
@@ -80,8 +94,26 @@ impl Follower {
         }
     }
 
+    /// Someone looks at the page again, or its network is back. Find out whether the machine still hears us.
+    fn check(&mut self) {
+        if self.linked && self.asked.is_some() {
+            self.checking = true;
+            // The time that the page slept doesn't count.
+            (self.waiting, self.quiet, self.dead) = (None, None, None);
+        }
+    }
+
+    /// The machine hears us, so tell it what had to wait.
+    fn catch_up(&mut self, me: &str, out: &mut Vec<Note>) {
+        self.checking = false;
+        for wanted in std::mem::take(&mut self.queue) {
+            self.want(wanted, me, out);
+        }
+    }
+
     fn want(&mut self, wanted: Wanted, me: &str, out: &mut Vec<Note>) {
-        if !self.joined {
+        // On a dead connection, nobody could say whether it was done.
+        if !self.joined || self.checking {
             return self.queue.push(wanted);
         }
         self.count += 1;
@@ -103,10 +135,9 @@ impl Follower {
                 }
                 (self.screen, self.state, self.durable) = (Some(screen), Some(*state), durable);
                 (self.joined, self.full) = (true, false);
-                for wanted in std::mem::take(&mut self.queue) {
-                    self.want(wanted, me, out);
-                }
+                self.catch_up(me, out);
             }
+            Note::Heard { tab } if tab == me && self.joined => self.catch_up(me, out),
             Note::Full { tab } if tab == me => (self.full, self.refused) = (true, true),
             Note::Events { after, events, beat, saying } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
@@ -135,11 +166,24 @@ impl Follower {
             (self.asked, self.refused) = (Some(up), false);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
         }
-        if self.joined && self.sent.is_empty() && !self.past.asking() {
-            self.waiting = None;
-        } else if up >= *self.waiting.get_or_insert(up) + STUCK_MS {
-            step.trouble = Some(if self.full {
+        if std::mem::take(&mut self.alive) {
+            (self.quiet, self.dead) = (None, None);
+        }
+        let answered = self.joined && !self.checking && self.sent.is_empty() && !self.past.asking();
+        if answered {
+            (self.waiting, self.quiet, self.dead) = (None, None, None);
+        } else {
+            let most = if self.checking { BACK_MS } else { DEAD_MS };
+            if self.linked && up >= *self.dead.get_or_insert(up) + most {
+                self.lose();
+                step.reconnect = true;
+            }
+            let quiet = up - *self.quiet.get_or_insert(up);
+            let stuck = up >= *self.waiting.get_or_insert(up) + STUCK_MS;
+            step.trouble = stuck.then_some(if self.full {
                 "This machine is open in too many places. Close another tab to use it here."
+            } else if self.linked && quiet < OFF_MS {
+                "Connecting…"
             } else if self.linked {
                 "The computer doesn't answer. It may be off or restarting, or there is no connection to it."
             } else {
@@ -278,10 +322,16 @@ impl<D: BlockDevice> Tab<D> {
             Role::Follower(f) => f,
         };
         let Some(event) = f.surface.streets(event, body) else { return Ok(()) };
+        if let (Event::Seen(true) | Event::Online(true), true) = (&event, self.seen) {
+            f.check();
+        }
         match event {
+            Event::Coming => f.alive = true,
+            Event::Online(true) if f.checking => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
             Event::Rejoin => f.lose(),
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::Note => {
+                f.alive = true;
                 if let Ok(note) = fos_json::from_slice(body) {
                     f.hear(note, &self.name, &mut self.out);
                 }
