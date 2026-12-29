@@ -311,6 +311,22 @@ impl Asm {
             _ => self.rr(0, size == 8, &[0x85], b, a, false),
         }
     }
+    pub fn test_int(&mut self, size: u64, a: R, n: i32) {
+        match size {
+            1 => {
+                self.rr(0, false, &[0xf6], 0, a, a >= 4);
+                self.b(n as u8);
+            }
+            2 => {
+                self.rr(0, false, &[0xf7], 0, a, false);
+                self.d(n as u16 as i32);
+            }
+            _ => {
+                self.rr(0, size == 8 && n < 0, &[0xf7], 0, a, false);
+                self.d(n);
+            }
+        }
+    }
     pub fn mul(&mut self, size: u64, to: R, from: R) {
         self.rr(if size == 2 { 0x66 } else { 0 }, size == 8, &[0x0f, 0xaf], to, from, false);
     }

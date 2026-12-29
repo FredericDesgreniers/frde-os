@@ -221,13 +221,15 @@ pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
 fn folds(f: &Func, order: &[B]) -> Vec<bool> {
     let n = f.all.len();
     let mut carries = vec![false; n];
+    let mut carried = vec![false; n];
     let mut other = vec![0u32; n];
     for b in order {
         let x = &f.blocks[*b as usize];
         for i in &x.all {
             f.uses(*i, &mut |u| other[u as usize] += 1);
-            if let Some((z, _)) = carry(f, *i) {
+            if let Some((z, c)) = carry(f, *i) {
                 carries[z as usize] = true;
+                carried[c as usize] = true;
             }
         }
         x.end.uses(&mut |u| other[u as usize] += 1);
@@ -236,6 +238,8 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
     (0..n).for_each(|v| carries[v] &= other[v] == 1);
     // How often it's used at all, and how often where it could be part of something.
     let (mut used, mut good) = (vec![0u32; n], vec![0u32; n]);
+    // Bits that only have to be there or not: the processor can look at them without taking them out.
+    let mut bits = vec![false; n];
     for b in order {
         let x = &f.blocks[*b as usize];
         for i in &x.all {
@@ -246,7 +250,11 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
                     good[p as usize] += 1;
                     good[q as usize] += 1;
                 }
-                Op::Check(c, ..) | Op::Select(c, ..) => good[c as usize] += 1,
+                Op::Check(c, ..) | Op::Select(c, ..) => {
+                    good[c as usize] += 1;
+                    bits[c as usize] = true;
+                }
+                Op::Cmp(Cc::Eq | Cc::Ne, x, y) if f.as_int(y) == Some(0) && !carried[*i as usize] => bits[x as usize] = true,
                 Op::Conv(Conv::Zero, c) if carries[*i as usize] => good[c as usize] += 1,
                 _ => {}
             }
@@ -257,12 +265,19 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         x.end.uses(&mut |u| used[u as usize] += 1);
         if let End::If(c, ..) = &x.end {
             good[*c as usize] += 1;
+            bits[*c as usize] = true;
         }
     }
     let mut fold = vec![false; n];
     for b in order {
         for i in &f.blocks[*b as usize].all {
             let v = *i as usize;
+            if let Op::Bin(Bin::And, x, _) = f.op(*i) {
+                if used[v] == 1 && bits[v] && !f.op(x).floats() {
+                    fold[v] = true;
+                    continue;
+                }
+            }
             if used[v] == 0 || used[v] != good[v] {
                 continue;
             }

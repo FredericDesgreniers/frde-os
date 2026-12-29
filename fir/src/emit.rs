@@ -583,6 +583,10 @@ impl Emit<'_> {
     }
     /// Says as well whether they were turned around, if every other question about these two can be answered from it.
     fn compare_ints(&mut self, c: Cc, x: V, y: V, size: u64) -> (u8, Option<bool>) {
+        if let (Op::Bin(Bin::And, ..), true) = (self.f.op(x), self.p.fold[x as usize]) {
+            self.bits(x);
+            return (cond(c), None);
+        }
         if let Some(n) = self.small(y) {
             match self.away(x, S2) {
                 Some(m) => self.a.alu_mem_int(Alu::Cmp, size, m, n),
@@ -613,10 +617,26 @@ impl Emit<'_> {
         }
         (cond(c), Some(false))
     }
+    /// Whether two have any bits in common.
+    fn bits(&mut self, v: V) {
+        let Op::Bin(_, x, y) = self.f.op(v) else { unreachable!() };
+        let size = self.t(v).size();
+        let r = self.reg(x, S1);
+        match self.small(y) {
+            Some(n) => self.a.test_int(size, r, n),
+            None => {
+                let q = self.reg(y, S2);
+                self.a.test(size, r, q);
+            }
+        }
+    }
     /// The condition under which this is true. Fractions that are the same need a second look, for which this says how.
     fn test(&mut self, v: V) -> (u8, Option<bool>) {
         if self.p.fold[v as usize] {
-            let Op::Cmp(c, x, y) = self.f.op(v) else { unreachable!() };
+            let Op::Cmp(c, x, y) = self.f.op(v) else {
+                self.bits(v);
+                return (NE, None);
+            };
             let k = self.compare(c, x, y);
             let more = match c {
                 Cc::Eq if self.t(x).is_float() => Some(true),
