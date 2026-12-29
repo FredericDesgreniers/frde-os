@@ -23,7 +23,7 @@ let state = {
   usual: {}, project: "", folder: "", count: 0
 };
 let every = 5000;
-// What shows: "list", "thread", "new", "changes", "past", "found", "terminal" or "add".
+// What shows: "list", "thread", "new", "changes", "past", "found", "terminal", "add" or "aside", while a side chat begins.
 let page = "list";
 // One more thing that was asked for, which goes when something else is.
 let extra = null;
@@ -41,6 +41,8 @@ let drives = {};
 let byHand = "";
 // Why no file can be chosen, and the message that waits for its files.
 let cant = "", holds = "";
+// A question for a side chat that didn't get there, to ask it again.
+let unasked = "";
 // The picture that shows by itself: {src, name}. Those from elsewhere that someone wanted to see.
 let big = null, wanted = {};
 // The terminal is being asked for its news.
@@ -288,6 +290,8 @@ function heardPut(id, status, a, why) {
       for (const key of Object.keys(state.files || {})) setFiles(key, filesOf(key).map(f => s.path === `files/${encodeURIComponent(f.id)}` && f.state === "coming" ? {...f, state: "failed", why} : f));
       return;
     }
+    // The thread says what went wrong.
+    if (s.what === "side" && !s.asked && page === "aside" && state.on && state.on.id === s.thread) open(s.thread);
     s.error = status === 422 || status === 400 || status === 404 || status === 409 ? why : `It didn't get there: ${why}`;
     return s.asked ? {error: s.error} : undefined;
   }
@@ -308,7 +312,7 @@ function heardPut(id, status, a, why) {
   if (s.what === "fork" && !s.asked && a.thread) open(a.thread);
   if (s.what === "side" && a.thread) {
     // Whoever went elsewhere meanwhile finds it with its thread.
-    if (!s.asked && page === "thread" && state.on && state.on.id === s.thread) open(a.thread);
+    if (!s.asked && page === "aside" && state.on && state.on.id === s.thread) open(a.thread);
     const next = tell(a.thread, "send", {text: s.text, how: "auto", files: s.files, names: true}, "send");
     if (s.asked) state.sent[next].asked = true;
     return;
@@ -332,12 +336,20 @@ function beginSide(thread, text, files) {
   return id;
 }
 // Ask something on the side: first the chat, and then the words in it.
-function askAside(text) {
-  const id = state.on.id, files = ready(id);
-  if (!files) return;
-  beginSide(id, text, files);
-  setFiles(id, []);
-  menu = "";
+// The page changes with the press, and not when T3 Code has answered: by then someone may type
+// their next message, and half of it would end up in the other chat.
+function askAside(text, files) {
+  beginSide(state.on.id, text, files);
+  page = "aside"; menu = unasked = "";
+}
+function asidePage() {
+  const s = Object.values(state.sent).find(s => s.what === "side" && !s.asked && s.thread === state.on.id);
+  return [
+    row([sign("chevron-left", "Back to its thread", () => open(state.on.id)), muted(`Side chat of ${quoted(state.on.id)}`, {lines: 1, width: "fill"})], {gap: 6}),
+    s && s.text && bubble(wrote(s.text, {color: "muted"})),
+    s && lostSide(s) ? null : muted("Starting a side chat"),
+    ...failed()
+  ];
 }
 function sides(id) { return Object.values(state.threads).filter(t => t.side === id).sort((a, b) => b.at - a.at) }
 function parent() { return state.on && (state.on.head && state.on.head.side || (state.threads[state.on.id] || {}).side) || "" }
@@ -358,10 +370,11 @@ function send(how) {
   }
   const words = aside(text);
   if (words === "" && !filesOf(o.id).length) { delete state.drafts[o.id]; menu = "side"; return }
-  if (words !== null) { if (filesOf(o.id).every(f => f.state === "here")) delete state.drafts[o.id]; return askAside(words) }
   const files = ready(o.id);
   if (!files) return;
-  tell(o.id, "send", {text, how, files}, "send");
+  if (words !== null) askAside(words, files);
+  // One whose first words didn't arrive still has no name.
+  else tell(o.id, "send", {text, how, files, ...(parent() && o.head && o.head.title === "Side chat" ? {names: true} : {})}, "send");
   setFiles(o.id, []);
   delete state.drafts[o.id];
 }
@@ -591,17 +604,19 @@ function section(title, all, side, named, color) {
   return all.length > 0 && col([row([text(title, {size: 18, bold: true, width: "fill", ...(color ? {color} : {})}), side]), rows(all, named)], {gap: 8, pad: [12, 0, 0, 0]});
 }
 
-// What was asked on the side can be asked again later.
+// What was asked on the side can be asked again, beside whatever was being written since.
 function unsent(id) {
   const s = state.sent[id];
   if (s.what !== "side") return;
-  if (!state.drafts[s.thread]) state.drafts[s.thread] = `/side ${s.text}`;
+  open(s.thread);
+  menu = "side"; unasked = s.text;
   setFiles(s.thread, [...s.files.map(f => ({...f, id: f.place, state: "here"})), ...filesOf(s.thread)]);
 }
+function lostSide(s) { return s.what === "side" && now() - s.at > 2 * MINUTE }
 function failed() {
   // What went wrong with something that has no place of its own to say it.
-  return Object.keys(state.sent).filter(id => state.sent[id].error && !["send", "start", "add", "drive"].includes(state.sent[id].what)).slice(-3).map(id => row([
-    icon("triangle-alert", "warn"), text(state.sent[id].error, {width: "fill"}),
+  return Object.keys(state.sent).filter(id => (state.sent[id].error || lostSide(state.sent[id])) && !["send", "start", "add", "drive"].includes(state.sent[id].what)).slice(-3).map(id => row([
+    icon("triangle-alert", "warn"), text(state.sent[id].error || "The side chat didn't begin: there was no answer.", {width: "fill"}),
     button("Try again", () => carry(id), false, id), button("Leave it", () => { unsent(id); delete state.sent[id] }, false, id)
   ], {pad: 12, radius: 12, border: "warn"}));
 }
@@ -1113,7 +1128,7 @@ function threadPage() {
       return g.over ? turn(g) : g.work ? work(g, n === groups.length - 1, going) : shown(g.item && g.id === sought ? {...g.item, mark: o.words} : g.item);
     }),
     ...outgoing(o.id),
-    Object.values(state.sent).some(s => s.what === "side" && s.thread === o.id && !s.error) && muted("Starting a side chat"),
+    Object.values(state.sent).some(s => s.what === "side" && s.thread === o.id && !s.error && !lostSide(s)) && muted("Starting a side chat"),
     going && !o.items.some(i => i.k === "ask" && i.open) && text(`Working${minutes(h.run.since)}`, {size: 13, color: "blue"}),
     o.error && row([icon("wifi", "warn"), text(o.error, {color: "warn", width: "fill"})]),
     ...failed(),
@@ -1148,7 +1163,7 @@ function composer(o, h, title, inside, going) {
     ], 10),
     menu === "side" && raised([
       text("Ask something on the side", {bold: true}), muted("It knows this conversation. What you say there stays out of here."),
-      row([{type: "input", name: "aside", placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim()) askAside(f.aside.trim()) }, true), button("Cancel", () => { menu = "" })])
+      row([{type: "input", name: "aside", value: unasked, placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim()) askAside(f.aside.trim(), []) }, true), button("Cancel", () => { menu = unasked = "" })])
     ], 10),
     menu === "more" && moreCard(id, h, title, inside),
     menu === "access" && raised([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], 10),
@@ -1475,12 +1490,13 @@ function calls(got, now) {
 }
 
 function view() {
-  if (page === "list" || (!state.on && ["thread", "past", "changes", "terminal"].includes(page))) return listPage();
+  if (page === "list" || (!state.on && ["thread", "past", "changes", "terminal", "aside"].includes(page))) return listPage();
   if (big && state.on && (page === "thread" || page === "past")) return beside(picturePage());
   if (page === "new") return beside(newPage());
   if (page === "found") return beside(extra && extra.within && state.on ? withinPage(extra) : foundPage());
   if (page === "terminal" && state.shell && state.on) return beside(terminalPage());
   if (page === "add") return beside(addPage());
+  if (page === "aside" && state.on) return beside(asidePage());
   if (page === "past") return beside(pastPage());
   if (page === "changes") return beside(changesPage());
   return beside(threadPage());
