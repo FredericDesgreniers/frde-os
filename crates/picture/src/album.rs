@@ -125,7 +125,7 @@ impl Album {
     }
 
     /// The next one to ask for. What comes of it goes to `put`.
-    pub fn next(&mut self) -> Option<String> {
+    pub fn wanted(&mut self) -> Option<String> {
         if self.asked.len() >= AT_ONCE {
             return None;
         }
@@ -200,9 +200,9 @@ mod tests {
         let mut a = Album::default();
         a.want("x", (10, 10));
         a.want("x", (20, 20));
-        assert_eq!((a.next().as_deref(), a.next()), (Some("x"), None));
+        assert_eq!((a.wanted().as_deref(), a.wanted()), (Some("x"), None));
         a.want("x", (20, 20));
-        assert_eq!(a.next(), None);
+        assert_eq!(a.wanted(), None);
         assert!(!a.is_missing("x"));
         let mut asked = 1;
         for _ in 0..1000 {
@@ -210,7 +210,7 @@ mod tests {
             assert!(a.is_missing("x"));
             a.pass(1000);
             a.want("x", (20, 20));
-            asked += usize::from(a.next().is_some());
+            asked += usize::from(a.wanted().is_some());
         }
         assert_eq!(asked, TRIES as usize);
 
@@ -218,19 +218,19 @@ mod tests {
         a.put("y", Some(DOT));
         assert_eq!(a.look("y", (1, 1)), None);
         a.want("y", (20, 20));
-        a.next();
+        a.wanted();
         let before = a.version("y");
         a.put("y", Some(DOT));
         assert!(a.look("y", (1, 1)).is_some_and(|p| p.px == [0xff0000]) && a.size("y") == Some((1, 1)) && a.version("y") > before);
         a.want("y", (900, 900));
-        assert_eq!(a.next(), None);
+        assert_eq!(a.wanted(), None);
         // A file that isn't one won't be a better one later.
         a.want("z", (20, 20));
-        a.next();
+        a.wanted();
         a.put("z", Some(b"<html>"));
         a.pass(1 << 40);
         a.want("z", (20, 20));
-        assert!(a.is_missing("z") && a.next().is_none());
+        assert!(a.is_missing("z") && a.wanted().is_none());
     }
 
     #[test]
@@ -250,11 +250,11 @@ mod tests {
         assert_eq!((kept, b.kept.len(), b.weight), (12, 12, ROOM));
         // One that is wanted larger is asked for again, and seen meanwhile.
         b.want("3", (2000, 2000));
-        assert_eq!(b.next().as_deref(), Some("3"));
+        assert_eq!(b.wanted().as_deref(), Some("3"));
         assert!(b.look("3", (1, 1)).is_some());
         for i in 0..3 * KNOWN {
             b.want(&format!("n{i}"), (1, 1));
-            b.next();
+            b.wanted();
             b.put(&format!("n{i}"), None);
         }
         assert!(b.failed.len() + b.sizes.len() + b.news.len() <= KNOWN + 3);

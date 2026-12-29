@@ -1316,6 +1316,20 @@ code = "self.out.len() < BUSY"
 without = "true"
 test = "crates/sim/tests/link.rs a_full_house_with_much_data_gets_in"
 
+[[rule]]
+rule = "Whoever comes back to a page finds out whether the machine still hears it"
+file = "crates/web/src/tabs.rs"
+code = "self.checking = true;"
+without = ""
+test = "crates/sim/tests/link.rs who_comes_back_gets_a_new_connection"
+
+[[rule]]
+rule = "Nothing goes out on a connection that may be dead"
+file = "crates/web/src/tabs.rs"
+code = "!self.joined || self.checking"
+without = "!self.joined"
+test = "crates/sim/tests/link.rs who_comes_back_gets_a_new_connection"
+
 # What is on the screen
 
 [[rule]]

@@ -144,7 +144,7 @@ impl Surface {
             self.carrier.part(&mut self.streets, up, (z, x, y));
         }
         let album = self.fonts.pictures();
-        while let Some(from) = album.next() {
+        while let Some(from) = album.wanted() {
             // The website doesn't get what any visitor names.
             if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }
         }

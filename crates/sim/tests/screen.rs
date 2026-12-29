@@ -5525,8 +5525,8 @@ fn a_picture_on_a_page() {
     assert_eq!(place.h, 100);
     assert!(scene.says.iter().any(|s| s.text == "A cat") && scene.hits.len() == 1);
     assert!(waits.iter().any(|p| *p != 0), "something stands in its place");
-    assert_eq!(fonts.pictures().next().as_deref(), Some("https://a.test/x.png"));
-    assert_eq!(fonts.pictures().next(), None);
+    assert_eq!(fonts.pictures().wanted().as_deref(), Some("https://a.test/x.png"));
+    assert_eq!(fonts.pictures().wanted(), None);
 
     fonts.pictures().put("https://a.test/x.png", None);
     assert!(fonts.pictures().is_news());
@@ -5535,7 +5535,7 @@ fn a_picture_on_a_page() {
     assert!(missing != waits, "it says that it isn't there");
     fonts.pictures().pass(100_000);
     see(&cat, &mut fonts, 1);
-    assert!(fonts.pictures().next().is_some(), "it tries again");
+    assert!(fonts.pictures().wanted().is_some(), "it tries again");
     fonts.pictures().put("https://a.test/x.png", Some(&half(60, 40)));
 
     for scale in [1, 2] {
@@ -5549,19 +5549,19 @@ fn a_picture_on_a_page() {
     let (scene, _) = see(&fos_json::from_value(json!({"type": "column", "children": [{"type": "picture", "src": "https://a.test/x.png", "width": 30}]})).unwrap(), &mut fonts, 2);
     let r = scene.pictures()[0].1;
     assert_eq!((r.w, r.h), (30, 20));
-    assert_eq!(fonts.pictures().next(), None);
+    assert_eq!(fonts.pictures().wanted(), None);
     let far = json!({"type": "column", "children": [{"type": "box", "height": 700}, {"type": "picture", "src": "https://a.test/far.png"}]});
     see(&fos_json::from_value(far).unwrap(), &mut fonts, 1);
-    assert_eq!(fonts.pictures().next(), None, "nobody gets what is far away");
+    assert_eq!(fonts.pictures().wanted(), None, "nobody gets what is far away");
 }
 
 /// A file from elsewhere can have anything in it. It stays in its place on the page.
 #[test]
 fn hostile_pictures() {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../picture/tests/files");
-    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e != "rgba")).collect();
-    files.sort();
-    let files: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    let files: [&[u8]; 8] = [
+        include_bytes!("../../picture/tests/files/rgb8.png"), include_bytes!("../../picture/tests/files/rgb-clear.png"), include_bytes!("../../picture/tests/files/list4-woven.png"), include_bytes!("../../picture/tests/files/graya16.png"),
+        include_bytes!("../../picture/tests/files/photo.jpg"), include_bytes!("../../picture/tests/files/photo-steps.jpg"), include_bytes!("../../picture/tests/files/held6.jpg"), include_bytes!("../../picture/tests/files/woven.gif"),
+    ];
     let (state, mut fonts, mut rng, mut came) = (State::default(), Fonts::new(), Rng::new(5), 0);
     let area = Rect::new(20, 30, 260, 200);
     for round in 0..1500 {
@@ -5584,8 +5584,8 @@ fn hostile_pictures() {
             for (i, p) in px.iter().enumerate() {
                 assert!(area.contains(i as i32 % (300 * scale) / scale, i as i32 / (300 * scale) / scale) || *p == 0xdead_beef, "round {round}: drew outside");
             }
-            while let Some(from) = fonts.pictures().next() {
-                let mut file = rng.pick(&files).clone();
+            while let Some(from) = fonts.pictures().wanted() {
+                let mut file = rng.pick(&files).to_vec();
                 for _ in 0..rng.below(5) {
                     let at = rng.below(file.len() as u64) as usize;
                     file[at] = rng.next() as u8;
@@ -5614,7 +5614,7 @@ fn a_page_holds_still_when_a_picture_comes() {
     d.draw();
     let line = |d: &Desk| d.shell.read().into_iter().find(|r| r.text == "Line 20").unwrap().rect.y;
     let before = line(&d);
-    let from = d.fonts.pictures().next().unwrap();
+    let from = d.fonts.pictures().wanted().unwrap();
     d.fonts.pictures().put(&from, Some(&half(60, 40)));
     d.draw();
     while d.shell.glide(20) {}

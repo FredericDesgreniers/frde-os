@@ -70,6 +70,9 @@ impl Host {
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {
                     g.seen = seen;
+                    if seen {
+                        self.out.push(Note::Heard { tab });
+                    }
                 }
             }
             Note::Do { tab, n, wanted } => {
@@ -86,7 +89,7 @@ impl Host {
                 self.out.push(Note::Told { tab, about, answer });
             }
             // Only the machine says these.
-            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Did { .. } => {}
+            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
         }
         Ok(())
     }

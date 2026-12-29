@@ -401,8 +401,8 @@ fn pictures_only_take_so_much_memory() {
     MACHINE.most.store(0, Relaxed);
     let state = State::default();
     let rows = |w: usize, h: usize| vec![0u8; (w.div_ceil(8) + 1) * h];
-    let whole = |name: &str, w: u16, h: u16| {
-        let mut file = std::fs::read(format!("{}/../picture/tests/files/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let whole = |file: &[u8], w: u16, h: u16| {
+        let mut file = file.to_vec();
         let at = file.windows(2).position(|w| w[0] == 0xff && [0xc0, 0xc2].contains(&w[1])).unwrap();
         file[at + 5..at + 9].copy_from_slice(&[h.to_be_bytes(), w.to_be_bytes()].concat());
         file
@@ -412,8 +412,8 @@ fn pictures_only_take_so_much_memory() {
         // It has to be taken apart as a whole.
         png(3500, 3500, (1, 0, true), &vec![0; 2 << 20]),
         png(1600, 30_000, (1, 0, false), &rows(1600, 30_000)),
-        whole("photo-steps.jpg", 3500, 3500),
-        whole("photo.jpg", 7000, 7000),
+        whole(include_bytes!("../../picture/tests/files/photo-steps.jpg"), 3500, 3500),
+        whole(include_bytes!("../../picture/tests/files/photo.jpg"), 7000, 7000),
     ];
     let pictures = |more: Value| -> Vec<Value> {
         (0..20).map(|n| {
@@ -439,7 +439,7 @@ fn pictures_only_take_so_much_memory() {
             for step in 0..8 {
                 let scene = layout_scrolled(&node, (1900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
                 scene.draw(&mut Canvas::sharp(&mut px, 1900, 1000, 3800, 2), &mut fonts, Rect::new(0, 0, 1900, 1000), step / 4 * 1500);
-                while let Some(from) = fonts.pictures().next() {
+                while let Some(from) = fonts.pictures().wanted() {
                     fonts.pictures().put(&from, Some(file));
                     asked += 1;
                 }

@@ -267,7 +267,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             maps.put(TileId { z, x, y }, data.as_deref());
         }
         let album = fonts.pictures();
-        while let Some(from) = album.next() {
+        while let Some(from) = album.wanted() {
             match &mut network {
                 Some(n) => n.picture(up, &from),
                 None => album.put(&from, None),

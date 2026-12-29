@@ -50,6 +50,8 @@ extern "C" {
     fn screen(n: f64);
     /// Say this over the picture, or show the picture again when it's empty.
     fn trouble(text: *const u8, len: usize);
+    /// Connect to the other computer again.
+    fn reconnect();
 }
 
 /// The page's own file, with its size in blocks.
@@ -321,6 +323,10 @@ extern "C" fn step(now: f64, up: f64) {
         let text = out.trouble.unwrap_or_default();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { trouble(text.as_ptr(), text.len()) }
+    }
+    if out.reconnect {
+        // SAFETY: it takes nothing.
+        unsafe { reconnect() }
     }
     if let Some(name) = out.give {
         tab(|t| {

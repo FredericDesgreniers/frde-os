@@ -22,7 +22,9 @@ don't wait for the network. What changes something does: it's done once the mach
   from the machine's state and applies the events that follow. Each browser is a screen of its own.
 - The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a virtual console
   into the machine (`kernel/src/wire.rs`). The machine's network doesn't lead there.
-- If the connection breaks, the page says so after 3 seconds and tries again. What you did meanwhile is
+- If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
+  word, it says that the computer may be off. When you come back to the page, it checks the connection, and
+  makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
   kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets

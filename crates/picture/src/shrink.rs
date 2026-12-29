@@ -86,7 +86,7 @@ impl Shrink {
         let whole = (self.from.0 * self.from.1) as u64;
         for sum in &mut self.sum {
             let [r, g, b, a] = core::mem::take(sum).map(|v| ((v + whole / 2) / whole).min(255) as u32);
-            let full = |c: u32| if a == 0 { 0 } else { (c * 255 / a).min(255) as u8 };
+            let full = |c: u32| (c * 255).checked_div(a).unwrap_or(0).min(255) as u8;
             self.px.push(pixel(if a == 255 { [r as u8, g as u8, b as u8, 255] } else { [full(r), full(g), full(b), a as u8] }));
         }
     }

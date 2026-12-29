@@ -136,7 +136,7 @@ pub(crate) fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
         let body = &more[..long.min(more.len())];
         match &lead[4..] {
             b"IHDR" if head.is_none() => head = Some(Head::read(body)?),
-            b"PLTE" => colors.list = body.chunks_exact(3).take(256).map(|c| [c[0], c[1], c[2], 255]).collect(),
+            b"PLTE" => colors.list = body.as_chunks::<3>().0.iter().take(256).map(|c| [c[0], c[1], c[2], 255]).collect(),
             b"tRNS" => {
                 colors.list.iter_mut().zip(body).for_each(|(c, a)| c[3] = *a);
                 let n = |i: usize| body.get(2 * i..2 * i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));

@@ -30,7 +30,7 @@ pub(crate) fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
         return Err(Damaged);
     }
     let mut out = Shrink::new((w, h), (to.0, to.1));
-    bytes.chunks_exact(w * 3).for_each(|row| out.row(row.chunks_exact(3).map(|p| [p[0], p[1], p[2], 255])));
+    bytes.chunks_exact(w * 3).for_each(|row| out.row(row.as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2], 255])));
     Ok(turned(Picture { size: (size.0 as i32, size.1 as i32), ..out.done() }, way))
 }
 
