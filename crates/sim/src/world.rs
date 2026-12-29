@@ -64,7 +64,7 @@ pub struct Stats {
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 43;
+pub const COMMANDS: usize = 44;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -112,6 +112,7 @@ fn number(c: &Command) -> usize {
         Command::TimerFind { .. } => 40,
         Command::BudgetSet { .. } => 41,
         Command::Update => 42,
+        Command::LayoutSet { .. } => 43,
     }
 }
 
@@ -436,7 +437,7 @@ impl World {
                         let coming = |s: &State| -> Vec<_> { s.timers.iter().filter(|(_, t)| t.due > is.now).map(|(id, t)| (*id, t.due)).collect() };
                         assert_eq!(coming(&was), coming(is), "seed {}: timers", self.seed);
                         assert!(is.timers.iter().all(|(id, t)| t.due > is.now || had.contains_key(id)), "seed {}: a timer from the past goes off again", self.seed);
-                        assert!((&was.theme, was.open_on(0)) == (&is.theme, is.open_on(0)), "seed {}: screen", self.seed);
+                        assert!((&was.theme, was.open_on(0), was.layout_on(0)) == (&is.theme, is.open_on(0), is.layout_on(0)), "seed {}: screen", self.seed);
                     }
                 }
             }
@@ -462,7 +463,13 @@ impl World {
             11..=14 => {
                 self.stats.app_inputs += 1;
                 let name = self.rng.pick(&["v", "app"]).to_string();
-                let command = match self.rng.below(8) {
+                let command = match self.rng.below(9) {
+                    7 => {
+                        let layout = fos_json::json!({(*self.rng.pick(&["row", "column"])): [name, *self.rng.pick(&[None, Some("v")])], "sizes": [1 + self.rng.below(3), 1]});
+                        // Twice the same one is refused already when it's read.
+                        let Ok(layout) = fos_json::from_value(layout) else { return };
+                        Command::LayoutSet { layout, focus: self.rng.pick(&[None, Some("v"), Some("")]).map(String::from), screen: None }
+                    }
                     6 => Command::MapMove { name, map: "map".into(), center: (self.rng.below(90) as f64, 2.35), zoom: Some(self.rng.below(20) as f64) },
                     0 => Command::ViewOpen { name, screen: None },
                     5 => Command::ViewClose { screen: None },

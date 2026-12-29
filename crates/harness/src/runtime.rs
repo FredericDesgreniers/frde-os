@@ -351,8 +351,8 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Where an app that acts by itself does so: where it can be seen, if anywhere.
     fn home_of(&self, name: &str) -> u64 {
-        let shows = self.state.screens.keys().find(|s| self.state.open_on(**s) == Some(name));
-        self.state.place(shows.copied().unwrap_or(self.state.last_screen))
+        let shows = self.state.screens.iter().find(|(_, s)| s.shows(name)).map(|(n, _)| *n);
+        self.state.place(shows.unwrap_or(self.state.last_screen))
     }
 
     /// Make this step's events durable, all or nothing.
@@ -519,7 +519,13 @@ impl<D: BlockDevice> Runtime<D> {
             for n in self.state.screens.keys().copied().collect::<Vec<_>>() {
                 let was = if n == self.screen { then.place(n) } else { n };
                 let open = then.open_on(was).map(String::from);
-                if then.screens.contains_key(&was) && self.state.open_on(n) != open.as_deref() {
+                if !then.screens.contains_key(&was) {
+                    continue;
+                }
+                let (layout, now) = (then.layout_on(was), self.state.layout_on(n));
+                if (layout.is_split() || now.is_split()) && (&layout, open.as_deref()) != (&now, self.state.open_on(n)) {
+                    self.emit_on(Some(n), by, Body::LaidOut { layout, open });
+                } else if self.state.open_on(n) != open.as_deref() {
                     self.emit_on(Some(n), by, open.map_or(Body::ViewClosed, |name| Body::ViewOpened { name }));
                 }
             }
@@ -1186,7 +1192,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run_open(&mut self) {
         let runs = |v: &crate::View| v.is_app() && v.error.is_none();
-        let open: BTreeSet<String> = self.state.screens.values().filter_map(|s| s.open.clone()).collect();
+        let open: BTreeSet<String> = self.state.screens.values().flat_map(|s| s.views()).collect();
         self.ticking.retain(|n, _| open.contains(n));
         for name in open {
             // One that ticked just now may have stopped or deleted it.
@@ -1314,10 +1320,17 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRestart { name, .. } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
-            Command::ViewClose { screen: Some(n) } | Command::ViewOpen { screen: Some(n), .. } if !s.screens.contains_key(n) => {
+            Command::ViewClose { screen: Some(n) } | Command::ViewOpen { screen: Some(n), .. } | Command::LayoutSet { screen: Some(n), .. } if !s.screens.contains_key(n) => {
                 Err(format!("there's no screen {n}"))
             }
             Command::ViewClose { .. } | Command::Tour { .. } => Ok(()),
+            Command::LayoutSet { layout, focus, .. } => {
+                if let Some(name) = layout.views().find(|v| !s.views.contains_key(*v)) {
+                    return Err(format!("there's no view called {}", clip(name)));
+                }
+                let there = focus.as_deref().is_none_or(|f| layout.has(Some(f).filter(|f| !f.is_empty())));
+                need(there, "the focus has to be on something that is in the layout")
+            }
             Command::ViewOpen { name, .. } | Command::ViewDelete { name } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))
             }
@@ -1627,6 +1640,15 @@ impl<D: BlockDevice> Runtime<D> {
                 }
             }
             Command::ViewOpen { name, screen } => self.emit_on(screen, by, Body::ViewOpened { name }),
+            Command::LayoutSet { layout, focus, screen } => {
+                let open = self.state.open_on(screen.unwrap_or(self.screen));
+                let open = match focus {
+                    Some(name) => Some(name).filter(|n| !n.is_empty()),
+                    None if layout.has(open) => open.map(String::from),
+                    None => layout.views().next().map(String::from),
+                };
+                self.emit_on(screen, by, Body::LaidOut { layout, open })
+            }
             Command::ViewDelete { name } => self.emit(by, Body::ViewDeleted { name }),
             Command::MapMove { name, map, center: (lat, lon), zoom } => {
                 let maps = match self.maps_on(&name) {

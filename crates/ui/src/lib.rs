@@ -19,6 +19,7 @@ mod layout;
 mod maps;
 mod markdown;
 mod node;
+mod panes;
 mod picture;
 mod preset;
 mod prim;

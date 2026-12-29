@@ -13,7 +13,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Actor, EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
+use fos_harness::{EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
 use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
@@ -323,8 +323,10 @@ impl<D: BlockDevice> Machine<D> {
     /// Go once around the main loop. `up` counts milliseconds and never jumps.
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
         let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
-        if let Some(c) = self.surface.shell.left(self.rt.state()) {
-            self.rt.submit_on(self.screen, now, Actor::User, c)?;
+        if let Some(i) = self.surface.shell.left(self.rt.state()) {
+            if let Some(why) = carry_out(&mut self.rt, self.screen, now, tabs::wanted(i))? {
+                self.surface.notify(why);
+            }
         }
         self.rt.network(now, self.online.then(|| "through your browser".into()))?;
         for (id, text) in self.carrier.growing(&mut self.fetches) {

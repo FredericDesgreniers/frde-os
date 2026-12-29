@@ -265,6 +265,8 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
         heading("Commands"),
         text("For when you'd rather type exactly what to do. These also work without a model.", Tone::Muted),
         keys(&[
+            ("/split screen", "Show another screen beside this one. The button beside the clock does too"),
+            ("F6", "Go to the next pane, when there is more than one"),
             ("/open screen", "Open a screen. Its name alone works too"),
             ("/show name", "Read a file"),
             ("/write name text", "Save a file"),

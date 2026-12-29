@@ -65,6 +65,7 @@ pub(crate) enum Aim {
     Back(Page),
     Theme,
     Settle,
+    Split,
     End,
     Agent(Touch),
 }
@@ -80,7 +81,7 @@ impl Aim {
 }
 
 /// What a finger is on. Text to type in, a picture, or nothing at all don't wait for it to let go.
-enum Under {
+pub(crate) enum Under {
     Aim(Aim),
     Other(Option<Thing>),
 }
@@ -174,7 +175,7 @@ pub(crate) struct Hand {
     /// Where a finger is on the glass, and for how long it has stayed there.
     finger: Option<((i32, i32), u64)>,
     /// What that came down on, until its tap comes.
-    began: Option<Under>,
+    pub(crate) began: Option<Under>,
     swipe: Option<Swipe>,
     /// How far it pulls past the end of the page.
     past: i32,
@@ -197,6 +198,10 @@ impl Shell {
     /// What a press here is for, if it can still be taken back. Text and pictures answer at once.
     pub(crate) fn aim(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
         let lit = |on, rect, radius| Lit { on, rect, radius, much: Ease::default() };
+        if self.panes.aside {
+            // What isn't on the page is for the pane with the focus.
+            return if self.agent.is_open() || self.agent.covers(x, y) { None } else { self.aim_on_page(x, y) };
+        }
         if self.agent.is_open() || self.agent.covers(x, y) {
             let Some((rect, touch)) = self.agent.button_at(x, y) else {
                 let (rect, touch) = self.agent.bubble(x, y)?;
@@ -215,17 +220,25 @@ impl Shell {
         if self.settle.contains(x, y) {
             return Some((Aim::Settle, lit(On::Line, self.settle_shape(), 16)));
         }
-        if self.to_end.contains(x, y) {
-            return Some((Aim::End, lit(On::Line, self.to_end, crate::END_W / 2)));
+        if self.split.contains(x, y) {
+            return Some((Aim::Split, lit(On::Line, self.split_shape(), 16)));
         }
-        if !self.content.contains(x, y) {
+        if self.on.to_end.contains(x, y) {
+            return Some((Aim::End, lit(On::Line, self.on.to_end, crate::END_W / 2)));
+        }
+        self.aim_on_page(x, y)
+    }
+
+    fn aim_on_page(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
+        if !self.on.content.contains(x, y) {
             return None;
         }
         let (x, y) = self.on_page(x, y);
         let i = self.hit_at(x, y)?;
-        let hit = &self.scene.hits[i];
+        let lit = |on, rect, radius| Lit { on, rect, radius, much: Ease::default() };
+        let hit = &self.on.scene.hits[i];
         match &hit.target {
-            Target::Button { .. } | Target::Zoom { .. } => Some((Aim::Page(Things::of(&self.scene).get(i)?), lit(On::Page, hit.rect, hit.radius))),
+            Target::Button { .. } | Target::Zoom { .. } => Some((Aim::Page(Things::of(&self.on.scene).get(i)?), lit(On::Page, hit.rect, hit.radius))),
             _ => None,
         }
     }
@@ -240,17 +253,30 @@ impl Shell {
         Rect::new(self.settle.x - 12, 8, self.settle.w + 24, TOP - 16)
     }
 
+    pub(crate) fn split_shape(&self) -> Rect {
+        if self.others.is_empty() { Rect::new(self.split.x + (self.split.w - 32) / 2, 8, 32, 32) } else { Rect { y: 8, h: 32, ..self.split } }
+    }
+
     /// The button of the mouse went down. What it's on lights up, and waits for it to come up again.
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
         (self.hand.caught, self.hand.began, self.hand.fling) = (false, None, None);
+        if self.takes_edge(x, y) {
+            return None;
+        }
+        self.turn_here(x, y);
+        let asked = self.presses(x, y, state);
+        self.in_order(asked)
+    }
+
+    fn presses(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         let Some((aim, lit)) = self.aim(x, y) else {
             return if self.takes_map(x, y) { None } else { self.land(x, y, state) };
         };
         self.clicked = None;
         self.let_go();
         self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y))).filter(|_| lit.on == On::Page);
-        self.pressed = Lit { much: Ease::rest(256), ..lit };
+        self.on.pressed = Lit { much: Ease::rest(256), ..lit };
         self.hand.holds = Some((aim, (x, y)));
         None
     }
@@ -258,12 +284,15 @@ impl Shell {
     /// It came up again. Elsewhere, nothing happens, because someone thought better of it.
     pub fn up(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.let_go();
+        if self.drops_edge() {
+            return None;
+        }
         // A map that wasn't pulled along was pressed.
         if let Some(pulled) = self.drops_map() {
             return if pulled { None } else { self.click(x, y, state) };
         }
         let (aim, _) = self.hand.holds.take()?;
-        self.pressed.much.aim(0);
+        self.on.pressed.much.aim(0);
         self.sync(state);
         self.aim(x, y).filter(|(now, _)| now.still(&aim)).and_then(|_| self.click(x, y, state))
     }
@@ -275,25 +304,29 @@ impl Shell {
         // What is in a box that scrolls goes along with the hand, and then it isn't a press.
         if self.held.is_some() && far > SHAKES {
             self.hand.holds = None;
-            self.pressed.much.aim(0);
+            self.on.pressed.much.aim(0);
             return false;
         }
         let still = self.aim(x, y).is_some_and(|(now, _)| now.still(aim));
-        self.pressed.much.aim(if still { 256 } else { 0 });
+        self.on.pressed.much.aim(if still { 256 } else { 0 });
         true
     }
 
     /// The page was drawn anew during a press. What lights up is still what is pressed, wherever that is now.
     pub(crate) fn press_goes_along(&mut self) {
-        let Some((aim, (x, y))) = self.hand.holds.as_ref() else { return };
+        let Some((aim, (x, y))) = self.hand.holds.as_ref().filter(|_| !self.panes.aside) else { return };
         if let Some((_, lit)) = self.aim(*x, *y).filter(|(now, _)| now.still(aim)) {
-            self.pressed = Lit { much: self.pressed.much, ..lit };
+            self.on.pressed = Lit { much: self.on.pressed.much, ..lit };
         }
     }
 
     /// A finger is on the glass here, or no longer. A tap comes as a click after that.
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
         self.let_go();
+        self.drops_edge();
+        if let Some((x, y)) = at.filter(|(x, y)| !self.takes_edge(*x, *y)) {
+            self.turn_here(x, y);
+        }
         self.hand.finger = at.map(|at| (at, 0));
         self.stops_map(at.is_some());
         if at.is_some() {
@@ -321,9 +354,9 @@ impl Shell {
             };
             // Now what it held may go back to where it ends.
             self.hand.past = 0;
-            self.pull.aim(0);
+            self.on.pull.aim(0);
             self.agent.pull.aim(0);
-            self.pressed.much.aim(0);
+            self.on.pressed.much.aim(0);
         }
     }
 
@@ -386,9 +419,9 @@ impl Shell {
         if let Some((aim, _)) = self.aim(x, y) {
             return Under::Aim(aim);
         }
-        let on_page = !self.agent.is_open() && !self.agent.covers(x, y) && self.content.contains(x, y);
+        let on_page = !self.agent.is_open() && !self.agent.covers(x, y) && self.on.content.contains(x, y);
         let (x, y) = self.on_page(x, y);
-        Under::Other(self.hit_at(x, y).filter(|_| on_page).and_then(|i| Things::of(&self.scene).get(i)))
+        Under::Other(self.hit_at(x, y).filter(|_| on_page).and_then(|i| Things::of(&self.on.scene).get(i)))
     }
 
     /// The finger moves something, so it isn't for what is under it.
@@ -396,7 +429,7 @@ impl Shell {
         if let Some((_, ms)) = &mut self.hand.finger {
             *ms = STAYS_MS;
             self.hand.began = None;
-            self.pressed.much.aim(0);
+            self.on.pressed.much.aim(0);
         }
     }
 
@@ -424,23 +457,29 @@ impl Shell {
             return false;
         }
         let Some((_, lit)) = self.aim(x, y) else { return false };
-        self.pressed = Lit { much: Ease::rest(256), ..lit };
+        self.on.pressed = Lit { much: Ease::rest(256), ..lit };
         true
     }
 
     /// Light up what the pointer is on, if it can be pressed.
     pub(crate) fn look_under(&mut self) {
+        if !self.panes.aside {
+            let edge = self.pointer.and_then(|(x, y)| self.edge_at(x, y));
+            if core::mem::replace(&mut self.panes.over, edge) != edge {
+                self.hand.pushed = true;
+            }
+        }
         let on = self.pointer.and_then(|(x, y)| Some((self.aim(x, y)?.1, (x, y))));
         // Here, beside it doesn't count.
         let on = on.filter(|(lit, (x, y))| lit.on != On::Page || lit.rect.contains(self.on_page(*x, *y).0, self.on_page(*x, *y).1));
         match on {
             Some((lit, _)) => {
-                if (self.over.on, self.over.rect) != (lit.on, lit.rect) {
-                    self.over = lit;
+                if (self.on.over.on, self.on.over.rect) != (lit.on, lit.rect) {
+                    self.on.over = lit;
                 }
-                self.over.much.aim(256);
+                self.on.over.much.aim(256);
             }
-            None => self.over.much.aim(0),
+            None => self.on.over.much.aim(0),
         }
     }
 
@@ -489,7 +528,7 @@ impl Shell {
         if let Some(from) = self.finger_at().filter(|_| dx != 0) {
             if self.sliding.is_some() || self.grab(from.0, from.1) {
                 self.history.pull(dx.saturating_neg());
-                self.travel.moved = true;
+                self.on.travel.moved = true;
                 return;
             }
         }
@@ -523,13 +562,13 @@ impl Shell {
             return;
         }
         let open = self.agent.is_open();
-        let end = self.most_scroll(self.covered.target() + self.kept_free());
+        let end = self.most_scroll(self.on.under(self.covered.target() + self.kept_free()));
         // The conversation begins at its end, and counts from there.
         let (scroll, pull, from, to, way, high) = if open {
             let most = self.agent.most;
-            (&mut self.agent.scroll, &mut self.agent.pull, -most, 0, -1, self.content.h)
+            (&mut self.agent.scroll, &mut self.agent.pull, -most, 0, -1, self.on.content.h)
         } else {
-            (&mut self.scroll, &mut self.pull, 0, end, 1, self.content.h)
+            (&mut self.on.scroll, &mut self.on.pull, 0, end, 1, self.on.content.h)
         };
         let held = self.hand.finger.is_some();
         // A hand that goes back is stronger than what still glides the other way.
@@ -561,8 +600,8 @@ impl Shell {
             self.hand.fling = None;
         }
         if end > 0 && !open {
-            self.bar = Ease::rest(256);
-            self.still_ms = 0;
+            self.on.bar = Ease::rest(256);
+            self.on.still_ms = 0;
         }
     }
 
@@ -575,7 +614,7 @@ impl Shell {
     /// Where a light has to be drawn again when it changes.
     pub(crate) fn lights(&self, glow: Glow) -> Rect {
         match glow.on {
-            On::Page => self.stains(glow.rect),
+            On::Page => self.on.stains(glow.rect),
             On::Line => glow.rect.inset(-RING),
             // That layer sees for itself.
             On::Agent | On::Round => Rect::default(),
@@ -584,7 +623,7 @@ impl Shell {
 
     /// What is at this place of the page, or so close that a finger meant it.
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<usize> {
-        let hits = &self.scene.hits;
+        let hits = &self.on.scene.hits;
         hits.iter().rposition(|h| h.rect.contains(x, y)).or_else(|| {
             let far = |r: &Rect| (r.x - x).max(x - r.x - r.w + 1).max(0) + (r.y - y).max(y - r.y - r.h + 1).max(0);
             let near = hits.iter().enumerate().filter(|(_, h)| !h.rect.is_empty() && large(h.rect).contains(x, y) && !matches!(h.target, Target::Canvas { .. } | Target::Map { .. }));

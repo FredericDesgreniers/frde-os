@@ -9,6 +9,7 @@ use alloc::{
 use fos_app::Input;
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use fos_json::{json, FromJson, ToJson, Value};
+use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
 /// Files whose first words are shown.
@@ -500,6 +501,50 @@ pub struct Screen {
     pub open: Option<String>,
     /// Event count when a view was last opened, so the screen notices a reopen.
     pub opened_at: u64,
+    /// When there is more than one thing on it. `open` is the one with the focus, and always in it.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<Layout>,
+}
+
+impl Screen {
+    pub fn layout(&self) -> Layout {
+        self.layout.clone().unwrap_or_else(|| Layout::one(self.open.clone()))
+    }
+
+    /// Whether this view is on it, with the focus or not.
+    pub fn shows(&self, name: &str) -> bool {
+        self.open.as_deref() == Some(name) || self.layout.as_ref().is_some_and(|l| l.has(Some(name)))
+    }
+
+    /// All views on it.
+    pub fn views(&self) -> Vec<String> {
+        self.layout().views().map(String::from).collect()
+    }
+
+    fn lay_out(&mut self, layout: Layout, open: Option<String>, events: u64) {
+        if self.open != open {
+            self.opened_at = events;
+        }
+        self.layout = Some(layout).filter(|l| l.is_split() && l.has(open.as_deref()));
+        self.open = open;
+    }
+
+    /// Something opens or closes. For an app that does that by itself, it's in the pane of that app,
+    /// and what has the focus keeps it.
+    fn put(&mut self, new: Option<String>, by: &Actor, events: u64) {
+        let its = match by {
+            Actor::View { name } | Actor::Press { view: name } if self.shows(name) => Some(name.clone()),
+            _ => self.open.clone(),
+        };
+        let layout = self.layout().put(its.as_deref(), new.clone());
+        if its == self.open || matches!(by, Actor::Press { .. }) {
+            self.lay_out(layout, new, events);
+            // Also if it was open already.
+            self.opened_at = events;
+        } else {
+            self.lay_out(layout, self.open.clone(), events);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
@@ -714,7 +759,7 @@ impl State {
     /// Bring a snapshot from an older version up to date, or a copy that came from elsewhere.
     pub fn modernize(&mut self) {
         if let Some(name) = self.open_view.take() {
-            self.screens.insert(0, Screen { open: Some(name), opened_at: self.events });
+            self.screens.insert(0, Screen { open: Some(name), opened_at: self.events, layout: None });
         }
         for v in self.views.values_mut() {
             let v = Rc::make_mut(v);
@@ -752,6 +797,11 @@ impl State {
     /// The view that is open on a screen.
     pub fn open_on(&self, screen: u64) -> Option<&str> {
         self.screens.get(&screen)?.open.as_deref()
+    }
+
+    /// What is beside what on a screen.
+    pub fn layout_on(&self, screen: u64) -> Layout {
+        self.screens.get(&screen).map_or(Layout::one(None), Screen::layout)
     }
 
     /// This screen if it's still there, or else the one that the person used last.
@@ -1188,7 +1238,7 @@ impl State {
             }
             Body::AppOffered { name, version, newer } => self.change_view(name, |v| (v.offered, v.newer) = (*version, *newer)),
             Body::ViewOpened { name } => {
-                self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
+                self.screens.entry(ev.screen).or_default().put(Some(name.clone()), &ev.by, self.events);
                 self.signal(json!({"type": "open", "name": name}));
             }
             Body::Noticed { text } => match &ev.by {
@@ -1196,7 +1246,13 @@ impl State {
                 _ => self.say(Chat::System, text.clone()),
             },
             Body::ViewClosed => {
-                self.screens.insert(ev.screen, Screen { open: None, opened_at: self.events });
+                self.screens.entry(ev.screen).or_default().put(None, &ev.by, self.events);
+            }
+            Body::LaidOut { layout, open } => {
+                let screen = self.screens.entry(ev.screen).or_default();
+                let new: Vec<String> = layout.views().filter(|v| !screen.shows(v)).map(String::from).collect();
+                screen.lay_out(layout.clone(), open.clone(), self.events);
+                new.into_iter().for_each(|name| self.signal(json!({"type": "open", "name": name})));
             }
             Body::ScreenOpened => {
                 self.screens.entry(ev.screen).or_default();
@@ -1206,8 +1262,14 @@ impl State {
             }
             Body::ViewDeleted { name } => {
                 self.set_view(name, None);
-                for s in self.screens.values_mut().filter(|s| s.open.as_ref() == Some(name)) {
-                    s.open = None;
+                let events = self.events;
+                for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+                    // Its pane closes, unless there is no other.
+                    let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
+                    let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
+                    let first = || left.leaves()[0].map(String::from);
+                    let open = if left.has(open.as_deref()) { open } else { first() };
+                    s.lay_out(left, open, events);
                 }
             }
             Body::MapMoved { name, map, to, home } => {
@@ -1812,6 +1874,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ScreenOpened => "screen opened".to_string(),
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
+        Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&json!(layout).to_string())),
         Body::ViewDeleted { name } => format!("view {name} deleted"),
         Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
         Body::Tour { on: true } => "the tour started".to_string(),

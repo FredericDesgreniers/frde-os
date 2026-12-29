@@ -205,8 +205,12 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
         }
 
-        if let Some(c) = shell.left(rt.state()) {
-            must(rt.submit(now, Actor::User, c));
+        let outcome = shell.left(rt.state()).map(|i| match i {
+            Intent::User(c) => must(rt.submit(now, Actor::User, c)),
+            Intent::View { name, action } => must(rt.submit_raw(0, now, &name, &action)),
+        });
+        if let Some(Outcome::Rejected(why)) = outcome {
+            shell.notify(why);
         }
 
         let mut busy = false;

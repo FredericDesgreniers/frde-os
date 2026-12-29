@@ -84,6 +84,11 @@ impl Data for Here<'_> {
 }
 
 impl Travel {
+    /// Another page is gone, and what the system hasn't heard of its maps is still to be said.
+    pub fn inherit(&mut self, other: Travel) {
+        self.late.extend(other.late);
+    }
+
     /// Let time pass. True if a map moved.
     pub fn step(&mut self, ms: u64, calm: bool) -> bool {
         if let Some((_, ago)) = &mut self.glides {
@@ -127,34 +132,34 @@ impl Travel {
 impl Shell {
     /// The map here, if nothing on it is meant.
     fn map_at(&self, x: i32, y: i32) -> Option<usize> {
-        if !self.content.contains(x, y) || self.agent.is_open() || self.agent.covers(x, y) {
+        if !self.on.content.contains(x, y) || self.agent.is_open() || self.agent.covers(x, y) {
             return None;
         }
         let (x, y) = self.on_page(x, y);
         let i = self.hit_at(x, y)?;
-        matches!(self.scene.hits[i].target, Target::Map { .. }).then_some(i)
+        matches!(self.on.scene.hits[i].target, Target::Map { .. }).then_some(i)
     }
 
     /// The map that this is on, whatever is on it there.
     fn map_under(&self, x: i32, y: i32) -> Option<(String, View, (f64, f64))> {
-        if !self.content.contains(x, y) || self.agent.is_open() || self.agent.covers(x, y) {
+        if !self.on.content.contains(x, y) || self.agent.is_open() || self.agent.covers(x, y) {
             return None;
         }
         let (x, y) = self.on_page(x, y);
-        self.scene.hits.iter().rev().find_map(|h| match &h.target {
+        self.on.scene.hits.iter().rev().find_map(|h| match &h.target {
             Target::Map { name, view, corner, .. } if h.rect.contains(x, y) => Some((name.clone(), *view, ((x - h.rect.x + corner.0) as f64, (y - h.rect.y + corner.1) as f64))),
             _ => None,
         })
     }
 
     pub(crate) fn pull_map(&mut self, map: &str, view: View, dx: f64, dy: f64) {
-        let h = self.travel.hold(map, view);
+        let h = self.on.travel.hold(map, view);
         h.to = None;
         h.view = h.view.moved(dx, dy);
     }
 
     fn zoom_map(&mut self, map: &str, view: View, by: f64, at: (f64, f64), at_once: bool) {
-        let h = self.travel.hold(map, view);
+        let h = self.on.travel.hold(map, view);
         if at_once {
             (h.to, h.rough) = (None, Some(0));
             h.view = h.view.zoomed(by, at.0, at.1);
@@ -174,8 +179,12 @@ impl Shell {
     /// Two fingers move apart, or a touchpad says so: the map here gets this much closer, in
     /// hundredths. True if there is one.
     pub fn zoom(&mut self, x: i32, y: i32, by: i32) -> bool {
+        self.under_hand(x, y, |s| s.zoom_here(x, y, by))
+    }
+
+    fn zoom_here(&mut self, x: i32, y: i32, by: i32) -> bool {
         self.slides();
-        self.travel.pulls = None;
+        self.on.travel.pulls = None;
         let Some((map, view, at)) = self.map_under(x, y) else { return false };
         self.zoom_map(&map, view, by.clamp(-400, 400) as f64 / 100.0, at, true);
         true
@@ -184,15 +193,15 @@ impl Shell {
     /// The button went down here. On a map, it may be going to pull it along.
     pub(crate) fn takes_map(&mut self, x: i32, y: i32) -> bool {
         let Some(i) = self.map_at(x, y) else { return false };
-        let Target::Map { name, .. } = &self.scene.hits[i].target else { return false };
+        let Target::Map { name, .. } = &self.on.scene.hits[i].target else { return false };
         self.held = None;
-        self.travel.pulls = Some(Pulls { map: name.clone(), from: (x, y), last: (x, y), far: false });
+        self.on.travel.pulls = Some(Pulls { map: name.clone(), from: (x, y), last: (x, y), far: false });
         true
     }
 
     /// It moved while it's held down. True if that pulls a map.
     pub(crate) fn drags_map(&mut self, x: i32, y: i32) -> bool {
-        let Some(mut p) = self.travel.pulls.take() else { return false };
+        let Some(mut p) = self.on.travel.pulls.take() else { return false };
         let (dx, dy) = (x.saturating_sub(p.last.0), y.saturating_sub(p.last.1));
         let far = (x - p.from.0).abs().max((y - p.from.1).abs());
         p.far |= far > SHAKES;
@@ -202,17 +211,17 @@ impl Shell {
             }
             p.last = (x, y);
         }
-        self.travel.pulls = Some(p);
+        self.on.travel.pulls = Some(p);
         true
     }
 
     /// It came up again. True if it pulled a map, so that it pressed nothing.
     pub(crate) fn drops_map(&mut self) -> Option<bool> {
-        self.travel.pulls.take().map(|p| p.far)
+        self.on.travel.pulls.take().map(|p| p.far)
     }
 
     fn map_named(&self, map: &str) -> Option<View> {
-        self.scene.hits.iter().find_map(|h| match &h.target {
+        self.on.scene.hits.iter().find_map(|h| match &h.target {
             Target::Map { name, view, .. } if name == map => Some(*view),
             _ => None,
         })
@@ -221,7 +230,7 @@ impl Shell {
     /// A finger moves here, or what it set in motion goes on. True if that is for a map.
     pub(crate) fn pans_map(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> bool {
         let down = self.finger_at();
-        let map = match (&self.travel.glides, down) {
+        let map = match (&self.on.travel.glides, down) {
             (Some((map, _)), Some(_)) => map.clone(),
             (Some((map, ago)), None) if *ago < GOES_ON_MS => map.clone(),
             (_, Some((x, y))) => match self.map_under(x, y) {
@@ -235,7 +244,7 @@ impl Shell {
                 return true;
             }
         };
-        self.travel.glides = Some((map.clone(), 0));
+        self.on.travel.glides = Some((map.clone(), 0));
         if let Some(view) = self.map_named(&map) {
             self.pull_map(&map, view, -(dx as f64), -(dy as f64));
         }
@@ -245,13 +254,13 @@ impl Shell {
     /// A finger came down, so what moved before is over.
     pub(crate) fn stops_map(&mut self, down: bool) {
         if down {
-            self.travel.glides = None;
+            self.on.travel.glides = None;
         }
     }
 
     /// A key for the map that has the focus. True if it was one.
     pub(crate) fn steers_map(&mut self, key: Key) -> bool {
-        let Some(Target::Map { name, view, .. }) = self.keys.page().and_then(|i| self.scene.hits.get(i)).map(|h| &h.target) else { return false };
+        let Some(Target::Map { name, view, .. }) = self.keys.page().and_then(|i| self.on.scene.hits.get(i)).map(|h| &h.target) else { return false };
         let (map, view) = (name.clone(), *view);
         let (dx, dy) = match key {
             Key::Left => (STEP, 0.0),
@@ -274,7 +283,7 @@ impl Shell {
 
     /// The same place was clicked twice: come closer, unless a press there means something.
     pub(crate) fn closer(&mut self, i: usize, at: (i32, i32)) {
-        if let Some(Target::Map { name, view, action, corner }) = self.scene.hits.get(i).map(|h| &h.target) {
+        if let Some(Target::Map { name, view, action, corner }) = self.on.scene.hits.get(i).map(|h| &h.target) {
             if action.is_null() {
                 let (map, view, at) = (name.clone(), *view, ((at.0 + corner.0) as f64, (at.1 + corner.1) as f64));
                 self.zoom_map(&map, view, CLOSER, at, false);
@@ -284,32 +293,32 @@ impl Shell {
 
     /// The page goes away. Where a hand left its maps counts, also if that was just now.
     pub(crate) fn leaves_maps(&mut self) {
-        let mut travel = core::mem::take(&mut self.travel);
-        if let Page::View(name) = &self.page {
+        let mut travel = core::mem::take(&mut self.on.travel);
+        if let Page::View(name) = &self.on.page {
             for (map, h) in travel.held.into_iter().filter(|(_, h)| h.sent.is_none()) {
                 let view = h.to.map_or(h.view, |(zoom, (x, y))| h.view.zoomed(zoom - h.view.zoom, x, y));
                 travel.late.push(moves(name, &map, view.spot()));
             }
         }
-        self.travel.late = travel.late;
+        self.on.travel.late = travel.late;
     }
 
     /// Tell the system where a map came to rest, and let go of those that it has there.
     pub(crate) fn rested(&mut self, state: &State) -> Option<Command> {
-        if let Some(late) = self.travel.late.pop() {
+        if let Some(late) = self.on.travel.late.pop() {
             return Some(late);
         }
-        let Page::View(name) = &self.page else { return None };
-        if self.travel.held.is_empty() {
+        let Page::View(name) = &self.on.page else { return None };
+        if self.on.travel.held.is_empty() {
             return None;
         }
         let view = state.views.get(name)?;
-        let busy = self.travel.pulls.is_some() || self.finger_at().is_some();
+        let busy = self.on.travel.pulls.is_some() || self.finger_at().is_some();
         let mut send = None;
         let mut over = Vec::new();
-        self.tree.walk(&mut |n| {
+        self.on.tree.walk(&mut |n| {
             let Node::Map(m) = n else { return };
-            let Some(h) = self.travel.held.get(m.id()).filter(|h| h.to.is_none()) else { return };
+            let Some(h) = self.on.travel.held.get(m.id()).filter(|h| h.to.is_none()) else { return };
             let now = view.moved(m);
             match h.sent {
                 Some((_, before)) if now != before || h.still_ms > LONG_MS => over.push(m.id().to_string()),
@@ -320,11 +329,11 @@ impl Shell {
             }
         });
         for map in over {
-            self.travel.held.remove(&map);
-            self.travel.moved = true;
+            self.on.travel.held.remove(&map);
+            self.on.travel.moved = true;
         }
         let (map, spot, before) = send?;
-        if let Some(h) = self.travel.held.get_mut(&map) {
+        if let Some(h) = self.on.travel.held.get_mut(&map) {
             (h.sent, h.still_ms) = (Some((spot, before)), 0);
         }
         Some(moves(name, &map, spot))

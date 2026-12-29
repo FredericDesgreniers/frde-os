@@ -269,6 +269,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - The way back is at the top left: to Home, or to Files from a file. Esc puts away
   what lies on top, or leaves an input so that nothing typed in it is lost. If there is nothing like that, it goes Home,
   also from a game or a file. What is typed in the pill stays. A page remembers how far it was scrolled.
+- Several screens can be beside each other. The button beside the clock, or `/split`, puts an empty pane
+  beside what is open, or below it where that fits better. It shows Home, to choose from. `/split Notes` does it at once. See [Layouts](#layouts).
 - Scrolling follows a finger or a touchpad at once, and goes on when a finger lets go. The wheel of a mouse and
   the keys glide. One movement stays with the box or the page it began on, until the hand rests for 0.3 seconds
   or is somewhere else. When something comes or goes further up in an app, the words you're reading stay where they are.
@@ -334,6 +336,30 @@ times in a browser, where a computer that can't keep up gets fewer while things 
 kernel from 1600 lines on, if the firmware starts the screen that way. Everything is laid out in the same pixels, so sizes don't change.
 
 `./os gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.
+
+### Layouts
+
+What is beside what is a small language of its own, in `crates/layout`. A layout is the name of a view, `null` for
+an empty pane, or a row or a column of layouts:
+
+```json
+{"do": "layout.set", "layout": {"row": ["Maps", {"column": ["Threads", null]}], "sizes": [2, 1]}, "focus": "Maps"}
+```
+
+- People, agents and apps use the same command, and it always replaces the whole layout. Each screen has its own. It's in
+  the log, so it survives a restart, and `rewind` brings it back.
+- `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
+  because an app has only one set of variables, and there is one empty pane at most: the system's own pages are in that one.
+- One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
+  goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
+- `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens
+  takes the place of that app, so an app in another pane never replaces what someone is using.
+- `view.close`, Esc and the way back show Home in the pane. Once more closes it. So does deleting its view.
+- Drag what is between two panes to change their sizes, also with a finger, or use the arrows once Tab is there.
+  The system hears of it once the hand lets go. Nothing gets smaller than 320 by 220 pixels.
+- If the screen has no room for all of them, it shows the one with the focus, and "1 of 3" at the top leads to
+  the next. The layout stays the same, so a larger screen still has all of it.
+- All apps in a layout run, also those that a small screen has no room for. At most 64 panes, 8 rows and columns deep.
 
 ## What an agent can do
 

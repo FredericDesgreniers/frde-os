@@ -32,6 +32,11 @@ attacks = [
     "crates/sim/tests/log_chaos.rs fuzz_open_garbage",
 ]
 
+[fos-layout]
+pure = true
+uses = ["fos-json"]
+attacks = ["crates/layout/tests/language.rs hostile_layouts"]
+
 [fos-net]
 pure = true
 uses = ["getrandom", "ml-kem", "rustls", "rustls-rustcrypto", "webpki-roots"]
@@ -71,7 +76,7 @@ attacks = [
 
 [fos-harness]
 pure = true
-uses = ["fos-app", "fos-json", "fos-log", "fos-ui"]
+uses = ["fos-app", "fos-json", "fos-layout", "fos-log", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs fuzz_replies",
     "crates/sim/tests/effects.rs hostile_versions",
@@ -109,7 +114,7 @@ attacks = [
 
 [fos-shell]
 pure = true
-uses = ["fos-app", "fos-harness", "fos-json", "fos-ui"]
+uses = ["fos-app", "fos-harness", "fos-json", "fos-layout", "fos-ui"]
 attacks = [
     "crates/sim/tests/screen.rs random_input_a",
     "crates/sim/tests/screen.rs random_input_d",

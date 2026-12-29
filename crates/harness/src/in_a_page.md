@@ -19,4 +19,4 @@ Messages aren't delivered in this demo, and a `picture` only shows its label. Dr
 
 # More than one screen
 
-The person can have this machine open in several tabs, and each shows its own view. When there is more than one, `screens` lists them. `open_view`, `open_app` and `open_view_tree` are about the one where they asked, and what you open or close is there too. For another one, add its number: {"do": "view.open", "name": "Today", "screen": 1}. The same works for `view.close`.
+The person can have this machine open in several tabs, and each shows its own view. When there is more than one, `screens` lists them. `open_view`, `open_app` and `open_view_tree` are about the one where they asked, and what you open or close is there too. For another one, add its number: {"do": "view.open", "name": "Today", "screen": 1}. The same works for `view.close` and `layout.set`.

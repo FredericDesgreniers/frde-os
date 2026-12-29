@@ -6,5 +6,6 @@ edition.workspace = true
 [dependencies]
 fos-harness.workspace = true
 fos-ui.workspace = true
+fos-layout.workspace = true
 fos-app.workspace = true
 fos-json.workspace = true

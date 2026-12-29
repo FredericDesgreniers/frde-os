@@ -328,6 +328,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         10 => json!({"do": "effect.resolve", "id": rng.below(200), "again": true}),
         11 => json!({"do": "prompt", "text": "again"}),
         12 => json!({"do": "view.save", "name": "v", "tree": tree(rng, 0)}),
+        13 if rng.below(2) == 0 => json!({"do": "layout.set", "layout": {(*rng.pick(&["row", "column"])): [*rng.pick(&["v", "app"]), *rng.pick(&[None, Some("v")])]}, "focus": *rng.pick(&["v", "", "app"])}),
         13 => json!({"do": "view.open", "name": "v"}),
         14 => json!({"do": "format.disk"}),
         15 | 16 => json!({"do": "web.request", "url": "a.test", "save": (*rng.pick(&[None, Some(&path)]))}),

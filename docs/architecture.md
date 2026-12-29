@@ -87,7 +87,7 @@ link        screens elsewhere that show the same machine
 shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         the language of apps
-ui          components
+ui          components                  layout     what is beside what
 map         where things are        picture    reading picture files
 log         the disk                net        the network
 json        reading and writing JSON, with a derive in `json-derive`

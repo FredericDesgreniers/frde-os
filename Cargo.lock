@@ -637,6 +637,7 @@ version = "0.1.0"
 dependencies = [
  "fos-app",
  "fos-json",
+ "fos-layout",
  "fos-log",
  "fos-ui",
 ]
@@ -664,6 +665,13 @@ dependencies = [
  "fos-shell",
  "fos-ui",
  "getrandom 0.4.4",
+]
+
+[[package]]
+name = "fos-layout"
+version = "0.1.0"
+dependencies = [
+ "fos-json",
 ]
 
 [[package]]
@@ -716,6 +724,7 @@ dependencies = [
  "fos-app",
  "fos-harness",
  "fos-json",
+ "fos-layout",
  "fos-ui",
 ]
 

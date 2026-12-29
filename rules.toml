@@ -1384,8 +1384,8 @@ test = "crates/sim/tests/screen.rs the_side_of_a_page_stays"
 [[rule]]
 rule = "Nothing scrolls behind an open conversation"
 file = "crates/shell/src/lib.rs"
-code = "self.content.contains(x, y) && !self.agent.is_open()"
-without = "self.content.contains(x, y)"
+code = "self.on.content.contains(x, y) && !self.agent.is_open()"
+without = "self.on.content.contains(x, y)"
 test = "crates/sim/tests/screen.rs a_box_and_its_page_take_turns"
 
 [[rule]]
@@ -1517,9 +1517,39 @@ test = "crates/sim/tests/screen.rs the_screen_can_be_heard"
 [[rule]]
 rule = "Drawing a page twice looks the same, also while something is said above the pill"
 file = "crates/shell/src/lib.rs"
-code = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was]"
-without = "[self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_page()]"
+code = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_was]"
+without = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_page()]"
 test = "crates/sim/tests/screen.rs random_input_b"
+
+# Panes
+
+[[rule]]
+rule = "A press in another pane is about that one, also for what it opens"
+file = "crates/shell/src/pane.rs"
+code = "let first = self.news_of_layout();"
+without = "let first: Option<Intent> = None;"
+test = "crates/sim/tests/panes.rs a_press_goes_to_the_pane_it_is_in"
+
+[[rule]]
+rule = "An app that opens something by itself never takes the place of what someone is using"
+file = "crates/harness/src/state.rs"
+code = "if self.shows(name)"
+without = "if self.shows(name) && false"
+test = "crates/sim/tests/panes.rs apps_keep_to_their_own_pane"
+
+[[rule]]
+rule = "A view is in a layout only once"
+file = "crates/layout/src/lib.rs"
+code = "w[0] == w[1]"
+without = "w[0] == w[1] && false"
+test = "crates/layout/tests/language.rs says_what_is_wrong"
+
+[[rule]]
+rule = "What someone did far from the machine isn't taken back by news from before that"
+file = "crates/shell/src/pane.rs"
+code = "self.panes.told.iter().position(|t| *t == now)"
+without = "self.panes.told.iter().position(|t| *t == now && false)"
+test = "crates/sim/tests/panes.rs far_from_the_machine"
 
 # Maps
 
@@ -1631,8 +1661,8 @@ test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
 [[rule]]
 rule = "Pulling a map along isn't a press on what is under it"
 file = "crates/shell/src/travel.rs"
-code = "self.travel.pulls.take().map(|p| p.far)"
-without = "self.travel.pulls.take().map(|p| p.far && false)"
+code = "self.on.travel.pulls.take().map(|p| p.far)"
+without = "self.on.travel.pulls.take().map(|p| p.far && false)"
 test = "crates/sim/tests/screen.rs a_map_stays_where_a_hand_left_it"
 
 [[rule]]

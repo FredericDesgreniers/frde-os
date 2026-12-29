@@ -2,6 +2,7 @@ use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use fos_app::{Change, Input, Press};
 use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
+pub use fos_layout::Layout;
 
 pub const MAX_PATH: usize = 120;
 pub const MAX_NOTICE: usize = 300;
@@ -250,6 +251,16 @@ pub enum Command {
         #[json(default, skip_serializing_if = "Option::is_none")]
         screen: Option<u64>,
     },
+    /// Show several views beside each other, or change how large they are. This replaces the whole layout.
+    #[json(rename = "layout.set")]
+    LayoutSet {
+        layout: Layout,
+        /// The view in it that gets the focus, or "" for the empty pane. If not said, it stays where it is.
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<u64>,
+    },
     /// Move a map that is on a view. Without a `zoom` it stays as close as it is.
     #[json(rename = "map.move")]
     MapMove {
@@ -436,6 +447,11 @@ impl Command {
             AppRun { name, action, .. } => format!("Ask {name} to {action}"),
             AppInstall { name } => format!("Install {name}"),
             ViewOpen { name, .. } => format!("Open the view {name}"),
+            LayoutSet { layout, .. } => match layout.views().collect::<Vec<_>>()[..] {
+                [] => "Go to the home screen".into(),
+                [one] => format!("Show {one}"),
+                ref all => format!("Show {} beside each other", all.join(", ")),
+            },
             ViewDelete { name } => format!("Delete the view {name}"),
             MapMove { name, center, .. } => format!("{name}: move the map to {}, {}", center.0, center.1),
             BudgetSet { dollars } => format!("Let each request cost up to {}", crate::state::dollars(millionths(*dollars))),
@@ -723,6 +739,8 @@ pub enum Body {
     AppOffered { name: String, version: u64, newer: bool },
     ViewOpened { name: String },
     ViewClosed,
+    /// What is beside what on a screen now, and which of them has the focus: a view, or the empty pane.
+    LaidOut { layout: Layout, open: Option<String> },
     /// Someone looks at the machine from one more place, or no longer does.
     ScreenOpened,
     ScreenClosed,

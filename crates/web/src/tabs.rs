@@ -36,7 +36,7 @@ pub fn wanted(i: Intent) -> Wanted {
 /// In words, if anyone would miss it.
 fn describe(wanted: &Wanted) -> Option<String> {
     match wanted {
-        Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. }) => None,
+        Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. } | Command::LayoutSet { .. }) => None,
         Wanted::User(c) => Some(c.describe()),
         Wanted::View { name, .. } => Some(format!("The button in {name}")),
     }
@@ -191,8 +191,8 @@ impl Follower {
             });
         }
         if let (true, Some(state)) = (self.joined, &self.state) {
-            if let Some(c) = self.surface.shell.left(state) {
-                self.want(Wanted::User(c), me, out);
+            if let Some(i) = self.surface.shell.left(state) {
+                self.want(wanted(i), me, out);
             }
         }
         if let Some(state) = &self.state {

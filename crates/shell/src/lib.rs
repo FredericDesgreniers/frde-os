@@ -20,6 +20,7 @@ mod ease;
 mod edit;
 mod hand;
 mod history;
+mod pane;
 mod pages;
 mod thing;
 mod travel;
@@ -33,6 +34,7 @@ use alloc::{
 };
 use agent::{nearest, Agent, Offer, Talk, Touch, FOOT, PACE, PILL_MIDDLE};
 use apps::Shown;
+use pane::{Pane, Panes};
 pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
@@ -42,7 +44,7 @@ use hand::{Glow, Hand, How, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
-use travel::{Here, Travel};
+use travel::Here;
 pub use words::{Read, Role};
 use fos_json::Value;
 
@@ -250,6 +252,14 @@ enum Own {
     Settle,
     /// The end of a conversation, for whoever reads further up.
     End,
+    /// Something beside what is here.
+    Split,
+    /// The next pane, where only one has room.
+    Next,
+    /// Another pane.
+    Pane(Option<String>),
+    /// Between two of them.
+    Edge(usize),
     /// One of the agent's own buttons.
     Agent(Touch),
 }
@@ -260,13 +270,14 @@ pub struct Shell {
     prompt: String,
     /// What is selected in the prompt.
     marked: Selection,
-    page: Page,
+    /// The pane with the focus, and what is beside it.
+    on: Pane,
+    panes: Panes,
     keys: Keys,
     /// How often whoever hears the screen said where they are.
     stood: usize,
     /// The page that a press leads to, once the system has it open.
     led: Option<Page>,
-    fields: BTreeMap<String, String>,
     /// What is selected in the input that has the focus.
     field_marked: Selection,
     /// The last text copied or cut.
@@ -276,23 +287,6 @@ pub struct Shell {
     clicked_ms: u64,
     /// How long ago the caret last had a reason to stay in sight.
     caret_ms: u64,
-    scroll: Ease,
-    /// How far a finger pulls the page past its end.
-    pull: Ease,
-    /// Where pages were scrolled to when someone left them.
-    left_at: Vec<(Page, i32)>,
-    /// Where this page was scrolled to before it became one that is read from its end.
-    listed: i32,
-    /// Where someone was in such a page when it gave way to another one, if that wasn't its end.
-    read_at: Option<(String, i32)>,
-    /// What was pressed on it last, until that changed something.
-    tapped_at: Option<Rect>,
-    /// Someone pressed something and did nothing since. An input that asks for it gets the focus when it
-    /// comes because of that, and never while someone is typing somewhere else.
-    came: bool,
-    /// How well the bar shows that says how far the page is scrolled, and since when it stood still.
-    bar: Ease,
-    still_ms: u64,
     /// The hand holds the knob of History's timeline, and was here.
     sliding: Option<i32>,
     /// Nothing should fly around, because it makes some people sick.
@@ -303,7 +297,6 @@ pub struct Shell {
     was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
     before: Vec<u32>,
-    from: i32,
     /// The way back, in the status line.
     back: Rect,
     /// The sun or moon beside it, how far it is from the first to the second, up to 256, and how it was drawn.
@@ -312,18 +305,13 @@ pub struct Shell {
     night_was: i32,
     /// Where something needs an answer.
     settle: Rect,
-    /// Where to press to get to the end of a conversation.
-    to_end: Rect,
-    end_button: Scene,
-    /// How far each box on the page that scrolls is, by its place in `Scene::scrolls`.
-    scrolled: BTreeMap<usize, (Ease, Ease)>,
+    /// The button for panes, and what it says if that isn't an icon.
+    split: Rect,
+    others: String,
     /// The box that the pointer drags along, and where it was.
     held: Option<(usize, (i32, i32))>,
     /// Where the pointer is, if there is one.
     pointer: Option<(i32, i32)>,
-    /// What it's on, and what was just pressed: how lit they are, up to 256.
-    over: Lit,
-    pressed: Lit,
     /// What `over_page` was at the last step, and so what is drawn. What the agent says finds its
     /// place only after the page is drawn, and drawing twice has to look the same.
     over_was: i32,
@@ -343,39 +331,18 @@ pub struct Shell {
     agent: Agent,
     /// How strongly the agent's light shines, up to 256.
     glow: Ease,
-    /// The cards an agent just changed, and how much they still glow.
-    touched: Vec<usize>,
-    touch: Ease,
-    /// How far the page has come in since it was opened, up to 256.
-    arrived: Ease,
-    /// The last event when we last looked for changes.
-    noticed: u64,
     /// The wallpaper with its theme, size and scale, and the page drawn on it.
     wall: (String, (Rect, i32), Vec<u32>),
     drawn: Vec<u32>,
-    /// What `drawn` shows of the light in the room, the touched cards, the scroll, the page coming
-    /// in, what a keyboard covers, and the bar.
-    look: [i32; 7],
-    /// Where the parts of the page are in `drawn`.
-    seated: Seat,
     /// How far what turns is, for how long it does, and where that has to be drawn again.
     turn: i32,
     turned_ms: u64,
     spots: Vec<Rect>,
-    /// The same for what is lit.
-    lit: [Glow; 2],
     /// What in the line at the top has the focus.
     ringed: Option<Own>,
     /// The part of `drawn` that has to be painted again.
     stale: Rect,
     line: Vec<Word>,
-    scene: Scene,
-    /// The page `scene` was laid out for: clicks act on what was on screen.
-    scene_page: Page,
-    content: Rect,
-    /// The app on screen, if the page is one, and what it last showed.
-    app: Option<Shown>,
-    tree: Node,
     history: History,
     demo: Option<Demo>,
     /// Whether someone new has seen that it's a demo.
@@ -388,8 +355,6 @@ pub struct Shell {
     /// Someone swiped that away, which the system doesn't know yet.
     skips: bool,
     outside: Option<Outside>,
-    /// What hands do to the maps on the page.
-    travel: Travel,
     /// The time that the page was drawn for.
     seen_now: u64,
 }
@@ -401,48 +366,35 @@ impl Shell {
     }
 
     pub fn on(screen: u64, state: &State) -> Self {
-        let page = state.open_on(screen).map_or(Page::Home, |v| Page::View(v.into()));
+        let open = state.open_on(screen).map(String::from);
         Shell {
             screen,
             prompt: String::new(),
             marked: Selection::default(),
-            page: page.clone(),
+            on: Pane::new(open.clone(), state.events),
+            panes: Panes::new(state.layout_on(screen), &open, state.events),
             keys: Keys::Prompt,
             led: None,
             stood: 0,
-            fields: BTreeMap::new(),
             field_marked: Selection::default(),
             clip: None,
             clicked: None,
             clicked_ms: 0,
             caret_ms: 0,
-            scroll: Ease::default(),
-            listed: 0,
-            read_at: None,
-            tapped_at: None,
-            came: false,
-            pull: Ease::default(),
-            left_at: Vec::new(),
-            bar: Ease::default(),
-            still_ms: 0,
             sliding: None,
             calm: false,
             fades: None,
             was_open: false,
             before: Vec::new(),
-            from: ARRIVE,
             back: Rect::default(),
             sky: Rect::default(),
             night: Ease::default(),
             night_was: 0,
             settle: Rect::default(),
-            to_end: Rect::default(),
-            end_button: Scene::default(),
-            scrolled: BTreeMap::new(),
+            split: Rect::default(),
+            others: String::new(),
             held: None,
             pointer: None,
-            over: Lit::default(),
-            pressed: Lit::default(),
             over_was: 0,
             kept_was: 0,
             hand: Hand::default(),
@@ -454,27 +406,15 @@ impl Shell {
             notice_ms: 0,
             agent: Agent::new(state),
             glow: Ease::default(),
-            touched: Vec::new(),
-            touch: Ease::default(),
-            arrived: Ease::rest(256),
-            noticed: state.events,
             wall: Default::default(),
             drawn: Vec::new(),
-            look: Default::default(),
-            seated: Seat::default(),
             turn: 0,
             turned_ms: 0,
             spots: Vec::new(),
-            lit: Default::default(),
             ringed: None,
             stale: Rect::default(),
             line: Vec::new(),
-            scene: Scene::default(),
-            scene_page: page,
-            content: Rect::default(),
-            app: None,
             history: History::default(),
-            tree: Node::Divider,
             demo: None,
             welcomed: true,
             hinted: None,
@@ -482,7 +422,6 @@ impl Shell {
             asks: false,
             skips: false,
             outside: None,
-            travel: Travel::default(),
             seen_now: 0,
         }
     }
@@ -522,11 +461,12 @@ impl Shell {
     /// Go on as this screen, on a machine that may not have heard what we last told it.
     pub fn move_to(&mut self, screen: u64) {
         (self.screen, self.left, self.toured) = (screen, None, false);
+        self.forget_told();
     }
 
     /// What pressing Enter would do, if a button has the focus.
     pub fn focused(&self) -> Option<&Value> {
-        match &self.scene.hits.get(self.keys.page()?)?.target {
+        match &self.on.scene.hits.get(self.keys.page()?)?.target {
             Target::Button { action, .. } | Target::Canvas { action, .. } | Target::Map { action, .. } => Some(action),
             Target::Input { .. } | Target::Zoom { .. } => None,
         }
@@ -543,40 +483,40 @@ impl Shell {
     }
 
     fn show(&mut self, page: Page) {
-        if page == Page::History || self.page == Page::History {
+        if page == Page::History || self.on.page == Page::History {
             self.history.see(Look::Now);
         }
-        self.scroll.arrive();
-        if self.page != page {
+        self.on.scroll.arrive();
+        if self.on.page != page {
             self.leaves_maps();
-            self.fields.clear();
+            self.on.fields.clear();
             let deep = |p: &Page| match p {
                 Page::Home => 0,
                 Page::Show(_) => 2,
                 _ => 1,
             };
-            let back = deep(&page) < deep(&self.page);
-            self.from = if back { -ARRIVE } else { ARRIVE };
-            self.left_at.retain(|(p, _)| *p != self.page);
+            let back = deep(&page) < deep(&self.on.page);
+            self.on.from = if back { -ARRIVE } else { ARRIVE };
+            self.on.left_at.retain(|(p, _)| *p != self.on.page);
             if !back {
-                self.left_at.push((self.page.clone(), self.scroll.get()));
+                self.on.left_at.push((self.on.page.clone(), self.on.scroll.get()));
             }
-            self.left_at.drain(..self.left_at.len().saturating_sub(4));
+            self.on.left_at.drain(..self.on.left_at.len().saturating_sub(4));
             // Going back, it's as someone left it.
-            let was = self.left_at.iter().find(|(p, _)| back && *p == page).map_or(0, |(_, at)| *at);
-            self.scroll = Ease::rest(was);
-            (self.listed, self.read_at, self.tapped_at) = (0, None, None);
+            let was = self.on.left_at.iter().find(|(p, _)| back && *p == page).map_or(0, |(_, at)| *at);
+            self.on.scroll = Ease::rest(was);
+            (self.on.listed, self.on.read_at, self.on.tapped_at) = (0, None, None);
         }
         self.welcomed |= page == Page::About;
-        self.page = page;
+        self.on.page = page;
         // What had the keys went with its page. A second Enter for that isn't for a draft.
         self.keys = if self.prompt.is_empty() || self.keys == Keys::Prompt { Keys::Prompt } else { Keys::Gone(0) };
         self.let_go();
-        (self.pull, self.bar) = Default::default();
-        self.scrolled.clear();
+        (self.on.pull, self.on.bar) = Default::default();
+        self.on.scrolled.clear();
         self.lets_go_of_page();
         self.held = None;
-        (self.over, self.pressed) = Default::default();
+        (self.on.over, self.on.pressed) = Default::default();
     }
 
     /// Go to a page that the system has open now. Unless someone just asked for it, what they were
@@ -592,34 +532,33 @@ impl Shell {
     /// Follow changes in state, such as an agent opening a view.
     fn sync(&mut self, state: &State) {
         self.agent.listen(state);
-        if opened_at(state, self.screen) != self.seen_open {
-            self.seen_open = opened_at(state, self.screen);
-            match state.open_on(self.screen) {
-                Some(v) => self.led_to(Page::View(v.into())),
-                None if matches!(self.page, Page::View(_)) => self.led_to(Page::Home),
-                None => {}
-            }
-        }
-        if matches!(&self.page, Page::View(v) if !state.views.contains_key(v)) {
+        self.follow_layout(state);
+        if matches!(&self.on.page, Page::View(v) if !state.views.contains_key(v)) {
             self.led_to(Page::Home);
         }
-        let view = match &self.page {
+        self.sync_app(state);
+        self.asides(|s| s.sync_app(state));
+    }
+
+    /// The same for the app on the page.
+    fn sync_app(&mut self, state: &State) {
+        let view = match &self.on.page {
             Page::View(name) => state.views.get(name).filter(|v| v.is_app()).map(|v| (name, v)),
             _ => None,
         };
         let Some((name, view)) = view else {
-            self.app = None;
+            self.on.app = None;
             self.stop_playing();
             return;
         };
-        if !self.app.as_ref().is_some_and(|a| a.is(name, view)) {
+        if !self.on.app.as_ref().is_some_and(|a| a.is(name, view)) {
             let app = Shown::new(name, view, state);
             if self.prompt.is_empty() && app.wants_keys() && self.keys == Keys::Prompt {
                 self.keys = Keys::App;
             }
-            self.app = Some(app);
+            self.on.app = Some(app);
         }
-        if let Some(app) = &mut self.app {
+        if let Some(app) = &mut self.on.app {
             app.sync(view, state);
             if !app.wants_keys() {
                 self.stop_playing();
@@ -640,16 +579,31 @@ impl Shell {
             Own::Back => self.back.w > 0 && !self.agent.is_open(),
             Own::Theme => self.sky.w > 0 && !self.agent.is_open(),
             Own::Settle => self.settle.w > 0 && !self.agent.is_open(),
-            Own::End => self.to_end.w > 0 && !self.agent.is_open(),
+            Own::End => self.on.to_end.w > 0 && !self.agent.is_open(),
+            Own::Split | Own::Next => self.split.w > 0 && self.corner() == *own && !self.agent.is_open(),
+            Own::Pane(leaf) => self.panes.others.iter().any(|p| p.seen && p.leaf == *leaf) && !self.agent.is_open(),
+            Own::Edge(n) => *n < self.panes.edges.len() && !self.agent.is_open(),
             Own::Agent(touch) => self.agent.button(touch).is_some(),
         }
+    }
+
+    /// What the button at the top right does: put something beside this, or show the next of those
+    /// that there is no room for.
+    fn corner(&self) -> Own {
+        if self.panes.layout.is_split() && self.panes.others.iter().any(|p| !p.seen) { Own::Next } else { Own::Split }
+    }
+
+    /// What there is to press around the page because of the panes.
+    pub(crate) fn around_page(&self) -> Vec<Own> {
+        let others = self.panes.others.iter().map(|p| Own::Pane(p.leaf.clone()));
+        [self.corner()].into_iter().chain(others).chain((0..self.panes.edges.len()).map(Own::Edge)).collect()
     }
 
     /// Something that nobody can find any more had the focus, or was meant to get it.
     fn lose(&mut self) {
         self.keys = Keys::Gone(match self.keys {
             Keys::Page(i) | Keys::Gone(i) => i,
-            Keys::Own(_) => self.scene.hits.len(),
+            Keys::Own(_) => self.on.scene.hits.len(),
             Keys::Prompt | Keys::App => 0,
         });
     }
@@ -662,9 +616,13 @@ impl Shell {
             self.led = Some(Page::View(name.clone()));
             return Some(Intent::User(Command::ViewOpen { name, screen: None }));
         }
-        if self.page == page {
+        // The system's own pages are all in one pane, so that is where to go.
+        if self.on.leaf.is_some() && self.turn_to_leaf(None) {
+            self.keys = Keys::Prompt;
+        }
+        if self.on.page == page {
             // Whoever is there already wants to see where it begins.
-            self.scroll.aim(0);
+            self.on.scroll.aim(0);
         }
         self.show(page);
         None
@@ -672,17 +630,33 @@ impl Shell {
 
     /// The page above this one, and what it's called.
     fn above(&self) -> Option<(Page, &'static str)> {
-        match self.page {
+        match self.on.page {
+            Page::Home if self.panes.layout.is_split() => Some((Page::Home, "Close")),
             Page::Home => None,
             Page::Show(_) => Some((Page::Files, "Files")),
             _ => Some((Page::Home, "Home")),
         }
     }
 
+    /// Go there. From Home in a pane of its own, that closes the pane.
+    fn go_up(&mut self) -> Option<Intent> {
+        let (page, _) = self.above()?;
+        if self.on.page == Page::Home {
+            self.agent.set_open(false);
+            self.close_pane();
+            return None;
+        }
+        self.go(page)
+    }
+
     /// Tell the system when the view it thinks is open has left the screen, when the conversation
     /// has come up that the tour ends with, or when a question was swiped away.
-    pub fn left(&mut self, state: &State) -> Option<Command> {
+    pub fn left(&mut self, state: &State) -> Option<Intent> {
         self.sync(state);
+        self.unsaid().or_else(|| self.left_page(state).map(Intent::User))
+    }
+
+    fn left_page(&mut self, state: &State) -> Option<Command> {
         self.toured &= state.tour == Some(Tour::Look);
         if state.tour == Some(Tour::Look) && self.agent.is_open() && !self.toured {
             self.toured = true;
@@ -691,11 +665,13 @@ impl Shell {
         if core::mem::take(&mut self.skips) && self.asks {
             return Some(Command::AccountSkip { account: GOOGLE.into() });
         }
-        if let Some(command) = self.rested(state) {
-            return Some(command);
+        let mut rested = self.rested(state);
+        self.asides(|s| rested = rested.take().or_else(|| s.rested(state)));
+        if rested.is_some() {
+            return rested;
         }
-        let away = state.open_on(self.screen).is_some() && !matches!(self.page, Page::View(_));
-        if !away || self.left == Some(self.seen_open) {
+        let away = state.open_on(self.screen).is_some() && !matches!(self.on.page, Page::View(_));
+        if !away || !self.is_laid_out() || self.left == Some(self.seen_open) {
             return None;
         }
         self.left = Some(self.seen_open);
@@ -707,7 +683,7 @@ impl Shell {
         // Once you're typing to the agent, the arrows are for that.
         let playing = self.keys == Keys::App;
         let free = !self.agent.is_open() && (playing || self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone(_)));
-        let app = self.app.as_ref().filter(|a| a.wants_keys() && free)?;
+        let app = self.on.app.as_ref().filter(|a| a.wants_keys() && free)?;
         let mut letter = [0; 4];
         let key = match key {
             Key::Up => "ArrowUp",
@@ -723,8 +699,13 @@ impl Shell {
     }
 
     pub fn key(&mut self, key: Key, state: &State) -> Option<Intent> {
+        let asked = self.pushes(key, state);
+        self.in_order(asked)
+    }
+
+    fn pushes(&mut self, key: Key, state: &State) -> Option<Intent> {
         self.sync(state);
-        (self.caret_ms, self.came) = (0, false);
+        (self.caret_ms, self.on.came) = (0, false);
         // A button that is gone has no focus, but what was meant to press it isn't for the prompt.
         self.led = None;
         if matches!(&self.keys, Keys::Own(own) if !self.has(own)) {
@@ -743,6 +724,18 @@ impl Shell {
         if !self.agent.is_open() && self.steers_map(key) {
             return None;
         }
+        if let Keys::Own(Own::Edge(n)) = self.keys {
+            if let Some(to) = match key {
+                Key::Left => Some((-1, 0)),
+                Key::Right => Some((1, 0)),
+                Key::Up => Some((0, -1)),
+                Key::Down => Some((0, 1)),
+                _ => None,
+            } {
+                self.step_edge(n, to);
+                return None;
+            }
+        }
         match key {
             Key::Agent if self.keys == Keys::Prompt => self.agent.set_open(!self.agent.is_open()),
             Key::Agent => self.keys = Keys::Prompt,
@@ -755,15 +748,15 @@ impl Shell {
                 let typing = self.keys.page().is_some() && !self.on_button();
                 self.keys = Keys::Prompt;
                 let told = self.agent.hush() | self.notice.take().is_some();
-                if !typing && !told && self.page != Page::Home {
-                    return self.go(Page::Home);
+                if !typing && !told {
+                    return if self.on.page == Page::Home { self.go_up() } else { self.go(Page::Home) };
                 }
             }
             Key::Tab | Key::BackTab => {
                 // First the page, then what is at the top, then the agent's buttons, and then the prompt again.
                 let open = self.agent.is_open();
-                let mut stops: Vec<Keys> = (0..if open { 0 } else { self.scene.hits.len() }).map(Keys::Page).collect();
-                stops.extend([Own::End, Own::Back, Own::Theme, Own::Settle].into_iter().filter(|own| self.has(own)).map(Keys::Own));
+                let mut stops: Vec<Keys> = (0..if open { 0 } else { self.on.scene.hits.len() }).map(Keys::Page).collect();
+                stops.extend([Own::End, Own::Back, Own::Theme, Own::Settle].into_iter().chain(self.around_page()).filter(|own| self.has(own)).map(Keys::Own));
                 stops.extend(self.agent.buttons().into_iter().map(|(_, touch)| Keys::Own(Own::Agent(touch))));
                 let gone = if let Keys::Gone(i) = self.keys { (!open).then_some(i) } else { None };
                 let next = match (stops.iter().position(|s| *s == self.keys), key == Key::Tab) {
@@ -791,6 +784,7 @@ impl Shell {
             Key::F(2) => return self.go(Page::Files),
             Key::F(3) => return self.go(Page::History),
             Key::F(4) => return self.go(Page::Help),
+            Key::F(6) if !self.agent.is_open() => self.next_pane(),
             Key::F(_) => {}
             Key::Left if self.walks_through_time() => self.history.see(Look::Earlier),
             Key::Right if self.walks_through_time() => self.history.see(Look::Later),
@@ -812,10 +806,10 @@ impl Shell {
     /// The lines on screen of the input that has the focus, if there can be more than one, and
     /// whether Enter is for when it's done.
     fn long_input(&self) -> Option<(&[InputLine], bool)> {
-        match &self.scene.hits.get(self.keys.page()?)?.target {
+        match &self.on.scene.hits.get(self.keys.page()?)?.target {
             Target::Input { name, lines, .. } => {
                 let mut long = None;
-                self.tree.walk(&mut |n| match n {
+                self.on.tree.walk(&mut |n| match n {
                     Node::Input { name: other, lines, send, .. } if other == name && *lines > 1 => long = Some(*send),
                     _ => {}
                 });
@@ -843,16 +837,16 @@ impl Shell {
 
     /// Whether the arrows are for the History page, and not for text that is being typed.
     fn walks_through_time(&self) -> bool {
-        let typing = match self.keys.page().and_then(|i| self.scene.hits.get(i)) {
+        let typing = match self.keys.page().and_then(|i| self.on.scene.hits.get(i)) {
             Some(hit) => matches!(hit.target, Target::Input { .. }),
             None => !self.prompt.is_empty(),
         };
-        self.page == Page::History && !self.agent.is_open() && !typing
+        self.on.page == Page::History && !self.agent.is_open() && !typing
     }
 
     /// As much as can be seen at once, less a little to go on from.
     fn one_page(&self) -> i32 {
-        (self.content.h - self.covered.target() - FOOT - self.foot_height() - 40).max(100)
+        (self.on.content.h - self.on.under(self.covered.target()) - self.on.foot() - self.foot_height() - 40).max(100)
     }
 
     /// There is no text for a caret to go to the start or the end of.
@@ -861,7 +855,7 @@ impl Shell {
     }
 
     fn on_button(&self) -> bool {
-        matches!(self.keys, Keys::Own(_)) || self.keys.page().and_then(|i| self.scene.hits.get(i)).is_some_and(|h| !matches!(h.target, Target::Input { .. }))
+        matches!(self.keys, Keys::Own(_)) || self.keys.page().and_then(|i| self.on.scene.hits.get(i)).is_some_and(|h| !matches!(h.target, Target::Input { .. }))
     }
 
     fn edit(&mut self, edit: Edit) {
@@ -873,12 +867,12 @@ impl Shell {
             return edit::apply(edit, &mut self.prompt, &mut self.marked, &mut self.clip, edit::LINE);
         };
         let most = if self.long_input().is_some() { edit::LINES } else { edit::LINE };
-        if let Some(Target::Input { name, value, .. }) = self.scene.hits.get(i).map(|h| &h.target) {
-            let old = self.fields.get(name).unwrap_or(value);
+        if let Some(Target::Input { name, value, .. }) = self.on.scene.hits.get(i).map(|h| &h.target) {
+            let old = self.on.fields.get(name).unwrap_or(value);
             let mut text = old.clone();
             edit::apply(edit, &mut text, &mut self.field_marked, &mut self.clip, most);
             if text != *old {
-                self.fields.insert(name.clone(), text);
+                self.on.fields.insert(name.clone(), text);
             }
         }
     }
@@ -896,12 +890,12 @@ impl Shell {
             Keys::Own(own) => return self.press_own(own.clone(), state),
             Keys::Page(i) => *i,
         };
-        if !matches!(self.scene.hits.get(i).map(|h| &h.target), Some(Target::Input { .. })) {
+        if !matches!(self.on.scene.hits.get(i).map(|h| &h.target), Some(Target::Input { .. })) {
             return self.press(i, None, state);
         }
         // Done with this one: on to the next, or to the button that all of it is for.
         let next = self.after(i)?;
-        if matches!(self.scene.hits[next].target, Target::Input { .. }) {
+        if matches!(self.on.scene.hits[next].target, Target::Input { .. }) {
             (self.keys, self.field_marked) = (Keys::Page(next), Selection::ALL);
             self.reveal_focus();
             return None;
@@ -911,11 +905,25 @@ impl Shell {
 
     fn press_own(&mut self, own: Own, state: &State) -> Option<Intent> {
         match own {
-            Own::Back => self.above().and_then(|(page, _)| self.go(page)),
+            Own::Back => self.go_up(),
+            Own::Split => {
+                self.split(None, state);
+                None
+            }
+            Own::Next => {
+                self.next_pane();
+                None
+            }
+            Own::Pane(leaf) => {
+                self.turn_to_leaf(leaf.as_deref());
+                None
+            }
+            // The arrows move it.
+            Own::Edge(_) => None,
             Own::Theme => Some(Intent::User(Command::ThemeSet { name: if night(state) > 0 { "light" } else { "dark" }.into() })),
             Own::Settle => self.go(Page::Home),
             Own::End => {
-                self.scroll.aim(self.ends_page());
+                self.on.scroll.aim(self.ends_page());
                 None
             }
             Own::Agent(touch) => self.agent.button(&touch).and_then(|(_, touch)| self.touch(touch, state)),
@@ -928,23 +936,19 @@ impl Shell {
             self.agent.set_open(false);
             return None;
         }
-        self.above().and_then(|(page, _)| self.go(page))
+        let asked = self.go_up();
+        self.in_order(asked)
     }
 
     /// How many of those steps there are.
     pub fn depth(&self) -> usize {
-        let page = match self.page {
-            Page::Home => 0,
-            Page::Show(_) => 2,
-            _ => 1,
-        };
-        page + self.agent.is_open() as usize
+        self.steps_back() + self.agent.is_open() as usize
     }
 
     /// What Enter goes on to from an input: the next one, or else the main button after it.
     /// Without one of those, only a button right beside the only input is certain.
     fn after(&self, i: usize) -> Option<usize> {
-        let hits = &self.scene.hits;
+        let hits = &self.on.scene.hits;
         let input = |h: &Hit| matches!(h.target, Target::Input { .. });
         if hits.get(i + 1).is_some_and(input) {
             return Some(i + 1);
@@ -986,11 +990,6 @@ impl Shell {
         })
     }
 
-    /// On our own pages, a suggestion goes to the prompt first, where everything is asked.
-    fn suggested<'a>(&self, action: &'a Value) -> Option<&'a str> {
-        action["suggest"].as_str().filter(|_| matches!(self.scene_page, Page::Home | Page::Help))
-    }
-
     /// Put this in the prompt, to be sent or changed.
     fn suggest(&mut self, text: &str) {
         self.agent.set_open(false);
@@ -1003,8 +1002,7 @@ impl Shell {
 
     /// Show someone around, starting at Home.
     fn tour(&mut self) -> Option<Intent> {
-        self.agent.set_open(false);
-        self.show(Page::Home);
+        let _ = self.go(Page::Home);
         self.waved = None;
         Some(Intent::User(Command::Tour { on: true }))
     }
@@ -1035,6 +1033,19 @@ impl Shell {
                 return self.go(page);
             }
             "tour" => return self.tour(),
+            "split" => {
+                match self.named(rest, state) {
+                    Some(Page::View(name)) => self.split(Some(name), state),
+                    None if !rest.is_empty() => self.notify(format!("There's no screen called \"{rest}\".")),
+                    page => {
+                        self.split(None, state);
+                        if let Some(page) = page.filter(|_| self.on.leaf.is_none()) {
+                            return self.go(page);
+                        }
+                    }
+                }
+                return None;
+            }
             "about" if self.demo.is_some() => return self.go(Page::About),
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
@@ -1054,7 +1065,7 @@ impl Shell {
                 // Without a name, use the address itself.
                 let name = url.rsplit("://").next().unwrap_or(url).trim_end_matches('/');
                 let path: String = if path.is_empty() { name } else { path.trim() }.chars().take(100).collect();
-                self.show(Page::Show(path.clone()));
+                let _ = self.go(Page::Show(path.clone()));
                 Some(Command::Web(Web { method: "GET".into(), url: url.into(), save: Some(path), ..Default::default() }))
             }
             "stop" => {
@@ -1084,18 +1095,18 @@ impl Shell {
 
     /// `at` is where on the control the pointer was.
     fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
-        let hit = self.scene.hits.get(i)?;
+        let hit = self.on.scene.hits.get(i)?;
         if matches!(hit.target, Target::Button { .. } | Target::Zoom { .. }) {
-            self.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
-            self.pressed.much.aim(0);
-            self.came = true;
-            let seat = self.seat(0, self.covered.target());
+            self.on.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
+            self.on.pressed.much.aim(0);
+            self.on.came = true;
+            let seat = self.on.seat(0, self.on.under(self.covered.target()));
             let on_foot = seat.is_foot(hit.rect);
             // The foot and the side are always in sight, so only on the page itself can it run away.
-            self.tapped_at = (!on_foot && !seat.is_side(hit.rect)).then_some(hit.rect);
+            self.on.tapped_at = (!on_foot && !seat.is_side(hit.rect)).then_some(hit.rect);
             // What someone just sent is at the end, wherever they were reading.
             if on_foot && matches!(hit.target, Target::Button { main: true, .. }) {
-                self.scroll.aim(self.ends_page());
+                self.on.scroll.aim(self.ends_page());
             }
         }
         let place = match &hit.target {
@@ -1131,29 +1142,29 @@ impl Shell {
                 if state.tour.is_some() {
                     self.agent.read();
                 }
-                if let (Some(app), Page::View(name)) = (&self.app, &self.scene_page) {
-                    if let Some(c) = app.press(&self.tree, action, &self.fields, place).filter(|_| app.name == *name) {
+                if let (Some(app), Page::View(name)) = (&self.on.app, &self.on.scene_page) {
+                    if let Some(c) = app.press(&self.on.tree, action, &self.on.fields, place).filter(|_| app.name == *name) {
                         if app.wants_keys() {
                             self.keys = Keys::App;
                         }
-                        self.fields.clear();
+                        self.on.fields.clear();
                         return Some(Intent::User(c));
                     }
                 }
-                if self.scene_page == Page::History {
-                    let field = |name: &str| self.fields.get(name).cloned().unwrap_or_default();
+                if self.on.scene_page == Page::History {
+                    let field = |name: &str| self.on.fields.get(name).cloned().unwrap_or_default();
                     if self.history.action(action, field) {
                         return None;
                     }
                     // After bringing something back, show how things are.
                     self.history.see(Look::Now);
                 }
-                if let Some(text) = self.suggested(action) {
+                if let Some(text) = suggested(&self.on, action) {
                     let text = text.to_string();
                     self.suggest(&text);
                     return None;
                 }
-                match self.scene_page {
+                match self.on.scene_page {
                     Page::Home | Page::Files if action["show"].is_string() => return self.go(Page::Show(action["show"].as_str()?.into())),
                     Page::Home if action["go"].is_string() => return self.named(action["go"].as_str()?, &State::default()).and_then(|p| self.go(p)),
                     Page::Home if action["about"] == true => return self.go(Page::About),
@@ -1165,12 +1176,12 @@ impl Shell {
                     _ => {}
                 }
                 if let Some(At::Map(lat, lon)) = place {
-                    self.fields.insert("lat".into(), lat.to_string());
-                    self.fields.insert("lon".into(), lon.to_string());
+                    self.on.fields.insert("lat".into(), lat.to_string());
+                    self.on.fields.insert("lon".into(), lon.to_string());
                 }
-                let action = fill_action(action, &self.fields)?;
-                self.fields.clear();
-                match &self.scene_page {
+                let action = fill_action(action, &self.on.fields)?;
+                self.on.fields.clear();
+                match &self.on.scene_page {
                     Page::View(name) => Some(Intent::View { name: name.clone(), action }),
                     _ => fos_json::from_value(action).ok().map(Intent::User),
                 }
@@ -1180,15 +1191,22 @@ impl Shell {
 
     /// Something was pressed and let go here.
     pub fn click(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
+        self.sync(state);
+        // An edge is there to be pulled.
+        if self.edge_at(x, y).is_some() {
+            self.hand.began = None;
+            return None;
+        }
+        self.turn_here(x, y);
         let intent = self.land(x, y, state);
         self.let_go();
-        intent
+        self.in_order(intent)
     }
 
     /// A press begins here that doesn't wait for its end.
     pub(crate) fn land(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
-        (self.caret_ms, self.led, self.came) = (0, None, false);
+        (self.caret_ms, self.led, self.on.came) = (0, None, false);
         let before = self.clicked.take();
         // A finger that came down on something else than what is here now meant that.
         if core::mem::take(&mut self.hand.caught) || !self.tapped(x, y) {
@@ -1214,8 +1232,8 @@ impl Shell {
             touch => {
                 // Seen to be pressed, wherever that leads.
                 if let Some((_, lit)) = self.aim(x, y) {
-                    self.pressed = Lit { much: Ease::rest(256), ..lit };
-                    self.pressed.much.aim(0);
+                    self.on.pressed = Lit { much: Ease::rest(256), ..lit };
+                    self.on.pressed.much.aim(0);
                 }
                 return self.touch(touch, state);
             }
@@ -1226,30 +1244,33 @@ impl Shell {
         if self.sky.contains(x, y) {
             return self.press_own(Own::Theme, state);
         }
-        if let Some((page, _)) = self.above().filter(|_| self.back.contains(x, y)) {
-            return self.go(page);
+        if self.back.contains(x, y) && self.above().is_some() {
+            return self.go_up();
         }
-        if self.to_end.contains(x, y) {
+        if self.split.contains(x, y) {
+            return self.press_own(self.corner(), state);
+        }
+        if self.on.to_end.contains(x, y) {
             return self.press_own(Own::End, state);
         }
-        if self.content.contains(x, y) {
+        if self.on.content.contains(x, y) {
             let (px, py) = self.on_page(x, y);
             self.held = self.scrolls_at(x, y).last().map(|n| (n, (x, y)));
             // What is drawn last is on top.
             let Some(i) = self.hit_at(px, py) else {
-                if self.app.as_ref().is_some_and(|a| a.wants_keys()) {
+                if self.on.app.as_ref().is_some_and(|a| a.wants_keys()) {
                     self.keys = Keys::App;
                 }
                 return None;
             };
-            let r = self.scene.hits[i].rect;
+            let r = self.on.scene.hits[i].rect;
             self.grab(x, y);
             let intent = self.press(i, Some((px - r.x, py - r.y)), state);
-            if matches!(self.scene.hits.get(i).map(|h| &h.target), Some(Target::Map { .. })) {
+            if matches!(self.on.scene.hits.get(i).map(|h| &h.target), Some(Target::Map { .. })) {
                 self.twice(before, i, (px - r.x, py - r.y));
                 return intent;
             }
-            if matches!(self.scene.hits[i].target, Target::Input { .. }) {
+            if matches!(self.on.scene.hits[i].target, Target::Input { .. }) {
                 self.point(x, y);
                 self.double(before);
             }
@@ -1261,41 +1282,29 @@ impl Shell {
 
     /// Where this place on the screen is on the page.
     fn on_page(&self, x: i32, y: i32) -> (i32, i32) {
-        self.seat(self.scroll.get() + self.pull.get(), self.covered.get()).on_page(x, y)
-    }
-
-    /// Where the parts of the page are on the screen when it's scrolled this far, and this much of the
-    /// bottom is covered. What the agent says goes above the foot, so that nothing moves away from
-    /// under a hand that is about to press it.
-    fn seat(&self, scroll: i32, covered: i32) -> Seat {
-        let (Rect { x, y, h, .. }, scene) = (self.content, &self.scene);
-        let by = (x, y - scroll);
-        let room = h - FOOT - covered;
-        // One that would hide most of the page is a part of it like any other.
-        let foot = scene.foot.filter(|f| (scene.height - f) <= room * 2 / 3).map(|f| (f, y + room - scene.height));
-        Seat { by, foot, side: scene.side.map(|to| (to, y)) }
+        self.on.seat(self.on.scroll.get() + self.on.pull.get(), self.on.under(self.covered.get())).on_page(x, y)
     }
 
     /// How much of the bottom the foot of the page takes.
     fn foot_height(&self) -> i32 {
-        self.seat(0, self.covered.target()).foot.map_or(0, |(f, _)| self.scene.height - f)
+        self.on.seat(0, self.on.under(self.covered.target())).foot.map_or(0, |(f, _)| self.on.scene.height - f)
     }
 
     /// Whether this is History's timeline. A view can have a canvas that calls itself that, but not there.
     pub(crate) fn is_timeline(&self, target: &Target) -> bool {
-        self.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
+        self.on.scene_page == Page::History && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
     }
 
     /// Where a hand here is on the page, unless the agent has something in front of it.
     fn reaches(&self, x: i32, y: i32) -> Option<(i32, i32)> {
-        let on_page = self.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
+        let on_page = self.on.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
         on_page.then(|| self.on_page(x, y))
     }
 
     /// A hand takes hold of the timeline, if that is here.
     fn grab(&mut self, x: i32, y: i32) -> bool {
         let Some((px, py)) = self.reaches(x, y) else { return false };
-        let line = self.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(px, py));
+        let line = self.on.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(px, py));
         let Some(rect) = line.map(|h| h.rect) else { return false };
         self.history.grab(px - rect.x, rect.w);
         self.sliding = Some(x);
@@ -1372,26 +1381,26 @@ impl Shell {
     /// The boxes that scroll here, from the outer to the inner one.
     fn scrolls_at(&self, x: i32, y: i32) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let (x, y) = self.on_page(x, y);
-        self.scene.scrolls.iter().enumerate().filter(move |(_, s)| s.rect.contains(x, y) && s.most != (0, 0)).map(|(n, _)| n)
+        self.on.scene.scrolls.iter().enumerate().filter(move |(_, s)| s.rect.contains(x, y) && s.most != (0, 0)).map(|(n, _)| n)
     }
 
     /// Whether this one can go any further that way.
     fn can_scroll(&self, n: usize, (dx, dy): (i32, i32)) -> bool {
-        let Some(s) = self.scene.scrolls.get(n) else { return false };
-        let now = self.scrolled.get(&n).map_or(s.at, |(x, y)| (x.target(), y.target()));
+        let Some(s) = self.on.scene.scrolls.get(n) else { return false };
+        let now = self.on.scrolled.get(&n).map_or(s.at, |(x, y)| (x.target(), y.target()));
         let room = |now: i32, d: i32, most: i32| d < 0 && now > 0 || d > 0 && now < most;
         room(now.0, dx, s.most.0) || room(now.1, dy, s.most.1)
     }
 
     /// Scroll one of them.
     fn scroll_box(&mut self, n: usize, (dx, dy): (i32, i32), how: How) {
-        let Some(s) = self.scene.scrolls.get(n) else { return };
+        let Some(s) = self.on.scene.scrolls.get(n) else { return };
         // More than once between two pictures, it adds up.
-        let (x, y) = self.scrolled.entry(n).or_insert((Ease::rest(s.at.0), Ease::rest(s.at.1)));
+        let (x, y) = self.on.scrolled.entry(n).or_insert((Ease::rest(s.at.0), Ease::rest(s.at.1)));
         for (e, d, most) in [(x, dx, s.most.0), (y, dy, s.most.1)] {
             let to = e.target().saturating_add(d).clamp(0, most);
             // What is in it is laid out where it is.
-            self.travel.moved |= to != e.target();
+            self.on.travel.moved |= to != e.target();
             match how {
                 How::AtOnce => e.push(to - e.target()),
                 How::Glide => e.aim(to),
@@ -1402,26 +1411,28 @@ impl Shell {
 
     /// How far each of them is now.
     fn boxes(&self) -> BTreeMap<usize, (i32, i32)> {
-        self.scrolled.iter().map(|(n, (x, y))| (*n, (x.get(), y.get()))).collect()
+        self.on.scrolled.iter().map(|(n, (x, y))| (*n, (x.get(), y.get()))).collect()
     }
 
     /// A touchpad or a finger moves what is here by this many pixels.
     pub fn pan(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
         self.slides();
         self.stops_flying();
-        self.scrolls(x, y, (dx, dy), How::AtOnce);
+        if !self.pans_edge(dx, dy) {
+            self.under_hand(x, y, |s| s.scrolls(x, y, (dx, dy), How::AtOnce));
+        }
     }
 
     /// The same for the wheel of a mouse, which turns in steps.
     pub fn wheel(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
         self.stops_flying();
-        self.scrolls(x, y, (dx, dy), How::Glide);
+        self.under_hand(x, y, |s| s.scrolls(x, y, (dx, dy), How::Glide));
     }
 
     /// The pointer moved with its button down. If that began in a text, select up to
     /// here, and in a box that scrolls, take it along.
     pub fn drag(&mut self, x: i32, y: i32) {
-        if self.holding(x, y) || self.drags_map(x, y) {
+        if self.drags_edge(x, y) || self.holding(x, y) || self.drags_map(x, y) {
             return;
         }
         if let Some(from) = self.sliding {
@@ -1452,7 +1463,7 @@ impl Shell {
     fn double(&mut self, before: Option<(Option<usize>, usize)>) {
         let since = core::mem::take(&mut self.clicked_ms);
         let Some((focus, place)) = self.clicked.filter(|_| since < DOUBLE_MS && before == self.clicked) else { return };
-        let text = match focus.and_then(|i| self.scene.hits.get(i)).map(|h| &h.target) {
+        let text = match focus.and_then(|i| self.on.scene.hits.get(i)).map(|h| &h.target) {
             Some(Target::Input { value, .. }) => value,
             _ => &self.prompt,
         };
@@ -1479,11 +1490,11 @@ impl Shell {
     /// The place nearest to the pointer, in the text that has the focus.
     fn place(&self, x: i32, y: i32) -> usize {
         let Some(i) = self.keys.page() else { return self.agent.place(x, y) };
-        match self.scene.hits.get(i) {
+        match self.on.scene.hits.get(i) {
             Some(Hit { rect, target: Target::Input { lines, .. }, .. }) => {
                 let y = self.on_page(x, y).1 - rect.y;
                 let line = lines.iter().rev().find(|l| l.y <= y).or(lines.first());
-                line.map_or(0, |l| nearest(&l.stops, x - self.content.x - rect.x))
+                line.map_or(0, |l| nearest(&l.stops, x - self.on.content.x - rect.x))
             }
             _ => 0,
         }
@@ -1503,10 +1514,6 @@ impl Shell {
         }
         self.flies(ms);
         let pushed = core::mem::take(&mut self.hand.pushed);
-        let boxes = self.scrolled.values_mut().flat_map(|(x, y)| [x, y]);
-        let boxed = boxes.fold(false, |moved, e| moved | if self.calm { e.arrive() } else { e.spring(ms, GLIDE_MS) });
-        self.travel.moved |= boxed;
-        let travelled = self.travel.step(ms, self.calm) | boxed | pushed;
         let shown = self.caret_shown();
         self.caret_ms = self.caret_ms.saturating_add(ms);
         let blinked = self.typing() && shown != self.caret_shown();
@@ -1515,36 +1522,50 @@ impl Shell {
         if read {
             self.notice = None;
         }
-        let (covered, turned, scrolled) = if self.calm {
-            (self.covered.arrive(), self.night.arrive(), self.scroll.arrive() | self.pull.arrive())
-        } else {
-            (self.covered.spring(ms, PACE), self.night.spring(ms, NIGHT_MS), self.scroll.spring(ms, GLIDE_MS) | self.pull.spring(ms, PULL_MS))
-        };
+        let (covered, turned) = if self.calm { (self.covered.arrive(), self.night.arrive()) } else { (self.covered.spring(ms, PACE), self.night.spring(ms, NIGHT_MS)) };
         let over = self.over_page();
         let kept = self.kept_free();
         let over = (core::mem::replace(&mut self.over_was, over) != over) | (core::mem::replace(&mut self.kept_was, kept) != kept);
-        if covered || over {
-            self.keep_in_reach();
-        }
-        if scrolled || agent || pushed {
-            self.look_under();
-        }
-        self.still_ms = if scrolled { 0 } else { self.still_ms.saturating_add(ms) };
-        if self.still_ms > BAR_MS {
-            self.bar.aim(0);
-        }
-        let lit = self.over.much.step(ms, HOVER_MS) | self.pressed.much.step(ms, PRESS_MS) | self.bar.step(ms, HOVER_MS);
-        let waits = self.wait(ms);
         self.turned_ms = self.turned_ms.saturating_add(ms);
         let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / TURNS as u64) % TURNS as u64) as i32 };
-        let spins = core::mem::replace(&mut self.turn, turn) != turn && self.turn_on();
-        spins | travelled | turned | agent | over | waits | lit | blinked | read | covered | scrolled | self.glow.step(ms, GLOW_MS) | self.touch.step(ms, TOUCH_MS) | self.arrived.step(ms, ARRIVE_MS)
+        let turns = core::mem::replace(&mut self.turn, turn) != turn;
+        let mut page = self.glide_page(ms, covered || over, agent || pushed, turns);
+        self.asides(|s| page |= s.glide_page(ms, covered || over, agent || pushed, turns));
+        let waits = self.wait(ms);
+        page | pushed | turned | agent | over | waits | blinked | read | covered | self.glow.step(ms, GLOW_MS)
+    }
+
+    /// The same for all that moves on the page. `room` says whether the room for it changed, `under` whether
+    /// the pointer may be on something else, and `turns` whether what turns goes on.
+    fn glide_page(&mut self, ms: u64, room: bool, under: bool, turns: bool) -> bool {
+        let boxes = self.on.scrolled.values_mut().flat_map(|(x, y)| [x, y]);
+        let boxed = boxes.fold(false, |moved, e| moved | if self.calm { e.arrive() } else { e.spring(ms, GLIDE_MS) });
+        self.on.travel.moved |= boxed;
+        let travelled = self.on.travel.step(ms, self.calm) | boxed;
+        let scrolled = if self.calm {
+            self.on.scroll.arrive() | self.on.pull.arrive()
+        } else {
+            self.on.scroll.spring(ms, GLIDE_MS) | self.on.pull.spring(ms, PULL_MS)
+        };
+        if room {
+            self.keep_in_reach();
+        }
+        if scrolled || under {
+            self.look_under();
+        }
+        self.on.still_ms = if scrolled { 0 } else { self.on.still_ms.saturating_add(ms) };
+        if self.on.still_ms > BAR_MS {
+            self.on.bar.aim(0);
+        }
+        let lit = self.on.over.much.step(ms, HOVER_MS) | self.on.pressed.much.step(ms, PRESS_MS) | self.on.bar.step(ms, HOVER_MS);
+        let spins = turns && self.turn_on();
+        spins | travelled | lit | scrolled | self.on.touch.step(ms, TOUCH_MS) | self.on.arrived.step(ms, ARRIVE_MS)
     }
 
     /// Turn what turns. Returns whether any of that can be seen.
     fn turn_on(&mut self) -> bool {
-        let all = self.scene.spin(self.turn);
-        let seen = all.into_iter().map(|r| self.on_screen(r)).filter(|r| !r.is_empty()).map(|r| r.inset(-1));
+        let all = self.on.scene.spin(self.turn);
+        let seen = all.into_iter().map(|r| self.on.on_screen(r)).filter(|r| !r.is_empty()).map(|r| r.inset(-1));
         let before = self.spots.len();
         let new: Vec<Rect> = seen.collect();
         self.spots.extend(new);
@@ -1554,7 +1575,7 @@ impl Shell {
     /// Whether there is a caret: keys go to the prompt or to an input.
     fn typing(&self) -> bool {
         match self.keys {
-            Keys::Page(i) => matches!(self.scene.hits.get(i), Some(Hit { target: Target::Input { .. }, .. })),
+            Keys::Page(i) => matches!(self.on.scene.hits.get(i), Some(Hit { target: Target::Input { .. }, .. })),
             _ => self.keys == Keys::Prompt,
         }
     }
@@ -1566,12 +1587,13 @@ impl Shell {
         let mut texts = Vec::from(self.agent.prompt_at());
         if !self.agent.is_open() {
             texts.extend(self.agent.tries());
-            let types = |h: &&Hit| match &h.target {
+            let types = |p: &Pane, h: &Hit| match &h.target {
                 Target::Input { .. } => true,
-                Target::Button { action, .. } => self.suggested(action).is_some(),
+                Target::Button { action, .. } => suggested(p, action).is_some(),
                 Target::Canvas { .. } | Target::Map { .. } | Target::Zoom { .. } => false,
             };
-            texts.extend(self.scene.hits.iter().filter(types).flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))));
+            let all = self.all_seen().flat_map(|p| p.scene.hits.iter().filter(move |h| types(p, h)).map(|h| p.on_screen(h.rect)));
+            texts.extend(all.flat_map(|r| self.agent.uncovered(r)));
         }
         texts.retain(|r| !r.is_empty());
         texts
@@ -1583,12 +1605,12 @@ impl Shell {
             return Rect::default();
         }
         let Some(i) = self.keys.page() else { return self.agent.caret_at(self.marked.caret) };
-        let Some(Hit { rect, target: Target::Input { lines, .. }, .. }) = self.scene.hits.get(i) else { return Rect::default() };
+        let Some(Hit { rect, target: Target::Input { lines, .. }, .. }) = self.on.scene.hits.get(i) else { return Rect::default() };
         let caret = self.field_marked.caret;
         let line = lines.iter().rev().find(|l| l.stops.first().is_some_and(|s| s.0 <= caret)).or(lines.first());
         let Some(line) = line else { return Rect::default() };
         let x = line.stops.iter().find(|s| s.0 >= caret).or(line.stops.last()).map_or(0, |s| s.1);
-        self.on_screen(Rect::new(rect.x + x, rect.y + line.y, (rect.w - x).max(0), Style::BODY.line_height()))
+        self.on.on_screen(Rect::new(rect.x + x, rect.y + line.y, (rect.w - x).max(0), Style::BODY.line_height()))
     }
 
     /// Whether what a finger scrolls is at its top, and at its end.
@@ -1596,7 +1618,7 @@ impl Shell {
         if self.agent.is_open() {
             return self.agent.ends();
         }
-        (self.scroll.target() <= 0, self.scroll.target() >= self.ends_page())
+        (self.on.scroll.target() <= 0, self.on.scroll.target() >= self.ends_page())
     }
 
     fn caret_shown(&self) -> bool {
@@ -1635,7 +1657,7 @@ impl Shell {
 
     /// How far the page scrolls when this much of it is covered.
     fn most_scroll(&self, covered: i32) -> i32 {
-        (self.scene.height + FOOT + covered - self.content.h).max(0)
+        (self.on.scene.height + self.on.foot() + covered - self.on.content.h).max(0)
     }
 
     /// Whether all of the page can be seen at once.
@@ -1648,13 +1670,13 @@ impl Shell {
         if self.agent.is_open() {
             return Vec::new();
         }
-        let maps = self.scene.hits.iter().filter(|h| matches!(h.target, Target::Map { .. }));
-        maps.flat_map(|h| self.agent.uncovered(self.on_screen(h.rect))).filter(|r| !r.is_empty()).collect()
+        let maps = self.all_seen().flat_map(|p| p.scene.hits.iter().filter(|h| matches!(h.target, Target::Map { .. })).map(|h| p.on_screen(h.rect)));
+        maps.flat_map(|r| self.agent.uncovered(r)).filter(|r| !r.is_empty()).collect()
     }
 
     /// How far it scrolls once nothing moves any more.
     fn ends_page(&self) -> i32 {
-        self.most_scroll(self.covered.target() + self.kept_free())
+        self.most_scroll(self.on.under(self.covered.target() + self.kept_free()))
     }
 
     /// Whoever is at the end of a page that is read from there, such as a conversation, stays
@@ -1662,37 +1684,37 @@ impl Shell {
     fn follow(&mut self, old: &Node, at_end: bool, before: &Scene) {
         let began = before.begins;
         let about = |n: &Node| if let Node::Frame(f) = n { f.follow.clone() } else { String::new() };
-        let (was, is, end) = (if self.scene_page == self.page { about(old) } else { String::new() }, about(&self.tree), self.ends_page());
-        let tapped = if *old == self.tree { None } else { self.tapped_at.take() };
+        let (was, is, end) = (if self.on.scene_page == self.on.page { about(old) } else { String::new() }, about(&self.on.tree), self.ends_page());
+        let tapped = if *old == self.on.tree { None } else { self.on.tapped_at.take() };
         if was != is {
             if was.is_empty() {
-                self.listed = self.scroll.target();
+                self.on.listed = self.on.scroll.target();
             } else {
                 // Whoever read further up comes back to there, such as after a look at what changed.
-                self.read_at = (!at_end).then(|| (was, self.scroll.target()));
+                self.on.read_at = (!at_end).then(|| (was, self.on.scroll.target()));
             }
-            let read = self.read_at.as_ref().filter(|(about, _)| *about == is).map(|(_, y)| *y);
-            self.scroll = Ease::rest(if is.is_empty() { self.listed } else { read.unwrap_or(end) });
+            let read = self.on.read_at.as_ref().filter(|(about, _)| *about == is).map(|(_, y)| *y);
+            self.on.scroll = Ease::rest(if is.is_empty() { self.on.listed } else { read.unwrap_or(end) });
         } else if !is.is_empty() && at_end && began.is_none() {
             // What someone just opened doesn't run away from under their hand.
-            let stays = tapped.is_some_and(|r| self.scene.hits.iter().any(|h| (h.rect.x, h.rect.y) == (r.x, r.y)));
+            let stays = tapped.is_some_and(|r| self.on.scene.hits.iter().any(|h| (h.rect.x, h.rect.y) == (r.x, r.y)));
             if !stays {
-                self.scroll.aim(end);
+                self.on.scroll.aim(end);
             }
-        } else if self.scene_page == self.page && matches!(self.page, Page::View(_)) && (*old != self.tree || self.scene.pictures_turned_out(before)) {
+        } else if self.on.scene_page == self.on.page && matches!(self.on.page, Page::View(_)) && (*old != self.on.tree || self.on.scene.pictures_turned_out(before)) {
             self.hold_still(before);
         }
         // It comes a moment after the rest of its page.
-        if let Some(y) = self.scene.begins.filter(|_| began.is_none()) {
+        if let Some(y) = self.on.scene.begins.filter(|_| began.is_none()) {
             // With some of what comes before it.
-            self.scroll = Ease::rest((y - self.content.h / 4).clamp(0, end.max(0)));
+            self.on.scroll = Ease::rest((y - self.on.content.h / 4).clamp(0, end.max(0)));
         }
     }
 
     /// Something further up may have come or gone. What someone reads stays under their eyes, so the
     /// page moves along with most of the words that are in sight and still there.
     fn hold_still(&mut self, before: &Scene) {
-        let top = self.scroll.get();
+        let top = self.on.scroll.get();
         if top <= 0 {
             return;
         }
@@ -1704,8 +1726,8 @@ impl Shell {
             }
             all
         }
-        let end = (top + self.content.h - self.covered.get()).min(before.foot.unwrap_or(i32::MAX));
-        let now = places(&self.scene.says);
+        let end = (top + self.on.content.h - self.on.under(self.covered.get())).min(before.foot.unwrap_or(i32::MAX));
+        let now = places(&self.on.scene.says);
         let mut went = BTreeMap::<i32, usize>::new();
         for (text, was) in places(&before.says) {
             let Some(was) = was.filter(|s| !s.rect.is_empty() && s.rect.y + s.rect.h > top && s.rect.y < end && before.side.is_none_or(|to| s.rect.x >= to)) else { continue };
@@ -1715,49 +1737,50 @@ impl Shell {
         }
         let all: usize = went.values().sum();
         if let Some((by, _)) = went.into_iter().find(|(_, n)| n * 2 > all) {
-            self.scroll.push(by);
+            self.on.scroll.push(by);
         }
     }
 
     /// Whether the page is on the move, so that what can wait should.
     pub fn scrolls_now(&self) -> bool {
-        self.still_ms < STILL_MS
+        self.on.still_ms < STILL_MS
     }
 
     /// How high a screen has to be to show all of the page that was drawn last.
     pub fn full_height(&self) -> i32 {
-        self.content.y + self.scene.height + FOOT
+        self.on.content.y + self.on.scene.height + FOOT
     }
 
     /// While a keyboard goes away, the end of the page comes down with it.
+    /// It goes by what was drawn, or a picture would move the page under the next one.
     fn keep_in_reach(&mut self) {
-        let (now, then) = (self.covered.get() + self.over_page(), self.covered.target() + self.kept_free());
-        self.scroll.clamp(0, self.most_scroll(now.max(then)));
-        self.scroll.aim(self.scroll.target().min(self.most_scroll(then)));
+        let (now, then) = (self.on.under(self.covered.get() + self.over_was), self.on.under(self.covered.target() + self.kept_was));
+        self.on.scroll.clamp(0, self.most_scroll(now.max(then)));
+        self.on.scroll.aim(self.on.scroll.target().min(self.most_scroll(then)));
     }
 
     fn reveal_focus(&mut self) {
-        if let Some(h) = self.keys.page().and_then(|i| self.scene.hits.get(i)).cloned() {
+        if let Some(h) = self.keys.page().and_then(|i| self.on.scene.hits.get(i)).cloned() {
             let mut rect = h.rect;
-            if let Some((n, r, s)) = h.inside.and_then(|(n, r)| Some((n, r, *self.scene.scrolls.get(n)?))) {
+            if let Some((n, r, s)) = h.inside.and_then(|(n, r)| Some((n, r, *self.on.scene.scrolls.get(n)?))) {
                 let to = |at: i32, room: i32, from: i32, size: i32| if from < at { from - 12 } else if from + size > at + room { (from + size + 12 - room).min(from) } else { at };
-                let now = self.scrolled.get(&n).map_or(s.at, |(x, y)| (x.target(), y.target()));
+                let now = self.on.scrolled.get(&n).map_or(s.at, |(x, y)| (x.target(), y.target()));
                 self.scroll_box(n, (to(now.0, s.rect.w, r.x, r.w) - now.0, to(now.1, s.rect.h, r.y, r.h) - now.1), How::AtOnce);
                 if rect.is_empty() {
                     rect = s.rect;
                 }
             }
             let h = Hit { rect, ..h };
-            let (foot, seat) = (self.foot_height(), self.seat(0, self.covered.target()));
+            let (foot, seat) = (self.foot_height(), self.on.seat(0, self.on.under(self.covered.target())));
             // It's always in sight.
             if seat.is_foot(h.rect) || seat.is_side(h.rect) {
                 return;
             }
-            let (at, room) = (self.scroll.target(), self.content.h - self.covered.target() - self.kept_free() - FOOT - foot);
+            let (at, room) = (self.on.scroll.target(), self.on.content.h - self.on.under(self.covered.target() + self.kept_free()) - self.on.foot() - foot);
             if h.rect.y < at {
-                self.scroll.aim((h.rect.y - 12).max(0));
+                self.on.scroll.aim((h.rect.y - 12).max(0));
             } else if h.rect.y + h.rect.h > at + room {
-                self.scroll.aim(h.rect.y + h.rect.h + 12 - room);
+                self.on.scroll.aim(h.rect.y + h.rect.h + 12 - room);
             }
         }
     }
@@ -1781,7 +1804,20 @@ impl Shell {
             self.agent.set_open(false);
         }
         let above = self.above().map(|(_, name)| name);
-        let (line, back, sky, settle) = status_line(state, now, status, above, c.size.w, fonts, &t);
+        self.arrange(c.size);
+        // With a word where only one has room, or else it's an icon.
+        self.others = match self.corner() {
+            Own::Next => {
+                let at = self.panes.layout.leaves().iter().position(|l| *l == self.on.leaf.as_deref()).unwrap_or(0);
+                format!("{} of {}", at + 1, self.panes.others.len() + 1)
+            }
+            _ => String::new(),
+        };
+        let more = if !self.others.is_empty() { Some(self.others.as_str()) } else if self.can_split() { Some("") } else { None };
+        let (line, back, sky, settle, split) = status_line(state, now, status, (above, more), c.size.w, fonts, &t);
+        if core::mem::replace(&mut self.split, split) != split {
+            self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP));
+        }
         (self.back, self.settle) = (back, settle);
         self.night.aim(night(state));
         if first {
@@ -1793,7 +1829,8 @@ impl Shell {
         }
         let working = !state.turns.is_empty() && state.network.is_some() && !status.asks;
         self.glow.aim(if working { 256 } else { 0 });
-        self.lay_out(state, now, c.size, fonts, &t);
+        self.lay_out(state, now, fonts, &t);
+        self.asides(|s| s.lay_out(state, now, fonts, &t));
         self.draw_moved(state, c, fonts)
     }
 
@@ -1805,9 +1842,15 @@ impl Shell {
     /// Draw again what `glide` moved, when nothing else is new.
     pub fn draw_moved(&mut self, state: &State, c: &mut Canvas, fonts: &mut Fonts) -> [Rect; 2] {
         let t = Theme::named(&state.theme);
-        // Where a map looks is a part of the page.
-        if core::mem::take(&mut self.travel.moved) {
-            self.lay_out(state, self.seen_now, c.size, fonts, &t);
+        // Where a map looks is a part of the page, and so is how wide it is.
+        if self.all_seen().any(|p| p.travel.moved) {
+            self.arrange(c.size);
+            let now = self.seen_now;
+            let mut again = |s: &mut Self| if core::mem::take(&mut s.on.travel.moved) || s.panes.lit().is_some() {
+                s.lay_out(state, now, fonts, &t);
+            };
+            again(self);
+            self.asides(again);
         }
         let open = self.agent.is_open();
         if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
@@ -1818,53 +1861,31 @@ impl Shell {
         if self.fades.is_some() {
             self.stale = c.size;
         }
-        let look = [self.glow.get(), self.touch.get().min(256), self.scroll.get() + self.pull.get(), self.arrived.get(), self.covered.get(), self.bar.get(), self.over_was];
-        if look[0] != self.look[0] {
-            self.stale = self.stale.around(&light(c.size));
+        let lit = self.panes.lit();
+        if core::mem::replace(&mut self.panes.lit_was, lit) != lit {
+            self.stale = self.panes.edges.iter().fold(self.stale, |all, e| all.around(&pane::rect(e.area)));
         }
-        // Until the page has come in, what is on it isn't where it will be.
-        if look[3] != self.look[3] || look[3] < 256 {
-            self.stale = self.stale.around(&self.around_content());
-        } else if look[1..3] != self.look[1..3] {
-            self.stale = self.stale.around(&self.column());
-        }
-        // Where the page fades out moves with the keyboard, and the bar is at the side.
-        let foot = |[_, _, _, _, covered, _, over]: [i32; 7]| Rect::new(0, c.size.h - covered - over - FOOT, c.size.w, covered + over + FOOT).intersect(&self.around_content());
-        if (look[4], look[6]) != (self.look[4], self.look[6]) {
-            self.stale = self.stale.around(&foot(look)).around(&foot(self.look));
-        }
-        let bar = Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP);
-        let mut beside = if look[4..6] != self.look[4..6] || look[5] > 0 && look[2] != self.look[2] { bar } else { Rect::default() };
-        let seated = self.seat(look[2], look[4]);
-        if seated.foot != self.seated.foot || seated.foot.is_some() && look[6] != self.look[6] {
-            self.stale = self.stale.around(&self.around_content());
-        }
-        self.seated = seated;
-        self.look = look;
-        let to_end = self.way_to_end();
-        if to_end != self.to_end {
-            self.stale = self.stale.around(&self.to_end.inset(-16)).around(&to_end.inset(-16)).intersect(&c.size);
-            self.to_end = to_end;
-        }
-        let lit = [self.over.glow(OVER), self.pressed.glow(PRESSED)];
-        for (old, new) in self.lit.into_iter().zip(lit).filter(|(old, new)| old != new) {
-            self.stale = self.stale.around(&self.lights(old)).around(&self.lights(new));
-        }
-        self.lit = lit;
+        let mut beside = self.page_moved(c.size, &t);
+        self.asides(|s| {
+            let bar = s.page_moved(c.size, &t);
+            s.spots.push(bar);
+        });
+        let bar = self.bar_at();
         if core::mem::replace(&mut self.night_was, self.night.get()) != self.night_was {
             self.stale = self.stale.around(&self.sky);
         }
         let (ringed, pick) = match &self.keys {
-            Keys::Own(Own::Agent(touch)) => (None, Some(touch)),
+            Keys::Own(Own::Agent(touch)) => (None, Some(touch.clone())),
             Keys::Own(own) => (Some(own.clone()), None),
             _ => (None, None),
         };
         if self.ringed != ringed {
+            if [&self.ringed, &ringed].into_iter().any(|r| matches!(r, Some(Own::Pane(_) | Own::Edge(_)))) {
+                self.stale = c.size;
+            }
             self.ringed = ringed;
-            self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP)).around(&self.to_end.inset(-RING));
+            self.stale = self.stale.around(&Rect::new(0, 0, c.size.w, TOP)).around(&self.on.to_end.inset(-RING));
         }
-        let caret = self.scene.show_caret(self.caret_shown(), &t);
-        self.stale = self.stale.around(&self.stains(caret));
         // What turns is small, and can be anywhere, so each is drawn by itself. What is behind the glass goes with that.
         let mut spots = core::mem::take(&mut self.spots);
         spots.retain(|r| !r.intersect(&c.size).is_empty() && r.intersect(&self.stale) != *r);
@@ -1886,6 +1907,8 @@ impl Shell {
         spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &self.drawn));
         self.waved = self.waved.filter(|_| self.waved == state.tour);
         self.hinted = state.tour.filter(|_| !self.asks && self.waved.is_none());
+        // What the agent says stands above what is at the bottom, whichever pane that is in.
+        let foot = self.all_seen().filter(|p| p.lift == 0).filter_map(|p| p.seated.top()).min().map(|y| y - RING);
         let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
             hint: question.or_else(|| self.hinted.and_then(|t| self.hint(t, state))),
@@ -1894,14 +1917,14 @@ impl Shell {
             marked: self.marked.within(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.keys == Keys::Prompt,
-            pick,
-            lit: self.lit,
+            pick: pick.as_ref(),
+            lit: self.on.lit,
             caret: self.caret_shown(),
             playing: self.keys == Keys::App,
             fading: self.fades.as_ref().is_some_and(|(_, there)| there.get() < 256),
             covered: (self.covered.get(), self.covered.target()),
-            page: &self.page,
-            foot: seated.top().map(|y| y - RING),
+            page: &self.on.page,
+            foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
         let now = if self.fades.is_some() { c.read(c.size) } else { Vec::new() };
@@ -1914,23 +1937,71 @@ impl Shell {
         [spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
     }
 
+    /// Where the bar is that says how far the page is scrolled.
+    fn bar_at(&self) -> Rect {
+        let slot = self.on.slot;
+        Rect::new(slot.x + slot.w - BAR_W, slot.y, BAR_W, slot.h)
+    }
+
+    /// Find what has to be drawn again of the page. Returns the part that is only for its bar.
+    fn page_moved(&mut self, full: Rect, t: &Theme) -> Rect {
+        let mut look = [self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_was];
+        (look[4], look[6]) = (self.on.under(look[4]), self.on.under(look[4] + look[6]) - self.on.under(look[4]));
+        if look[0] != self.on.look[0] {
+            self.stale = self.stale.around(&light(full));
+        }
+        // Until the page has come in, what is on it isn't where it will be.
+        if look[3] != self.on.look[3] || look[3] < 256 {
+            self.stale = self.stale.around(&self.on.around_content());
+        } else if look[1..3] != self.on.look[1..3] {
+            self.stale = self.stale.around(&self.on.column());
+        }
+        // Where the page fades out moves with the keyboard, and the bar is at the side.
+        let (slot, foot) = (self.on.slot, self.on.foot());
+        let foot = |[_, _, _, _, covered, _, over]: [i32; 7]| Rect::new(slot.x, slot.y + slot.h - covered - over - foot, slot.w, covered + over + foot).intersect(&self.on.around_content());
+        if (look[4], look[6]) != (self.on.look[4], self.on.look[6]) {
+            self.stale = self.stale.around(&foot(look)).around(&foot(self.on.look));
+        }
+        let bar = self.bar_at();
+        let beside = if look[4..6] != self.on.look[4..6] || look[5] > 0 && look[2] != self.on.look[2] { bar } else { Rect::default() };
+        let seated = self.on.seat(look[2], look[4]);
+        if seated.foot != self.on.seated.foot || seated.foot.is_some() && look[6] != self.on.look[6] {
+            self.stale = self.stale.around(&self.on.around_content());
+        }
+        self.on.seated = seated;
+        self.on.look = look;
+        let to_end = self.way_to_end();
+        if to_end != self.on.to_end {
+            self.stale = self.stale.around(&self.on.to_end.inset(-16)).around(&to_end.inset(-16)).intersect(&full);
+            self.on.to_end = to_end;
+        }
+        let lit = [self.on.over.glow(OVER), self.on.pressed.glow(PRESSED)];
+        for (old, new) in self.on.lit.into_iter().zip(lit).filter(|(old, new)| old != new) {
+            self.stale = self.stale.around(&self.lights(old)).around(&self.lights(new));
+        }
+        self.on.lit = lit;
+        let caret = self.on.scene.show_caret(self.caret_shown(), t);
+        self.stale = self.stale.around(&self.on.stains(caret));
+        beside
+    }
+
     /// What to say to someone who is being shown around, and what they can press.
     fn hint(&self, tour: Tour, state: &State) -> Option<(String, Vec<Offer>)> {
-        let open = match &self.page {
+        let open = match &self.on.page {
             // It's there to be read.
             Page::About => return None,
             Page::View(name) => Some(name.as_str()),
             _ => None,
         };
         // On a low screen, such as a phone's on its side, a page would be hidden behind it.
-        if self.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
+        if self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
             return None;
         }
         if let Some(demo) = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed) {
             return Some((demo.hello(), Demo::offers()));
         }
         // Its ideas are on Home.
-        if tour == Tour::Ask && self.page != Page::Home && self.prompt.is_empty() {
+        if tour == Tour::Ask && self.on.page != Page::Home && self.prompt.is_empty() {
             return None;
         }
         let (words, ask) = match self.prompt.is_empty() {
@@ -1943,64 +2014,22 @@ impl Shell {
 
     /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go.
     fn way_to_end(&self) -> Rect {
-        let follows = matches!(&self.tree, Node::Frame(f) if !f.follow.is_empty());
-        let far = self.most_scroll(self.covered.target() + self.kept_was) - self.scroll.target() > END_FAR;
-        match self.seated.end(self.look[6]) {
-            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.wall.1 .0.w + self.scene.side.map_or(0, |to| self.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
+        let follows = matches!(&self.on.tree, Node::Frame(f) if !f.follow.is_empty());
+        let far = self.most_scroll(self.on.under(self.covered.target() + self.kept_was)) - self.on.scroll.target() > END_FAR;
+        match self.on.seated.end(self.on.look[6]) {
+            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
             _ => Rect::default(),
         }
     }
 
-    /// The content, and the light around its cards.
-    fn around_content(&self) -> Rect {
-        let size = self.wall.1 .0;
-        // The shadows of cards go past its sides, and the bar is at the edge of the screen.
-        Rect::new(0, TOP, size.w, size.h - TOP)
-    }
-
-    /// Where the page itself is, with the shadows and the lights around its cards. All that moves when it scrolls.
-    fn column(&self) -> Rect {
-        let Rect { x, w, .. } = self.content;
-        // What is at its side stays where it is.
-        let from = self.scene.side.map_or(x - REACH, |to| x + to);
-        Rect::new(from, 0, x + w + REACH - from, i32::MAX).intersect(&self.around_content())
-    }
-
-    /// Where this part of the page was last drawn, as far as it can be seen.
-    fn on_screen(&self, r: Rect) -> Rect {
-        let edge = self.seated.end(self.look[6]).unwrap_or(i32::MAX);
-        let on = self.seated.place(r).intersect(&self.content);
-        // What is behind the foot can't be seen.
-        if self.seated.is_foot(r) || self.seated.is_side(r) { on } else { Rect { h: on.h.min(edge.saturating_sub(on.y)).max(0), ..on } }
-    }
-
-    /// The same, with what may stand out from it.
-    fn stains(&self, r: Rect) -> Rect {
-        if r.is_empty() {
-            return r;
-        }
-        // It can reach from the side into the rest.
-        if let Some((to, _)) = self.seated.side.filter(|(to, _)| r.x < *to && r.x + r.w > *to) {
-            return self.stains(Rect { w: to - r.x, ..r }).around(&self.stains(Rect { x: to, w: r.x + r.w - to, ..r }));
-        }
-        let mut on = self.seated.place(r);
-        if self.seated.is_side(r) {
-            return on.inset(-RING).intersect(&self.around_content());
-        }
-        // It can reach from the page into its foot.
-        if let Some((f, _)) = self.seated.foot.filter(|(f, _)| r.y < *f && r.y + r.h > *f) {
-            on = Rect { h: f - r.y, ..on }.around(&self.seated.place(Rect::new(r.x, f, r.w, r.y + r.h - f)));
-        }
-        on.inset(-RING).intersect(&self.around_content())
-    }
-
     /// Work out what the page shows now, and which part of it that changes.
-    fn lay_out(&mut self, state: &State, now: u64, full: Rect, fonts: &mut Fonts, t: &Theme) {
-        let widest = full.w - 2 * PAD;
-        let at_end = self.ends_page() <= self.scroll.target();
+    fn lay_out(&mut self, state: &State, now: u64, fonts: &mut Fonts, t: &Theme) {
+        let slot = self.on.slot;
+        let widest = slot.w - 2 * PAD;
+        let at_end = self.ends_page() <= self.on.scroll.target();
         let live = Live(state, now);
-        let tree = match &self.page {
-            Page::View(name) => match (&self.app, state.views.get(name)) {
+        let tree = match &self.on.page {
+            Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
                 _ => Node::Column { children: Vec::new() },
@@ -2012,167 +2041,108 @@ impl Shell {
             page => built_in_page(page, &live, self.demo.as_ref(), widest.min(PAGE)),
         };
         // The past shows its own files and timers.
-        let live = match self.history.state().filter(|_| self.page == Page::History) {
+        let live = match self.history.state().filter(|_| self.on.page == Page::History) {
             Some(then) => Live(then, then.now),
             None => live,
         };
-        let shown = match &self.page {
+        let shown = match &self.on.page {
             Page::View(name) => state.views.get(name).map(|v| &**v),
             Page::History => self.history.view(),
             _ => None,
         };
-        let live = Here { live: &live, view: shown, travel: &self.travel };
-        let old = core::mem::replace(&mut self.tree, tree);
-        let most = match self.page {
-            Page::Home | Page::View(_) => self.tree.page(),
+        let live = Here { live: &live, view: shown, travel: &self.on.travel };
+        let old = core::mem::replace(&mut self.on.tree, tree);
+        let most = match self.on.page {
+            Page::Home | Page::View(_) => self.on.tree.page(),
             // Lines of text shouldn't get longer than eyes can follow.
             _ => READING,
         };
-        let w = if self.tree.beside(widest) { widest } else { widest.min(most) };
-        let before = (self.content, self.around_content());
-        let top = if self.tree.is_titled() { TOP } else { TOP + BARE };
-        self.content = Rect::new((full.w - w) / 2, top, w, full.h - top);
-        let size = (w, self.content.h - BARE);
+        let w = if self.on.tree.beside(widest) { widest } else { widest.min(most) };
+        let before = (self.on.content, self.on.around_content());
+        let top = if self.on.tree.is_titled() && self.panes.edges.is_empty() { 0 } else { BARE };
+        self.on.content = Rect::new(slot.x + (slot.w - w) / 2, slot.y + top, w, slot.h - top);
+        let size = (w, self.on.content.h - BARE);
         // Before the page, because the maps that count are those of what is laid out last.
-        self.end_button = layout(&to_end(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
+        self.on.end_button = layout(&to_end(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
         let boxes = self.boxes();
-        let mut scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &boxes);
-        if self.keys.page().is_some() && self.scene_page != self.page {
+        let mut scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.field_marked)), &boxes);
+        if self.keys.page().is_some() && self.on.scene_page != self.on.page {
             // It went with its page.
             self.keys = Keys::Gone(0);
-            scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, None, &boxes);
-        } else if let Some(i) = self.keys.page().filter(|_| old != self.tree || !scene.hits.iter().map(|h| &h.target).eq(self.scene.hits.iter().map(|h| &h.target))) {
-            let (old, new) = (Things::of(&self.scene), Things::of(&scene));
+            scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, None, &boxes);
+        } else if let Some(i) = self.keys.page().filter(|_| old != self.on.tree || !scene.hits.iter().map(|h| &h.target).eq(self.on.scene.hits.iter().map(|h| &h.target))) {
+            let (old, new) = (Things::of(&self.on.scene), Things::of(&scene));
             self.keys = old.follow(i, &new).map_or_else(|| Keys::Gone(old.after(i, &new)), Keys::Page);
             if self.keys != Keys::Page(i) {
-                scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, self.keys.page().map(|i| (i, self.field_marked)), &boxes);
+                scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.field_marked)), &boxes);
             }
         }
-        if let Some(i) = asks_focus(&self.tree).filter(|name| self.came && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
-            (self.keys, self.field_marked, self.came) = (Keys::Page(i), Selection::at(usize::MAX), false);
-            scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &boxes);
+        if let Some(i) = asks_focus(&self.on.tree).filter(|name| self.on.came && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
+            (self.keys, self.field_marked, self.on.came) = (Keys::Page(i), Selection::at(usize::MAX), false);
+            scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.field_marked)), &boxes);
         }
         // An app put another text there, so the caret isn't where it was in it.
         let says = |s: &Scene, i: usize| match s.hits.get(i).map(|h| &h.target) {
-            Some(Target::Input { name, value, .. }) if !self.fields.contains_key(name) => Some((name.clone(), value.clone())),
+            Some(Target::Input { name, value, .. }) if !self.on.fields.contains_key(name) => Some((name.clone(), value.clone())),
             _ => None,
         };
         if let Some((i, (name, value))) = self.keys.page().and_then(|i| Some((i, says(&scene, i)?))) {
-            let before = self.scene.hits.iter().find_map(|h| match &h.target {
+            let before = self.on.scene.hits.iter().find_map(|h| match &h.target {
                 Target::Input { name: n, value, .. } if *n == name => Some(value),
                 _ => None,
             });
             if before.is_some_and(|b| *b != value) {
                 self.field_marked = Selection::at(usize::MAX);
-                scene = layout_scrolled(&self.tree, size, fonts, t, &live, &self.fields, Some((i, self.field_marked)), &boxes);
+                scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.field_marked)), &boxes);
             }
         }
         scene.show_caret(self.caret_shown(), t);
         scene.spin(self.turn);
-        let old_scene = core::mem::replace(&mut self.scene, scene);
-        let changed = self.scene.changed(&old_scene);
+        let old_scene = core::mem::replace(&mut self.on.scene, scene);
+        let changed = self.on.scene.changed(&old_scene);
         // The bar says how much there is.
-        let longer = self.scene.height != old_scene.height && self.bar.get() > 0;
-        self.stale = self.stale.around(&if self.content != before.0 || longer {
-            before.1.around(&self.around_content())
+        let longer = self.on.scene.height != old_scene.height && self.on.bar.get() > 0;
+        self.stale = self.stale.around(&if self.on.content != before.0 || longer {
+            before.1.around(&self.on.around_content())
         } else {
-            self.stains(changed)
+            self.on.stains(changed)
         });
-        if self.scene_page != self.page {
+        if self.on.scene_page != self.on.page {
             // Swapped at once, nobody would see what happened.
             self.before.clone_from(&self.drawn);
-            self.arrived = Ease::rest(0);
-            self.arrived.aim(256);
-            self.touched.clear();
+            self.on.arrived = Ease::rest(0);
+            self.on.arrived.aim(256);
+            self.on.touched.clear();
         }
         self.notice_changes(&old, state);
         self.follow(&old, at_end, &old_scene);
-        self.scene_page = self.page.clone();
+        self.on.scene_page = self.on.page.clone();
         self.keep_in_reach();
         self.press_goes_along();
         self.look_under();
     }
 
-    /// Paint the page and what is behind it. Nothing outside `r` changes.
-    fn paint(&self, r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+    /// Paint every page and what is behind them. Nothing outside `r` changes.
+    fn paint(&mut self, r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         c.put(r, c.size, &self.wall.2);
-        let [glow, touch, scroll, arrived, covered, bar, over] = self.look;
+        let glow = self.on.look[0];
         if glow > 0 {
             c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
         }
-        // What scrolls out at the top fades into the wallpaper, and so does what goes below the pill.
-        let top = Rect { h: scroll.clamp(0, 24), ..Rect::new(0, self.content.y, c.size.w, 0) };
-        let foot = c.size.h - covered - over;
-        let foot = Rect::new(0, foot - FOOT, c.size.w, FOOT + covered + over).intersect(&r);
-        let lower = scroll - if self.calm { 0 } else { self.from } * (256 - arrived) / 256;
-        let seat = self.seat(lower, covered);
-        // Where the foot of the page begins, and what the page fades out into above that.
-        let end = seat.end(over).map_or(0, |y| y - RING);
-        let last = Rect::new(0, end - MELTS, c.size.w, MELTS).intersect(&r);
-        let top = top.intersect(&r);
-        let (above, below, under) = (c.read(top), c.read(foot), c.read(last));
-        // Behind the foot there is only the wallpaper. On a short page it isn't where it would be.
-        let aside = seat.side.map_or(0, |(to, _)| self.content.x + to);
-        let main = Rect::new(aside, 0, c.size.w - aside, c.size.h);
-        let page = (Rect { h: seat.foot.map_or(c.size.h, |(f, _)| end.min(seat.by.1 + f)), ..main }, seat.by.1);
-        let its_foot = seat.foot.map(|(f, by)| (Rect { y: f + by, h: c.size.h - f - by, ..main }, by));
-        let its_side = seat.side.map(|(_, y)| (Rect { x: 0, w: aside, ..main }, y));
-        let cut = |r: Rect, (part, _): (Rect, i32)| r.intersect(&part);
-        let seen = [Some(page), its_foot, its_side].into_iter().flatten().map(|p| (Rect { x: self.content.x, ..cut(self.content, p) }, cut(self.content, p).y - p.1));
-        let parts = self.scene.parts(c, fonts, &seen.collect::<Vec<_>>());
-        let mut part = |c: &mut Canvas, p: (Rect, i32)| {
-            let (by, content, around) = ((self.content.x, p.1), cut(self.content, p), cut(self.around_content(), p));
-            c.clipped(around, |c| self.scene.lift(c, by, t));
-            c.clipped(content, |c| parts.draw(c, fonts, Rect { x: by.0, w: content.x + content.w - by.0, ..content }, content.y - by.1));
-            c.clipped(around, |c| self.scene.draw_ring(c, by, t));
-            c.clipped(content, |c| {
-                for Glow { rect, radius, much, .. } in self.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
-                    self.scene.light(c, by, *rect, *radius, *much as u32, t);
-                }
-            });
-            if touch > 0 {
-                c.clipped(around, |c| self.scene.light_cards(c, by, &self.touched, touch as u32, t));
-            }
-        };
-        if !r.intersect(&self.column()).is_empty() {
-            part(c, page);
-        }
-        match its_foot {
-            None => {
-                // Gone before the pill begins, or before the bubble above it.
-                let end = c.size.h - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE;
-                c.melt(foot, &below, (end - 40, end));
-            }
-            Some(foot) => {
-                c.melt(last, &under, (end - MELTS, end));
-                part(c, foot);
-            }
-        }
-        c.melt(top, &above, (self.content.y + 24, self.content.y));
-        // Last, because what the rest fades into doesn't touch it.
-        if let Some(side) = its_side {
-            part(c, side);
-        }
-        if self.to_end.w > 0 {
-            c.clipped(self.to_end, |c| self.end_button.draw(c, fonts, self.to_end, 0));
-        }
-        if bar > 0 {
-            let side = Rect::new(c.size.w - BAR_W, TOP, BAR_W, c.size.h - TOP - covered);
-            self.scene.draw_bar(c, side, (scroll, self.content.h - covered, self.scene.height + FOOT), bar as u32, t);
-        }
-        // The old page is gone halfway, or two could be read at once.
-        if arrived < 256 && self.before.len() == self.wall.2.len() {
-            let page = c.read(c.size);
-            c.clipped(Rect { y: TOP, h: c.size.h - TOP, ..c.size }, |c| c.fade(r, c.size, &self.before, &page, (2 * arrived).min(256) as u32));
-        }
-        for l in self.lit.iter().filter(|l| l.on == On::Line && l.much > 0) {
+        self.paint_page(r, c, fonts, t);
+        self.asides(|s| s.paint_page(r.intersect(&s.on.slot), c, fonts, t));
+        self.paint_edges(c, t);
+        for l in self.on.lit.iter().filter(|l| l.on == On::Line && l.much > 0) {
             c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);
         }
-        let ring = match self.ringed {
+        let ring = match self.ringed.clone() {
             Some(Own::Back) => self.back_shape(),
             Some(Own::Theme) => self.sky_shape(),
             Some(Own::Settle) => self.settle_shape(),
-            Some(Own::End) => self.to_end,
+            Some(Own::End) => self.on.to_end,
+            Some(Own::Split | Own::Next) => self.split_shape(),
+            Some(Own::Pane(leaf)) => self.panes.others.iter().find(|p| p.leaf == leaf).map_or(Rect::default(), |p| p.slot.inset(RING)),
+            Some(Own::Edge(n)) => self.panes.edges.get(n).map_or(Rect::default(), |e| pane::rect(e.area)),
             _ => Rect::default(),
         };
         if !ring.is_empty() {
@@ -2183,15 +2153,100 @@ impl Shell {
         }
         let sky = self.sky_shape();
         c.sky((sky.x + sky.w / 2, sky.y + sky.h / 2), self.night_was, t.text);
+        if self.split.w > 0 && self.others.is_empty() {
+            c.icon(fonts, "columns-2", self.split_shape().inset(7), t.muted);
+        }
         for (x, style, color, text) in &self.line {
             c.text(fonts, *style, *x, if *style == Style::BODY { 13 } else { 16 }, *color, text);
         }
     }
 
+    /// Paint the page itself.
+    fn paint_page(&self, r: Rect, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+        let [_, touch, scroll, arrived, covered, bar, over] = self.on.look;
+        let (slot, bottom, room) = (self.on.slot, self.on.bottom(), self.on.foot());
+        // What scrolls out at the top fades into the wallpaper, and so does what goes below the pill.
+        let top = Rect { h: scroll.clamp(0, 24), ..Rect::new(slot.x, self.on.content.y, slot.w, 0) };
+        let foot = Rect::new(slot.x, bottom - covered - over - room, slot.w, room + covered + over).intersect(&r);
+        let lower = scroll - if self.calm { 0 } else { self.on.from } * (256 - arrived) / 256;
+        let seat = self.on.seat(lower, covered);
+        // Where the foot of the page begins, and what the page fades out into above that.
+        let end = seat.end(over).map_or(0, |y| y - RING);
+        let last = Rect::new(slot.x, end - MELTS, slot.w, MELTS).intersect(&r);
+        let top = top.intersect(&r);
+        let (above, below, under) = (c.read(top), c.read(foot), c.read(last));
+        // Behind the foot there is only the wallpaper. On a short page it isn't where it would be.
+        let aside = seat.side.map_or(slot.x, |(to, _)| self.on.content.x + to);
+        let main = Rect::new(aside, 0, slot.x + slot.w - aside, bottom);
+        let page = (Rect { h: seat.foot.map_or(bottom, |(f, _)| end.min(seat.by.1 + f)), ..main }, seat.by.1);
+        let its_foot = seat.foot.map(|(f, by)| (Rect { y: f + by, h: bottom - f - by, ..main }, by));
+        let its_side = seat.side.map(|(_, y)| (Rect { x: slot.x, w: aside - slot.x, ..main }, y));
+        let cut = |r: Rect, (part, _): (Rect, i32)| r.intersect(&part);
+        let seen = [Some(page), its_foot, its_side].into_iter().flatten().map(|p| (Rect { x: self.on.content.x, ..cut(self.on.content, p) }, cut(self.on.content, p).y - p.1));
+        let parts = self.on.scene.parts(c, fonts, &seen.collect::<Vec<_>>());
+        let mut part = |c: &mut Canvas, p: (Rect, i32)| {
+            let (by, content, around) = ((self.on.content.x, p.1), cut(self.on.content, p), cut(self.on.around_content(), p));
+            c.clipped(around, |c| self.on.scene.lift(c, by, t));
+            c.clipped(content, |c| parts.draw(c, fonts, Rect { x: by.0, w: content.x + content.w - by.0, ..content }, content.y - by.1));
+            c.clipped(around, |c| self.on.scene.draw_ring(c, by, t));
+            c.clipped(content, |c| {
+                for Glow { rect, radius, much, .. } in self.on.lit.iter().filter(|l| l.on == On::Page && l.much > 0) {
+                    self.on.scene.light(c, by, *rect, *radius, *much as u32, t);
+                }
+            });
+            if touch > 0 {
+                c.clipped(around, |c| self.on.scene.light_cards(c, by, &self.on.touched, touch as u32, t));
+            }
+        };
+        if !r.intersect(&self.on.column()).is_empty() {
+            part(c, page);
+        }
+        match its_foot {
+            None => {
+                // Gone before the pill begins, or before the bubble above it.
+                let end = if self.on.lift > 0 { bottom - covered } else { bottom - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE };
+                c.melt(foot, &below, (end - 40, end));
+            }
+            Some(foot) => {
+                c.melt(last, &under, (end - MELTS, end));
+                part(c, foot);
+            }
+        }
+        c.melt(top, &above, (self.on.content.y + 24, self.on.content.y));
+        // Last, because what the rest fades into doesn't touch it.
+        if let Some(side) = its_side {
+            part(c, side);
+        }
+        if self.on.to_end.w > 0 {
+            c.clipped(self.on.to_end, |c| self.on.end_button.draw(c, fonts, self.on.to_end, 0));
+        }
+        if bar > 0 {
+            let side = self.bar_at();
+            let side = Rect { h: side.h - covered, ..side };
+            self.on.scene.draw_bar(c, side, (scroll, self.on.content.h - covered, self.on.scene.height + room), bar as u32, t);
+        }
+        // The old page is gone halfway, or two could be read at once.
+        if arrived < 256 && self.before.len() == self.wall.2.len() {
+            let page = c.read(c.size);
+            c.clipped(slot, |c| c.fade(r, c.size, &self.before, &page, (2 * arrived).min(256) as u32));
+        }
+    }
+
+    /// What tells the panes apart: a handle between them, and a line under the edge of the one with the focus.
+    fn paint_edges(&self, c: &mut Canvas, t: &Theme) {
+        if self.panes.edges.is_empty() {
+            return;
+        }
+        for (i, e) in self.panes.edges.iter().enumerate() {
+            c.grip(pane::rect(e.area), e.down, self.panes.lit() == Some(i), t);
+        }
+        c.pane(self.on.slot, t);
+    }
+
     /// See which cards an agent has just changed.
     fn notice_changes(&mut self, old: &Node, state: &State) {
-        let seen = core::mem::replace(&mut self.noticed, state.events);
-        let Page::View(name) = &self.page else { return };
+        let seen = core::mem::replace(&mut self.on.noticed, state.events);
+        let Page::View(name) = &self.on.page else { return };
         let Some(view) = state.views.get(name) else { return };
         if view.touched <= seen {
             return;
@@ -2199,23 +2254,28 @@ impl Shell {
         let mut before = Vec::new();
         old.walk(&mut |n| before.extend(n.is_card().then_some(n)));
         let mut after = Vec::new();
-        self.tree.walk(&mut |n| after.extend(n.is_card().then_some(n)));
+        self.on.tree.walk(&mut |n| after.extend(n.is_card().then_some(n)));
         let mut around = Rect::default();
-        self.touched.clear();
-        for (i, (node, r)) in after.iter().zip(self.scene.cards()).enumerate() {
+        self.on.touched.clear();
+        for (i, (node, r)) in after.iter().zip(self.on.scene.cards()).enumerate() {
             // Inside a card that already glows, nothing else needs to.
             if !before.contains(node) && !around.contains(r.x, r.y) {
-                self.touched.push(i);
+                self.on.touched.push(i);
                 around = r;
             }
         }
-        if !self.touched.is_empty() {
+        if !self.on.touched.is_empty() {
             // Starting above the brightest holds it there for a moment.
-            self.touch = Ease::rest(1024);
-            self.touch.aim(0);
-            self.stale = self.stale.around(&self.around_content());
+            self.on.touch = Ease::rest(1024);
+            self.on.touch.aim(0);
+            self.stale = self.stale.around(&self.on.around_content());
         }
     }
+}
+
+/// On our own pages, a suggestion goes to the prompt first, where everything is asked.
+fn suggested<'a>(on: &Pane, action: &'a Value) -> Option<&'a str> {
+    action["suggest"].as_str().filter(|_| matches!(on.scene_page, Page::Home | Page::Help))
 }
 
 fn opened_at(state: &State, screen: u64) -> u64 {
@@ -2253,8 +2313,9 @@ fn asks_focus(tree: &Node) -> Option<&str> {
 }
 
 /// One quiet line at the top: the way back, and what the machine itself is doing. Also
-/// returns where to press for the way back, for the other theme, and to settle what needs an answer.
-fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect, Rect) {
+/// returns where to press for the way back, for the other theme, to settle what needs an answer, and for the panes,
+/// where `more` is what that says, or nothing for an icon.
+fn status_line(state: &State, now: u64, status: Status, (above, more): (Option<&str>, Option<&str>), w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect, Rect, Rect) {
     let date = date(now);
     let (day, clock) = date.split_once(", ").unwrap_or(("", &date));
     let mut line = Vec::new();
@@ -2303,8 +2364,19 @@ fn status_line(state: &State, now: u64, status: Status, above: Option<&str>, w: 
     }
     // The time matters least.
     let at = w - PAD - fonts.width(Style::CAPTION, clock);
-    if x <= at {
+    let clock_fits = x <= at;
+    if clock_fits {
         line.push((at, Style::CAPTION, t.text, clock.into()));
     }
-    (line, back, sky, settle.unwrap_or_default())
+    let right = if clock_fits { at - 12 } else { w - PAD + 12 };
+    let split = more.map_or(Rect::default(), |text| {
+        let wide = if text.is_empty() { TOUCH } else { fonts.width(Style::CAPTION, text) + 24 };
+        Rect::new(right - wide, 0, wide, TOP)
+    });
+    // What went wrong matters more.
+    let split = if split.x < x - 24 && split.w > 0 { Rect::default() } else { split };
+    if let Some(text) = more.filter(|text| !text.is_empty() && split.w > 0) {
+        line.push((split.x + 12, Style::CAPTION, t.text, text.into()));
+    }
+    (line, back, sky, settle.unwrap_or_default(), split)
 }

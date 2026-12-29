@@ -57,10 +57,15 @@ impl Shell {
 
     /// Press the one with this number in what was read. If another has taken its place since, nothing happens.
     pub fn choose(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
+        let asked = self.chooses(n, key, state);
+        self.in_order(asked)
+    }
+
+    fn chooses(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
         self.stand(n, key, state);
         match self.keys.clone() {
             // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
-            Keys::Page(i) if matches!(self.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.scene.hits[i].target) => None,
+            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.on.scene.hits[i].target) => None,
             Keys::Page(i) => {
                 let does = self.press(i, None, state);
                 // Whoever hears the screen stays on what they pressed, also where the keys are for the app.
@@ -103,7 +108,8 @@ impl Shell {
         // The conversation covers the page.
         if !self.agent.is_open() {
             if let Some((_, name)) = self.above() {
-                out.push(own(Own::Back, format!("Back to {name}"), self.back));
+                let text = if name == "Close" { "Close this pane".to_string() } else { format!("Back to {name}") };
+                out.push(own(Own::Back, text, self.back));
             }
             if self.sky.w > 0 {
                 let other = if self.night.target() > 0 { "light" } else { "dark" };
@@ -112,17 +118,30 @@ impl Shell {
             if self.settle.w > 0 {
                 out.push(own(Own::Settle, "Something needs an answer".to_string(), self.settle));
             }
-            if self.to_end.w > 0 {
-                out.push(own(Own::End, "To the end".to_string(), self.to_end));
+            if self.on.to_end.w > 0 {
+                out.push(own(Own::End, "To the end".to_string(), self.on.to_end));
             }
-            let seat = self.seat(self.scroll.target(), self.covered.target());
+            for around in self.around_page().into_iter().filter(|own| self.has(own)) {
+                let (text, rect) = match &around {
+                    Own::Split => ("Show something beside this".to_string(), self.split),
+                    Own::Next => (format!("Next pane. This is {}", self.others), self.split),
+                    Own::Pane(leaf) => {
+                        let pane = self.panes.others.iter().find(|p| p.leaf == *leaf);
+                        (format!("Go to {}, which is beside this", pane.map_or("", |p| p.page.name())), pane.map_or(Rect::default(), |p| p.slot))
+                    }
+                    Own::Edge(n) => (self.name_of_edge(*n), crate::pane::rect(self.panes.edges[*n].area)),
+                    _ => continue,
+                };
+                out.push(own(around, text, rect));
+            }
+            let seat = self.on.seat(self.on.scroll.target(), self.on.under(self.covered.target()));
             let shift = |r: Rect| seat.place(r);
-            let hits = &self.scene.hits;
+            let hits = &self.on.scene.hits;
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
             let mut placed: Vec<Option<usize>> = hits.iter().map(|_| None).collect();
             let mut last = Rect::default();
             let (top, mut inserted) = (out.len(), Vec::new());
-            for (n, said) in self.scene.says.iter().enumerate().filter(|(_, said)| said.what != What::Icon) {
+            for (n, said) in self.on.scene.says.iter().enumerate().filter(|(_, said)| said.what != What::Icon) {
                 let (r, text) = (said.rect, &said.text);
                 // What is on a button is its name.
                 if let Some(i) = hits.iter().rposition(|h| h.says.contains(&n)) {
@@ -136,7 +155,7 @@ impl Shell {
                         out.push((Read { role, rect: shift(hits[i].rect), here: self.keys == Keys::Page(i), ..Default::default() }, Some(Keys::Page(i))));
                     }
                     // One that is called what is written on it says that once.
-                    let called = n > 0 && self.scene.says[n - 1].what == What::Label;
+                    let called = n > 0 && self.on.scene.says[n - 1].what == What::Label;
                     if !called || labels[i] != *text {
                         if !labels[i].is_empty() {
                             labels[i] += " ";
@@ -166,7 +185,7 @@ impl Shell {
                     None => out.push((Read { role, text: text.clone(), rect: shift(r), ..Default::default() }, None)),
                 }
             }
-            let things = Things::of(&self.scene);
+            let things = Things::of(&self.on.scene);
             for (i, hit) in hits.iter().enumerate() {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
@@ -174,7 +193,7 @@ impl Shell {
                     line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
-                    Target::Button { .. } if label.is_empty() => self.scene.says[hit.says.clone()].iter().find(|s| s.what == What::Icon).map_or("Button".into(), |s| signed(&s.text)),
+                    Target::Button { .. } if label.is_empty() => self.on.scene.says[hit.says.clone()].iter().find(|s| s.what == What::Icon).map_or("Button".into(), |s| signed(&s.text)),
                     _ => label,
                 };
                 let value = match &hit.target {
@@ -183,7 +202,7 @@ impl Shell {
                     _ => String::new(),
                 };
                 // Of more than anyone listens to, nobody can choose one.
-                let key = if i < MOST { things.key(i).map_or(String::new(), |key| format!("{:?}\n{key}", self.scene_page)) } else { String::new() };
+                let key = if i < MOST { things.key(i).map_or(String::new(), |key| format!("{:?}\n{key}", self.on.scene_page)) } else { String::new() };
                 match placed[i] {
                     // Those that were put in before it moved it on.
                     Some(n) => {
@@ -221,12 +240,12 @@ impl Shell {
             let name = touch.name(self.agent.is_open());
             out.push(own(Own::Agent(touch), name, rect));
         }
-        if self.page == crate::Page::History && !self.agent.is_open() {
+        if self.on.page == crate::Page::History && !self.agent.is_open() {
             for text in self.history.news() {
                 out.push((Read { role: Role::News, text, ..Default::default() }, None));
             }
         }
-        out.push((Read { role: Role::Page, text: self.page.name().into(), value: self.stood.to_string(), ..Default::default() }, None));
+        out.push((Read { role: Role::Page, text: self.on.page.name().into(), value: self.stood.to_string(), ..Default::default() }, None));
         out
     }
 }

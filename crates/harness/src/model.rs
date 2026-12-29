@@ -154,9 +154,20 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             shown["open_view_maps"] = maps.take();
         }
     }
+    let layout = state.layout_on(here);
+    if layout.is_split() {
+        shown["layout"] = json!(layout);
+    }
     if state.screens.len() > 1 {
         shown["screens"] = state.screens.iter()
-            .map(|(n, s)| json!({"screen": n, "open_view": s.open, "asked_here": *n == here})).collect();
+            .map(|(n, s)| {
+                let mut one = json!({"screen": n, "open_view": s.open, "asked_here": *n == here});
+                let layout = s.layout();
+                if layout.is_split() {
+                    one["layout"] = json!(layout);
+                }
+                one
+            }).collect();
     }
     shown
 }

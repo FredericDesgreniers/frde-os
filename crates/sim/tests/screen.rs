@@ -254,8 +254,10 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                 shell.cover(rng.below(400) as i32);
             }
             shell.glide(rng.below(200));
-            if let Some(c) = shell.left(rt.state()) {
-                rt.submit(now, Actor::User, c).unwrap();
+            match shell.left(rt.state()) {
+                Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                None => {}
             }
             // More hands than one, in no order that makes sense.
             let (x, y) = (rng.below(W as u64) as i32, rng.below(H as u64) as i32);
@@ -796,9 +798,8 @@ impl Desk {
     /// What the kernel does in its loop, every 10 ms.
     fn pass(&mut self, ms: u64) {
         for _ in 0..=ms / 10 {
-            if let Some(c) = self.shell.left(self.rt.state()) {
-                self.rt.submit(self.now, Actor::User, c).unwrap();
-            }
+            let left = self.shell.left(self.rt.state());
+            self.carry_out(left);
             self.rt.pump(self.now).unwrap();
             self.shell.recall(&mut self.rt);
             self.now += 10;
@@ -3726,7 +3727,7 @@ fn the_screen_can_be_heard() {
         d.key(Key::Tab);
         reached.extend(heard(&mut d).iter().find(|r| r.here).map(|r| r.text.clone()));
     }
-    assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Open the conversation"]);
+    assert_eq!(reached, ["Again", "note", "Back to Home", "Use the dark theme", "Show something beside this", "Open the conversation"]);
     d.focus_prompt();
     (0..3).for_each(|_| d.key(Key::Tab));
     d.key(Key::Enter);
@@ -4087,7 +4088,7 @@ fn what_is_said_can_be_swiped_away() {
     swipe(&mut d, at, &[10]);
     assert_eq!(d.shell.left(d.rt.state()), None);
     swipe(&mut d, at, &[50]);
-    assert_eq!(d.shell.left(d.rt.state()), Some(Command::AccountSkip { account: "google".into() }));
+    assert_eq!(d.shell.left(d.rt.state()), Some(Intent::User(Command::AccountSkip { account: "google".into() })));
     assert_eq!(d.shell.left(d.rt.state()), None, "it answers twice");
 }
 
@@ -5814,8 +5815,9 @@ fn an_update_of_the_system() {
     let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
     d.carry_out(go);
     let left = d.shell.left(d.rt.state());
-    assert!(matches!(left, Some(Command::ViewClose { .. })), "{left:?}");
-    tell(&mut d, left.unwrap());
+    assert!(matches!(left, Some(Intent::User(Command::ViewClose { .. }))), "{left:?}");
+    let Some(Intent::User(left)) = left else { unreachable!() };
+    tell(&mut d, left);
     settle(&mut d);
     assert!(find(&d, "• Maps show ferries").is_some() && find(&d, "And 2 more.").is_some());
     let at = find(&d, "Update").filter(|r| r.w > 0).expect("a button");

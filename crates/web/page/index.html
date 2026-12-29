@@ -265,7 +265,7 @@ new BroadcastChannel("signed-in").onmessage = ({ data }) => {
 };
 
 // Keys.
-const NAMED = /^(Enter|Backspace|Escape|Arrow(Up|Down|Left|Right)|Page(Up|Down)|F[1-4])$/;
+const NAMED = /^(Enter|Backspace|Escape|Arrow(Up|Down|Left|Right)|Page(Up|Down)|F[1-46])$/;
 const MAC = /Mac|iP/.test(navigator.platform);
 const DOES = { a: "All", c: "Copy", x: "Cut" };
 const SIDES = { ArrowLeft: "Left", ArrowRight: "Right", Backspace: "Left", Delete: "Right", Home: "Start", End: "End" };
