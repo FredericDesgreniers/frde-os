@@ -822,7 +822,7 @@ fn chill(f: &mut Func) {
     }
 }
 
-const SMALL: usize = 24;
+const SMALL: usize = 40;
 const WANTED: usize = 120;
 const LARGEST: usize = 12_000;
 

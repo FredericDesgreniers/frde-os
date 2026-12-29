@@ -2,8 +2,8 @@
 use crate::{fmt, ops::Index, borrow::Borrow, hash::{Hash, BuildHasher}, mem, slice, vec};
 pub use crate::hash::{DefaultHasher, RandomState};
 struct Slot<K, V> { hash: u64, k: K, v: V }
-/// A table holds the upper half of the hash and the number of the entry, or `NONE`, which at least a
-/// quarter of it is.
+/// A table holds the upper half of the hash and the number of the entry, or `NONE`, which at least
+/// half of it is, so that a search is mostly over at the first one.
 pub struct HashMap<K, V, S = RandomState> { all: Vec<Slot<K, V>>, table: Vec<u64>, s: S }
 const NONE: u64 = u64::MAX;
 #[inline] fn place(hash: u64, i: usize) -> u64 { hash >> 32 << 32 | i as u64 }
@@ -15,7 +15,7 @@ impl<K, V, S> HashMap<K, V, S> {
     pub fn len(&self) -> usize { self.all.len() }
     pub fn is_empty(&self) -> bool { self.all.is_empty() }
     pub fn clear(&mut self) { self.all.clear(); self.table.fill(NONE); }
-    pub fn reserve(&mut self, more: usize) { let need = (self.all.len() + more) * 4 / 3 + 1; if need > self.table.len() { self.all.reserve(more); self.rebuild(need.next_power_of_two().max(8)); } }
+    pub fn reserve(&mut self, more: usize) { let need = (self.all.len() + more) * 2; if need > self.table.len() { self.all.reserve(more); self.rebuild(need.next_power_of_two().max(8)); } }
     fn rebuild(&mut self, n: usize) { assert!(n < u32::MAX as usize); self.table.clear(); self.table.resize(n, NONE); for i in 0..self.all.len() { let at = self.free(self.all[i].hash); self.table[at] = place(self.all[i].hash, i); } }
     /// The first empty place for this hash.
     fn free(&self, hash: u64) -> usize { let mask = self.table.len() - 1; let mut at = hash as usize & mask; while self.table[at] != NONE { at = (at + 1) & mask; } at }
