@@ -103,7 +103,10 @@ fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as us
 /// longer than using them.
 static mut KEPT: [*mut Free; 80] = [0 as *mut Free; 80];
 static mut HOLDS: usize = 0;
+static mut NEXT: usize = 0;
 const MOST_KEPT: usize = 1 << 26;
+/// How large the blocks in a list are.
+const fn size_kept(k: usize) -> usize requires k < 80 { (1 << (k / 8 + 12)) * (k % 8 + 8) }
 /// Which list, and how much is asked for. Nothing for what is too large to be kept.
 fn which(n: usize) -> (usize, usize) { let n = large(n); if n > MOST_KEPT / 4 { return (80, n) } let low = 63 - n.leading_zeros() as usize; (((low.max(15) - 15) * 8 + (n >> (low - 3) & 7)).min(79), n) }
 unsafe fn kept(n: usize) -> *mut u8 {
@@ -122,10 +125,17 @@ unsafe fn give_large(p: *mut u8, n: usize) {
     let (k, n) = which(n);
     if k < 80 {
         lock();
-        let room = HOLDS.wrapping_add(n) <= MOST_KEPT;
-        if room { (*(p as *mut Free)).next = KEPT[k]; KEPT[k] = p as *mut Free; HOLDS = HOLDS.wrapping_add(n); }
+        // What was used last is what is needed next, so when there is no room, others make place. They take turns.
+        while HOLDS.wrapping_add(n) > MOST_KEPT {
+            NEXT = if NEXT >= 79 { 0 } else { NEXT + 1 };
+            let (p, n) = (KEPT[NEXT], size_kept(NEXT));
+            if !p.is_null() { KEPT[NEXT] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0); }
+        }
+        (*(p as *mut Free)).next = KEPT[k];
+        KEPT[k] = p as *mut Free;
+        HOLDS = HOLDS.wrapping_add(n);
         unlock();
-        if room { return }
+        return
     }
     x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0);
 }
@@ -160,6 +170,9 @@ unsafe impl GlobalAlloc for System {
             let (had, new) = (large(l.size()), large(n));
             if had == new { return p }
             // Copying what isn't much is quicker than asking Linux to move it.
+            // One that is there already has its memory, which Linux would have to find for what is added here.
+            let q = if l.size() < 1 << 22 { kept(n) } else { 0 as *mut u8 };
+            if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); give_large(p, l.size()); return q }
             if new > 1 << 20 { let r = x86_syscall(25, p as usize as u64, had as u64, new as u64, 1, 0, 0); return if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
         }
         let q = self.alloc(new);
@@ -324,6 +337,10 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
     let order = |x: u64, y: u64| { let (x, y) = (x.swap_bytes(), y.swap_bytes()); if x < y { -1 } else if x > y { 1 } else { 0 } };
     if n >= 8 {
         let mut o = 0;
+        if n >= 64 {
+            // Where two times 16 bytes aren't the same is found below.
+            while i::sub_wrap(n, o) >= 32 && i::x86_same(a.add(o), b.add(o)) & i::x86_same(a.add(o + 16), b.add(o + 16)) == 0xffff { o = i::add_wrap(o, 32); }
+        }
         while i::sub_wrap(n, o) >= 8 { let (x, y) = (word(a, o), word(b, o)); if x != y { return order(x, y) } o = i::add_wrap(o, 8); }
         return order(word(a, n - 8), word(b, n - 8));
     }

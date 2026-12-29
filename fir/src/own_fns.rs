@@ -338,6 +338,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         }
         "x86_rep_movs" => special(b, X86::RepMovs, (0..3).map(one).collect(), T::No),
         "x86_rep_stos" => special(b, X86::RepStos, (0..3).map(one).collect(), T::No),
+        "x86_same" => special(b, X86::Same, (0..2).map(one).collect(), T::I32),
         "x86_fs" => special(b, X86::Fs, vec![], T::I64),
         "x86_clone" => special(b, X86::Clone, (0..6).map(one).collect(), T::I64),
         "x86_syscall" => special(b, X86::Syscall, (0..7).map(one).collect(), T::I64),

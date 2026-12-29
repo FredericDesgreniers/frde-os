@@ -168,18 +168,12 @@ impl<T> [T] {
     pub fn select_nth_unstable(&mut self, n: usize) -> (&mut [T], &mut T, &mut [T]) where T: Ord { self.sort(); let (a, b) = self.split_at_mut(n); let (m, b) = b.split_first_mut().unwrap(); (a, m, b) }
 }
 impl [u8] {
-    pub fn is_ascii(&self) -> bool {
-        let (n, mut i) = (self.len(), 0usize);
-        // SAFETY: there are eight more.
-        while n - i >= 8 { if unsafe { crate::intrinsics::read(self.as_ptr().add(i) as *const u64) } & 0x8080808080808080 != 0 { return false } i += 8; }
-        while i < n { if self[i] >= 128 { return false } i += 1; }
-        true
-    }
+    pub fn is_ascii(&self) -> bool { crate::str::plain(self) == self.len() }
     pub fn eq_ignore_ascii_case(&self, o: &[u8]) -> bool { self.len() == o.len() && self.iter().zip(o).all(|(a, b)| a.eq_ignore_ascii_case(b)) }
-    pub fn to_ascii_lowercase(&self) -> Vec<u8> { self.iter().map(|b| b.to_ascii_lowercase()).collect() }
-    pub fn to_ascii_uppercase(&self) -> Vec<u8> { self.iter().map(|b| b.to_ascii_uppercase()).collect() }
-    pub fn make_ascii_lowercase(&mut self) { for b in self { *b = b.to_ascii_lowercase(); } }
-    pub fn make_ascii_uppercase(&mut self) { for b in self { *b = b.to_ascii_uppercase(); } }
+    pub fn to_ascii_lowercase(&self) -> Vec<u8> { let mut v = self.to_vec(); v.make_ascii_lowercase(); v }
+    pub fn to_ascii_uppercase(&self) -> Vec<u8> { let mut v = self.to_vec(); v.make_ascii_uppercase(); v }
+    pub fn make_ascii_lowercase(&mut self) { crate::str::turn_case(self, b'A') }
+    pub fn make_ascii_uppercase(&mut self) { crate::str::turn_case(self, b'a') }
     pub fn trim_ascii_start(&self) -> &[u8] { let mut s = self; while let Some((b, r)) = s.split_first() { if !b.is_ascii_whitespace() { break } s = r; } s }
     pub fn trim_ascii_end(&self) -> &[u8] { let mut s = self; while let Some((b, r)) = s.split_last() { if !b.is_ascii_whitespace() { break } s = r; } s }
     pub fn trim_ascii(&self) -> &[u8] { self.trim_ascii_start().trim_ascii_end() }

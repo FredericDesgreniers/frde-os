@@ -32,9 +32,7 @@ pub fn from_utf8(b: &[u8]) -> Result<&str, Utf8Error> {
     let (n, mut i) = (b.len(), 0);
     while i < n {
         if b[i] < 128 {
-            // Eight at a time as long as it's ASCII.
-            while i + 8 <= n && unsafe { (b.as_ptr().add(i) as *const u64).read() } & 0x8080808080808080 == 0 { i += 8; }
-            while i < n && b[i] < 128 { i += 1; }
+            i += plain(&b[i..]);
         } else {
             match char_at(b, i) { Ok(k) => i += k, Err(bad) => return Err(Utf8Error { valid: i, bad }) }
         }
@@ -69,13 +67,23 @@ index! {
 impl<I: SliceIndex<str>> Index<I> for str { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<I: SliceIndex<str>> IndexMut<I> for str { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
 
-/// Where this byte is for the first time from there on. Looks at eight at a time.
+/// Where this byte is for the first time from there on. Looks at 16 at a time, and at eight when there are no more.
 pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     const ONES: u64 = 0x0101010101010101;
     let (n, mut i) = (s.len(), from);
+    let all = (x as u64).wrapping_mul(ONES);
+    if i < n && n - i >= 32 {
+        let two = [all, all];
+        while n.wrapping_sub(i) >= 16 {
+            // SAFETY: there are 16 more.
+            let hit = unsafe { crate::intrinsics::x86_same(s.as_ptr().add(i), &raw const two as *const u8) };
+            if hit != 0 { return Some(i.wrapping_add(hit.trailing_zeros() as usize)) }
+            i = i.wrapping_add(16);
+        }
+    }
     while i < n && n - i >= 8 {
         // SAFETY: there are eight more.
-        let w = unsafe { crate::intrinsics::read(s.as_ptr().add(i) as *const u64) } ^ (x as u64).wrapping_mul(ONES);
+        let w = unsafe { crate::intrinsics::read(s.as_ptr().add(i) as *const u64) } ^ all;
         // The lowest byte that is zero now is the first that has its highest bit here.
         let hit = w.wrapping_sub(ONES) & !w & 0x8080808080808080;
         if hit != 0 { return Some(i.wrapping_add((hit.trailing_zeros() / 8) as usize)) }
@@ -83,6 +91,36 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     }
     while i < n { if s[i] == x { return Some(i) } i += 1; }
     None
+}
+/// The case of ASCII letters turned around: those from `a` or from `A` on.
+pub(crate) fn turn_case(b: &mut [u8], first: u8) {
+    const ONES: u64 = 0x0101010101010101;
+    const HIGH: u64 = 0x8080808080808080;
+    let (n, mut i) = (b.len(), 0usize);
+    let (low, past) = ((128 - first as u64).wrapping_mul(ONES), (128 - first as u64 - 26).wrapping_mul(ONES));
+    while n.wrapping_sub(i) >= 8 {
+        // SAFETY: there are eight more.
+        unsafe {
+            let p = b.as_mut_ptr().add(i) as *mut u64;
+            let w = crate::intrinsics::read(p as *const u64);
+            // Without its highest bit nothing in a byte reaches the next one.
+            let x = w & !HIGH;
+            let hit = x.wrapping_add(low) & !x.wrapping_add(past) & !w & HIGH;
+            crate::intrinsics::write(p, w ^ hit >> 2);
+        }
+        i = i.wrapping_add(8);
+    }
+    while i < n { if b[i].wrapping_sub(first) < 26 { b[i] ^= 32; } i += 1; }
+}
+/// How many bytes there are before the first that isn't ASCII.
+pub(crate) fn plain(b: &[u8]) -> usize {
+    let (n, mut i) = (b.len(), 0usize);
+    // SAFETY: there are as many more.
+    let word = |i: usize| unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) };
+    while n.wrapping_sub(i) >= 32 && (word(i) | word(i.wrapping_add(8)) | word(i.wrapping_add(16)) | word(i.wrapping_add(24))) & 0x8080808080808080 == 0 { i = i.wrapping_add(32); }
+    while n.wrapping_sub(i) >= 8 && word(i) & 0x8080808080808080 == 0 { i = i.wrapping_add(8); }
+    while i < n && b[i] < 128 { i += 1; }
+    i
 }
 /// What a string can be searched for. Both give the bytes where it starts and ends.
 pub trait Pattern: Sized {
@@ -92,14 +130,14 @@ pub trait Pattern: Sized {
     fn suffix(&mut self, s: &str) -> Option<usize> { match self.rfind_in(s, s.len()) { Some((a, e)) if e == s.len() => Some(a), _ => None } }
 }
 #[inline]
-fn find_char(s: &str, from: usize, f: &mut dyn FnMut(char) -> bool) -> Option<(usize, usize)> { for (i, c) in s[from..].char_indices() { if f(c) { return Some((from + i, from + i + c.len_utf8())) } } None }
+fn find_char<F: FnMut(char) -> bool>(s: &str, from: usize, mut f: F) -> Option<(usize, usize)> { for (i, c) in s[from..].char_indices() { if f(c) { return Some((from + i, from + i + c.len_utf8())) } } None }
 #[inline]
-fn rfind_char(s: &str, to: usize, f: &mut dyn FnMut(char) -> bool) -> Option<(usize, usize)> { for (i, c) in s[..to].char_indices().rev() { if f(c) { return Some((i, i + c.len_utf8())) } } None }
+fn rfind_char<F: FnMut(char) -> bool>(s: &str, to: usize, mut f: F) -> Option<(usize, usize)> { for (i, c) in s[..to].char_indices().rev() { if f(c) { return Some((i, i + c.len_utf8())) } } None }
 macro_rules! chars {
     ($(($($g:tt)*) $t:ty: $me:ident $c:ident => $e:expr;)*) => { $(
         impl $($g)* Pattern for $t {
-            #[inline] fn find_in(&mut $me, s: &str, from: usize) -> Option<(usize, usize)> { find_char(s, from, &mut |$c| $e) }
-            #[inline] fn rfind_in(&mut $me, s: &str, to: usize) -> Option<(usize, usize)> { rfind_char(s, to, &mut |$c| $e) }
+            #[inline] fn find_in(&mut $me, s: &str, from: usize) -> Option<(usize, usize)> { find_char(s, from, |$c| $e) }
+            #[inline] fn rfind_in(&mut $me, s: &str, to: usize) -> Option<(usize, usize)> { rfind_char(s, to, |$c| $e) }
             #[inline] fn prefix(&mut $me, s: &str) -> Option<usize> { let $c = s.chars().next()?; if $e { Some($c.len_utf8()) } else { None } }
             #[inline] fn suffix(&mut $me, s: &str) -> Option<usize> { let $c = s.chars().next_back()?; if $e { Some(s.len() - $c.len_utf8()) } else { None } }
         }
@@ -123,7 +161,7 @@ impl Pattern for char {
     #[inline] fn rfind_in(&mut self, s: &str, to: usize) -> Option<(usize, usize)> {
         let c = *self;
         if c.is_ascii() { return s.as_bytes()[..to].iter().rposition(|b| *b == c as u8).map(|i| (i, i + 1)) }
-        rfind_char(s, to, &mut |x| x == c)
+        rfind_char(s, to, |x| x == c)
     }
     #[inline] fn prefix(&mut self, s: &str) -> Option<usize> { if s.chars().next()? == *self { Some(self.len_utf8()) } else { None } }
     #[inline] fn suffix(&mut self, s: &str) -> Option<usize> { if s.chars().next_back()? == *self { Some(s.len() - self.len_utf8()) } else { None } }
@@ -202,8 +240,18 @@ impl str {
     pub fn matches<P: Pattern>(&self, p: P) -> Matches<P> { Matches { s: self, at: 0, p } }
     pub fn match_indices<P: Pattern>(&self, p: P) -> MatchIndices<P> { MatchIndices { s: self, at: 0, p } }
     pub fn trim(&self) -> &str { self.trim_start().trim_end() }
-    pub fn trim_start(&self) -> &str { self.trim_start_matches(char::is_whitespace) }
-    pub fn trim_end(&self) -> &str { self.trim_end_matches(char::is_whitespace) }
+    pub fn trim_start(&self) -> &str {
+        let (b, mut i) = (self.as_bytes(), 0);
+        while i < b.len() && matches!(b[i], b' ' | 9..=13) { i += 1; }
+        let s = &self[i..];
+        if i < b.len() && b[i] >= 128 { s.trim_start_matches(char::is_whitespace) } else { s }
+    }
+    pub fn trim_end(&self) -> &str {
+        let (b, mut i) = (self.as_bytes(), self.len());
+        while i > 0 && matches!(b[i - 1], b' ' | 9..=13) { i -= 1; }
+        let s = &self[..i];
+        if i > 0 && b[i - 1] >= 128 { s.trim_end_matches(char::is_whitespace) } else { s }
+    }
     pub fn trim_matches<P: Pattern>(&self, mut p: P) -> &str { let mut s = self; while !s.is_empty() { match p.prefix(s) { Some(n) if n > 0 => s = &s[n..], _ => break } } while !s.is_empty() { match p.suffix(s) { Some(n) if n < s.len() => s = &s[..n], _ => break } } s }
     pub fn trim_start_matches<P: Pattern>(&self, mut p: P) -> &str { let mut s = self; while !s.is_empty() { match p.prefix(s) { Some(n) if n > 0 => s = &s[n..], _ => break } } s }
     pub fn trim_end_matches<P: Pattern>(&self, mut p: P) -> &str { let mut s = self; while !s.is_empty() { match p.suffix(s) { Some(n) if n < s.len() => s = &s[..n], _ => break } } s }
@@ -217,14 +265,24 @@ impl str {
     pub fn to_ascii_lowercase(&self) -> String { let mut s = String::from(self); s.make_ascii_lowercase(); s }
     pub fn to_ascii_uppercase(&self) -> String { let mut s = String::from(self); s.make_ascii_uppercase(); s }
     pub fn to_lowercase(&self) -> String {
-        let mut out = String::with_capacity(self.len());
-        for (i, c) in self.char_indices() {
+        let (mut out, from) = self.cased(b'A');
+        for (i, c) in self[from..].char_indices() {
+            let i = from + i;
             // A sigma at the end of a word has a shape of its own.
             if c == 'Σ' && self[..i].chars().next_back().is_some_and(char::is_alphabetic) && !self[i + 2..].chars().next().is_some_and(char::is_alphabetic) { out.push('ς') } else { out.extend(c.to_lowercase()) }
         }
         out
     }
-    pub fn to_uppercase(&self) -> String { let mut out = String::with_capacity(self.len()); for c in self.chars() { out.extend(c.to_uppercase()) } out }
+    /// What is ASCII at the start, in the other case, and how much that is.
+    fn cased(&self, first: u8) -> (String, usize) {
+        let n = plain(self.as_bytes());
+        let mut out = String::with_capacity(self.len());
+        out.push_str(&self[..n]);
+        // SAFETY: ASCII stays ASCII.
+        turn_case(unsafe { out.as_bytes_mut() }, first);
+        (out, n)
+    }
+    pub fn to_uppercase(&self) -> String { let (mut out, from) = self.cased(b'a'); for c in self[from..].chars() { out.extend(c.to_uppercase()) } out }
     pub fn replace<P: Pattern>(&self, p: P, to: &str) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
     pub fn replacen<P: Pattern>(&self, p: P, to: &str, n: usize) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p).take(n) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
     pub fn repeat(&self, n: usize) -> String { unsafe { String::from_utf8_unchecked(self.as_bytes().repeat(n)) } }
