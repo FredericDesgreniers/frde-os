@@ -1089,85 +1089,158 @@ fn an_old_name_leads_to_nobody_else() {
     assert_eq!((rt.state().views.len(), says("Files 2"), says("Files 3")), (2, text("other"), text("old")));
 }
 
-/// Whatever views there were, and whatever became of them since, going back brings each of them back
-/// once, with its own content, under a name that stays, and without touching another one.
+/// What a view was called before the system had such an app belongs to that view, and not to its name:
+/// one that takes that name later is another one, and one that comes back is still the same.
+#[test]
+fn a_view_keeps_what_it_was_called() {
+    let save = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
+    let gone = |name: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#);
+    let events = [save("Files", "old"), gone("Files"), save("Files 2", "other"), gone("Files 2"), save("Files", "new")];
+    let start = || {
+        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let mut log = Log::open(disk).ok().unwrap().log;
+        log.append(&events).unwrap();
+        Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0
+    };
+    let back = |rt: &mut Runtime<Mem>, event: u64, view: Option<&str>| {
+        let done = rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: None, view: view.map(String::from) }).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    };
+    let all = |rt: &Runtime<Mem>| rt.state().views.iter().map(|(n, v)| (n.clone(), v.tree.clone())).collect::<Vec<_>>();
+    let is = |name: &str, text: &str| (name.to_string(), fos_ui::Node::text(text, fos_ui::Tone::Normal));
+    let mut rt = start();
+    back(&mut rt, 3, None);
+    assert_eq!(all(&rt), [is("Files 2", "other")]);
+    back(&mut rt, 1, Some("Files"));
+    assert_eq!(all(&rt), [is("Files 2", "other"), is("Files 3", "old")]);
+
+    let mut rt = start();
+    let had = rt.state().events;
+    rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 2".into() }).unwrap();
+    back(&mut rt, had, Some("Files 2"));
+    back(&mut rt, 1, Some("Files"));
+    assert_eq!(all(&rt), [is("Files 2", "old")]);
+}
+
+/// Whatever views there were, and whatever became of them since, going back brings what was asked
+/// for with its own content, and never touches another view. Each content is there only once, so
+/// it says which view something is: what that was first called.
 #[test]
 fn going_back_mixes_up_no_names() {
     use std::collections::BTreeMap;
     type Views = BTreeMap<String, String>;
     const NAMES: [&str; 6] = ["Files", "files", "Home", "Files 2", "Files 3", "Fylez"];
     let content = |rt: &Runtime<Mem>| -> Views { rt.state().views.iter().map(|(n, v)| (n.clone(), fos_json::to_string(&v.tree))).collect() };
-    let tree = |n: u64| format!(r#"{{"type": "text", "text": "{n}"}}"#);
+    let node = |n: u64| fos_ui::Node::text(n.to_string(), fos_ui::Tone::Normal);
     let sorted = |v: &Views| { let mut all: Vec<_> = v.values().cloned().collect(); all.sort(); all };
-    let (mut whole, mut one, mut clashes) = (0, 0, 0);
+    let (mut whole, mut one, mut later, mut clashes, mut undone) = (0, 0, 0, 0, 0);
     let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
     for seed in only.map_or(0..400, |s| s..s + 1) {
         let mut rng = Rng::new(seed);
-        let (mut now, mut was, mut events) = (Views::new(), vec![Views::new()], vec![]);
+        // How it was after each event, and what each content was first called.
+        let (mut now, mut was, mut events) = (Views::new(), BTreeMap::new(), vec![]);
+        let (mut first, mut turns) = (BTreeMap::new(), vec![]);
         for n in 1..=2 + rng.below(9) {
             let name = rng.pick(&NAMES).to_string();
+            let asked = rng.below(3) == 0;
+            let by = if asked { format!(r#"{{"agent": {{"turn": {n}}}}}"#) } else { r#""user""#.to_string() };
+            if asked {
+                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "turn_started", "id": {n}, "prompt": "Do it"}}"#));
+                was.insert(events.len() as u64, now.clone());
+                turns.push((n, name.clone()));
+            }
             if now.contains_key(&name) && rng.below(3) == 0 {
                 now.remove(&name);
-                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#));
+                events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_deleted", "name": "{name}"}}"#));
             } else {
-                now.insert(name.clone(), fos_json::to_string(&fos_ui::Node::text(n.to_string(), fos_ui::Tone::Normal)));
-                events.push(format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {}}}"#, tree(n)));
+                let tree = fos_json::to_string(&node(n));
+                first.insert(tree.clone(), name.clone());
+                now.insert(name.clone(), tree);
+                events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{n}"}}}}"#));
             }
-            was.push(now.clone());
+            was.insert(events.len() as u64, now.clone());
+            if asked {
+                events.push(format!(r#"{{"at": 1000, "by": "system", "event": "turn_ended", "turn": {n}, "error": null}}"#));
+                was.insert(events.len() as u64, now.clone());
+            }
         }
+        let update = events.len() as u64;
         let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         log.append(&events).unwrap();
         let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
         assert_eq!(sorted(&content(&rt)), sorted(&now), "seed {seed}: the update");
-        // What someone made since, under a name that one of those may have had.
-        let mut mine = BTreeMap::new();
-        for step in 0..12u64 {
-            let at = 1 + rng.below(events.len() as u64);
-            let back = |rt: &mut Runtime<Mem>, view: Option<String>| rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap();
-            let (then, before) = (&was[at as usize], content(&rt));
-            match rng.below(5) {
+        for step in 0..14u64 {
+            let before = content(&rt);
+            was.insert(rt.state().events, before.clone());
+            let moments: Vec<u64> = was.keys().copied().collect();
+            let at = *rng.pick(&moments);
+            let then = &was[&at];
+            let back = |rt: &mut Runtime<Mem>, view: Option<String>| match rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap() {
+                Outcome::Done(done) => done,
+                other => panic!("seed {seed}, step {step}: to event {at}: {other:?}"),
+            };
+            // All that may change is what was first called this.
+            let kept = |rt: &Runtime<Mem>, name: &str, there: Option<&str>| {
+                let after = content(rt);
+                for (n, t) in before.iter().filter(|(n, t)| after.get(*n) != Some(*t)) {
+                    assert!(there == Some(n.as_str()) && n == name || first[t] == name, "seed {seed}, step {step}: {name} changed another one, {n}: {before:?} to {after:?}");
+                }
+                after
+            };
+            match rng.below(6) {
                 0 => {
                     let name = rng.pick(&["Files 2", "Files 3", "files 2"]).to_string();
-                    let tree = fos_json::from_str(&tree(100 + step)).unwrap();
-                    rt.submit(2000, Actor::User, Command::ViewSave { name: name.clone(), tree: Some(tree), code: None, file: None }).unwrap();
+                    let tree = node(100 + step);
                     // One that was there is still the same one.
-                    if !before.contains_key(&name) {
-                        mine.insert(name, ());
-                    }
+                    let origin = before.get(&name).map_or(name.clone(), |t| first[t].clone());
+                    first.insert(fos_json::to_string(&tree), origin);
+                    rt.submit(2000, Actor::User, Command::ViewSave { name, tree: Some(tree), code: None, file: None }).unwrap();
                 }
-                1 => if let Some(name) = before.keys().next() {
-                    rt.submit(2000, Actor::User, Command::ViewDelete { name: name.clone() }).unwrap();
-                    mine.remove(name);
+                1 => if !before.is_empty() {
+                    let name = before.keys().nth(rng.below(before.len() as u64) as usize).unwrap().clone();
+                    rt.submit(2000, Actor::User, Command::ViewDelete { name }).unwrap();
                 },
                 2 => rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0,
                 3 => {
-                    assert!(matches!(back(&mut rt, None), Outcome::Done(_)));
+                    if turns.is_empty() {
+                        continue;
+                    }
+                    let (turn, name) = rng.pick(&turns).clone();
+                    let done = rt.submit(2000, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
+                    kept(&rt, &name, None);
+                    undone += matches!(done, Outcome::Done(_)) as u32;
+                }
+                4 => {
+                    back(&mut rt, None);
                     let after = content(&rt);
                     assert_eq!(sorted(&after), sorted(then), "seed {seed}, step {step}: to event {at}, from {before:?} to {after:?}");
-                    assert!(matches!(back(&mut rt, None), Outcome::Done(_)));
+                    assert!(at <= update || after == *then, "seed {seed}, step {step}: to event {at}, {then:?} is now {after:?}");
+                    back(&mut rt, None);
                     assert_eq!(content(&rt), after, "seed {seed}, step {step}: twice to event {at}");
-                    mine.clear();
                     whole += 1;
                 }
                 _ => {
-                    let Some(name) = then.keys().nth(rng.below(NAMES.len() as u64) as usize) else { continue };
+                    if then.is_empty() {
+                        continue;
+                    }
+                    let name = then.keys().nth(rng.below(then.len() as u64) as usize).unwrap();
                     let done = back(&mut rt, Some(name.clone()));
-                    let after = content(&rt);
-                    let there = after.iter().find(|(_, t)| *t == &then[name]).unwrap_or_else(|| panic!("seed {seed}, step {step}: {name} isn't back: {done:?}")).0;
-                    assert!(before.iter().all(|(n, t)| n == there || after.get(n) == Some(t)), "seed {seed}, step {step}: {name} at {at} changed another one: {before:?} to {after:?}");
-                    // One that had to get another name never takes the place of one that someone made since.
-                    assert!(there == name || !mine.contains_key(there), "seed {seed}, step {step}: {name} at {at} took the place of {there}");
+                    let there = done.split(" is as it was").next().unwrap();
+                    let after = kept(&rt, name, Some(there));
+                    assert_eq!(after.get(there), Some(&then[name]), "seed {seed}, step {step}: {name} isn't back: {done}");
+                    assert!(there == name || at <= update, "seed {seed}, step {step}: {name} had a name that was free: {done}");
                     clashes += (there != name && *there != format!("{name} 2")) as u32;
                     back(&mut rt, Some(name.clone()));
                     assert_eq!(content(&rt), after, "seed {seed}, step {step}: {name} twice to event {at}");
                     one += 1;
+                    later += (at > update) as u32;
                 }
             }
         }
     }
-    println!("{whole} times to all, {one} to one view, {clashes} with a third name");
-    assert!(only.is_some() || whole > 100 && one > 100 && clashes > 20, "{whole} {one} {clashes}");
+    println!("{whole} times to all, {one} to one view, {later} of them since the update, {clashes} with a third name, {undone} undone");
+    assert!(only.is_some() || whole > 100 && one > 100 && later > 100 && clashes > 20 && undone > 20, "{whole} {one} {later} {clashes} {undone}");
 }
 
 /// An app that gets another name still hears the answer that it waits for, and what it said is its own.

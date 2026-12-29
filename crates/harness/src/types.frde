@@ -711,6 +711,9 @@ pub enum Body {
         /// The file its code is from.
         #[json(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// As in the view: what it was called until the system had an app of that name.
+        #[json(default, skip_serializing_if = "String::is_empty")]
+        was: String,
     },
     /// Only in old logs.
     ViewDataChanged { name: String, data: Value },

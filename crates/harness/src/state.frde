@@ -85,6 +85,9 @@ pub struct View {
     /// When it last ticked.
     #[json(default)]
     pub ticked: u64,
+    /// What it was called until the system had an app of that name, or nothing.
+    #[json(default, skip_serializing_if = "String::is_empty")]
+    pub was: String,
     /// The version that the build offered last, if this came with one. Changes to its code don't change it.
     #[json(default)]
     pub offered: u64,
@@ -603,9 +606,6 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
-    /// What was called like an app of the system before there was one, and its name since.
-    #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) renamed: BTreeMap<String, String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -655,7 +655,6 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
-            renamed: BTreeMap::new(),
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
@@ -710,16 +709,15 @@ impl State {
     pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
         let taken = self.views.keys().filter(|v| system_app(v).is_some());
         let free = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
-        let since = |name: &String| now.renamed.get(name).filter(|to| !self.views.contains_key(*to)).cloned().or_else(|| (2..).map(|n| format!("{name} {n}")).find(free));
-        taken.map(|name| (name.clone(), since(name).unwrap_or_default())).collect()
+        let since = |name: &String| now.views.iter().find(|(to, v)| v.was == *name && !self.views.contains_key(*to)).map(|(to, _)| to.clone());
+        let name_for = |name: &String| since(name).or_else(|| (2..).map(|n| format!("{name} {n}")).find(free)).unwrap_or_default();
+        taken.map(|name| (name.clone(), name_for(name))).collect()
     }
 
     pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
-        self.renamed.insert(name.into(), to.into());
-        // One that comes back from before has nothing here yet.
         let Some(view) = self.views.get(name).map(|v| (**v).clone()) else { return };
         self.set_view(name, None);
-        self.set_view(to, Some(view));
+        self.set_view(to, Some(View { was: name.into(), ..view }));
         // It still waits for its answers, and what it said is still its own.
         for e in self.effects.values_mut() {
             if let Actor::View { name: by } | Actor::Press { view: by } = &mut e.by {
@@ -1202,7 +1200,7 @@ impl State {
                     self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
                 }
             }
-            Body::ViewSaved { name, tree, code, vars, data, source } => {
+            Body::ViewSaved { name, tree, code, vars, data, source, was } => {
                 let mut view = View {
                     tree: tree.clone(),
                     by: ev.by.clone(),
@@ -1216,6 +1214,7 @@ impl State {
                     touched: 0,
                     event: self.events,
                     ticked: ev.at,
+                    was: was.clone(),
                     offered: self.views.get(name).map_or(0, |v| v.offered),
                     newer: self.views.get(name).is_some_and(|v| v.newer),
                     size: 0,
@@ -1305,8 +1304,6 @@ impl State {
                 self.screens.remove(&ev.screen);
             }
             Body::ViewDeleted { name } => {
-                // Whoever takes that name now is another one.
-                self.renamed.retain(|_, to| *to != *name);
                 self.set_view(name, None);
                 let events = self.events;
                 for s in self.screens.values_mut().filter(|s| s.shows(name)) {
