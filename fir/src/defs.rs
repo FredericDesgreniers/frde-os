@@ -502,7 +502,14 @@ pub fn read_all(sources: &[Source]) {
         for (m, dir, name, path, rust) in std::mem::take(&mut c.files) {
             let plain = name.sym.str().trim_start_matches("r#");
             let tries = match path {
-                Some(p) => vec![(dir.join(p.str()), dir.clone())],
+                Some(p) => {
+                    // The folder of a module that has none is still a place to start from.
+                    let mut to = dir.clone();
+                    for part in std::path::Path::new(&*p.str()).components() {
+                        match part { std::path::Component::ParentDir if to.file_name().is_some() => drop(to.pop()), part => to.push(part) }
+                    }
+                    vec![(to, dir.clone())]
+                }
                 None => {
                     let inside = dir.join(plain);
                     let mut t = vec![(dir.join(format!("{plain}.fir")), inside.clone()), (inside.join("mod.fir"), inside.clone())];

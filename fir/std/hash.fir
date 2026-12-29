@@ -93,3 +93,28 @@ pub struct RandomState { a: u64, b: u64 }
 impl RandomState { pub fn new() -> Self { static NEXT: crate::sync::atomic::AtomicU64 = crate::sync::atomic::AtomicU64::new(0); let n = NEXT.fetch_add(1, crate::sync::atomic::Ordering::Relaxed); let seed = crate::arch::cycles(); RandomState { a: seed ^ n.wrapping_mul(0x9e3779b97f4a7c15), b: seed.rotate_left(32).wrapping_add(n) } } }
 impl Default for RandomState { fn default() -> Self { Self::new() } }
 impl BuildHasher for RandomState { type Hasher = DefaultHasher; #[inline] fn build_hasher(&self) -> DefaultHasher { DefaultHasher::with_keys(self.a, self.b) } }
+
+/// What the `hashbrown` library uses: one multiplication for each word, of which both halves are folded together. Each map
+/// has a key of its own, but someone who can see how long things take could still make keys that collide. Where those come
+/// from outside, `RandomState` is the one to use.
+#[derive(Clone)]
+pub struct QuickHasher { at: u64, key: u64 }
+#[inline]
+fn fold(a: u64, b: u64) -> u64 { let r = unsafe { crate::intrinsics::mul_wide(a, b) }; r as u64 ^ (r >> 64) as u64 }
+impl Hasher for QuickHasher {
+    fn write(&mut self, b: &[u8]) {
+        let mut c = b.chunks_exact(8);
+        for w in &mut c { self.write_u64(u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])); }
+        let mut last = b.len() as u64;
+        for x in c.remainder() { last = last << 8 | *x as u64; }
+        self.write_u64(last);
+    }
+    #[inline] fn write_u8(&mut self, v: u8) { self.write_u64(v as u64) }
+    #[inline] fn write_u64(&mut self, v: u64) { self.at = fold(self.at ^ v, self.key); }
+    #[inline] fn finish(&self) -> u64 { self.at }
+}
+#[derive(Clone)]
+pub struct QuickState { a: u64, b: u64 }
+impl QuickState { pub fn new() -> Self { let s = RandomState::new(); QuickState { a: s.b, b: s.a.wrapping_mul(0x9e3779b97f4a7c15) | 1 << 63 | 1 << 31 | 1 } } }
+impl Default for QuickState { fn default() -> Self { Self::new() } }
+impl BuildHasher for QuickState { type Hasher = QuickHasher; #[inline] fn build_hasher(&self) -> QuickHasher { QuickHasher { at: self.a, key: self.b } } }

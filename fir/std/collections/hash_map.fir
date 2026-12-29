@@ -1,6 +1,7 @@
 //! A map without an order. The entries are in one list, and a table of numbers says where each is.
 use crate::{fmt, ops::Index, borrow::Borrow, hash::{Hash, BuildHasher}, mem, slice, vec};
-pub use crate::hash::{DefaultHasher, RandomState};
+pub use crate::hash::DefaultHasher;
+pub use super::State as RandomState;
 struct Slot<K, V> { hash: u64, k: K, v: V }
 /// A table holds the upper half of the hash and the number of the entry, or `NONE`, which at least
 /// half of it is, so that a search is mostly over at the first one.
