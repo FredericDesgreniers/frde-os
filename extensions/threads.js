@@ -340,7 +340,6 @@ function beginSide(thread, text, files) {
 // their next message, and half of it would end up in the other chat.
 function askAside(text, files) {
   beginSide(state.on.id, text, files);
-  delete unasked[state.on.id];
   page = "aside"; menu = "";
 }
 function asidePage() {
@@ -1166,7 +1165,7 @@ function composer(o, h, title, inside, going) {
     menu === "side" && raised([
       text("Ask something on the side", {bold: true}), muted("It knows this conversation. What you say there stays out of here."),
       again.files.length > 0 && muted(`With ${again.files.map(f => f.name).join(", ")}`),
-      row([{type: "input", name: "aside", lines: 4, value: again.text, placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim() || again.files.length) askAside((f.aside || "").trim(), again.files) }, true), button("Cancel", () => { menu = ""; delete unasked[id] })])
+      row([{type: "input", name: "aside", lines: 4, value: again.text, placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim() || again.files.length) { delete unasked[id]; askAside((f.aside || "").trim(), again.files) } }, true), button("Cancel", () => { menu = ""; delete unasked[id] })])
     ], 10),
     menu === "more" && moreCard(id, h, title, inside),
     menu === "access" && raised([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], 10),
@@ -1185,7 +1184,7 @@ function composer(o, h, title, inside, going) {
       ])
     ], 10),
     menu === "delete" && raised([
-      text("Delete this thread for good?", {bold: true}), !up && muted(`${beside.length ? "Its side chats go too. " : ""}Archive only puts it out of sight.`),
+      text("Delete this thread for good?", {bold: true}), !up && muted(`Any side chats of it go too. Archive only puts it out of sight.`),
       chips([small("Delete it", () => tell(id, "delete", {}), true), small("Cancel", () => { menu = "" })])
     ], 10),
     o.edits && row([icon("pencil", "muted", 14), muted("Changing a message that waits", {width: "fill"}), small("Cancel", () => edited(o), false, "edits")], {gap: 8, pad: [0, 8]}),

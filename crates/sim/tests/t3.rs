@@ -1832,6 +1832,10 @@ fn a_question_on_the_side() {
     d.press("Ask", json!({"aside": "and why?", "text": ""}));
     d.press("Leave it", json!({}));
     assert!(d.shows().contains("With red.png"), "{}", d.shows());
+    // Another question doesn't take its place.
+    d.press("Send", json!({"text": "/side or not?"}));
+    d.press("Leave it", json!({}));
+    assert!(d.shows().contains("\"value\":\"and why?\\nor not?\"") && d.shows().contains("With red.png"), "{}", d.shows());
     d.press("Cancel", json!({"text": ""}));
     d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": THREAD}}));
     d.pass(500);
@@ -1853,7 +1857,7 @@ fn a_question_on_the_side() {
     assert!(d.shows().contains("Take off blue.png"), "{}", d.shows());
     d.press("More", json!({}));
     d.press("Delete", json!({}));
-    assert!(d.shows().contains("Its side chats go too."), "{}", d.shows());
+    assert!(d.shows().contains("Any side chats of it go too."), "{}", d.shows());
     d.press("Cancel", json!({}));
     d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
     d.pass(500);
